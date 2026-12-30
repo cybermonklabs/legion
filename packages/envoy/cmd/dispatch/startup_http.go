@@ -33,12 +33,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
-	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	warn := slog.New(logging.NewCloudHandler(os.Stderr)).With("queue", "access")
+	state.accessLines = accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
 	accesslog.SetOutput(state.accessLines)
 	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }

@@ -656,6 +656,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAFullLogPipeHoldsNoFailedWrite"],
+        rule = dict(
+            name = "dispatch_full_log_pipe_write_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld"],
         rule = dict(
             name = "dispatch_scheduled_lease_test",

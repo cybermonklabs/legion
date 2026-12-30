@@ -67,6 +67,16 @@ Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buf
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
 Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
 Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+
+After a full queue dropped writes, the next line that its writer starts is the WARN `dispatch: a full queue dropped log writes`.
+Its `dropped` is the number of writes that the full queue dropped since the last such WARN, at every level.
+Its `queue` is `access`, `diagnostic` or `stop-report`.
+The access queue writes the WARN as a JSON object, as it writes its access lines, and the other two write it as text.
+Each queue writes one queued line between two such WARNs.
+If standard error refuses a WARN, the next one includes its number.
+The two counters do not count the WARN itself.
+They count a write that comes after its queue closed as `dropped`, and no WARN includes it.
+
 A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
 
 Shutdown gives application requests and documents their drain budgets before closing the access writer.

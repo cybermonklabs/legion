@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +55,8 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	registry := metrics.New()
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
-	lines := accesslog.NewLines(stderr, accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines"), queuedWriteCap, queuedByteCap)
+	outcomes := accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines")
+	lines := accesslog.NewLines(stderr, slog.New(logging.NewCloudHandler(stderr)), outcomes, queuedWriteCap, queuedByteCap)
 	t.Cleanup(func() {
 		stderr.open()
 		lines.Close(accessDrainBound)
@@ -277,7 +280,7 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 		permissions: map[string]string{"contents": "read", "metadata": "read"}})
 	stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 	t.Cleanup(stderr.open)
-	state := &startupState{diagnostics: accesslog.NewLines(stderr, nil, queuedWriteCap, queuedByteCap)}
+	state := &startupState{diagnostics: accesslog.NewLines(stderr, slog.New(slog.NewTextHandler(stderr, nil)), nil, queuedWriteCap, queuedByteCap)}
 	counter := state.countGitHubCalls()
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
 	testwait.Returns(t, "GitHub calls behind a checkpoint, with standard error held", func() {
@@ -345,11 +348,12 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				defer stderr.open()
 				registry := metrics.New()
 				outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
+				warn := slog.New(slog.NewTextHandler(stderr, nil))
 				began := time.Now()
 				state := &startupState{
 					log:          &switchedLines{},
-					diagnostics:  accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
-					stopReport:   accesslog.NewLines(stderr, outcomes, queuedWriteCap, queuedByteCap),
+					diagnostics:  accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
+					stopReport:   accesslog.NewLines(stderr, warn, outcomes, queuedWriteCap, queuedByteCap),
 					exitDeadline: began.Add(row.exitDeadline),
 				}
 				for _, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport} {

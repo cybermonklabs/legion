@@ -181,6 +181,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		refuseEverySave    bool
 		refuseFirstSave    bool
 		refuseFirstGap     bool
+		refuseEveryRepair  bool
 		wantSaved          int
 		wantRepairs        string
 		wantGaps           int
@@ -215,6 +216,15 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			wantSaved:       1,
 			wantRepairs:     "42 not_applied",
 			want:            []string{"github give_up 1"},
+		},
+		{
+			name:              "window still fails and so does its park",
+			windowRepo:        "acme/widgets",
+			maxDeliveries:     1,
+			refuseEveryFact:   true,
+			refuseEveryRepair: true,
+			wantSaved:         1,
+			want:              []string{"github give_up 1"},
 		},
 		{
 			name:            "window still fails after a refused save",
@@ -275,6 +285,11 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			if row.refuseEveryFact {
 				if _, err := pool.Exec(ctx, `alter table pull_request_window_facts add constraint refuse_every_fact check (false) not valid`); err != nil {
 					t.Fatalf("refuse every window fact: %v", err)
+				}
+			}
+			if row.refuseEveryRepair {
+				if _, err := pool.Exec(ctx, `alter table merge_window_repairs add constraint refuse_every_repair check (false) not valid`); err != nil {
+					t.Fatalf("refuse every window repair: %v", err)
 				}
 			}
 			if row.refuseFirstFact {
@@ -357,6 +372,14 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
 			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			if row.refuseEveryRepair {
+				unparked := messagesOf(logs(), "dispatch delivery: a merge window event past its deliveries could not be parked")
+				if len(unparked) != 1 || unparked[0]["level"] != "ERROR" || unparked[0]["subject"] != envelope.Topic ||
+					!strings.Contains(fmt.Sprint(unparked[0]["error"]), "refuse_every_fact") ||
+					!strings.Contains(fmt.Sprint(unparked[0]["error"]), "refuse_every_repair") {
+					t.Errorf("the failed park's diagnostic is %v; want one ERROR for %s naming the refused window fact and the refused repair", unparked, envelope.Topic)
+				}
+			}
 			if row.terminalTimeline {
 				head := readHead(t, ctx, pool, "acme/widgets", 42)
 				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {

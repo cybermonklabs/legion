@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,7 +80,8 @@ type linesRig struct {
 func newLinesRig(t *testing.T, held bool, maxLines, maxBytes int) *linesRig {
 	t.Helper()
 	rig := &linesRig{registry: metrics.New(), output: newScriptedOutput(held)}
-	rig.lines = NewLines(rig.output, NewLineCounter(rig.registry, LinesMetric, "Access lines"), maxLines, maxBytes)
+	outcomes := NewLineCounter(rig.registry, LinesMetric, "Access lines")
+	rig.lines = NewLines(rig.output, accessWarner(rig.output), outcomes, maxLines, maxBytes)
 	t.Cleanup(func() {
 		rig.output.open()
 		rig.lines.Close(time.Minute)
@@ -140,15 +144,47 @@ func (r *linesRig) offer(from, to int) {
 	}
 }
 
+func numberedLines(from, to int) []string {
+	var lines []string
+	for n := from; n <= to; n++ {
+		lines = append(lines, numbered(n))
+	}
+	return lines
+}
+
 func wantLines(t *testing.T, got []string, from, to int) {
 	t.Helper()
-	var want []string
-	for n := from; n <= to; n++ {
-		want = append(want, numbered(n))
+	wantWrites(t, got, numberedLines(from, to)...)
+}
+
+func wantWrites(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	for i := range got {
+		got[i] = untimed(got[i])
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the output was given %q, want %q", got, want)
 	}
+}
+
+var lineTime = regexp.MustCompile(`^(?:\{"time":"[^"]*",|time=\S+ )`)
+
+func untimed(line string) string { return lineTime.ReplaceAllString(line, "") }
+
+func accessWarner(out io.Writer) *slog.Logger {
+	return slog.New(logging.NewCloudHandler(out)).With("queue", "access")
+}
+
+func accessWarn(dropped int) string {
+	return fmt.Sprintf(`"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":%d}`+"\n", dropped)
+}
+
+func diagnosticWarner(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(out, nil)).With("queue", "diagnostic")
+}
+
+func diagnosticWarn(dropped int) string {
+	return fmt.Sprintf(`level=WARN msg="dispatch: a full queue dropped log writes" queue=diagnostic dropped=%d`+"\n", dropped)
 }
 
 // Each line is written to the output whole and in one Write, as its caller gave it, though the
@@ -189,7 +225,7 @@ func TestLinesDropsALineWhenTheQueueIsFull(t *testing.T) {
 	rig.want(t, outcomeCounts{dropped: 1})
 	rig.output.open()
 	rig.close(t)
-	wantLines(t, rig.output.got(), 1, 4)
+	wantWrites(t, rig.output.got(), slices.Insert(numberedLines(1, 4), 1, accessWarn(1))...)
 	rig.want(t, outcomeCounts{written: 4, dropped: 1})
 }
 
@@ -208,9 +244,7 @@ func TestLinesDropsALinePastItsByteBound(t *testing.T) {
 	rig.want(t, outcomeCounts{dropped: 1})
 	rig.output.open()
 	rig.close(t)
-	if got := rig.output.got(); !slices.Equal(got, []string{"aaa\n", "bbb\n", "ccc\n"}) {
-		t.Fatalf("the output was given %q, want the three lines that fit", got)
-	}
+	wantWrites(t, rig.output.got(), "aaa\n", accessWarn(1), "bbb\n", "ccc\n")
 	rig.want(t, outcomeCounts{written: 3, dropped: 1})
 
 	whole := newLinesRig(t, false, 100, 8)
@@ -218,9 +252,7 @@ func TestLinesDropsALinePastItsByteBound(t *testing.T) {
 	whole.want(t, outcomeCounts{dropped: 1})
 	_, _ = whole.lines.Write([]byte("1234567\n"))
 	whole.close(t)
-	if got := whole.output.got(); !slices.Equal(got, []string{"1234567\n"}) {
-		t.Fatalf("the output was given %q, want the line of 8 bytes alone", got)
-	}
+	wantWrites(t, whole.output.got(), accessWarn(1), "1234567\n")
 }
 
 func TestLinesWithoutRoomDropsEveryLine(t *testing.T) {
@@ -237,7 +269,7 @@ func TestLinesWithoutRoomDropsEveryLine(t *testing.T) {
 
 // Every line offered has one outcome: each of the four is served at 0 before the first line, and
 // after drops and a release, written and dropped add up to the lines offered, exactly, and the
-// output holds each queued line.
+// output holds each queued line and one WARN with the number dropped.
 func TestLinesCountsEveryLineOffered(t *testing.T) {
 	rig := newLinesRig(t, true, 4, 1<<20)
 	rig.want(t, outcomeCounts{})
@@ -251,7 +283,7 @@ func TestLinesCountsEveryLineOffered(t *testing.T) {
 	if counts.written+counts.dropped != 20 || counts != (outcomeCounts{written: 5, dropped: 15}) {
 		t.Fatalf("%s = %+v, want 5 written and 15 dropped of the 20 offered", LinesMetric, counts)
 	}
-	wantLines(t, rig.output.got(), 1, 5)
+	wantWrites(t, rig.output.got(), slices.Insert(numberedLines(1, 5), 1, accessWarn(15))...)
 }
 
 // A write that fails counts failed, and the next line is still written.
@@ -381,7 +413,7 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	lines := NewLines(writerFunc(func(p []byte) (int, error) {
 		written <- struct{}{}
 		return len(p), nil
-	}), nil, 8, 16<<10)
+	}), slog.New(slog.DiscardHandler), nil, 8, 16<<10)
 	t.Cleanup(func() { lines.Close(time.Minute) })
 	line := []byte(strings.Repeat("x", 512) + "\n")
 	allocs := testing.AllocsPerRun(200, func() {
@@ -418,7 +450,7 @@ func TestLinesBoundsTheBuffersItHolds(t *testing.T) {
 			<-gate
 			got = append(got, len(p))
 			return len(p), nil
-		}), nil, maxLines, maxBytes)
+		}), slog.New(slog.DiscardHandler), nil, maxLines, maxBytes)
 		defer lines.Close(time.Minute)
 
 		full, drained := 0, 0
@@ -464,7 +496,7 @@ func TestLinesReleasesAbandonedBuffersAfterALateWrite(t *testing.T) {
 		lines := NewLines(writerFunc(func(p []byte) (int, error) {
 			<-gate
 			return len(p), nil
-		}), nil, maxLines, maxBytes)
+		}), slog.New(slog.DiscardHandler), nil, maxLines, maxBytes)
 		defer func() {
 			if gate != nil {
 				close(gate)
@@ -501,13 +533,161 @@ func TestLinesReleasesAbandonedBuffersAfterALateWrite(t *testing.T) {
 	})
 }
 
+type steppedRig struct {
+	linesRig
+	entered chan string
+	release chan error
+}
+
+func newSteppedRig(t *testing.T, warner func(io.Writer) *slog.Logger, maxLines int) *steppedRig {
+	t.Helper()
+	rig := &steppedRig{linesRig: linesRig{registry: metrics.New()}, entered: make(chan string, 16), release: make(chan error, 1)}
+	output := writerFunc(func(p []byte) (int, error) {
+		rig.entered <- string(p)
+		if err := <-rig.release; err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	})
+	rig.lines = NewLines(output, warner(output), NewLineCounter(rig.registry, LinesMetric, "Access lines"), maxLines, 1<<20)
+	t.Cleanup(func() {
+		close(rig.release)
+		rig.lines.Close(time.Minute)
+	})
+	return rig
+}
+
+func (r *steppedRig) enters(t *testing.T, want string) {
+	t.Helper()
+	synctest.Wait()
+	got := ""
+	select {
+	case line := <-r.entered:
+		got = untimed(line)
+	default:
+	}
+	if got != want {
+		t.Fatalf("the output was given %q next, want %q", got, want)
+	}
+}
+
+func (r *steppedRig) answer(t *testing.T, answer error, next string) {
+	t.Helper()
+	r.release <- answer
+	r.enters(t, next)
+}
+
+const noWrite = ""
+
+func TestLinesWarnsOfItsDropsBetweenQueuedLines(t *testing.T) {
+	t.Parallel()
+	for _, queue := range []struct {
+		name   string
+		warner func(io.Writer) *slog.Logger
+		warn   func(dropped int) string
+	}{
+		{"diagnostic", diagnosticWarner, diagnosticWarn},
+		{"access", accessWarner, accessWarn},
+	} {
+		t.Run(queue.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				rig := newSteppedRig(t, queue.warner, 2)
+				rig.offer(1, 1)
+				rig.enters(t, numbered(1))
+				rig.offer(2, 6)
+				rig.answer(t, nil, queue.warn(3))
+				rig.offer(7, 7)
+				rig.answer(t, nil, numbered(2))
+				rig.offer(8, 9)
+				rig.answer(t, nil, queue.warn(2))
+				rig.answer(t, nil, numbered(3))
+				rig.answer(t, nil, numbered(8))
+				rig.answer(t, nil, noWrite)
+				rig.want(t, outcomeCounts{written: 4, dropped: 5})
+			})
+		})
+	}
+}
+
+func TestLinesAddsTheDropsOfAFailedWarnToTheNext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newSteppedRig(t, diagnosticWarner, 1)
+		rig.offer(1, 1)
+		rig.enters(t, numbered(1))
+		rig.offer(2, 4)
+		rig.answer(t, nil, diagnosticWarn(2))
+		rig.answer(t, errors.New("the output failed"), numbered(2))
+		rig.offer(5, 6)
+		rig.answer(t, nil, diagnosticWarn(3))
+		rig.answer(t, nil, numbered(5))
+		rig.answer(t, nil, noWrite)
+		rig.want(t, outcomeCounts{written: 3, dropped: 3})
+	})
+}
+
+func TestLinesWarnsOfTheDropsBeforeCloseAsItDrains(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newSteppedRig(t, diagnosticWarner, 1)
+		rig.offer(1, 1)
+		rig.enters(t, numbered(1))
+		rig.offer(2, 3)
+		rig.answer(t, nil, diagnosticWarn(1))
+		rig.offer(4, 4)
+		abandoned := make(chan int, 1)
+		go func() { abandoned <- rig.lines.Close(time.Minute) }()
+		synctest.Wait()
+		rig.offer(5, 5)
+		rig.answer(t, nil, numbered(2))
+		rig.answer(t, nil, diagnosticWarn(1))
+		rig.answer(t, nil, noWrite)
+		if got := <-abandoned; got != 0 {
+			t.Errorf("Close returned %d abandoned lines, want none", got)
+		}
+		rig.want(t, outcomeCounts{written: 2, dropped: 3})
+	})
+}
+
+func TestLinesStartsNoWarnAfterCloseReturns(t *testing.T) {
+	t.Parallel()
+	for _, held := range []struct {
+		name string
+		warn bool
+		want outcomeCounts
+	}{
+		{"a line held", false, outcomeCounts{dropped: 1, abandoned: 2}},
+		{"a WARN held", true, outcomeCounts{written: 1, dropped: 1, abandoned: 1}},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				rig := newSteppedRig(t, diagnosticWarner, 1)
+				rig.offer(1, 1)
+				rig.enters(t, numbered(1))
+				rig.offer(2, 3)
+				if held.warn {
+					rig.answer(t, nil, diagnosticWarn(1))
+				}
+				if abandoned := rig.lines.Close(time.Second); int64(abandoned) != held.want.abandoned {
+					t.Errorf("Close returned %d abandoned lines, want %d", abandoned, held.want.abandoned)
+				}
+				rig.answer(t, errors.New("the output failed"), noWrite)
+				<-rig.lines.stopped
+				rig.want(t, held.want)
+			})
+		})
+	}
+}
+
 // A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
 // requests through Handler, over a Lines of 64 lines on a writer blocked until the test releases
 // it, each answer within a second (a request that waited on the writer would wait until the
 // release, which comes after the last answer, so the span only bounds a loaded machine's answer
 // from above, as the base's control bounds its first answer).
-// The release then writes the line the writer held and the 64 queued: 65 written and 935 dropped
-// of the 1,000. The base's access logger fails the same requests
+// The release then writes the line the writer held, the WARN of the drops and the 64 queued: 65
+// written and 935 dropped of the 1,000. The base's access logger fails the same requests
 // (testdata/base_blocked_pipe_test.go).
 func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	const requests, queue = 1000, 64
@@ -537,9 +717,11 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	rig.output.open()
 	rig.close(t)
 	rig.want(t, outcomeCounts{written: queue + 1, dropped: requests - queue - 1})
-	if got := rig.output.got(); len(got) != queue+1 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
-		t.Fatalf("the output was given %d writes, want the %d request lines of the held line and the queue", len(got), queue+1)
+	got := rig.output.got()
+	if len(got) != queue+2 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
+		t.Fatalf("the output was given %d writes, want the held line, the WARN and the %d queued request lines", len(got), queue)
 	}
+	wantWrites(t, got[1:2], accessWarn(requests-queue-1))
 }
 
 // The line of a member of a read of several (Member) is written as the request's own line is:
