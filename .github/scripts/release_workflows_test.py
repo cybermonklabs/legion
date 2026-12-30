@@ -173,6 +173,11 @@ def evaluate(node, context, successful, cancelled):
         return json.dumps(args[0])
     if name == "format":
         return re.sub(r"\{(\d+)\}", lambda match: string(args[int(match[1]) + 1]), args[0])
+    if name == "contains":
+        haystack, needle = args
+        if isinstance(haystack, list):
+            return any(string(item).lower() == string(needle).lower() for item in haystack)
+        return string(needle).lower() in string(haystack).lower()
     raise ValueError(f"Unsupported workflow function: {name}")
 
 
@@ -1122,11 +1127,15 @@ def simulate_queue(config, arrivals):
 
 def release_runs(arrivals):
     """For each concurrency group of release.yaml, the runs GitHub keeps, the running one first, and
-    those it cancels, when every (run id, event) arrives before the first run of its group ends."""
+    those it cancels, when every (run id, event[, head commit message]) arrives before the first run
+    of its group ends. A push with no message given has a one-line message."""
     config = load_workflow("release.yaml")["concurrency"]
     groups = {}
-    for run_id, event in arrivals:
-        group = rendered(config["group"], {"github": {"event_name": event, "run_id": run_id}})
+    for run_id, event, *message in arrivals:
+        github = {"event_name": event, "run_id": run_id}
+        if event == "push":
+            github["event"] = {"head_commit": {"message": message[0] if message else f"fix: change {run_id}"}}
+        group = rendered(config["group"], {"github": github})
         groups.setdefault(group, []).append(run_id)
     return {group: simulate_queue(config, runs) for group, runs in groups.items()}
 
@@ -1921,6 +1930,19 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             "release-packages-104": (["104"], []),
         })
 
+    def test_an_urgent_push_starts_beside_the_push_under_way_and_only_the_newest_urgent_one_waits(self):
+        urgent = "fix(daemon): repair production (#7)\n\nRelease-Lane: urgent"
+        self.assertEqual(release_runs([
+            ("100", "push"), ("101", "push", urgent), ("102", "push"),
+            ("103", "push", "fix: a (#8)\n\nRelease-Lane: urgent\nCo-authored-by: A <a@example.invalid>"),
+            ("104", "workflow_dispatch"), ("105", "push", "docs: name Release-Lane: urgent in a sentence (#9)"),
+            ("106", "push", "Release-Lane: urgent"), ("107", "push", "fix: b (#10)\n\nrelease-lane: URGENT"),
+        ]), {
+            "release-packages-main": (["100", "106"], ["102", "105"]),
+            "release-packages-main-urgent": (["101", "107"], ["103"]),
+            "release-packages-104": (["104"], []),
+        })
+
     def test_a_release_finishes_while_pushes_arrive_and_the_next_one_carries_them_all(self):
         world = self.world("arrivals")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
@@ -2111,6 +2133,35 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                             on_before_job={"plan_and_reserve/reserve_releases": lambda _run: split_world.tag("pi-envoy-v1.0.1", other)})
         self.assertEqual(split.results["plan_and_reserve"]["result"], "failure")
         self.assertEqual(split.ledger("npm", "release"), [])
+
+    def test_an_urgent_build_beside_a_normal_one_publishes_versions_in_commit_order(self):
+        skip = [family for family in FAMILIES if family != "pi_envoy"]
+        for order in ("normal-first", "urgent-first"):
+            with self.subTest(order=order):
+                world = self.world("lanes-" + order)
+                world.tag("pi-envoy-v1.0.0", world.base_sha)
+                world.set_release("pi-envoy-v1.0.0")
+                normal_sha, urgent_sha = world.commit(), world.commit()
+                runs = {}
+
+                def urgent_beside(_normal, order=order, runs=runs, world=world, urgent_sha=urgent_sha):
+                    failures = ["publish/publish:source"] if order == "normal-first" else []
+                    runs["urgent"] = WorkflowRun("urgent-" + order, world, sha=urgent_sha, real_plan=True,
+                                                 skipped=skip, failures=failures)
+
+                normal = WorkflowRun("normal-" + order, world, sha=normal_sha, real_plan=True, skipped=skip,
+                                     on_after_job={"plan_and_reserve": urgent_beside})
+                urgent = runs["urgent"]
+                self.assertEqual(world.tag_commit("pi-envoy-v1.0.1"), normal_sha)
+                self.assertEqual(world.tag_commit("pi-envoy-v1.0.2"), urgent_sha)
+                if order == "normal-first":
+                    self.assertEqual(normal.ledger("release"), [("release", "pi-envoy-v1.0.1")], normal.ledger("failure"))
+                    self.assertEqual(urgent.ledger("release"), [])
+                    urgent.rerun_call("publish")
+                    self.assertEqual(urgent.ledger("release"), [("release", "pi-envoy-v1.0.2")], urgent.ledger("failure"))
+                else:
+                    self.assertEqual(urgent.ledger("release"), [("release", "pi-envoy-v1.0.2")], urgent.ledger("failure"))
+                    self.assertEqual(normal.ledger("npm", "release"), [])
 
     def test_aws_provider_build_finish_refusal_schema_cancellation_and_identity(self):
         stages = ["prepare", "build", "verify", "record"]

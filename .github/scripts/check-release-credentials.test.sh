@@ -76,7 +76,8 @@ on:
         required: true
         type: string
 concurrency:
-  group: release-packages-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  group: >-
+    release-packages-${{ github.event_name == 'push' && (contains(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 permissions: {}
 jobs:
@@ -2353,16 +2354,19 @@ refuses "$RELEASE" planning-caller-actions-read $'    uses: ./'"$BACKFILL"$'\n'"
   $'    uses: ./'"$BACKFILL"$'\n'"$planning_lock"$'    permissions:\n      contents: write\n      actions: read\n' \
   "job 'plan_and_reserve' must call planning with contents: write only"
 
-echo "case: every push run shares one group that never cancels the running run, and each manual run has a group of its own"
-release_group=$'concurrency:\n  group: release-packages-${{ github.event_name == \'push\' && \'main\' || github.run_id }}\n  cancel-in-progress: false\n'
-release_rule="release.yaml must hold one fixed group for every push run"
+echo "case: push runs share one group, urgent push runs a second, neither cancels its running run, and each manual run has a group of its own"
+release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && (contains(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\')) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
+release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit has the line Release-Lane: urgent"
 refuses "$RELEASE" group-missing "$release_group" '' "$release_rule"
 refuses "$RELEASE" group-cancels "$release_group" "${release_group/false/true}" "$release_rule"
 refuses "$RELEASE" group-cancels-pushes "$release_group" \
   "${release_group%  cancel-in-progress:*}"$'  cancel-in-progress: ${{ github.event_name == \'push\' }}\n' "$release_rule"
 refuses "$RELEASE" group-keeps-every-push "$release_group" "$release_group"$'  queue: max\n' "$release_rule"
-refuses "$RELEASE" group-push-by-commit "&& 'main' ||" '&& github.sha ||' "$release_rule"
-refuses "$RELEASE" group-manual-with-pushes "github.event_name == 'push' && 'main' || github.run_id" "'main'" "$release_rule"
+refuses "$RELEASE" group-push-by-commit "|| 'main') ||" '|| github.sha) ||' "$release_rule"
+refuses "$RELEASE" group-urgent-by-commit "&& 'main-urgent' ||" '&& github.sha ||' "$release_rule"
+refuses "$RELEASE" group-urgent-shares-main "&& 'main-urgent' ||" "&& 'main' ||" "$release_rule"
+refuses "$RELEASE" group-urgent-anywhere-in-message $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "'Release-Lane: urgent'" "$release_rule"
+refuses "$RELEASE" group-manual-with-pushes "|| 'main') || github.run_id" "|| 'main') || 'main'" "$release_rule"
 refuses "$RELEASE" group-manual-by-ref '|| github.run_id' '|| github.ref' "$release_rule"
 refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n    concurrency: release-packages-main\n' \
   "job 'image_source' must not hold the group of release.yaml's runs"

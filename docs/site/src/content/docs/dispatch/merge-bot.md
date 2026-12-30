@@ -676,7 +676,10 @@ each unit not merged yet it:
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
    of the staging's last push, whose result the staging ended on. The title stays the
    repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
-   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
+   14, exactly one of each). A pull request with the label `urgent-release`, in any capitals, gets
+   a first line `Release-Lane: urgent` before them, which runs the release of its push beside the
+   release build under way (`release.yaml`'s second group). Where that push has no run, the request
+   sends no `commit_message`, or only the `Release-Lane: urgent` line for such a pull request,
    and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
    the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
    the merge is still the bot's own, and the landing stops there. The bot records that merge and the

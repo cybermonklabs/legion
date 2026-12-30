@@ -17,6 +17,7 @@ cybermonklabs/legion from 2026-12-25 to 2026-12-29 no such reordering showed in 
 
 import copy
 import functools
+import json
 import re
 import unittest
 from pathlib import Path
@@ -206,6 +207,16 @@ def text(value):
 def call(name, args):
     if name == "format":
         return re.sub(r"\{(\d+)\}", lambda m: text(args[1 + int(m.group(1))]), args[0])
+    if name == "fromJSON":
+        if not isinstance(args[0], str):
+            raise ValueError("fromJSON of an unknown value is not modelled")
+        return json.loads(args[0])
+    if name == "contains":
+        if args[0] is None:
+            raise ValueError("contains of an unknown value is not modelled")
+        if isinstance(args[0], list):
+            return any(equal(item, args[1]) for item in args[0])
+        return text(args[1]).lower() in text(args[0]).lower()
     if name in ("success", "always"):
         return True
     if name in ("cancelled", "failure"):
@@ -386,11 +397,12 @@ class Repository:
                                                       "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"})
         return started
 
-    def push(self, ref, sha, before="0" * 40):
+    def push(self, ref, sha, before="0" * 40, message="fix: a change (#1)"):
         started = {}
         for name, workflow in sorted(self.workflows.items()):
             if triggered(workflow, {"name": "push", "ref": ref}):
-                started[name] = self.start(name, {"event_name": "push", "event": {"before": before, "after": sha},
+                event = {"before": before, "after": sha, "head_commit": {"id": sha, "message": message}}
+                started[name] = self.start(name, {"event_name": "push", "event": event,
                                                   "ref": ref, "sha": sha, "workflow": workflow.get("name")})
         return started
 
@@ -436,7 +448,8 @@ def clean_replay(workflows, target_first):
 
 class ExpressionTest(unittest.TestCase):
     def test_operators_return_operands_and_compare_like_github(self):
-        context = {"github": {"run_attempt": "1", "event": {"pull_request": {"number": 7, "draft": False}}}}
+        context = {"github": {"run_attempt": "1", "event": {"pull_request": {"number": 7, "draft": False, "title": "Release-Lane: urgent"},
+                                                             "head_commit": {"message": "fix (#7)\n\nRelease-Lane: Urgent"}}}}
         cases = {
             "github.run_attempt != '1' && 'rerun' || 'first'": "first",
             "github.event.pull_request.draft && 'draft' || 'ready'": "ready",
@@ -444,13 +457,17 @@ class ExpressionTest(unittest.TestCase):
             "!(github.event.missing.value || '')": True,
             "'ABC' == 'abc'": True,
             "github.run_attempt == 1": True,
+            "contains(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\"'))": True,
+            "contains(github.event.pull_request.title, fromJSON('\"\\nRelease-Lane: urgent\"'))": False,
+            "contains(fromJSON('[\"a\", \"B\"]'), 'b')": True,
         }
         for expression, expected in cases.items():
             with self.subTest(expression=expression):
                 self.assertEqual(expected, Expression(expression, context).evaluate())
 
     def test_every_concurrency_setting_is_read(self):
-        context = {"github": {"event_name": "push", "run_id": "1", "run_attempt": "1", "event": {}}, "inputs": {}}
+        context = {"github": {"event_name": "push", "run_id": "1", "run_attempt": "1",
+                              "event": {"head_commit": {"message": "fix: a change (#1)"}}}, "inputs": {}}
         workflows = current_workflows()
         for name, workflow in workflows.items():
             with self.subTest(workflow=name):

@@ -8,6 +8,15 @@ A waiting run at a newer commit carries the changes of the runs that it replaced
 It can also be at an older commit, since two pushes can arrive out of order and a rerun keeps its commit.
 Then the newer changes are released with the next push, or sooner if you rerun the newest push run with `gh run rerun <run-id>`.
 The price is time: releases go one after another, and a change waits for the whole run under way before its own release starts.
+An urgent repair need not wait for it.
+A push whose squash commit message has a line `Release-Lane: urgent` runs in a second group, `release-packages-main-urgent`, with the same settings, so it starts beside the run under way.
+Only the newest urgent push waits there, as in the first group.
+The merge bot writes that line when the pull request has the label `urgent-release`; whoever merges by hand writes it in the squash message.
+A title, or the words inside a sentence, do not make a push urgent.
+Both groups plan and reserve tags in one queue, `release-production`, and each signer publishes in a queue of its own.
+A publisher that a newer public release supersedes publishes nothing (`release-current-source.sh`), so public versions rise in commit order across both groups.
+One case still costs time: when a newer commit reserves its version before an older one plans (an urgent run reserves while an older push waits, or an older run is rerun), the older run plans the higher version.
+If that older run publishes first, the newer run publishes nothing, and its changes wait for the next push.
 Each manual chosen-commit build is in a group of its own, named by its run id, so it neither waits for a release nor replaces one.
 The `plan_and_reserve` job holds `release-production` with `queue: max` and `cancel-in-progress: false` while it calls `dispatch-grant-backfill.yaml` to plan and reserve tags.
 The AWS provider's reservation waits in the same queue.

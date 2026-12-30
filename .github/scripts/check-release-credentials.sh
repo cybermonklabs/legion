@@ -180,8 +180,10 @@ BACKFILL_QUEUE = {
     "cancel-in-progress": False,
 }
 RELEASE_GROUP = "release-packages-"
+URGENT_TRAILER = "Release-Lane: urgent"
 RELEASE_QUEUE = {
-    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && 'main' || github.run_id }}",
+    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && (contains(github.event.head_commit.message, "
+             "fromJSON('\"\\n" + URGENT_TRAILER + "\"')) && 'main-urgent' || 'main') || github.run_id }}",
     "cancel-in-progress": False,
 }
 # Each signer's job 'publish' holds its own queue; the signers never wait for each other or for
@@ -1361,7 +1363,7 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         if doc.get("concurrency") != RELEASE_QUEUE:
-            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for every push run, which never cancels the running one and keeps only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
+            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit has the line " + URGENT_TRAILER + ", neither of which cancels the running one and each keeping only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
