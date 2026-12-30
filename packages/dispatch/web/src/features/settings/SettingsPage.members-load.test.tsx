@@ -36,6 +36,9 @@ test("a Members section whose code does not load says so in its own place, and t
   await userEvent.setup().type(key, "NEWKEY");
   const headings = () => screen.getAllByRole("heading", { level: 2 }).map((at) => at.textContent);
   await screen.findByRole("heading", { name: "Agent tokens" });
+  // The keyboard shortcuts load in a chunk of their own. Wait for their heading, so that the
+  // heading list changes below only for the Members section.
+  await screen.findByRole("heading", { level: 2, name: "Keyboard shortcuts" });
   const before = headings();
   expect(resilience.importWhenOnline).toHaveBeenCalledTimes(1);
 
