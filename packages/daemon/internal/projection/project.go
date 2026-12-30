@@ -36,16 +36,18 @@ type Inputs struct {
 	Now          time.Time
 	SlotRule     record.SlotRule
 	HolderClaims []record.HolderClaim
+	ChildWaits   blockers.ChildWaits
 }
 
 type ObservedInputs struct {
-	Tx      pgx.Tx
-	Store   record.Store
-	Project string
-	Cap     int
-	Steps   []record.DesignStep
-	Claims  []supervise.Claim
-	Now     time.Time
+	Tx         pgx.Tx
+	Store      record.Store
+	Project    string
+	Cap        int
+	Steps      []record.DesignStep
+	Claims     []supervise.Claim
+	Now        time.Time
+	ChildWaits blockers.ChildWaits
 }
 
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -151,7 +153,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now, in.ChildWaits)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -519,7 +521,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, record.SlotRule{}, slots, in.Cap, in.Now, in.ChildWaits)
 	if err != nil {
 		return api.State{}, err
 	}
