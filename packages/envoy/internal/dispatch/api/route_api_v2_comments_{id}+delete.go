@@ -3,13 +3,14 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Delete a comment {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in actor " +
 			"where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
 			"holding the person scope - is that person and names nothing. The comment keeps its row and its place in " +
@@ -25,20 +26,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send " +
 			"the delete again under a new Idempotency-Key, since the key keeps this 409. A comment of a closed issue " +
 			"is deleted too; a second delete is 409 POST_DELETED. " +
-			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND.",
-		Handler:  s.deleteCommentV2,
-		Resource: "comments", Kind: kindItem, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{
+			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND for an id " +
+			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
+			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
+		Handler:  (&server{Server: s}).deleteCommentV2,
+		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.Comment{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadDeletedComment,
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
-			editLostRefusal,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		IDs: v2CommentIDs(),
+		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&server{Server: apiMoveServer}).rereadDeletedComment(arg0, arg1, arg2, arg3, arg4)
+		},
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, commentMissingRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
+			core.EditLostRefusal,
 		),
 	}
 })

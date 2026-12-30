@@ -700,12 +700,45 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 	if attempts, failure, _ := eventState(t, rig.database, event.ID); attempts != 0 || failure != nil || publishedAt(t, rig.database, event.ID) != nil {
 		t.Errorf("the event counts %d attempts with the failure %v, want it owed as before", attempts, publishFailure(failure))
 	}
-	if intent := intentsOfPost(t, rig.database, post.id)[0]; intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil {
-		t.Errorf("the comment's intent reads %+v, want it pending with no try counted", intent)
+	if intent := intentsOfPost(t, rig.database, post.id)[0]; intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil || intent.FirstTriedAt != nil {
+		t.Errorf("the comment's intent reads %+v, want it pending with no first try or retry counted", intent)
 	}
+	sentComment := false
 	for _, request := range rig.told.requests() {
-		if request.Deadline == nil || !request.Deadline().Equal(openDeadline) {
-			t.Errorf("the request %s has the wrong deadline, want the hold's", request.PublicationID)
+		if request.Deadline == nil {
+			t.Errorf("the request %s has no deadline", request.PublicationID)
+			continue
 		}
+		if request.Envelope.SourceEventID == "dispatch-post:comment:"+post.id {
+			sentComment = true
+			if left := time.Until(request.Deadline()); left <= 0 || left > model.IntentMaxRetryAge {
+				t.Errorf("the comment's send has %s left, want its first-day limit", left)
+			}
+		} else {
+			if !request.Deadline().Equal(openDeadline) {
+				t.Errorf("the event's request %s has the wrong deadline, want the hold's", request.PublicationID)
+			}
+		}
+	}
+	if !sentComment {
+		t.Error("the role service saw no request for the comment")
+	}
+	eventRig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+	eventRig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent})
+	onlyEvent := eventRig.event(t)
+	if end := eventRig.outbox.scan(t.Context(), unfenced{}); !end.fenced {
+		t.Errorf("the event-only scan ended %+v, want it fenced", end)
+	}
+	requests := eventRig.told.requests()
+	if len(requests) != 1 {
+		t.Fatalf("the event-only scan made %d requests, want one", len(requests))
+	}
+	if request := requests[0]; request.Envelope.SourceEventID != fmt.Sprint(onlyEvent.ID) ||
+		request.Deadline == nil || !request.Deadline().Equal(openDeadline) {
+		t.Errorf("the event's request %+v does not keep the hold's deadline", request)
+	}
+	if attempts, failure, _ := eventState(t, eventRig.database, onlyEvent.ID); attempts != 0 || failure != nil ||
+		publishedAt(t, eventRig.database, onlyEvent.ID) != nil {
+		t.Errorf("the event-only scan counts %d attempts with the failure %v, want it owed as before", attempts, publishFailure(failure))
 	}
 }
