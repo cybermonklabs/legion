@@ -6,6 +6,7 @@ import type { Event } from "../../test/native/mailbox-order-events";
 import { HIDDEN_PLACE_CONTROLS } from "../../test/native/mailbox-order-hidden";
 import { KNOWN_ORDERS } from "../../test/native/mailbox-order-known";
 import { LATE_CONTROLS } from "../../test/native/mailbox-order-late";
+import { LOWER, LOWER_CONTROLS, LowerNamer } from "../../test/native/mailbox-order-lower";
 import { DECIDED_ORDERS, RUNS } from "../../test/native/mailbox-order-runs";
 import {
   faultsOf,
@@ -122,6 +123,12 @@ describe("runs of the rules", () => {
   });
 });
 
+test("rule 4: a library that names the lower place before that page keeps to the rules too", () => {
+  expect(played([...LOWER, "the receipt is asked"])).toBeUndefined();
+  const trial = { library: () => new LowerNamer() };
+  expect(played([...LOWER, "the receipt is asked"], trial)).toEqual([]);
+});
+
 describe("judge controls", () => {
   test.each(Object.entries(CONTROLS))("%s: its broken client is found", (name, control) => {
     const { order, ...trial } = control;
@@ -141,6 +148,7 @@ const NAMED_CONTROLS = [
   ...LATE_CONTROLS,
   ...AHEAD_CONTROLS,
   ...END_CONTROLS,
+  ...LOWER_CONTROLS,
 ];
 
 describe("rule 4: broken clients that hold or pass a place wrongly", () => {

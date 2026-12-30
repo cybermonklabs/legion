@@ -350,7 +350,7 @@ function pageAnswered(
     mailbox: next.state,
     attempts: turn.state.attempts.map((open) =>
       open.kind === "receipt"
-        ? { ...open, request: pageShown(open.request, read, page, name) }
+        ? { ...open, request: pageShown(turn.state.mailbox, open.request, read, page, turn.now) }
         : open
     ),
   });

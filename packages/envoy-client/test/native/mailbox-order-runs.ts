@@ -5,6 +5,7 @@ import { HIDDEN_PLACE_RUNS } from "./mailbox-order-hidden";
 import type { KnownOrder } from "./mailbox-order-known";
 import { LATE_RUNS } from "./mailbox-order-late";
 import { LEFT_RUNS } from "./mailbox-order-left";
+import { LOWER_RUNS } from "./mailbox-order-lower";
 import { RARE_RUNS } from "./mailbox-order-rare";
 
 const LEFT_OPEN: readonly Event[] = ["a message is stored", ...READ, "the mailboxes are restored"];
@@ -88,6 +89,7 @@ export const DECIDED_ORDERS: readonly KnownOrder[] = [
 
 export const RUNS: readonly Run[] = [
   ...LEFT_RUNS,
+  ...LOWER_RUNS,
   ...HIDDEN_PLACE_RUNS,
   ...RARE_RUNS,
   ...LATE_RUNS,

@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import type { SessionListResult } from "@legion/contracts/envoy-native";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
   hostList,
   knownMail,
-  type ListAnswer,
   list,
+  type ListAnswer,
   newFollows,
   nextList,
   remembered,
@@ -43,7 +44,9 @@ test("rule 7: a slow definite answer retires newer tries and each wish is report
   let state = takeAnswer(second.state, first.call, stored(list(11, ["a"])), 0, () => 0);
   expect(state.news[0]?.news.answered).toEqual(["a"]);
   state = saved(state);
-  expect(takeAnswer(state, second.call, stored(list(12, ["a"])), 0, () => 0)).toBe(state);
+  expect(besidesId(takeAnswer(state, second.call, stored(list(12, ["a"])), 0, () => 0))).toEqual(
+    besidesId(state)
+  );
   expect(state.base?.list_seq).toBe(11n);
   expect(state.news).toEqual([]);
 });
