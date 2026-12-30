@@ -307,9 +307,6 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 			return nil, err
 		}
 	}
-	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
-		return nil, err
-	}
 	reader, err = s.goingPlanReader(ctx, tx, caller.actor)
 	if err != nil {
 		return nil, err
