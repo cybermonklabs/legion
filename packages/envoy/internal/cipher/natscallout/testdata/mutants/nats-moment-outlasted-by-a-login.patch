@@ -1,0 +1,19 @@
+# nats-moment-outlasted-by-a-login: a login lasts beyond the moment of its kind, so its program stays in the account that the kind has left.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_moment_before_the_end
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/dispatch_there
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/dispatch_back
+# package: ./infra/core/
+# must fail: TestAKindChangesOverAtItsMomentWithinSeconds/there
+# must fail: TestAKindChangesOverAtItsMomentWithinSeconds/back
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -502,7 +502,7 @@
+ 		if !until.After(issued) {
+ 			until = issued.Add(max(time.Second, wholeSeconds(until.Sub(now))))
+ 		}
+-		if until.Before(end) {
++		if until.Before(end) && until.IsZero() {
+ 			end = until
+ 		}
+ 	}
