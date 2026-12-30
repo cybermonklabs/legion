@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
+var routePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
 		Description: "Restore a deleted document of a project or of an open or closed issue {actor?}. " +
 			artifactMarkActorDescription + "\n\n" +
 			"When marked deletion is enabled for the project, restore clears the deleted mark without resetting delete_count. " +
@@ -24,16 +25,16 @@ var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
 			"A read-only token gets 403 READ_ONLY_TOKEN. A token that does not cover the project gets 403 PROJECT_SCOPE. " +
 			"An artifact the caller cannot see or that does not exist answers 404 ARTIFACT_NOT_FOUND.\n\n" +
 			artifactWriteBoundDescription,
-		Handler:  s.restoreArtifact,
-		Resource: "restores", Kind: kindCollection,
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routeAnswer{{Status: http.StatusConflict}}},
-		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		Handler:  (&server{Server: s}).restoreArtifact,
+		Resource: "restores", Kind: core.KindCollectionForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []core.RouteAnswer{{Status: http.StatusConflict}}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, deletedKindRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
-			transactionPastBoundRefusal, commitPastBoundRefusal,
+			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
 		},
 	}
 })

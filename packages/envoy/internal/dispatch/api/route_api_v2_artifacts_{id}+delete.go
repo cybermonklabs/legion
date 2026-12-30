@@ -4,25 +4,26 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerArtifactDelete}, Versions: onlyV2,
-		Sight:       sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerArtifactDeleteForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightPathForAPI,
 		Description: artifactDeleteRouteDescription + permanentArtifactRemovalDescription,
-		Handler:     s.deleteArtifactV2,
-		Resource:    "artifacts", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusNoContent},
-		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		Handler:     (&server{Server: s}).deleteArtifactV2,
+		Resource:    "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusNoContent},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal, notDeletableRefusal, issueClosedRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, deletedKindRefusal, notDeletableRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.ArtifactRemovalWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
-			transactionPastBoundRefusal, commitPastBoundRefusal,
+			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
 		},
 	}
 })

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -24,10 +25,6 @@ import (
 
 type documentDeleteRequestFlagKey struct{}
 
-func (s *server) documentDeleteFlag() deleteflag.Flag {
-	return deleteflag.Read(s.deps.DocumentDeleteFile)
-}
-
 func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag, actor model.Actor, human bool) (*http.Request, bool) {
 	switch flag.String() {
 	case "on":
@@ -35,7 +32,7 @@ func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag,
 	case "off", "invalid":
 		return r, false
 	}
-	r, seen, resolved, err := s.requestViewerOf(r)
+	r, seen, resolved, err := s.RequestViewerOf(r)
 	if err != nil || !resolved {
 		return r, false
 	}
@@ -45,14 +42,14 @@ func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag,
 	canonicalizeUUIDPath(r, "id")
 	id := r.PathValue("id")
 	if mentions.IsIDPrefix(id) {
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
-		id, err = s.wholeID(r.Context(), "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
+		viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen}
+		id, err = s.WholeID(r.Context(), "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
 		if err != nil || id == "" {
 			return r, false
 		}
 	}
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, id)
-	if err != nil || !flag.Allows(project) || !viewerReads(seen, project) {
+	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, id)
+	if err != nil || !flag.Allows(project) || !core.ViewerReads(seen, project) {
 		return r, false
 	}
 	r.SetPathValue("id", id)
@@ -74,42 +71,42 @@ func (s *server) deleteArtifactRequest(w http.ResponseWriter, r *http.Request, l
 	r = r.WithContext(bounded)
 	artifact, err := s.artifactForMarkWrite(r)
 	if !flag.Allows(artifact.Project) {
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.ActingPerson(w, r)
 		if !ok {
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		s.removeArtifact(w, r, artifact, actor)
 		return
 	}
-	var input actorInput
+	var input core.ActorInput
 	if legacyBody {
-		if !s.decodeOptionalJSON(w, r, &input) {
+		if !s.DecodeOptionalJSON(w, r, &input) {
 			return
 		}
 	} else {
-		input = v2Body[actorInput](r)
+		input = core.V2Body[core.ActorInput](r)
 	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
+	actor, ok := s.CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.deleteArtifactAs(w, r, artifact, actor)
 }
 
 func (s *server) artifactForMarkWrite(r *http.Request) (model.Artifact, error) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return loadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
+	return core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
 }
 
 func (s *server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request, found model.Artifact) (pgx.Tx, model.Artifact, bool, bool) {
@@ -125,7 +122,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 	}
 	defer tx.Rollback(ctx)
 	if refusal := markedDeleteRefusal(ctx, tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
 	if artifact.DeletedAt != nil {
@@ -133,42 +130,42 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	tx = boundedCommitTx{tx}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	events, err := s.withdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
+	events, err := s.WithdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	deletedBy, err := encodeJSON(actor)
+	deletedBy, err := core.EncodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, deletedMarkStatement, artifact.ID, deletedBy); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
+	if err := core.QueueExec(ledger, deletedMarkStatement, artifact.ID, deletedBy); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 		return
 	}
 	if _, err := docs.AnnounceDocumentRemoved(documentCtx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	removed, err := s.queueEvent(ledger, ownerForArtifact(artifact).event(
+	removed, err := s.QueueEvent(ledger, core.OwnerForArtifact(artifact).Event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, appendedEvents(append(events, removed)...)...)
+	s.Publish(ctx, core.AppendedEvents(append(events, removed)...)...)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -179,21 +176,21 @@ const deletedMarkStatement = `
 		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	actor, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	flag := s.documentDeleteFlag()
+	flag := s.DocumentDeleteFlag()
 	bounded, cancel := boundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	found, err := s.artifactForMarkWrite(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !flag.Allows(found.Project) {
-		s.writeHandlerError(w, r, restoreRefusal(found, false))
+		s.WriteHandlerError(w, r, restoreRefusal(found, false))
 		return
 	}
 	ctx := r.Context()
@@ -203,54 +200,54 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	if refusal := restoreRefusal(artifact, true); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
 	if artifact.DeletedAt == nil {
-		if err := loadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, artifact)
+		core.WriteJSON(w, http.StatusOK, artifact)
 		return
 	}
 	tx = boundedCommitTx{tx}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := queueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
+	if err := core.QueueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
 		return
 	}
 	restored := artifact
 	restored.DeletedAt, restored.DeletedBy = nil, nil
-	events, err := s.restoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
+	events, err := s.RestoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := s.deps.Docs.SettleRestoredDocument(documentCtx, restored.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.Deps.Docs.SettleRestoredDocument(documentCtx, restored.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.queueEvent(ledger, ownerForArtifact(restored).event(
+	event, err := s.QueueEvent(ledger, core.OwnerForArtifact(restored).Event(
 		"artifact.restored", actor, map[string]any{"artifact": restored},
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return loadArtifactDetails(ctx, tx, []*model.Artifact{&restored})
+		return core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&restored})
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, appendedEvents(append(events, event)...)...)
-	WriteJSON(w, http.StatusOK, restored)
+	s.Publish(ctx, core.AppendedEvents(append(events, event)...)...)
+	core.WriteJSON(w, http.StatusOK, restored)
 }
 
 const clearedMarkStatement = `
@@ -276,11 +273,11 @@ func restoreRefusal(artifact model.Artifact, allowMarkedRestore bool) error {
 func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
 	switch {
 	case artifact.IssueKey == nil && artifact.Project == "":
-		return errorf(apicode.ArtifactKindMismatch,
+		return core.Errorf(apicode.ArtifactKindMismatch,
 			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is %s",
 			artifact.Slug, artifact.Name, write)
 	case artifact.Kind != "doc":
-		return errorf(apicode.ArtifactKindMismatch,
+		return core.Errorf(apicode.ArtifactKindMismatch,
 			"artifact %s (%s) is a %s; only a document of an issue or a project is %s",
 			artifact.Slug, artifact.Name, artifact.Kind, write)
 	}
@@ -289,7 +286,7 @@ func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
 
 func documentDeleteProtection(ctx context.Context, tx pgx.Tx, artifact model.Artifact, code apicode.Code) error {
 	reason := ""
-	switch role := documentRoleOf(artifact); {
+	switch role := core.DocumentRoleOf(artifact); {
 	case artifact.Primary:
 		reason = "it is the issue's primary document"
 	case role != "":
@@ -307,56 +304,7 @@ func documentDeleteProtection(ctx context.Context, tx pgx.Tx, artifact model.Art
 	default:
 		return nil
 	}
-	return errorf(code, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
-}
-
-func artifactDeletedError(artifact model.Artifact) error {
-	if artifact.DeletedAt == nil || artifact.DeletedBy == nil {
-		return nil
-	}
-	return &artifactDeletedRefusal{artifact: artifact}
-}
-
-func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
-	if err == nil {
-		err = artifactDeletedError(artifact)
-	}
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	return artifact, nil
-}
-
-type artifactDeletedRefusal struct {
-	artifact model.Artifact
-}
-
-type artifactDeletedBody struct {
-	Code      string      `json:"code"`
-	DeletedAt time.Time   `json:"deleted_at"`
-	DeletedBy model.Actor `json:"deleted_by"`
-	Error     string      `json:"error"`
-}
-
-func (refusal *artifactDeletedRefusal) Error() string {
-	by := refusal.artifact.DeletedBy
-	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s",
-		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
-		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
-}
-
-func (refusal *artifactDeletedRefusal) body(code string, restoreEnabled bool) artifactDeletedBody {
-	var suffix string
-	switch {
-	case restoreEnabled:
-		suffix = "; dispatch artifact-restore brings it back"
-	case refusal.artifact.Project != "":
-		suffix = "; " + documentDeleteOffReason(refusal.artifact.Project)
-	}
-	return artifactDeletedBody{
-		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
-		Error: refusal.Error() + suffix,
-	}
+	return core.Errorf(code, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
 }
 
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
@@ -370,20 +318,20 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := refuseClosed(open, refusedWhenClosed); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
 	fits := graphstore.AddressFits(artifact.RefKey)
@@ -393,11 +341,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 	if fits {
 		var err error
 		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if removedAt, err = graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !held && !removedAt.After(artifact.CreatedAt) {
@@ -405,37 +353,37 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		}
 		if held {
 			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 		}
 		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
 		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
-			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
+			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, core.Deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{made}, nil); err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
+				s.WriteHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
 				return
 			}
 		}
-		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
+		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, core.Deref(artifact.SessionID), actor, removedAt)
 		gone.State = graphstore.StateGone
 		retractions := make([]graphstore.Tuple, len(marks))
 		for index, mark := range marks {
@@ -449,12 +397,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			s.WriteHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
 	}
 	if lensed {
@@ -463,29 +411,29 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 			_, err = graphstore.WriteState(ctx, tx, lenses, graphstore.StateGone, removedAt.UTC(), actor)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
+			s.WriteHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
 	}
 	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
+	event, err := s.AppendCausingEvent(ctx, tx, core.OwnerForArtifact(artifact).Event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	), goneNode)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := commitUnderBound(ctx, tx); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, event)
-	s.deps.Docs.CountRoomSyncSends(sent)
-	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
+	s.Publish(ctx, event)
+	s.Deps.Docs.CountRoomSyncSends(sent)
+	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -497,7 +445,7 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 		return artifactNotUntouched(artifact, fmt.Sprintf("it is not a document (kind %s)", artifact.Kind))
 	case artifact.Role != "":
 		return artifactNotUntouched(artifact, fmt.Sprintf("it plays the %s role", artifact.Role))
-	case isSpecDocument(artifact):
+	case core.IsSpecDocument(artifact):
 		return artifactNotUntouched(artifact, "it is the issue's spec")
 	case artifact.IssueKey == nil:
 		return projectDocumentRemovalRefusal(artifact)
@@ -510,7 +458,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		if protection := documentDeleteProtection(ctx, tx, artifact, apicode.ArtifactNotUntouched); protection != nil {
 			return protection
 		}
-		return artifactNotUntouched(artifact, reason+"; "+documentDeleteOffReason(artifact.Project))
+		return artifactNotUntouched(artifact, reason+"; "+core.DocumentDeleteOffReason(artifact.Project))
 	}
 	var versionCount int
 	var madeWithContent, writtenSince bool
@@ -588,24 +536,20 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 }
 
 func artifactNotUntouched(artifact model.Artifact, reason string) error {
-	return errorf(apicode.ArtifactNotUntouched,
+	return core.Errorf(apicode.ArtifactNotUntouched,
 		"artifact %s (%s) is not untouched: %s",
 		artifact.Slug, artifact.Name, reason)
 }
 
 func projectDocumentRemovalRefusal(artifact model.Artifact) error {
-	return errorf(apicode.ArtifactProjectDocument,
+	return core.Errorf(apicode.ArtifactProjectDocument,
 		"artifact %s (%s) is not removed: %s",
-		artifact.Slug, artifact.Name, documentDeleteOffReason(artifact.Project))
+		artifact.Slug, artifact.Name, core.DocumentDeleteOffReason(artifact.Project))
 }
 
 func restoreNotAvailable(artifact model.Artifact) error {
-	return errorf(apicode.RestoreNotAvailable,
-		"artifact %s (%s) is not restored: %s", artifact.Slug, artifact.Name, documentDeleteOffReason(artifact.Project))
-}
-
-func documentDeleteOffReason(project string) string {
-	return "document delete and restore are off for project " + project + " (Dispatch flag document_delete)"
+	return core.Errorf(apicode.RestoreNotAvailable,
+		"artifact %s (%s) is not restored: %s", artifact.Slug, artifact.Name, core.DocumentDeleteOffReason(artifact.Project))
 }
 
 type artifactClear struct {
