@@ -24,9 +24,11 @@ type Trees struct {
 // Count is how many trees the transaction holds.
 func (t *Trees) Count() int { return len(t.held) }
 
-// Hold answers an error for an issue whose tree the transaction does not hold: a ConflictError for
-// one that was created after the round looked for it, and else an error that names the issue, since
-// the write's Walk then reads less than its checks do.
+// Hold answers an error for an issue that the write may not go on with. One that the round looked for
+// and did not find, and that exists now, is a ConflictError, also in a tree that the transaction
+// holds: what the round finds decides which trees the write takes and in which mode. Any other issue
+// whose tree the transaction does not hold is an error that names it, since the write's Walk then
+// reads less than its checks do.
 func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	unheld, err := t.unheld(ctx, shared(issues))
 	if err != nil {
@@ -47,15 +49,8 @@ func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	return conflict
 }
 
-// HoldsExclusive says whether the transaction holds the tree that issue is in now as a write that
-// changes issue must.
-func (t *Trees) HoldsExclusive(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	roots, err := readRoots(ctx, tx, []string{issue})
-	at, exists := roots[issue]
-	return exists && covers(t.held[at.id], changedMode(ctx, issue)), err
-}
-
-// Covers says whether the transaction holds each tree that write names. It runs no Walk.
+// Covers says whether the transaction holds each tree that write names, in the mode that write needs.
+// It runs no Walk.
 func (t *Trees) Covers(ctx context.Context, write Write) (bool, error) {
 	unheld, err := t.unheld(ctx, write.named(ctx))
 	return len(unheld) == 0, err
@@ -80,6 +75,9 @@ func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string]treeRoot, 
 		at, exists := roots[issue]
 		if !exists {
 			t.absent[issue] = struct{}{}
+			continue
+		}
+		if _, created := t.absent[issue]; created {
 			continue
 		}
 		need := wanted[issue]

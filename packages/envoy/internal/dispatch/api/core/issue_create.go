@@ -675,18 +675,6 @@ func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (st
 	return project, assignee, nil
 }
 
-func createTrees(parent string, blockers []string) treelocks.Write {
-	trees := treelocks.Write{Shared: blockers, Walk: WalkBlockers(blockers)}
-	switch {
-	case parent == "":
-	case len(blockers) != 0:
-		trees.Exclusive = []string{parent}
-	default:
-		trees.Shared = []string{parent}
-	}
-	return trees
-}
-
 func createParentStatusConflict(ctx context.Context, q Queryer, rule ParentStatusRule, parentKey string) error {
 	if !rule.On() {
 		return nil

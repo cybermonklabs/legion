@@ -185,6 +185,8 @@ func taskWriteError(err error) error {
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportHeld):
 		return errReportHeld
+	case errors.Is(err, workflowstore.ErrPlanInput):
+		return core.Errorf(apicode.PlanInput, "%s", err)
 	default:
 		return err
 	}

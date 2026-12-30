@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,24 +162,12 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it installs the process's default log.
-func TestANeedForAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
-	logged := apitest.CaptureLog(t)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parkingTracer{}})
-	issue, later := testserver.CreateTestIssue(t, handler, "LATER", "An issue"), "LATER-90"
-	request := repeated(t, apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{later}}, "alice"))
-	write := start(t, handler, request(), holdsItsTrees())
-	write.arrives(t)
-	apitest.SeedExec(t, database, "the issue that the write needs", `
-		insert into issues (key, project_key, number, title, status, created_by, rank)
-		values ($1, 'LATER', 90, 'Later', 'todo', '{"kind":"user","id":"alice"}', 'Y90')`, later)
-	wantConflict(t, write.answers(t))
-	requireBlockers(t, database, issue)
-	wantConflictLogged(t, logged, "PATCH /api/v2/issues/{key}", "it reads an issue created after it took its locks", "rounds=1", "trees=["+later+"]")
-	again := httptest.NewRecorder()
-	handler.ServeHTTP(again, request())
-	apitest.WantStatus(t, "the same request again", again, http.StatusOK)
-	requireBlockers(t, database, issue, later)
+func appears(t *testing.T, database *store.Store, key, parent string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the issue "+key+", created late", `
+		insert into issues (key, project_key, number, title, status, created_by, rank, parent_key)
+		select $1, split_part($1, '-', 1), n, 'Late', 'todo', '{"kind":"user","id":"alice"}', 'Y' || n, nullif($2, '')
+		from cast(split_part($1, '-', 2) as int) n`, key, parent)
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
@@ -196,6 +183,90 @@ func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
 		moving(t, rig.Database))
 	apitest.WantStatus(t, "the repair", answer, http.StatusNoContent)
 	requireStatusOf(t, roles, "issue root", "in_progress")
+}
+
+//nolint:paralleltest // it installs the process's default log.
+func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	rig := newDependencyRig(t)
+	parked := func(t *testing.T, project, parent string, request func(dependencyRoles) *http.Request) (dependencyRoles, func() *http.Request, *httptest.ResponseRecorder) {
+		t.Helper()
+		roles := planting("issue", "far").then(func(roles dependencyRoles) {
+			roles.plant("sibling", "issue root")
+			roles.plant("top", "")
+			roles.plant("peer", "top")
+			roles.plant("waiting", "top")
+			roles.waits("waiting", "far")
+		})(t, rig, project)
+		roles.issues["late"], roles.issues[""] = project+"-90", ""
+		again := repeated(t, request(roles))
+		readRoots := false
+		write := start(t, rig.Handler, again(), func(sql string, _ []any) bool {
+			readRoots = readRoots || strings.Contains(sql, "with recursive up (issue, at, above)")
+			return readRoots && strings.HasPrefix(sql, "release savepoint")
+		})
+		write.arrives(t)
+		appears(t, rig.Database, roles.key("late"), roles.key(parent))
+		return roles, again, write.answers(t)
+	}
+	for i, write := range []struct {
+		name, parent, tree, route string
+		request                   func(dependencyRoles) *http.Request
+	}{
+		{"a need for an issue in a tree of its own", "", "late", "PATCH /api/v2/issues/{key}", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"needs_add": []string{roles.key("late")}}
+		})},
+		{"a blocker in the held tree, under an issue that waits on another tree", "waiting", "top", "PATCH /api/v1/issues/{key}", requesting(http.MethodPatch, "v1", "issue", "", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"blocked_by": []string{roles.key("peer"), roles.key("late")}}
+		})},
+		{"the parent of a new issue with no blockers", "issue root", "issue root", "POST /api/v2/issues", creating("v2", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"parent": roles.key("late"), "priority": 2}
+		})},
+		{"the parent of a new issue, in the tree held shared for its blocker", "sibling", "issue root", "POST /api/v2/issues", creating("v2", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"parent": roles.key("late"), "needs": []string{roles.key("issue")}, "priority": 2}
+		})},
+		{"the issue whose repo the write sets", "issue root", "issue root", "PATCH /api/v1/issues/{key}", patching("v1", "late", map[string]any{"repo": "acme/widgets"})},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			before := len(logged.String())
+			roles, again, answer := parked(t, fmt.Sprintf("LATER%d", i), write.parent, write.request)
+			wantConflict(t, answer)
+			wantConflictLogged(t, logged.String()[before:], write.route, "it reads an issue created after it took its locks", "rounds=1", "trees=["+roles.key(write.tree)+"]")
+			var changed int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from issues where project_key = $1 and (key = $2 or number > 90) and (number > 90 or repo is not null))
+				     + (select count(*) from issue_links where target_key = $2)`, roles.project, roles.key("late")).Scan(&changed); err != nil {
+				t.Fatal(err)
+			}
+			if changed != 0 {
+				t.Errorf("the refused write left %d rows", changed)
+			}
+			if answer := rig.Serve(again()); answer.Code/100 != 2 {
+				t.Errorf("the same request again answered %d %s", answer.Code, answer.Body)
+			}
+		})
+	}
+	t.Run("a need of a plan is missing, as one that never exists", func(t *testing.T) {
+		plan := func(roles dependencyRoles) *http.Request {
+			return roles.planRequest("issue", 1, apitest.GraphTask("work", issueNeed(roles, "late")))
+		}
+		roles, _, answer := parked(t, "LATERPLAN", "", plan)
+		apitest.WantCode(t, answer, "PLAN_INPUT")
+		apitest.WantStatus(t, "the plan under a new key", rig.Serve(plan(roles)), http.StatusOK)
+	})
+	t.Run("the coming key of the new issue itself is refused each time", func(t *testing.T) {
+		roles := planting("issue")(t, rig, "COMING")
+		var own string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select key || '-' || next_number from projects where key = $1`, roles.project).Scan(&own); err != nil {
+			t.Fatal(err)
+		}
+		for member, value := range map[string]any{"parent": own, "needs": []string{own}} {
+			create := creating("v2", func(dependencyRoles) map[string]any { return map[string]any{member: value, "priority": 2} })
+			for range 2 {
+				apitest.WantCode(t, rig.Serve(create(roles)), strings.ToUpper(member)+"_INPUT")
+			}
+		}
+	})
 }
 
 func (roles dependencyRoles) waitsOnTooManyTrees(role string) {
@@ -219,7 +290,7 @@ var issueKeyInText = regexp.MustCompile(`[A-Z][A-Z0-9]+-\d+`)
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 	rig := newDependencyRig(t)
-	roles := planting("issue", "blocker", "parent").then(func(roles dependencyRoles) {
+	roles := planting("issue", "blocker", "parent", "later").then(func(roles dependencyRoles) {
 		roles.waitsOnTooManyTrees("blocker")
 		roles.plantMany(2101, roles.key("parent"))
 	})(t, rig, "LIMIT")
@@ -247,7 +318,64 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 			}
 		})
 	}
-	requireSeries(t, rig, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 0`, `envoy_dispatch_tree_lock_trees_count 3`)
+	requireSeries(t, rig, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 0`, `envoy_dispatch_tree_lock_trees_count 3`, `envoy_dispatch_tree_lock_rounds_repeated_total 0`)
+	t.Run("a link that meets the limit in its second round", func(t *testing.T) {
+		tree := holdTree(t, rig.Database, roles.key("later root"))
+		write := start(t, rig.Handler, patching("v1", "issue", map[string]any{"blocked_by": []string{roles.key("later")}})(roles), nil)
+		write.waitsBehind(t, rig.Database, tree)
+		roles.waits("later", "blocker")
+		tree.release(t)
+		apitest.WantCode(t, write.answers(t), "DEPENDENCY_CYCLE")
+		requireSeries(t, rig, `envoy_dispatch_tree_lock_trees_count 4`, `envoy_dispatch_tree_lock_rounds_repeated_total 1`)
+	})
+
+	hidden := planting("secret")(t, rig, "HUSH")
+	apitest.SeedExec(t, rig.Database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.project)
+	known := make([]string, 1023)
+	for i := range known {
+		known[i] = fmt.Sprintf("%s-%d", roles.project, 101+i)
+	}
+	work := func(guess string) (map[string]any, []any) {
+		var needs []string
+		var qualified []any
+		for _, issue := range append(known, guess) {
+			needs = append(needs, "dispatch://"+issue)
+			qualified = append(qualified, map[string]any{"reference": "dispatch://" + issue, "issue": issue})
+		}
+		return apitest.GraphTask("work", needs...), qualified
+	}
+	for name, naming := range map[string]func(guess string) *http.Request{
+		"a link": func(guess string) *http.Request {
+			return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": append(known, guess)})
+		},
+		"a plan": func(guess string) *http.Request {
+			task, _ := work(guess)
+			return roles.planRequest("issue", 1, task)
+		},
+		"an import": func(guess string) *http.Request {
+			task, qualified := work(guess)
+			task["qualified_needs"] = qualified
+			return roles.importRequest("issue", task)
+		},
+		"an import that resolves no need": func(guess string) *http.Request {
+			task, _ := work(guess)
+			return roles.importRequest("issue", task)
+		},
+	} {
+		t.Run(name+" at the limit answers for a private issue as for a missing one", func(t *testing.T) {
+			var answers []string
+			for _, guess := range []string{hidden.key("secret"), hidden.project + "-999"} {
+				answer := rig.Serve(naming(guess))
+				if answer.Code != http.StatusBadRequest || strings.Contains(answer.Body.String(), refusal) {
+					t.Errorf("the write that names %s answered %d %s", guess, answer.Code, answer.Body)
+				}
+				answers = append(answers, strings.ReplaceAll(answer.Body.String(), guess, "the guess"))
+			}
+			if answers[0] != answers[1] {
+				t.Errorf("a private issue answers\n%s\na missing one\n%s", answers[0], answers[1])
+			}
+		})
+	}
 }
 
 func requireSeries(t *testing.T, rig *dependencyRig, want ...string) {
@@ -318,14 +446,14 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 
 	wantConflict(t, missesRounds(t, rig.Database, roles.rootsOf("first", "second", "third", "fourth"), needs("first"), linking(t, rig.Database)))
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_count 4`)
-	wantConflictLogged(t, logged, "PATCH /api/v2/issues/{key}", "its issue trees changed in each round", "rounds=3", "trees=["+roles.key("fourth root")+"]")
+	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "its issue trees changed in each round", "rounds=3", "trees=["+roles.key("fourth root")+"]")
 
 	wantConflict(t, movesEachProjectSet(t, rig, roles.project, roles.makesWait("blocker"),
 		func() *writing {
 			return start(t, rig.Handler, patching("v2", "issue", map[string]any{"priority": 1})(roles), nil)
 		}))
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 3`, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_count 5`)
-	wantConflictLogged(t, logged, "PATCH /api/v2/issues/{key}", "the projects whose delivery order it moves changed at each attempt", "attempts=2")
+	wantConflictLogged(t, logged.String(), "PATCH /api/v2/issues/{key}", "the projects whose delivery order it moves changed at each attempt", "attempts=2")
 
 	apitest.WantCode(t, needs("far")().answers(t), "ISSUE_CYCLE")
 	requireSeries(t, rig, `envoy_dispatch_tree_lock_conflicts_total 2`, `envoy_dispatch_tree_lock_trees_bucket{le="1024"} 5`, `envoy_dispatch_tree_lock_trees_count 6`)
@@ -335,10 +463,10 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 	}
 }
 
-func wantConflictLogged(t *testing.T, logged *apitest.LogBuffer, route, cause string, attributes ...string) {
+func wantConflictLogged(t *testing.T, logged, route, cause string, attributes ...string) {
 	t.Helper()
 	var lines []string
-	for line := range strings.Lines(logged.String()) {
+	for line := range strings.Lines(logged) {
 		if strings.Contains(line, "WRITE_CONFLICT") && strings.Contains(line, `cause="`+cause+`"`) {
 			lines = append(lines, line)
 		}

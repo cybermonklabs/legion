@@ -241,9 +241,9 @@ func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
 	return held
 }
 
-func (joined *IssueWriteTransaction) treesFor(ctx context.Context, tx pgx.Tx, key string) (*treelocks.Trees, error) {
+func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string) (*treelocks.Trees, error) {
 	if joined.Trees != nil {
-		if held, err := joined.Trees.HoldsExclusive(ctx, tx, key); err != nil || held {
+		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
 			return joined.Trees, err
 		}
 	}
@@ -681,7 +681,7 @@ func (s *Server) PrepareIssueWrite(
 			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
 				return IssueWriteResult{}, err
 			}
-		} else if trees, err = joined.treesFor(ctx, tx, key); err != nil {
+		} else if trees, err = joined.treesFor(ctx, key); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -821,6 +821,11 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return IssueWriteResult{}, err
+	}
+	if trees != nil {
+		if err := trees.Hold(ctx, []string{key}); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)

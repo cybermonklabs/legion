@@ -123,7 +123,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	notFound := map[string]string{"blocked_by": "BLOCKED_BY_INPUT", "parent": "PARENT_INPUT"}
 
 	for _, field := range []string{"blocked_by", "parent"} {
-		t.Run("foreignDependencyTargets: a close that sets "+field, func(t *testing.T) {
+		t.Run("RefuseUnseenDependencies: a close that sets "+field, func(t *testing.T) {
 			close := func(token, issue, target string, members map[string]any) func() *httptest.ResponseRecorder {
 				return func() *httptest.ResponseRecorder {
 					return rig.Send(t, token, http.MethodPatch, "/api/v1/issues/"+issue,

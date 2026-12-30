@@ -253,8 +253,8 @@ func (w *walkWitness) first(hold bool, issue string) int {
 
 func (w *walkWitness) levels() []string {
 	var levels []string
-	for _, call := range w.calls {
-		if call.hold {
+	for i, call := range w.calls {
+		if call.hold && w.first(true, call.issues[0]) == i {
 			levels = append(levels, strings.Join(slices.Sorted(slices.Values(call.issues)), " "))
 		}
 	}
@@ -329,8 +329,13 @@ func TestAWalkHoldsEachIssueBeforeItReadsIt(t *testing.T) {
 				t.Fatalf("held = %q\nwant   %q", got, walk.levels)
 			}
 			for _, issue := range strings.Fields(strings.Join(walk.levels, " ")) {
-				if held, read := witness.first(true, issue), witness.first(false, issue); read < held {
+				held, read := witness.first(true, issue), witness.first(false, issue)
+				if read < held {
 					t.Errorf("%s was held by call %d and read by call %d, want it held and then read", issue, held, read)
+				}
+				again := slices.ContainsFunc(witness.calls[read:], func(call walkCall) bool { return call.hold && slices.Contains(call.issues, issue) })
+				if exists := issue != "LEG-90"; again != exists {
+					t.Errorf("%s was held again after call %d read it = %t, want %t", issue, read, again, exists)
 				}
 			}
 		})

@@ -248,7 +248,7 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	trees, err := run.lockDependencies(ctx, tx, preparation, read.Steps(change))
+	trees, err := run.lockDependencies(ctx, tx, preparation, read)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -277,7 +277,7 @@ func (run *issueStateRun) plan(
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	needed, err := run.dependencyTrees(ctx, tx, preparation, again.Steps(change))
+	needed, err := run.dependencyTrees(ctx, tx, preparation, again)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -396,34 +396,16 @@ func issueStateReadError(key string, err error) error {
 }
 
 func (run *issueStateRun) dependencyTrees(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
 ) (treelocks.Write, error) {
-	var write treelocks.Write
 	if run.change.DryRun || preparation.reading {
-		return write, nil
+		return treelocks.Write{}, nil
 	}
-	keys := make([]string, len(steps))
-	for i, step := range steps {
-		keys[i] = step.Key
-	}
-	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
+	steps, _, err := visibleStatusChangeSteps(ctx, tx, run.writer, read, read.Steps(run.change))
 	if err != nil {
-		return write, err
+		return treelocks.Write{}, err
 	}
-	for _, step := range steps {
-		row, found := rows[step.Key]
-		if !found {
-			continue
-		}
-		open := row.Status != "done" && !row.Closed
-		if step.Reparent || step.StatusAfter != nil && core.StatusWriteLocksDependencies(row.Status, open, *step.StatusAfter) {
-			write.Exclusive = append(write.Exclusive, step.Key)
-		}
-		if step.Reparent {
-			write.NewRoots = append(write.NewRoots, step.Key)
-		}
-	}
-	return write, nil
+	return core.StatusChangeTrees(ctx, tx, steps)
 }
 
 func (run *issueStateRun) readProvenSessions(
@@ -455,9 +437,9 @@ func (run *issueStateRun) readProvenSessions(
 }
 
 func (run *issueStateRun) lockDependencies(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
 ) (*treelocks.Trees, error) {
-	write, err := run.dependencyTrees(ctx, tx, preparation, steps)
+	write, err := run.dependencyTrees(ctx, tx, preparation, read)
 	if err != nil || len(write.Exclusive) == 0 {
 		return nil, err
 	}

@@ -358,6 +358,15 @@ func dependencyKinds() []dependencyKind {
 			request: putting("issue root", map[string]any{"state": "done", "unlink_children": true}),
 		},
 		{
+			name: "an unlink of a child beside one that the caller may not see", exclusive: []string{"issue root"}, ownKeys: issue,
+			seed: planting("issue").then(func(roles dependencyRoles) {
+				hidden := planting("hidden")(roles.t, roles.rig, roles.project+"H")
+				apitest.SeedExec(roles.t, roles.rig.Database, "the private child", `update issues set parent_key = $2 where key = $1`, hidden.key("hidden"), roles.key("issue root"))
+				apitest.SeedExec(roles.t, roles.rig.Database, "its private project", `update projects set owner = 'carol', visibility = 'private' where key = $1`, hidden.project)
+			}),
+			request: putting("issue root", map[string]any{"state": "done", "unlink_children": true}),
+		},
+		{
 			name: "a create under a parent with blockers", seed: create, exclusive: parent, shared: blockers,
 			request: creating("v1", func(roles dependencyRoles) map[string]any {
 				return map[string]any{"parent": roles.key("parent"), "blocked_by": []string{roles.key("blocker")}}

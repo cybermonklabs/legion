@@ -155,10 +155,8 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	if len(unread) == 0 {
 		return nil
 	}
-	if g.holder != nil {
-		if err := g.holder.Hold(ctx, unread); err != nil {
-			return err
-		}
+	if err := g.hold(ctx, unread); err != nil {
+		return err
 	}
 	rows, err := g.q.Query(ctx, `
 		select i.key, coalesce(i.parent_key, ''),
@@ -178,6 +176,9 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	if err != nil {
 		return err
 	}
+	if err := g.hold(ctx, found); err != nil {
+		return err
+	}
 	plans, err := NewestPlans(ctx, g.q, found)
 	if err != nil {
 		return err
@@ -187,6 +188,13 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	}
 	maps.Copy(g.issues, loaded)
 	return nil
+}
+
+func (g *DependencyGraph) hold(ctx context.Context, issues []string) error {
+	if g.holder == nil {
+		return nil
+	}
+	return g.holder.Hold(ctx, issues)
 }
 
 func issueMilestone(issue string, milestone DependencyMilestone) DependencyNode {

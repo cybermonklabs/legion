@@ -30,7 +30,8 @@ func MarkDependencyWrites(ctx context.Context) context.Context {
 
 // MarkDependencyWrite notes in ctx a dependency write. LockDependencyWrite notes each one that takes
 // its locks. A plan write that changes no need takes none of them, and still takes issue owners in two
-// steps, beside writes that take the same owners in one.
+// steps, beside writes that take the same owners in one. A status change plans under issue owners in a
+// transaction of its own, before it takes a tree.
 func MarkDependencyWrite(ctx context.Context) {
 	if mark, ok := ctx.Value(dependencyWriteMark{}).(*atomic.Bool); ok {
 		mark.Store(true)
@@ -48,6 +49,7 @@ func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treel
 	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)
 	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
+		s.TreeLocks.RoundsRepeated.Add(int64(many.Rounds - 1))
 		s.TreeLocks.Trees.Observe(float64(many.Trees))
 		return nil, Errorf(tooMany, "the dependency graph reads more than 1,024 issue trees")
 	}
@@ -85,6 +87,12 @@ func (s *Server) writeConflict(ctx context.Context, cause string, attributes ...
 	s.TreeLocks.Conflicts.Inc()
 	s.Log().WarnContext(ctx, "dispatch: a dependency write was refused with WRITE_CONFLICT",
 		append([]any{"route", RouteName(ctx), "cause", cause}, attributes...)...)
+	return WriteConflictRefusal()
+}
+
+// WriteConflictRefusal is the refusal of a write that lost to another one and that applied nothing, so
+// its caller can send it again as it is.
+func WriteConflictRefusal() *apicode.Refused {
 	refusal := Errorf(apicode.WriteConflict, "the dependency graph changed while this write was locking it; nothing was applied")
 	refusal.RetryAfter = 1
 	return refusal
