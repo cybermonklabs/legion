@@ -1,0 +1,18 @@
+# nats-listener-replies-unnamed: a listener, a host's listener and the raise of the holder epochs take their stores' messages under an address without an account's word, so they hear nothing from the account of the clients.
+# package: ./cmd/listener/
+# must fail: TestEveryDeliveryAddressOfAListenerNamesTheAccountOfItsStore/with-githubs-webhook/on-a-hub-without-accounts
+# must fail: TestEveryDeliveryAddressOfAListenerNamesTheAccountOfItsStore/a-hosts-listener/on-a-hub-without-accounts
+# must fail: TestEveryDeliveryAddressOfAListenerNamesTheAccountOfItsStore/without-a-webhook/in-the-account-of-the-clients
+# must fail: TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft
+--- a/packages/envoy/cmd/listener/edge_nats.go
++++ b/packages/envoy/cmd/listener/edge_nats.go
+@@ -44,6 +44,9 @@
+ }
+ 
+ func storeReplies(cfg config.Service, heard string) bus.ConnectOption {
++	if cfg.NATSURLs != nil {
++		return bus.WithUnnamedStoreReplies()
++	}
+ 	if cfg.HostListener {
+ 		return bus.WithStoreReplies(heard, natslayout.SharedReplies)
+ 	}

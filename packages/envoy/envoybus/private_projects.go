@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var ErrRefused error = bus.ErrPublishDenied
@@ -52,6 +53,7 @@ func connectPrivateProjects(name string, urls []string, environment func(string)
 		return nil, err
 	}
 	options = append(options, connectOptions(name, environment)...)
+	options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
 	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
 	if err != nil {
 		return nil, err

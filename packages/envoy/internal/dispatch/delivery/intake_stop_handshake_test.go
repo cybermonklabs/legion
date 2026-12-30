@@ -54,7 +54,7 @@ func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelo
 		}
 		return nil
 	})
-	wanted := deliveryConsumerConfig(tuningFor(t))
+	wanted := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	if createDurable {
 		if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 			t.Fatalf("create the delivery durable: %v", err)
