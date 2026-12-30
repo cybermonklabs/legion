@@ -88,17 +88,20 @@ func namesMention(item contracts.Envelope, key string) bool {
 	return false
 }
 
-func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *vouchedSend, error) {
-	refuse := func(format string, args ...any) (listenerwire.PublishRequest, *vouchedSend, error) {
-		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
-	}
-	var envelope contracts.Envelope
+func readPassedEnvelope(pass native.RolePassRequest) (envelope contracts.Envelope, lane string, err error) {
 	if err := json.Unmarshal(native.StatedEnvelope(pass.Envelope), &envelope); err != nil {
-		return refuse("the envelope cannot be read: %w", err)
+		return contracts.Envelope{}, "", fmt.Errorf("the envelope cannot be read: %w", err)
 	}
 	lane, isRole := strings.CutPrefix(envelope.Topic, contracts.RoleTopicPrefix)
 	if !isRole {
-		return refuse("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)
+		return contracts.Envelope{}, "", fmt.Errorf("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)
+	}
+	return envelope, lane, nil
+}
+
+func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, lane string) (listenerwire.PublishRequest, *vouchedSend, error) {
+	refuse := func(format string, args ...any) (listenerwire.PublishRequest, *vouchedSend, error) {
+		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
 	}
 	request, err := passedPublishRequest(envelope)
 	if err != nil {
@@ -114,23 +117,47 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: 1}
-	switch kind := bus.ClassifyKeptCopy(envelope); {
-	case kind == bus.KeptCopyOutbox && namesDispatchEvent(envelope):
+	vouched := &vouchedSend{envelope: envelope, attempt: passedAttempt(pass, envelope, lane)}
+	switch {
+	case isOutboxEvent(envelope):
 		request.Handoff = new(false)
-	case kind == bus.KeptCopyDispatchDelivery:
+	case bus.ClassifyKeptCopy(envelope) == bus.KeptCopyDispatchDelivery:
 	default:
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
 	}
-	if pass.PublicationID != envelope.DedupeKey {
+	if vouched.attempt == 0 {
 		claim, _ := contracts.RoleClaimOf(lane)
-		vouched.attempt = bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
-		if vouched.attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, vouched.attempt) {
-			return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
-		}
+		return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
 	}
 	return request, vouched, nil
+}
+
+// passedAttempt is the attempt that publication_id names, or 0 where it names none.
+func passedAttempt(pass native.RolePassRequest, envelope contracts.Envelope, lane string) int {
+	if pass.PublicationID == envelope.DedupeKey {
+		return 1
+	}
+	claim, _ := contracts.RoleClaimOf(lane)
+	attempt := bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
+	if attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, attempt) {
+		return 0
+	}
+	return attempt
+}
+
+// countedElsewhere reports whether another line stands for this send: Dispatch's outbox writes one for
+// each of its events, and a later attempt of a post keeps again what the first one sent.
+func countedElsewhere(pass native.RolePassRequest, envelope contracts.Envelope, lane string) bool {
+	if pass.Caller.Kind != native.RoleCallerDispatch {
+		return false
+	}
+	keptAgain := bus.ClassifyKeptCopy(envelope) == bus.KeptCopyDispatchDelivery && passedAttempt(pass, envelope, lane) > 1
+	return keptAgain || isOutboxEvent(envelope)
+}
+
+func isOutboxEvent(envelope contracts.Envelope) bool {
+	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && namesDispatchEvent(envelope)
 }
 
 func namesDispatchEvent(envelope contracts.Envelope) bool {
