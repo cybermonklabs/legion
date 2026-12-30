@@ -404,7 +404,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		cachePublished := false
-		if ordinary && options.repositoryCache {
+		if ordinary {
 			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
 				item.EventID = id.New()
 				if _, ok := publish(item, false); !ok {
