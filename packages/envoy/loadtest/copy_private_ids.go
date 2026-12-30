@@ -567,6 +567,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
 	}
+	if err := documentMaps.restoreBranchPaths(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
