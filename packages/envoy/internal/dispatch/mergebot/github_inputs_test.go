@@ -227,57 +227,25 @@ func requireActionsCheck(p *mergewindow.PullRequest, name string) {
 	})
 }
 
-func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
-	r, g := newLandingRigWithSize(t, 2)
-	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
-		t.Fatalf("landing used the old base for the second unit: merges=%v, check=%q", got, g.check("head-2"))
-	}
-	if failure := landingFailure(t, r); failure != "" {
-		t.Fatalf("a stale read must wait, not reject the landing: %s", failure)
-	}
-	s := &r.readiness.Snapshot
-	s.BaseSHA = g.main
-	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
-		t.Fatalf("the current repository base hid #2's stale observation: merges=%v calls=%v", got, g.calls)
-	}
-	s.BaseSHA = "base"
-	r.landSteps(t, g, 1)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
-		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
-	}
-	if !landed(t, r) || g.commits[g.main].Tree != "tree" {
-		t.Fatalf("landing did not finish on the tested tree: staging=%+v, base=%q", r.first(t), g.main)
-	}
-}
-
 func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
 	staged := r.first(t)
-	r.step(t)
-	want := []string{"merge #1 head-1"}
-	if got := g.merges(); !slices.Equal(got, want) {
-		t.Fatalf("control: the first merge did not move main: merges=%v", got)
-	}
-
 	s := &r.readiness.Snapshot
-	oldBase := s.BaseSHA
 	next := &s.PullRequests[1]
 	observation := next.GitHubReadiness
-	s.BaseSHA, next.GitHubReadiness = g.main, nil
+	next.GitHubReadiness = nil
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, want) || g.check("head-2") == "success" {
-		t.Fatalf("a member with no observation on the new base advanced: merges=%v calls=%v", got, g.calls)
+	if got := g.merges(); len(got) != 0 || g.check("head-2") == "success" {
+		t.Fatalf("a group with a member that has no observation advanced: merges=%v calls=%v", got, g.calls)
 	}
 	if current := r.first(t); current.ID != staged.ID || current.Verdict != mergebot.StagingPassed ||
 		!current.EndedAt.IsZero() || landingFailure(t, r) != "" {
 		t.Fatalf("a missing observation did not leave the same tested staging waiting: %+v", current)
 	}
 
-	s.BaseSHA, next.GitHubReadiness = oldBase, observation
+	next.GitHubReadiness = observation
 	r.landSteps(t, g, 1)
-	if got := g.merges(); !slices.Equal(got, append(want, "merge #2 head-2")) || !landed(t, r) {
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || !landed(t, r) {
 		t.Fatalf("the new observation did not release the same tested staging: merges=%v calls=%v", got, g.calls)
 	}
 }
@@ -298,7 +266,7 @@ func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
 	complete := now
 	s.GitHubReadinessCompleteAt = &complete
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("a newly evaluated complete sweep did not restore landing: %v", got)
 	}
 }
@@ -322,7 +290,7 @@ func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
 		t.Fatalf("a same-head invalidation must wait without posting or rejecting: %v", g.calls)
 	}
 	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("fresh observation did not let the passed staging resume: %v", g.calls)
 	}
 }

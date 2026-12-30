@@ -33,22 +33,25 @@ const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
+// groupMainFailureFrom binds the group's failure evidence to main's commit after its landing only
+// where that commit holds the tested tree. Where members left, or main moved under a merge, the
+// main build of the landed tree gives the record.
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 	cross join lateral (
-		select last_layer->>'commit' as commit
+		select last_layer->>'commit' as commit, last_layer->>'tree' as tree
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
 				and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled + `)
 				or (last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
-				and s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
+				and s.landing_failure<>'' and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
-		order by a.id desc limit 1
+		` + laterMemberFirst + ` limit 1
 	) landed`
 
 const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
-	and ` + landBuildStaging + ` and s.ended_at is not null and j.push=` + lastStagingPush
+	and ` + landBuildStaging + ` and s.ended_at is not null and landed.tree=s.tree and j.push=` + lastStagingPush
 
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 

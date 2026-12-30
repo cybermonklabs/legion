@@ -734,7 +734,7 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 		{name: "confirmed_open", label: "//pkg:red_test", confirm: true},
 		{name: "successful_terminal", label: "//pkg:red_test", confirm: true, end: "finished", want: true},
 		{name: "failed_and_discarded", label: "//pkg:red_test", confirm: true, end: "discarded"},
-		{name: "wrong_tree_and_discarded", label: "//pkg:red_test", confirm: true, end: "wrong-tree"},
+		{name: "wrong_tree_finished", label: "//pkg:red_test", confirm: true, end: "wrong-tree"},
 		{name: "empty_target_label", confirm: true, end: "finished"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -783,14 +783,12 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 				if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); !ok || err != nil {
 					t.Fatalf("FinishLanding = %t, %v", ok, err)
 				}
-			case "discarded", "wrong-tree":
-				reason := "main moved past the group's last merge"
-				if wrongTree {
-					if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); ok || err != nil {
-						t.Fatalf("FinishLanding with the wrong tree = %t, %v", ok, err)
-					}
-					reason = "the merged commit's tree is actual-tree, not the tested tree tested-tree"
+			case "wrong-tree":
+				if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); !ok || err != nil {
+					t.Fatalf("FinishLanding with another tree = %t, %v; the tree difference stops nothing", ok, err)
 				}
+			case "discarded":
+				reason := "main moved past the group's last merge"
 				if err := s.FailLanding(ctx, g.Repo, g.ID, reason); err != nil {
 					t.Fatal(err)
 				}

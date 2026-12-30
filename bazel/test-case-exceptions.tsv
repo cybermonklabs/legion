@@ -20903,6 +20903,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectSettlesStageEraHalves"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup"]	300	-
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotLeavesAMemberGitHubRefusesAfterATitleEdit"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestMergeBotReadyStopsOnATitleEdit"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotModesAcceptStageAndLand"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotModesCheckWithoutRepos"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotModesCheckWithoutRepos"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotModesParse"]	300	-
@@ -20935,7 +20936,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCheck"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCheck"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyStopsOnATitleEdit"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadyStopsOnATitleEdit"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate"]]
@@ -21047,7 +21047,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsTheIssueOncePerHeadAndGroup"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsTheMemberWhoseChangeEndsALanding"]	300	-
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsTheMemberWhoseChangeTakesItOutOfALanding"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestMergeBotTellsTheMemberWhoseChangeEndsALanding"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotTellsThePullRequestWhenThereIsNoIssue"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestMergeBotTellsTheIssueNothingForAPullRequestWithNoIssue"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotUnreadChangesNeverNameAnOwnFailure"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove"]]

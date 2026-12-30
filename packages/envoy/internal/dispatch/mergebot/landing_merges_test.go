@@ -329,11 +329,13 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
 	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
-		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #4 head-4"}) || slices.Contains(g.posts(), "post #2 head-2 success") ||
+		slices.Contains(g.posts(), "post #3 head-3 success") || !landed(t, r) {
+		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v; staging=%+v", got, g.posts(), r.first(t))
 	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, string(mergebot.LeftOutStackNotProven)) {
-		t.Fatalf("the landing's failure = %q, want one naming %s", failure, mergebot.LeftOutStackNotProven)
+	left := departures(t, r, r.first(t).ID)
+	if left[2].reason != mergebot.LeftNotReady || !strings.Contains(left[2].test, string(mergebot.LeftOutStackNotProven)) || left[3].reason != mergebot.LeftLayerBelow {
+		t.Fatalf("departures = %+v; want the stack's lowest layer gone naming %s, and the layer above it with it", left, mergebot.LeftOutStackNotProven)
 	}
 }
 

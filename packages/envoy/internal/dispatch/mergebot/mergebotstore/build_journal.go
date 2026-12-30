@@ -55,11 +55,16 @@ const lastStagingPush = `(select max(p.n) from merge_bot_staging_pushes p where 
 
 const confirmedLandingMerge = `select 1 from merge_bot_merges a where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null`
 
+// laterMemberFirst orders a staging's merge rows by the staging position of their last layer, so
+// the first row is the group's last merge whichever members left.
+const laterMemberFirst = `order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
+	where e.m->>'number'=a.layers->(-1)->>'number' and e.m->>'head'=a.layers->(-1)->>'head') desc nulls last, a.id desc`
+
 const confirmedLastLayer = `lateral (
 	select a.layers->(-1)->>'commit' as commit, a.layers->(-1)->>'parent' as parent, a.layers->(-1)->>'tree' as tree
 	from merge_bot_merges a
 	where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null
-	order by a.id desc limit 1
+	` + laterMemberFirst + ` limit 1
 ) landed`
 
 const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and i.push=` + lastStagingPush + `+1

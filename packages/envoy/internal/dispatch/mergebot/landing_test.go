@@ -820,25 +820,18 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	}
 }
 
-func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
+func TestMergeBotLeavesAMemberGitHubRefusesAfterATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
-	r.step(t)
 	g.editTitle(2)
-	r.landSteps(t, g, 1)
-	holdNewStagings(r)
-	r.landSteps(t, g, 1)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
-		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
+	r.landSteps(t, g, 2)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+		t.Fatalf("merges = %v, staging=%+v; want #2's merge refused and the others merged", got, r.first(t))
 	}
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
+	if g.check("head-2") != "failure" || g.check("head-3") != "success" || g.check("head-4") != "success" {
 		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
 	}
-	var discarded bool
-	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
-		t.Fatal(err)
-	}
-	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
-		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
+	if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftRefused || !strings.Contains(d.test, `"pr-title" is failing`) {
+		t.Fatalf("#2's departure = %+v; want it refused with GitHub's reason", d)
 	}
 }
 
@@ -1264,8 +1257,17 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "private-names" })
 			}
 			r.step(t)
-			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {
-				t.Fatalf("%s: merges=%v head-1 merge-bot=%q staging=%+v logs=%s", kind, g.merges(), g.check("head-1"), r.first(t), r.logs.String())
+			if kind == "merged" {
+				if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {
+					t.Fatalf("%s: merges=%v head-1 merge-bot=%q staging=%+v logs=%s", kind, g.merges(), g.check("head-1"), r.first(t), r.logs.String())
+				}
+				return
+			}
+			d := departures(t, r, r.first(t).ID)[1]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || g.check("head-1") == "success" ||
+				!landed(t, r) || d.reason != mergebot.LeftNotReady {
+				t.Fatalf("%s: merges=%v head-1 merge-bot=%q #1 departure=%+v staging=%+v logs=%s; want #1 gone and the others merged",
+					kind, got, g.check("head-1"), d, r.first(t), r.logs.String())
 			}
 		})
 	}
@@ -1283,7 +1285,7 @@ func TestMergeBotDrainMergesNothingNew(t *testing.T) {
 	t.Run("a stack merge running", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 2
-		r.landSteps(t, g, 2)
+		r.landSteps(t, g, 1)
 		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 		r.step(t)
 		if !r.first(t).EndedAt.IsZero() {

@@ -89,6 +89,7 @@
 ["TestMergeBotLandsDirectSettlesStageEraHalves"]	300
 ["TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub"]	300
 ["TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup"]	300
+["TestMergeBotLeavesAMemberGitHubRefusesAfterATitleEdit"]	300
 ["TestMergeBotModesAcceptStageAndLand"]	300
 ["TestMergeBotModesCheckWithoutRepos"]	300
 ["TestMergeBotModesParse"]	300
@@ -121,7 +122,6 @@
 ["TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge"]	300
 ["TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests"]	300
 ["TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCheck"]	300
-["TestMergeBotReadyStopsOnATitleEdit"]	300
 ["TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush"]	300
 ["TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed"]	300
 ["TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate"]	300
@@ -233,7 +233,7 @@
 ["TestMergeBotTellsTheIssueOncePerHeadAndGroup"]	300
 ["TestMergeBotTellsTheIssueRollsBackTheRowWhenTheCommentFails"]	300
 ["TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest"]	300
-["TestMergeBotTellsTheMemberWhoseChangeEndsALanding"]	300
+["TestMergeBotTellsTheMemberWhoseChangeTakesItOutOfALanding"]	300
 ["TestMergeBotTellsThePullRequestWhenThereIsNoIssue"]	300
 ["TestMergeBotUnreadChangesNeverNameAnOwnFailure"]	300
 ["TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove"]	300
