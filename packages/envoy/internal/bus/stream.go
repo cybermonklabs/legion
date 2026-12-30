@@ -1739,7 +1739,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, err
 		}
 		limit := readLimitOf(ctx)
-		awaitReconnect(ctx, limit.clock, err)
+		awaitReconnect(ctx, limit.clock, nil, err)
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {
