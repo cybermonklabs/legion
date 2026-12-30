@@ -1,19 +1,64 @@
 /** @stack real the time until a decision's card is on the screen, from the real server */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { createSecureServer } from "node:http2";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join, sep } from "node:path";
 
 import type { Page } from "@playwright/test";
 
 import { baseUrl, createIssue, createProject, editArtifact } from "./api";
-import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
+import { processPinCookie } from "./harness-processes";
+import { indexedBlockAsk } from "./editor";
+import { inboxAt } from "./inbox-pane-scroll";
+import { seedInbox } from "./inbox-reading-pane";
 import { test } from "./test";
 import { asUser } from "./users";
 
-const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"]);
+const HOP = new Set([
+  "connection",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "keep-alive",
+  "proxy-connection",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+]);
+
+const DISTS: Record<string, string> = Object.fromEntries(
+  (process.env.CARD_TIME_DISTS ?? "")
+    .split(",")
+    .filter((pair) => pair !== "")
+    .map((pair) => pair.split("=") as [string, string])
+);
+const DIST_COOKIE = "card-time-dist";
+const TYPES: Record<string, string> = {
+  ".css": "text/css",
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
+};
+
+function distOf(cookie: string | undefined): string | undefined {
+  const label = (cookie ?? "")
+    .split(";")
+    .map((part) => part.trim().split("="))
+    .find(([name]) => name === DIST_COOKIE)?.[1];
+  return label === undefined ? undefined : DISTS[label];
+}
+
+function upstreamPath(path: string): boolean {
+  return ["/api/", "/auth/", "/ws/", "/metrics", "/oauth", "/login", "/logout"].some((prefix) =>
+    path.startsWith(prefix)
+  );
+}
 
 async function h2Front(): Promise<{ origin: string; close: () => void }> {
   const dir = mkdtempSync(join(tmpdir(), "card-time-"));
@@ -26,6 +71,31 @@ async function h2Front(): Promise<{ origin: string; close: () => void }> {
   const server = createSecureServer(
     { allowHTTP1: true, cert: readFileSync(join(dir, "cert.pem")), key: readFileSync(join(dir, "key.pem")) },
     (req, res) => {
+      const path = new URL(req.url, "https://front").pathname;
+      const dist = distOf(req.headers.cookie);
+      if (dist !== undefined && !upstreamPath(path)) {
+        let file = join(dist, decodeURIComponent(path));
+        if (extname(path) === "" || !file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
+          if (extname(path) !== "" && path !== "/") {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          file = join(dist, "index.html");
+        }
+        const type = TYPES[extname(file)] ?? "application/octet-stream";
+        const accepts = String(req.headers["accept-encoding"] ?? "");
+        for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]] as const) {
+          if (accepts.includes(encoding) && existsSync(file + suffix)) {
+            res.writeHead(200, { "content-encoding": encoding, "content-type": type });
+            res.end(readFileSync(file + suffix));
+            return;
+          }
+        }
+        res.writeHead(200, { "content-type": type });
+        res.end(readFileSync(file));
+        return;
+      }
       const headers: Record<string, string | string[]> = {};
       for (const [name, value] of Object.entries(req.headers)) {
         if (name.startsWith(":") || HOP.has(name) || value === undefined) continue;
@@ -52,6 +122,24 @@ async function h2Front(): Promise<{ origin: string; close: () => void }> {
       req.pipe(upstream);
     }
   );
+  server.on("upgrade", (req, socket, head) => {
+    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    for (let index = 0; index < req.rawHeaders.length; index += 2) {
+      const name = req.rawHeaders[index];
+      const lower = name.toLowerCase();
+      if (lower === "host") lines.push(`Host: ${target.host}`);
+      else if (lower === "origin") lines.push(`Origin: ${target.origin}`);
+      else lines.push(`${name}: ${req.rawHeaders[index + 1]}`);
+    }
+    const up = connect(Number(target.port), target.hostname, () => {
+      up.write(`${lines.join("\r\n")}\r\n\r\n`);
+      if (head.length > 0) up.write(head);
+      up.pipe(socket);
+      socket.pipe(up);
+    });
+    up.on("error", () => socket.destroy());
+    socket.on("error", () => up.destroy());
+  });
   const { promise, resolve } = Promise.withResolvers<void>();
   server.listen(0, "127.0.0.1", () => resolve());
   await promise;
@@ -62,6 +150,7 @@ async function h2Front(): Promise<{ origin: string; close: () => void }> {
 
 let FRONT: { origin: string; close: () => void } | undefined;
 let missed = 0;
+const worded = new Set<string>();
 const PROTOCOL = process.env.CARD_TIME_H2 === "1" ? "h2" : "h1";
 
 interface Profile {
@@ -77,15 +166,20 @@ const PROFILES: readonly Profile[] = [
   { cpu: 4, down: (1.6 * 1024 * 1024) / 8, latency: 150, name: "slow", up: (750 * 1024) / 8 },
 ];
 
-const LABEL = process.env.CARD_TIME_LABEL ?? "unlabelled";
+const PAIRED = process.env.DISPATCH_E2E_PROCESSES === "2";
+const LABELS: Record<"a" | "b", string> = {
+  a: process.env.CARD_TIME_LABEL_A ?? "a",
+  b: process.env.CARD_TIME_LABEL_B ?? "b",
+};
+let LABEL = process.env.CARD_TIME_LABEL ?? "unlabelled";
 const SAMPLES = Number(process.env.CARD_TIME_N ?? "5");
 
-function cardOf(block: string): string {
-  return `[data-dispatch-ask-block="${block}"] article[data-testid^="ask-"]`;
+function optionOf(askId: string, inPane: boolean): string {
+  return `${inPane ? '[data-testid="inbox-pane"] ' : ""}[data-ask-card="${askId}"] [data-ask-option]`;
 }
 
 function blockOf(card: string): string {
-  return card.slice(0, card.indexOf("]") + 1);
+  return card.slice(0, card.lastIndexOf(" [data-ask-option]"));
 }
 
 async function watch(page: Page, card: string): Promise<void> {
@@ -97,10 +191,19 @@ async function watch(page: Page, card: string): Promise<void> {
         if (marks.blockTime === undefined && wrapper !== null && wrapper.getBoundingClientRect().height > 0) {
           marks.blockTime = String(performance.now());
         }
-        const element = document.querySelector(selector);
-        if (element !== null && element.getBoundingClientRect().height > 0) {
-          marks.cardTime = String(performance.now());
-          return;
+        for (const element of document.querySelectorAll(selector)) {
+          const box = element.getBoundingClientRect();
+          const inWindow =
+            box.height > 0 &&
+            box.width > 0 &&
+            box.bottom > 0 &&
+            box.right > 0 &&
+            box.top < window.innerHeight &&
+            box.left < window.innerWidth;
+          if (inWindow && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+            marks.cardTime = String(performance.now());
+            return;
+          }
         }
         requestAnimationFrame(tick);
       };
@@ -116,12 +219,22 @@ async function sample(
   path: string,
   card: string,
   profile: Profile,
-  run: number
+  run: number,
+  pin: "a" | "b" | undefined,
+  dist?: string
 ): Promise<void> {
   const context = await asUser(browser, "alice", {
     ignoreHTTPSErrors: true,
     viewport: { height: 900, width: 1440 },
   });
+  if (pin !== undefined) {
+    LABEL = LABELS[pin];
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pin }]);
+  }
+  if (dist !== undefined) {
+    LABEL = dist;
+    await context.addCookies([{ name: DIST_COOKIE, url: baseUrl, value: dist }]);
+  }
   try {
     const tab = await context.newPage();
     const cdp = await context.newCDPSession(tab);
@@ -167,7 +280,10 @@ async function sample(
     await watch(tab, card);
     await tab.goto(FRONT === undefined ? path : `${FRONT.origin}${path}`, { timeout: 120_000 });
     try {
-      await tab.locator(card).first().waitFor({ state: "visible", timeout: 60_000 });
+      await tab.waitForFunction(() => document.documentElement.dataset.cardTime !== undefined, undefined, {
+        polling: 100,
+        timeout: 60_000,
+      });
     } catch {
       const shown = await tab.evaluate(() => ({
         blocks: [...document.querySelectorAll("[data-dispatch-ask-block]")].map((block) =>
@@ -201,6 +317,15 @@ async function sample(
       };
     });
     const errors = await tab.getByText("Could not load your inbox.").count();
+    const wordsKey = `${LABEL}/${page}`;
+    if (!worded.has(wordsKey)) {
+      worded.add(wordsKey);
+      const words = await tab.evaluate(
+        (block) => (document.querySelector(block) as HTMLElement | null)?.innerText.replace(/\s+/g, " ").slice(0, 160) ?? "",
+        blockOf(card)
+      );
+      console.log(`CARDWORDS ${JSON.stringify({ dist: LABEL, page, words })}`);
+    }
     console.log(
       `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, protocol: PROTOCOL, run, ...read })}`
     );
@@ -250,15 +375,31 @@ test("time until the decision's card is on the screen", async ({ browser }) => {
     },
     { as: "agent" }
   );
+  const asked = await indexedBlockAsk(issue.key, "ship-decision");
   const pages = [
-    { card: cardOf(DECISION_BLOCK), page: "inbox", path: INBOX },
-    { card: cardOf("ship-decision"), page: "issue", path: `/issues/${issue.key}` },
+    { card: optionOf(asked.id, true), page: "inbox", path: inboxAt(asked.id) },
+    { card: optionOf(asked.id, false), page: "issue", path: `/issues/${issue.key}` },
   ];
   for (let run = 0; run < SAMPLES; run++) {
     for (const profile of PROFILES) {
       for (const target of pages) {
         if (missed >= 2) return;
-        await sample(browser, target.page, target.path, target.card, profile, run);
+        const labels = Object.keys(DISTS);
+        if (labels.length > 0) {
+          const shift = run % labels.length;
+          for (const dist of [...labels.slice(shift), ...labels.slice(0, shift)]) {
+            await sample(browser, target.page, target.path, target.card, profile, run, undefined, dist);
+          }
+          continue;
+        }
+        if (!PAIRED) {
+          await sample(browser, target.page, target.path, target.card, profile, run, undefined);
+          continue;
+        }
+        const order: ("a" | "b")[] = run % 2 === 0 ? ["a", "b"] : ["b", "a"];
+        for (const pin of order) {
+          await sample(browser, target.page, target.path, target.card, profile, run, pin);
+        }
       }
     }
   }
