@@ -38,6 +38,7 @@ import {
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -88,6 +89,7 @@ import {
   callsTool,
   describedCall,
   describedResult,
+  resultChildren,
   TOOL_STARTS_KEPT,
 } from "./agent-stream-tools";
 import { contentText } from "./card-content";
@@ -683,6 +685,7 @@ function frameFor(
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     const content = message.host.content;
     const { toolCallId } = message;
+    const children = resultChildren(tools, toolCallId);
     return {
       kind: "tool-result",
       result: {
@@ -695,6 +698,7 @@ function frameFor(
           toolCallId,
           toolName: message.toolName ?? "tool",
         })),
+        ...(children !== undefined && { view: children }),
         isError: message.isError,
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
@@ -888,7 +892,7 @@ function workEntry({
 }
 
 function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
-  const { activity, agent, endedAt, startedAt, toolCount, transcriptCursor } = subagent;
+  const { activity, agent, endedAt, startedAt, toolCallId, toolCount, transcriptCursor } = subagent;
   return {
     id: workText(subagent.id),
     title: workText(subagent.title),
@@ -899,6 +903,18 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
     ...(endedAt !== undefined && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
     ...(isAgentStreamHistoryCursor(transcriptCursor) && { transcriptCursor }),
+    ...(toolCallId !== undefined && toolCallId !== "" && { toolCallId: workText(toolCallId) }),
+  };
+}
+
+function toolChild(subagent: AgentStreamSubagent): AgentStreamToolChild {
+  const { agent, id, state, title, transcriptCursor } = workSubagent(subagent);
+  return {
+    id,
+    title,
+    state,
+    ...(agent !== undefined && { agent }),
+    ...(transcriptCursor !== undefined && { transcriptCursor }),
   };
 }
 
@@ -946,6 +962,7 @@ export class AgentStreamPublisher {
   #subagentsJson: string | undefined;
   readonly #toolStarts = new Map<string, number>();
   readonly #toolEnds = new Set<string>();
+  readonly #children = new Map<string, Map<string, AgentStreamToolChild>>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
 
@@ -954,6 +971,7 @@ export class AgentStreamPublisher {
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
     this.#tools = {
       calls: new WeakMap(),
+      children: this.#children,
       describer: deps.describeTools,
       ended: this.#toolEnds,
       results: new WeakMap(),
@@ -1125,6 +1143,7 @@ export class AgentStreamPublisher {
     this.#planJson = undefined;
     this.#subagents = undefined;
     this.#subagentsJson = undefined;
+    this.#children.clear();
   }
 
   replaceConversation(
@@ -1302,20 +1321,52 @@ export class AgentStreamPublisher {
   }
 
   setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
+    const moved = this.#noteChildren(subagents);
     const kept = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - kept.length;
     const json = JSON.stringify([kept, omitted]);
-    if (json === this.#subagentsJson) return;
-    this.#subagentsJson = json;
-    this.#seq += 1;
-    this.#subagents = {
-      kind: "subagents",
-      ...(omitted > 0 && { omitted }),
-      seq: this.#seq,
-      subagents: kept,
-      v: AGENT_STREAM_PROTOCOL,
-    };
-    if (this.watched) this.#publishState(subject, this.#subagents);
+    if (json !== this.#subagentsJson) {
+      this.#subagentsJson = json;
+      this.#seq += 1;
+      this.#subagents = {
+        kind: "subagents",
+        ...(omitted > 0 && { omitted }),
+        seq: this.#seq,
+        subagents: kept,
+        v: AGENT_STREAM_PROTOCOL,
+      };
+      if (this.watched) this.#publishState(subject, this.#subagents);
+    }
+    for (const toolCallId of moved) {
+      const key = `t:${toolCallId}`;
+      const previous = this.#history.get(key);
+      if (previous === undefined || previous.streaming) continue;
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
+  #noteChildren(subagents: readonly AgentStreamSubagent[]): Set<string> {
+    const moved = new Set<string>();
+    for (const subagent of subagents) {
+      const { toolCallId } = subagent;
+      if (toolCallId === undefined || toolCallId === "") continue;
+      const child = toolChild(subagent);
+      let children = this.#children.get(toolCallId);
+      const known = children?.get(child.id);
+      if (known !== undefined && JSON.stringify(known) === JSON.stringify(child)) continue;
+      if (children === undefined) {
+        children = new Map();
+        this.#children.set(toolCallId, children);
+        if (this.#children.size > TOOL_STARTS_KEPT) {
+          this.#children.delete(this.#children.keys().next().value ?? toolCallId);
+        }
+      }
+      children.set(child.id, child);
+      moved.add(toolCallId);
+    }
+    return moved;
   }
 
   #fitCommands(subject: string): void {
