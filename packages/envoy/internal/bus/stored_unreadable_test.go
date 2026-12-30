@@ -1017,7 +1017,11 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		NumDeleted int      `json:"num_deleted,omitempty"`
 		Deleted    []uint64 `json:"deleted,omitempty"`
 	}
+	type streamConfig struct {
+		Copies int `json:"num_replicas"`
+	}
 	type streamInfo struct {
+		Config  streamConfig    `json:"config"`
 		State   *streamState    `json:"state"`
 		Cluster json.RawMessage `json:"cluster"`
 		listed  *streamState
@@ -1073,7 +1077,7 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 
 	const asked, role = 50, "stored-at-role"
 	const lanes = bus.KeptTopicPrefix + ">"
-	const leader = `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}`
+	const leader = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 	unfinished := errors.New("neither an absent message nor an unreadable one")
 	for _, row := range []struct {
 		name    string
@@ -1084,8 +1088,9 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		setup   func(t *testing.T)
 		answer  func(info *streamInfo)
 	}{
-		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
-		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"no leader is named", `{"name":"cluster","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"a member that names itself answers, with no term as the leader", `{"name":"cluster","leader":"n1"}`, streamState{}, unfinished, false, nil, nil},
 		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream's start passes it between the two answers", leader, streamState{First: 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, true, nil, func(info *streamInfo) {
@@ -1113,7 +1118,7 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			if row.setup != nil {
 				row.setup(t)
 			}
-			info := &streamInfo{State: &row.state, Cluster: json.RawMessage(row.cluster)}
+			info := &streamInfo{Config: streamConfig{Copies: 3}, State: &row.state, Cluster: json.RawMessage(row.cluster)}
 			if row.answer != nil {
 				row.answer(info)
 			}
