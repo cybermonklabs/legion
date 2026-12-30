@@ -17,6 +17,7 @@ const (
 	noWrite       = "nothing"
 	noRoute       = "none"
 	issueGroup    = "issues"
+	agentGroup    = "agents"
 	groupFloor    = 0.1
 	groupsWeighed = 3
 	routeFloor    = 0.4
@@ -46,6 +47,9 @@ const severalQuestion = "Does `request` ask the assistant for two or more differ
 	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
 	"answers, and when it asks for no write."
 
+const sessionOnIssueQuestion = "Does the AI agent session that `request` speaks of work on an issue that `request` or " +
+	"`page` names, or hold that issue's claim? Answer no when `request` speaks of no agent session."
+
 type postRule struct{ id, question, rule string }
 
 var postRules = []postRule{
@@ -69,11 +73,13 @@ var postRules = []postRule{
 // catalogue's own words, against the request and the page it was typed on. The first call asks
 // together which group of records the first write falls in, with an explicit answer that the words
 // ask for no write; whether they tell the assistant to do something; whether they ask for more than
-// one write; and whether they ask for a comment, a suggestion or a message to an agent, which the bar
-// posts on an issue. The second asks the route among the operations of the groups that the first
-// answer weighs, with an explicit answer that none fits, and, when the words ask for more than one
-// write, the group of the next one. The third asks the next route among that group's operations,
-// and the issue group's where the first answer asks for a write the bar posts on an issue. Words
+// one write; whether they ask for a comment, a suggestion or a message to an agent, which the bar
+// posts on an issue; and whether the agent session they speak of works on an issue that they or the
+// page name. The second asks the route among the operations of the groups that the first answer
+// weighs, with an explicit answer that none fits, and, when the words ask for more than one write,
+// the group of the next one. The third asks the next route among that group's operations, and the
+// issue group's where the first answer asks for a write the bar posts on an issue. A message to an
+// agent session that works on a named issue is offered no write of the agent group. Words
 // that tell the assistant nothing choose no operation, and so does a route chosen with a
 // probability under 0.4 where the words ask for one write.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
@@ -105,9 +111,10 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, error) {
 	first := map[string]agentloop.Question{
-		"group":     choice(c.groupOptions(true), "%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the group of the first.", askedOn),
-		"instructs": noul("%s", instructsQuestion),
-		"several":   noul("%s%s", askedOn, severalQuestion),
+		"group":            choice(c.groupOptions(true), "%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the group of the first.", askedOn),
+		"instructs":        noul("%s", instructsQuestion),
+		"several":          noul("%s%s", askedOn, severalQuestion),
+		"session-on-issue": noul("%s%s", askedOn, sessionOnIssueQuestion),
 	}
 	for _, rule := range postRules {
 		first["rule:"+rule.id] = noul("%s%s", askedOn, rule.question)
@@ -129,6 +136,10 @@ func (c chooser) choose() ([]string, error) {
 				weighed = append(weighed, issueGroup)
 			}
 		}
+	}
+	onIssue := found.yes("rule:agent") && found.yes("session-on-issue")
+	if onIssue {
+		weighed = slices.DeleteFunc(weighed, func(held string) bool { return held == agentGroup })
 	}
 	var offered []goingapi.Operation
 	for _, held := range weighed {
@@ -157,6 +168,9 @@ func (c chooser) choose() ([]string, error) {
 	}
 	done := slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })
 	nextOffered := c.writes[next]
+	if onIssue && next == agentGroup {
+		nextOffered = nil
+	}
 	if rules.Len() > 0 {
 		nextOffered = append(slices.Clone(nextOffered), c.writes[issueGroup]...)
 	}

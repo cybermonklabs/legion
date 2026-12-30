@@ -282,6 +282,60 @@ func TestAWriteTheBarPostsOnAnIssueWeighsTheIssueGroupAndSaysWhy(t *testing.T) {
 	}
 }
 
+func TestAMessageToTheSessionOfANamedIssueIsOfferedNoWriteOfTheAgentGroup(t *testing.T) {
+	t.Parallel()
+	answer := func(agent, onIssue, several bool, group, first, next, third string) func(int, string) agentloop.Decision {
+		return func(call int, id string) agentloop.Decision {
+			switch {
+			case call == 1 && (id == "rule:agent" && agent || id == "session-on-issue" && onIssue || id == "several" && several):
+				return yes()
+			case call == 2 && id == "next":
+				return picked(next, 0.8)
+			case call == 3 && id == "route":
+				return picked(third, 0.7)
+			}
+			return firstThen(group, picked(first, 0.8))(call, id)
+		}
+	}
+	chosen, calls, err := choose(t, answer(true, true, false, "agents", changeIssue, "", ""), Request{Words: "tell the agent on DEMO-4 to rebase"})
+	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
+		t.Fatalf("chosen = %v, %v", chosen, err)
+	}
+	if question := calls[0].questions["session-on-issue"]; !strings.Contains(question.Instructions, "work on an issue that `request` or `page` names") {
+		t.Errorf("the first call asks %q; want whether the agent session works on a named issue", question.Instructions)
+	}
+	if got := offered(t, calls[1].questions["route"]); !same(got, createIssue, changeIssue, noRoute) {
+		t.Errorf("a message to the session of a named issue offers %v; want the issue group's writes alone", got)
+	}
+	for _, row := range []struct {
+		name           string
+		agent, onIssue bool
+	}{{"a message to a session of no named issue", true, false}, {"no message to an agent", false, true}} {
+		_, calls, err = choose(t, answer(row.agent, row.onIssue, false, "agents", messageAgent, "", ""), Request{Words: "message session ses_1: rebase"})
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if got := offered(t, calls[1].questions["route"]); !slices.Contains(got, messageAgent) {
+			t.Errorf("%s offers %v; want the agent group's writes", row.name, got)
+		}
+	}
+	chosen, calls, err = choose(t, answer(true, true, true, "asks", resolveAsk, "agents", createIssue), Request{Words: "resolve the ask and tell the agent on DEMO-4 to rebase"})
+	if err != nil || !slices.Equal(chosen, []string{resolveAsk, createIssue}) {
+		t.Fatalf("two writes chose %v, %v", chosen, err)
+	}
+	if got := offered(t, calls[2].questions["route"]); !same(got, createIssue, changeIssue, noRoute) {
+		t.Errorf("a next message to the session of a named issue offers %v; want the issue group's writes alone", got)
+	}
+	_, calls, err = choose(t, answer(true, false, true, "asks", resolveAsk, "agents", messageAgent), Request{Words: "resolve the ask and message session ses_1"})
+	if got := offered(t, calls[2].questions["route"]); err != nil || !same(got, messageAgent, createIssue, changeIssue, noRoute) {
+		t.Errorf("a next message to a session of no named issue offers %v, %v; want the agent and issue groups' writes", got, err)
+	}
+	_, calls, err = choose(t, answer(true, true, true, "issues", changeIssue, "asks", resolveAsk), Request{Words: "tell the agent on DEMO-4 to rebase and resolve its ask"})
+	if got := offered(t, calls[2].questions["route"]); err != nil || !same(got, resolveAsk, retractAsk, createIssue, noRoute) {
+		t.Errorf("a next write of another group offers %v, %v; want that group's writes and the issue group's", got, err)
+	}
+}
+
 func TestTheGroupsTheFirstAnswerWeighsJoinTheRouteChoice(t *testing.T) {
 	t.Parallel()
 	answer := func(call int, id string) agentloop.Decision {
