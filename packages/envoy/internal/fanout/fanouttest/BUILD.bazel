@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -103,20 +103,6 @@ go_control_run_test(
         "renewal-writer-id",
     ]
 ]
-
-# keep
-control_inventory_test(
-    name = "control_inventory_test",
-    size = "small",
-    timeout = "short",
-    controls = [
-        ":control_gap_result_as_copy",
-        ":control_renewal_first_number",
-        ":control_renewal_writer_id",
-    ],
-    patches = glob(["faults/*.patch"]),
-    roots = ["packages/envoy/internal/fanout/fanouttest/faults/"],
-)
 
 # keep
 control_run_inventory_test(

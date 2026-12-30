@@ -356,7 +356,7 @@ func TestGapCodecUsesOnlyItsLostNumberAndRequiresItsHeaders(t *testing.T) {
 		if got, err := native.ParseCopyHeader(lines); err != nil || got != header {
 			t.Fatalf("gap headers at lost number %d: %+v, %v", number, got, err)
 		}
-		for _, field := range []string{native.CopyHeaderChange, native.CopyHeaderLogID} {
+		for _, field := range []string{native.HeaderChange, native.HeaderLogID} {
 			values := lines[field]
 			delete(lines, field)
 			if _, err := native.ParseCopyHeader(lines); err == nil {

@@ -177,7 +177,7 @@ func (w *Writer) run(s *session, quiet bool, req request, seq uint64, storedAt i
 	var result Result
 	known, at := seq, storedAt
 	var observed *Result
-	if req.copy.Kind != native.CopyKindGap {
+	if req.copy.Kind != native.SessionLiveGap {
 		for logID, floor := range s.floors {
 			if floor.Header.Change != req.copy.Change {
 				delete(s.floors, logID)
@@ -227,7 +227,7 @@ func (w *Writer) run(s *session, quiet bool, req request, seq uint64, storedAt i
 }
 
 func coveredResult(req request, standing *Result) (Result, bool) {
-	if standing == nil || req.copy.Kind == native.CopyKindGap || standing.Header.LogID != req.message.LogID || floorLogSeq(standing) < req.message.Seq {
+	if standing == nil || req.copy.Kind == native.SessionLiveGap || standing.Header.LogID != req.message.LogID || floorLogSeq(standing) < req.message.Seq {
 		return Result{}, false
 	}
 	result := *standing
@@ -236,7 +236,7 @@ func coveredResult(req request, standing *Result) (Result, bool) {
 }
 
 func floorLogSeq(r *Result) uint64 {
-	if r.Header.Kind == native.CopyKindGap {
+	if r.Header.Kind == native.SessionLiveGap {
 		return r.Gap.LastLostLogSeq
 	}
 	return r.Header.LogSeq
@@ -248,7 +248,7 @@ func storedResult(raw *nats.RawStreamMsg) (Result, error) {
 		return Result{}, err
 	}
 	r := Result{Answer: Answer{Outcome: Stored, Seq: raw.Sequence}, Before: header.MailboxBefore, At: raw.Time.UnixNano(), Header: header}
-	if header.Kind == native.CopyKindGap {
+	if header.Kind == native.SessionLiveGap {
 		r.Gap, err = native.DecodeFanoutGap(raw.Data)
 	}
 	return r, err
@@ -266,7 +266,7 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 		r.Err = w.readErr
 		return r, known, at, standing
 	}
-	if req.copy.Kind == native.CopyKindGap {
+	if req.copy.Kind == native.SessionLiveGap {
 		r.Gap, err = native.DecodeFanoutGap(req.copy.Body)
 		if err != nil {
 			r.Err = err
@@ -277,8 +277,8 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 	for {
 		r.Before = known
 		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
-		if req.copy.Kind == native.CopyKindGap {
-			r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, MessageID: req.copy.MessageID, Change: req.copy.Change, Kind: native.CopyKindGap}
+		if req.copy.Kind == native.SessionLiveGap {
+			r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, MessageID: req.copy.MessageID, Change: req.copy.Change, Kind: native.SessionLiveGap}
 		}
 		lines, err := r.Header.Encode()
 		if err != nil {
@@ -312,7 +312,7 @@ func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int
 					r.Err = parseErr
 					return r, known, at, standing
 				}
-				if observed.Header.Kind == native.CopyKindGap && observed.Gap.LastLostLogSeq == 0 && observed.Header.Change == req.copy.Change && observed.Header.LogID == req.message.LogID && fallback != nil {
+				if observed.Header.Kind == native.SessionLiveGap && observed.Gap.LastLostLogSeq == 0 && observed.Header.Change == req.copy.Change && observed.Header.LogID == req.message.LogID && fallback != nil {
 					observed, parseErr = storedResult(fallback)
 					if parseErr != nil {
 						r.Err = parseErr
@@ -395,10 +395,10 @@ func (w *Writer) settle(ctx context.Context, msg *nats.Msg, expected native.Copy
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if fallback == nil && header.Kind != native.CopyKindGap && header.Change == expected.Change && header.LogID == source.LogID {
+		if fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
 			fallback = raw
 		}
-		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.CopyKindGap && header.Kind != native.CopyKindGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {
+		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.SessionLiveGap && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {
 			found = raw
 		}
 		if header.MailboxBefore == known {

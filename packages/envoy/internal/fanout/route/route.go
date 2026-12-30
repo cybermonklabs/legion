@@ -71,17 +71,17 @@ const (
 	// KindMessage is the message's stored text, after the cut of what the session may not see and
 	// without github_body. Where the message's mention keys pass their bound, the copy goes without
 	// them, and a mention may then show twice.
-	KindMessage = native.CopyKindMessage
+	KindMessage = native.SessionMailCopyKindMessage
 	// KindTooLarge is the listener's word in place of a text whose finished body passes copyrules'
 	// bound, with the message's own other fields. Its summary is left out where the message names a
 	// project besides its origin_project or route cannot tell. Where the word does not fit with the
 	// mention keys they go, and then all of the word but its topic.
-	KindTooLarge = native.CopyKindTooLarge
+	KindTooLarge = native.SessionMailCopyKindTooLarge
 	// KindGap is fan-out's entry that mail may be missing.
-	KindGap = native.CopyKindGap
+	KindGap = native.SessionLiveGap
 	// KindProjectRemoved is fan-out's word that the session's rights no longer hold a project: the
 	// project's key and no text, written with the entry that dropped it.
-	KindProjectRemoved = native.CopyKindProjectRemoved
+	KindProjectRemoved = native.SessionMailCopyKindProjectRemoved
 )
 
 // Verdict is everything route decides for one message: its copies, each session's in the order they

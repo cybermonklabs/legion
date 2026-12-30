@@ -61,7 +61,7 @@ func TestDayMessageRoutesTheStoredEnvelopeToItsListedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Copies) != 1 || len(v.Dropped) != 0 || v.Copies[0].Session != "a" || v.Copies[0].Kind != native.CopyKindMessage {
+	if len(v.Copies) != 1 || len(v.Dropped) != 0 || v.Copies[0].Session != "a" || v.Copies[0].Kind != native.SessionMailCopyKindMessage {
 		t.Fatalf("route verdict: %+v; want a's message copy without a drop", v)
 	}
 }

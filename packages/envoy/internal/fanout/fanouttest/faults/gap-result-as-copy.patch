@@ -5,7 +5,7 @@ diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/env
  		return
  	}
  	logSeq := r.Header.LogSeq
--	gap := r.Header.Kind == native.CopyKindGap
+-	gap := r.Header.Kind == native.SessionLiveGap
 +	gap := false
  	if gap {
  		logSeq = 0

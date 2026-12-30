@@ -25,7 +25,7 @@ func TestRowNeverMovesBackForCoveredCopyResults(t *testing.T) {
 	}
 	row.apply(rowChange{seq: 15, copy: &copywrite.Result{
 		Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 3}, Before: 2, At: 300,
-		Header: native.CopyHeader{MailboxID: "mailbox", Kind: native.CopyKindGap},
+		Header: native.CopyHeader{MailboxID: "mailbox", Kind: native.SessionLiveGap},
 	}})
 	before := row.row
 	before.Steps = slices.Clone(row.row.Steps)
@@ -64,10 +64,10 @@ func TestCoveredCopyMakesAStandingGapRow(t *testing.T) {
 				LogTime: 100, StoredAt: 110, MessageID: strings.Repeat("a", 64), Change: tc.change,
 			}}
 			standing := copywrite.Result{
-				Copy:   route.Copy{Kind: native.CopyKindMessage, MessageID: strings.Repeat("b", 64), Change: 2},
+				Copy:   route.Copy{Kind: native.SessionMailCopyKindMessage, MessageID: strings.Repeat("b", 64), Change: 2},
 				Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 2},
 				Before: 1, At: 200,
-				Header: native.CopyHeader{MailboxID: "mailbox", MailboxBefore: 1, LogID: "log", Kind: native.CopyKindGap, MessageID: strings.Repeat("c", 64), Change: 3},
+				Header: native.CopyHeader{MailboxID: "mailbox", MailboxBefore: 1, LogID: "log", Kind: native.SessionLiveGap, MessageID: strings.Repeat("c", 64), Change: 3},
 			}
 			standing.Gap = native.FanoutGap{Reason: tc.reason, LastLostLogSeq: tc.lastLost, Since: 1}
 			row.apply(rowChange{seq: 40, copy: &standing})
@@ -91,7 +91,7 @@ func TestCoveredCopyMakesAStandingGapRow(t *testing.T) {
 			}
 			later := copywrite.Result{
 				Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 3}, Before: 2, At: 300,
-				Header: native.CopyHeader{MailboxID: "mailbox", LogID: "log", LogSeq: 51, LogTime: 250, Kind: native.CopyKindMessage, MessageID: strings.Repeat("d", 64), Change: 3},
+				Header: native.CopyHeader{MailboxID: "mailbox", LogID: "log", LogSeq: 51, LogTime: 250, Kind: native.SessionMailCopyKindMessage, MessageID: strings.Repeat("d", 64), Change: 3},
 			}
 			row.apply(rowChange{seq: 51, copy: &later})
 			wantHistory := []uint64{2}

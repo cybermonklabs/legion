@@ -44,7 +44,7 @@ func TestNoNumberGapKeepsTheQualifyingCopyFloor(t *testing.T) {
 						}
 					}
 					c, m := copyFor("session", contextID, 100)
-					c.Kind, c.MessageID = native.CopyKindGap, strings.Repeat("b", 64)
+					c.Kind, c.MessageID = native.SessionLiveGap, strings.Repeat("b", 64)
 					var err error
 					c.Body, err = (native.FanoutGap{Reason: native.FanoutGapSubagentMailBeforeList, Since: 1}).Encode()
 					if err != nil {
@@ -68,7 +68,7 @@ func TestNoNumberGapKeepsTheQualifyingCopyFloor(t *testing.T) {
 			if got.Answer.Outcome != Stored || info.State.Msgs != tc.wantCopies {
 				t.Fatalf("no-number gap lost or invented a copy floor: result=%+v messages=%d want=%d", got, info.State.Msgs, tc.wantCopies)
 			}
-			if tc.name == "same-stay-log" && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.CopyKindGap) {
+			if tc.name == "same-stay-log" && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.SessionLiveGap) {
 				t.Fatalf("fallback did not name the earlier qualifying copy: %+v", got)
 			}
 		})

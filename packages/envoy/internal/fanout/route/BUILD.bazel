@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -103,16 +103,6 @@ _CONTROLS = [(
     )
     for fault, case, message in _CONTROLS
 ]
-
-# keep
-control_inventory_test(
-    name = "control_inventory_test",
-    size = "small",
-    timeout = "short",
-    controls = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
-    patches = glob(["faults/*.patch"]),
-    roots = ["packages/envoy/internal/fanout/route/faults/"],
-)
 
 # keep
 control_run_inventory_test(

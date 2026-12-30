@@ -114,7 +114,7 @@ func TestLostGapAnswerFindsOwnCopyWithoutTransportHeaders(t *testing.T) {
 			w.reads = withoutConditions{JetStreamContext: reads}
 			defer closeWriter(t, w)
 			c, m := copyFor(reason, strings.Repeat("a", 64), 1)
-			c.Kind, c.ListSeq = native.CopyKindGap, 0
+			c.Kind, c.ListSeq = native.SessionLiveGap, 0
 			var err error
 			c.Body, err = (native.FanoutGap{Reason: reason, LastLostLogSeq: 50, Since: 1}).Encode()
 			if err != nil {
@@ -178,7 +178,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	}
 	enqueue(15)
 	gap, gapMessage := copyFor("session", contextID, 15)
-	gap.Kind = native.CopyKindGap
+	gap.Kind = native.SessionLiveGap
 	var err error
 	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, Since: 1}).Encode()
 	if err != nil {
@@ -198,7 +198,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 				t.Fatalf("covered result does not name standing copy: %+v", got)
 			}
 		}
-		if i == 2 && (got.Copy.Kind != native.CopyKindGap || got.Answer.Seq != 3) {
+		if i == 2 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
 			t.Fatalf("source watermark suppressed gap: %+v", got)
 		}
 	}
@@ -213,7 +213,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last.Header.Get(native.CopyHeaderLogSeq) != "30" || last.Header.Get(native.CopyHeaderMailboxBefore) != "3" {
+	if last.Header.Get(native.HeaderLogSeq) != "30" || last.Header.Get(native.HeaderMailboxBefore) != "3" {
 		t.Fatalf("later copy was not written after gap: %v", last.Header)
 	}
 	c, m := copyFor("session", contextID, 5)
@@ -375,7 +375,7 @@ func TestGapHeaderKeepsItsIdentity(t *testing.T) {
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
 	c, m := copyFor("session", strings.Repeat("a", 64), 90)
-	c.Kind, c.Change, c.MessageID = native.CopyKindGap, 7, strings.Repeat("b", 64)
+	c.Kind, c.Change, c.MessageID = native.SessionLiveGap, 7, strings.Repeat("b", 64)
 	m.LogID = "gap-log"
 	var err error
 	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}).Encode()
@@ -396,7 +396,7 @@ func TestGapHeaderKeepsItsIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header.LogID != m.LogID || header.Change != c.Change || header.MessageID != c.MessageID || header.Kind != native.CopyKindGap || header.LogSeq != 0 || header.ListSeq != 0 || header.LogTime != 0 || got.Gap.LastLostLogSeq != 50 {
+	if header.LogID != m.LogID || header.Change != c.Change || header.MessageID != c.MessageID || header.Kind != native.SessionLiveGap || header.LogSeq != 0 || header.ListSeq != 0 || header.LogTime != 0 || got.Gap.LastLostLogSeq != 50 {
 		t.Fatalf("gap lost its own identity or named a source: %+v", header)
 	}
 }
@@ -434,7 +434,7 @@ func TestRefusalGapFloorCoversWaitingCopies(t *testing.T) {
 	contextID := strings.Repeat("a", 64)
 	old := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	gap, gapMessage := copyFor("session", contextID, 90)
-	gap.Kind, gap.MessageID = native.CopyKindGap, strings.Repeat("b", 64)
+	gap.Kind, gap.MessageID = native.SessionLiveGap, strings.Repeat("b", 64)
 	var err error
 	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}).Encode()
 	if err != nil {
@@ -477,12 +477,12 @@ func TestRefusalGapFloorCoversWaitingCopies(t *testing.T) {
 	close(release)
 	for _, seq := range []uint64{40, 50} {
 		got := result(t, done)
-		if got.Answer.Outcome != Stored || got.Answer.Seq != 1 || got.Header.Kind != native.CopyKindGap || got.Header.LogID != "log" || got.Header.Change != 1 || got.Header.MessageID != gap.MessageID || got.Header.LogSeq != 0 || got.Copy.MessageID != fmt.Sprintf("%064x", seq) || got.Gap.LastLostLogSeq != 50 {
+		if got.Answer.Outcome != Stored || got.Answer.Seq != 1 || got.Header.Kind != native.SessionLiveGap || got.Header.LogID != "log" || got.Header.Change != 1 || got.Header.MessageID != gap.MessageID || got.Header.LogSeq != 0 || got.Copy.MessageID != fmt.Sprintf("%064x", seq) || got.Gap.LastLostLogSeq != 50 {
 			t.Fatalf("gap floor did not cover source %d with the standing gap: %+v", seq, got)
 		}
 	}
 	got := result(t, done)
-	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || got.Before != 1 || got.Header.LogSeq != 51 || got.Header.Kind != native.CopyKindMessage {
+	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || got.Before != 1 || got.Header.LogSeq != 51 || got.Header.Kind != native.SessionMailCopyKindMessage {
 		t.Fatalf("source above gap floor was not copied: %+v", got)
 	}
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
@@ -496,7 +496,7 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 	contextID := strings.Repeat("a", 64)
 	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "missing-change", "bad-change"} {
 		t.Run(name, func(t *testing.T) {
-			header := native.CopyHeader{MailboxID: "mailbox", LogID: "log", Change: 1, MessageID: strings.Repeat("a", 64), Kind: native.CopyKindGap}
+			header := native.CopyHeader{MailboxID: "mailbox", LogID: "log", Change: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionLiveGap}
 			gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}
 			switch name {
 			case "earlier-stay":
@@ -512,9 +512,9 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			}
 			switch name {
 			case "missing-change":
-				delete(lines, native.CopyHeaderChange)
+				delete(lines, native.HeaderChange)
 			case "bad-change":
-				lines[native.CopyHeaderChange] = []string{"not-a-change"}
+				lines[native.HeaderChange] = []string{"not-a-change"}
 			}
 			body, err := gap.Encode()
 			if err != nil {
@@ -538,11 +538,11 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 				}
 				return
 			}
-			if got.Answer.Outcome != Stored || got.Answer.Seq != ack.Sequence+1 || got.Header.Kind != native.CopyKindMessage || got.Header.LogSeq != 40 || got.Header.Change != 1 {
+			if got.Answer.Outcome != Stored || got.Answer.Seq != ack.Sequence+1 || got.Header.Kind != native.SessionMailCopyKindMessage || got.Header.LogSeq != 40 || got.Header.Change != 1 {
 				t.Fatalf("unrelated gap suppressed source 40: %+v", got)
 			}
 			raw, err := reads.GetMsg("ENVOY_MAILBOXES", got.Answer.Seq)
-			if err != nil || raw.Header.Get(native.CopyHeaderMailboxBefore) != strconv.FormatUint(ack.Sequence, 10) {
+			if err != nil || raw.Header.Get(native.HeaderMailboxBefore) != strconv.FormatUint(ack.Sequence, 10) {
 				t.Fatalf("gap revision was not the next write's condition: %+v, %v", raw, err)
 			}
 		})
@@ -559,7 +559,7 @@ func TestGapIsNotSettledByASourceCopy(t *testing.T) {
 	closeWriter(t, old)
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	c.Kind, c.MessageID = native.CopyKindGap, strings.Repeat("c", 64)
+	c.Kind, c.MessageID = native.SessionLiveGap, strings.Repeat("c", 64)
 	var err error
 	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, Since: 1}).Encode()
 	if err != nil {
@@ -567,7 +567,7 @@ func TestGapIsNotSettledByASourceCopy(t *testing.T) {
 	}
 	got := send(t, w, c, m)
 	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
-	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || got.Header.Kind != native.CopyKindGap || err != nil || info.State.Msgs != 2 {
+	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || got.Header.Kind != native.SessionLiveGap || err != nil || info.State.Msgs != 2 {
 		t.Fatalf("gap settled as a source copy instead of its own notice: %+v, %+v, %v", got, info, err)
 	}
 }

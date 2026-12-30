@@ -565,7 +565,7 @@ func (rs *rowSession) apply(change rowChange) {
 		return
 	}
 	logSeq := r.Header.LogSeq
-	gap := r.Header.Kind == native.CopyKindGap
+	gap := r.Header.Kind == native.SessionLiveGap
 	if gap {
 		logSeq = 0
 		if rs.row.Copy == 0 || (rs.row.LogID == r.Header.LogID && rs.row.Change == r.Header.Change) {
