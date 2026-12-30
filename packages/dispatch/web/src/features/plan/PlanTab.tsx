@@ -449,15 +449,12 @@ export function PlanTab({
       <div data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
-          action={
-            <>
-              <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
-              <ReplacingUploadNote />
-            </>
-          }
           label="Plan empty state"
           message={`${issueKey} has no plan document. Make one with:`}
-        />
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
         <Tasks
           active={active}
           addressed={addressed}

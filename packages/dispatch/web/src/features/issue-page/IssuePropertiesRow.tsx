@@ -362,12 +362,12 @@ export function HeaderLabels({
     <>
       {}
       <div
-        className={`flex h-[20px] min-w-0 flex-[1_1_0] flex-wrap gap-1.5 overflow-hidden ${measuring ? "invisible" : ""}`}
+        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "invisible" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
         style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
       >
-        <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
+        <span aria-hidden="true" className="-mr-1 h-5 w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
           <HeaderLabelChip key={label} label={label} words={PAGE_WORDS} />
         ))}
