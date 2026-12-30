@@ -448,8 +448,6 @@ type turnSavepoint struct {
 	root *turnTx
 }
 
-func (t *turnTx) Unwrapped() pgx.Tx { return t.Tx }
-
 func (s *turnSavepoint) Unwrapped() pgx.Tx { return s.Tx }
 
 func (t *turnTx) Begin(ctx context.Context) (pgx.Tx, error) {
