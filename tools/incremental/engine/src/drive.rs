@@ -420,9 +420,9 @@ struct Drive<'a, 'b> {
     alone: BTreeSet<String>,
     /// The units that made their outputs a second time.
     twice: BTreeSet<String>,
-    /// The units that no list of this run names any more, each with how many units had an end when that was found. No end
-    /// settles them, so they count as settled then: whoever was decided after that does not wait for them again.
-    gone: HashMap<String, usize>,
+    /// The units that a round of [`Drive::list_again`] held back because another one wrote where they read after they were
+    /// decided. Each is held back so once in a pass.
+    held_late: BTreeSet<String>,
     open: HashMap<u64, Open>,
     /// Whether a unit made something anew that the load of the project had read, or another run something on which this pass
     /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
@@ -493,7 +493,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             queue: Vec::new(),
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
-            gone: HashMap::new(),
+            held_late: BTreeSet::new(),
             open: HashMap::new(),
             is_late: false,
             busy: Vec::new(),
@@ -623,15 +623,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             return Ok(false);
         }
         // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
-        // asked about in the round below, whenever that one was listed. One that is gone counts as settled when it was found
-        // so, and anew where it came back and was settled since.
-        for unit in self.engine.take_gone()? {
-            let since = self.settled.get(&unit).map(|one| one.settled);
-            let at = self.gone.entry(unit).or_insert(self.count);
-            if since.is_some_and(|since| since > *at) {
-                *at = self.count;
-            }
-        }
+        // asked about in the round below, whenever that one was listed.
+        self.engine.take_gone()?;
         self.plan = Plan::default();
         self.list(None)?;
         // Each unit that this round holds back, with what it waits for.
@@ -651,11 +644,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             for unit in ready {
                 let one = self.settled.get(&unit.unit);
-                // The later of its end and the moment when it was found gone: a unit that ran in this run and is gone now
-                // took away what it made.
                 let is_before = |one: &Settled, other: &str| {
-                    let settled = self.settled.get(other).map(|other| other.settled);
-                    settled.max(self.gone.get(other).copied()).is_some_and(|at| at <= one.decided)
+                    self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
                 };
                 // What a unit needs is the other one with all that it made, unless that one is needed alone.
                 let has_all = |one: &Settled, need: &str| {
@@ -676,11 +666,15 @@ impl<'a, 'b> Drive<'a, 'b> {
                 // made its outputs a second time. Its record says what it saw, so the next run goes on from there.
                 let late = self.plan.reads(&unit.unit).filter(|other| !is_before(one, other));
                 let late: BTreeSet<&str> = late.collect();
-                let sees_another = || {
-                    otherwise.contains(&unit.unit) || !late.is_empty() && self.engine.sees_another(&unit.unit, &late)
-                };
-                if !self.twice.contains(&unit.unit) && sees_another() {
-                    let why = if otherwise.contains(&unit.unit) {
+                let is_otherwise = otherwise.contains(&unit.unit);
+                let seen =
+                    if is_otherwise || late.is_empty() { None } else { self.engine.sees_another(&unit.unit, &late) };
+                // A unit is decided again once for what was written after it was decided. Where that changes again, or no
+                // decision can make it see the same, it settles as it is: deciding it once more would start nothing new, and
+                // what it read can go on changing in this run. The next run starts it.
+                let is_again = seen.is_some() && self.held_late.insert(unit.unit.clone());
+                if !self.twice.contains(&unit.unit) && (is_otherwise || is_again) {
+                    let why = if is_otherwise {
                         "the plug-in, which answers otherwise now than its run saw".to_owned()
                     } else {
                         let late: Vec<&str> = late.iter().copied().collect();
@@ -689,6 +683,9 @@ impl<'a, 'b> Drive<'a, 'b> {
                     held.insert(unit.unit.clone(), why);
                     self.plan.hold_back(&unit.unit)?;
                     continue;
+                }
+                if let Some(why) = seen.filter(|_| one.end.is_good()) {
+                    self.engine.starts_next_run(&unit.unit, why);
                 }
                 let is_good = one.end.is_good();
                 if is_good && unit.makes {
