@@ -11,7 +11,7 @@ export interface Segment<Value extends string = string> {
 }
 
 const TARGET =
-  "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-11 any-pointer-coarse:before:-translate-y-1/2";
+  "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
 
 const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";

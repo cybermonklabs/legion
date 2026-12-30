@@ -1,16 +1,64 @@
 package sandboxcanary
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 const reachTimeout = 5 * time.Second
+
+func TestSandboxHostsMatchMountDigest(t *testing.T) {
+	digest, configured := os.LookupEnv("LEGION_SANDBOX_HOSTS_DIGEST")
+	if !configured {
+		t.Skip("LEGION_SANDBOX_HOSTS_DIGEST is unset. The hosts mount check is inactive. Pull-request CI takes its sandbox options from the comparison base.")
+	}
+	if digest == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTS_DIGEST is empty")
+	}
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" {
+		t.Fatal("TEST_SRCDIR is unset")
+	}
+	runfile := os.Getenv("LEGION_SANDBOX_HOSTS_RUNFILE")
+	if runfile == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTS_RUNFILE is unset or empty")
+	}
+	fixture, err := os.ReadFile(filepath.Join(runfiles, runfile))
+	if err != nil {
+		t.Fatalf("read hosts fixture: %v", err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("hosts fixture is empty")
+	}
+	mounted, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		t.Fatalf("read /etc/hosts: %v", err)
+	}
+	if len(mounted) == 0 {
+		t.Fatal("/etc/hosts is empty")
+	}
+	mountedSum := sha256.Sum256(mounted)
+	if got := fmt.Sprintf("%x", mountedSum[:6]); got != digest {
+		t.Fatalf("/etc/hosts has digest %s, want %s from LEGION_SANDBOX_HOSTS_DIGEST", got, digest)
+	}
+	fixtureSum := sha256.Sum256(fixture)
+	if candidate := fmt.Sprintf("%x", fixtureSum[:6]); candidate != digest {
+		t.Logf("/etc/hosts matches the digest from the comparison base (%s). The candidate fixture has a different digest (%s), so only the mount digest was checked.", digest, candidate)
+		return
+	}
+	if !bytes.Equal(mounted, fixture) {
+		t.Errorf("/etc/hosts differs from the committed fixture %s", runfile)
+	}
+}
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {
 	interfaces, err := net.Interfaces()
