@@ -12,6 +12,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 DISPATCH_DB = [
     "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
     "TestTheReadLimitsPreflightPassesOnARealDispatch",
+    "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
 ]
 
 # keep
@@ -83,8 +84,10 @@ go_library(
         "oidcmint.go",
         "opendocs.go",
         "opendocs_day.go",
+        "opendocs_handover.go",
         "opendocs_judge.go",
         "opendocs_lines.go",
+        "opendocs_markers.go",
         "opendocs_mix.go",
         "opendocs_monitoring.go",
         "opendocs_series.go",
@@ -389,6 +392,7 @@ go_test(
         "loopseed_export_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
+        "opendocs_dispatch_db_hooks_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
@@ -495,9 +499,11 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -519,6 +525,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -528,9 +535,13 @@ go_test(
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:android": [

@@ -477,9 +477,10 @@ The copy takes no production credential, and no credential is an argument of a p
 
 ### Prerequisites
 
-- A namespace of its own with rights over `configmaps`, `secrets`, `services`, `deployments.apps` and its `scale`, `statefulsets.apps`, `pods`, `pods/exec`, `pods/log`, `persistentvolumeclaims`, `jobs.batch` and `replicasets.apps`.
+- A namespace of its own with rights over `configmaps`, `secrets`, `services`, `deployments.apps` and its `scale`, `statefulsets.apps` and its `scale`, `pods`, `pods/exec`, `pods/log`, `persistentvolumeclaims`, `jobs.batch` and `replicasets.apps`.
 
 - Quota: at the 16-vCPU tier the copy requests about 47 CPUs, 121Gi, 9 pods, 8 Services and four claims; the open-documents Job adds 4 CPUs and 8Gi.
+  Each Dispatch pod after the first (`up --dispatch-replicas`) adds 16.05 CPUs, its `--dispatch-memory` and 64Mi.
 
 - On the worker, the tools that `cluster.sh --help` names at its end.
 
@@ -511,7 +512,7 @@ A full run takes hours: start it with `setsid`, its output in a file.
 | `quick` | 2 min | 5 min | 0 to 5 min | none |
 | `full` | 10 min | 60 min | 0 to 39 min | until `refine.txt` is empty |
 
-By hand: `up`, `seed`, then `step`, `series`, `soak`, `replay-prepare` and `replay`, `open-docs`, `db-size` or `redeploy`, then `collect` and `down`.
+By hand: `up`, `seed`, then `step`, `series`, `soak`, `replay-prepare` and `replay`, `open-docs`, `db-size`, `redeploy` or `roll`, then `collect` and `down`.
 A step resets the copy, runs `loadgen run` in the runner, then the crash check, the stored-order check, `loadgen cgroup-merge` and `loadgen tables`.
 A Postgres volume under 15% free (`LOADTEST_PG_DISK_MIN_FREE_PCT`) before or during a step stops its load and fails it, since a full volume crash-loops Postgres.
 
@@ -529,6 +530,29 @@ The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadg
 By default (`DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 rooms and 1,000 document connections, so at most a multiple of 20.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.
+
+`up --dispatch-replicas` runs 1 to 9 Dispatch pods.
+Only `open-docs` runs on more than one: the other steps read profiles and metrics through a Service, which picks a pod for each connection.
+`cluster.sh roll` replaces the pods one at a time while the copy runs, so two builds serve together on one database.
+Let a roll end before its step does.
+
+Three measures go with `open-docs`:
+
+- `--markers` proves that no acknowledged edit is lost or stored twice.
+  Each edit types a text of its own, the sockets of a document spread over the Dispatch pods, and at the end the drive counts each marker in the stored text and compares the copies of each document.
+  It needs Dispatch's test hooks, which are on for that run alone.
+  `loadgen open-docs -recount` counts again from the files of an earlier run; as its control, delete one acknowledged marker from a copy of `stored-text.jsonl`, and the recount names it.
+  A roll lowers single readings of the open documents, so a marker run reports their lowest share and does not fail on it.
+  `--qualify-handover` also demands that a document changed its owner in the measured window, with acknowledged edits before and after: run `cluster.sh roll` beside it.
+
+- `--nats-down` stops NATS for a time inside the window, and reports PostgreSQL's CPU and the awareness messages that Dispatch sent through PostgreSQL.
+  It judges neither figure.
+  If the command is killed with SIGKILL in its outage, NATS stays stopped: `kubectl -n <ns> scale statefulset nats --replicas 3` starts it.
+
+- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
+  `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
+
+`loadgen open-docs --help` gives the files of a marker run, and `cluster.sh --help` those of each measure.
 
 ### What a run writes
 
