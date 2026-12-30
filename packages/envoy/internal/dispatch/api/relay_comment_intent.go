@@ -165,10 +165,9 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	return resolvedDelivery{
-		target: target, route: target.Target,
+		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		project: created.Project,
 	}, nil, nil
 }
 

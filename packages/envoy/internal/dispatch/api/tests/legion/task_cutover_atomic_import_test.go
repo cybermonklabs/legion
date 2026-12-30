@@ -26,7 +26,7 @@ import (
 )
 
 func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	rig := testserver.NewTaskWorkflowRig(t)
 	source := testserver.NewDependencyPlanIssue(t, rig.RouteTour, "source")
 	reference := "dispatch://" + source.Issue.Key

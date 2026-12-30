@@ -160,7 +160,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = forwardOf(role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
+			route.forward = forwardOf("", role, item, roleresolution.Resolution{State: roleresolution.Unclaimed}, nil, time.Now())
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}
@@ -283,7 +283,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				t.Helper()
 				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
 					postIntentComment: comment, postIntentTargets: targets,
-					forward: eventRoleForward(deps, event, role, contracts.Envelope{}, roleResolution{resolution: resolution, at: time.Now()})}}
+					forward: eventRoleForward(deps, &batchEvent{pendingEvent: pendingEvent{event: event}}, role, roleResolution{resolution: resolution, at: time.Now()})}}
 				state, err := decideIntentCopy(t.Context(), deps, send)
 				if err != nil {
 					t.Fatalf("decide the role's copy: %v", err)
