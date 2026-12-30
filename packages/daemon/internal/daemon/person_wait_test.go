@@ -110,11 +110,10 @@ func TestArchitectPersonWait(t *testing.T) {
 					ID string `json:"event_id"`
 				}
 				if err == nil && json.Unmarshal(m.Data, &envelope) == nil && envelope.ID == event.factID() {
-					sequence = m.Sequence
-					return true
+					sequence = max(sequence, m.Sequence)
 				}
 			}
-			return false
+			return sequence != 0
 		})
 		dispatchHandled(t, js, r.cfg.Project, sequence)
 		return sequence
@@ -180,6 +179,14 @@ func TestArchitectPersonWait(t *testing.T) {
 			t.Fatalf("ordinary wake delivery %s for ask %s has wait binding %q, error %v", prompt.DeliveryID, ask.ID, waitID, err)
 		}
 		take(prompt)
+		testwait.Eventually(t, "retire the ordinary wake delivery "+prompt.DeliveryID, func() bool {
+			var held bool
+			if err := r.pool.QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token=$1 and delivery_id=$2)`,
+				string(claim), prompt.DeliveryID).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			return !held
+		})
 		t.Logf("ordinary wake for ask %s reached architect %s as delivery %s", ask.ID, owner.session, prompt.DeliveryID)
 	}
 	readWait := func(id string) dispatch.WorkflowWait {
