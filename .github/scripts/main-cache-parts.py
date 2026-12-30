@@ -33,6 +33,9 @@ PARTS = {
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
+    # The Dispatch packages reached the 3,590 s step limit with 14 tests without a verdict (main
+    # 52725167490). So the API and store packages get a runner of their own.
+    'api': ('packages/envoy/internal/dispatch/api', 'packages/envoy/internal/dispatch/store'),
     'dispatch': ('packages/envoy/internal/dispatch',),
     # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
     # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
