@@ -435,6 +435,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   So the transaction that queues a start which names one, or that settles a catch-up which named one, also queues the catch-up for the next (`CatchUpOnTheNextApproval` in `internal/workflow/parked_decision.go`): nothing else has to come for the architect to hear it.
   Each message holds, tells and gives back the approval of its own step, document and versions alone.
   A start tells an approval only while its task holds the row, because its confirmation deletes what the task holds: an admission during the turn can have ended the approval, or kept the same one for the next run.
+  A task that an earlier release queued can hold an approval that it does not name, because that release compares the versions alone and moves what a replaced task held to the task after it.
+  So the confirmation of an architect's task first gives back each approval that the task does not name, and queues a catch-up for it, in one transaction.
   The turn that reads a start's task tells what the task names, so where the daemon takes the task back, for example after a provider error, all of it is owed again and the task holds it.
   The claim store owes the decisions again (`putBackARetakenConfirmation` in `internal/store/kept_decisions.go`).
   `keptTaskStore` in `internal/daemon/kept_task_store.go` wraps that store and owes the approval again, because the rules for an approval need the design gates, which neither the claim store nor the supervisor reads.

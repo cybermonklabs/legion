@@ -34,6 +34,18 @@ func (s keptTaskStore) PutDelivery(ctx context.Context, token claim.Token, d sup
 }
 
 func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (over bool, err error) {
+	// kept for one release: approval-held-by-versions
+	if !d.ConfirmedAt.IsZero() && claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		named, err := namedApproval(c.Token, d)
+		if err != nil {
+			return false, err
+		}
+		if err := s.st.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) error {
+			return s.engine.OweUnnamedApproval(ctx, tx, c.Token, d.ID, c.Tree, named)
+		}); err != nil {
+			return false, err
+		}
+	}
 	err = s.put(ctx, c.Token, d,
 		func() (err error) {
 			over, err = s.Store.PutClaimAndDelivery(ctx, c, d)
@@ -48,11 +60,11 @@ func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Clai
 
 func (s keptTaskStore) put(ctx context.Context, token claim.Token, d supervise.Delivery, write func() error,
 	writeTx func(context.Context, pgx.Tx) error) error {
-	approval, err := unconfirmedApproval(token, d)
+	approval, err := namedApproval(token, d)
 	if err != nil {
 		return err
 	}
-	if approval.Approved == 0 {
+	if approval.Approved == 0 || !d.ConfirmedAt.IsZero() {
 		return write()
 	}
 	return s.st.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
@@ -87,8 +99,8 @@ func (s keptTaskStore) RetireDelivery(ctx context.Context, c supervise.Claim, de
 	return over, nil
 }
 
-func unconfirmedApproval(token claim.Token, d supervise.Delivery) (record.KeptApproval, error) {
-	if !d.ConfirmedAt.IsZero() || len(d.Kept) == 0 {
+func namedApproval(token claim.Token, d supervise.Delivery) (record.KeptApproval, error) {
+	if len(d.Kept) == 0 {
 		return record.KeptApproval{}, nil
 	}
 	var named record.KeptDecisions
