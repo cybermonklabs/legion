@@ -35,7 +35,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if got := resolveWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "KEY_FILE": " /var/run/gateway/key "})).Writing.CommandBarModel.KeyFile; got != "/var/run/gateway/key" {
 			t.Errorf("KeyFile = %q, want the trimmed path", got)
 		}
-		refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "KEY_FILE": ""}), commandBarModel+"KEY_FILE missing")
+		refusedWith(t, mapWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE"), commandBarModel+"KEY_FILE missing")
 	},
 	commandBarModel + "TOKENS_PER_MINUTE": func(t *testing.T) {
 		over := strconv.Itoa(modelpace.Charge(going.LeastCallChars(), 0) + 1)

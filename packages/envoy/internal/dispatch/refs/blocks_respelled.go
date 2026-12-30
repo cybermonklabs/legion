@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type respellCandidate struct {
-	block              model.ArtifactBlock
+	block              pmdoc.BlockOffset
 	body, sum, excerpt string
 	storedAt           int
 }
 
-func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate) []respellCandidate {
+func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {
 	kept := candidates[:0]
 	untypedEnd, next := -1, 0
 	for _, candidate := range candidates {
