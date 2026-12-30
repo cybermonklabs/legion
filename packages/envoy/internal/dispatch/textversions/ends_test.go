@@ -202,3 +202,49 @@ func TestTwoWritersOfOneItemLeaveOneVersionOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestTheWriteOfAnEndStaysInItsPage(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const writeVersions = `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', $1 || item, 'ACME-1', 'ACME', item * 10 + $2::integer, $2::integer, timestamptz '2026-11-01 10:00:00+00' + $2::integer * interval '1 minute',
+		       text.body, 'event', to_tsvector('english', text.body)
+		  from generate_series(1, 400, $3::integer) item,
+		       lateral (select string_agg('word' || item * 7 + place, ' ') as body from generate_series(1, 30) place) text`
+	const edits, everyItem, oneItemAPage = 20, 1, 20
+	for _, table := range []struct {
+		name, setting string
+		stay          bool
+	}{
+		{"as migrated", `select 1`, true},
+		{"with full pages", `alter table search_text_versions set (fillfactor = 100)`, false},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), table.setting); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), writeVersions, table.name, 1, everyItem); err != nil {
+			t.Fatal(err)
+		}
+		tx, _ := textversionstest.BeginTransaction(t, database)
+		updates := func() (all, inPage int) {
+			if err := tx.QueryRow(t.Context(), `select pg_stat_get_xact_tuples_updated(t), pg_stat_get_xact_tuples_hot_updated(t)
+				from (select 'search_text_versions'::regclass::oid as t) versions`).Scan(&all, &inPage); err != nil {
+				t.Fatal(err)
+			}
+			return all, inPage
+		}
+		allBefore, inPageBefore := updates()
+		if _, err := tx.Exec(t.Context(), writeVersions, table.name, 2, oneItemAPage); err != nil {
+			t.Fatal(err)
+		}
+		ended, stayed := updates()
+		ended, stayed = ended-allBefore, stayed-inPageBefore
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if ended != edits || (stayed == ended) != table.stay {
+			t.Errorf("%s, %d of %d ends were written in the page of their version, want all: %t", table.name, stayed, ended, table.stay)
+		}
+	}
+}
