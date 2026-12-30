@@ -25,6 +25,23 @@ type windowSender interface {
 	WindowUntil(deadline func() time.Time) bus.Sender
 }
 
+func startWorkerBus(t *testing.T, url string, boot bootConfig) (state *startupState, exit func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	state = &startupState{
+		ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: boot, met: metrics.New(),
+		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
+	}
+	closeStream, closeNATS := state.connectMessageBus()
+	exit = sync.OnceFunc(func() {
+		cancel()
+		closeStream()
+		closeNATS()
+	})
+	t.Cleanup(exit)
+	return state, exit
+}
+
 // The boot's bus connections: a send through the outbox's reply path is answered under
 // natsgrant.DispatchOutboxInbox of ENVOY_MACHINE_ID, and one through Dispatch's other publishing connection under nats.go's
 // _INBOX., so the outbox's answers come where no session's grant publishes while the watches and
@@ -43,16 +60,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	if err := admin.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeStream, closeNATS := state.connectMessageBus()
-	exit := sync.OnceFunc(func() {
-		cancel()
-		closeStream()
-		closeNATS()
-	})
-	t.Cleanup(exit)
+	state, exit := startWorkerBus(t, url, bootConfig{MachineID: "host.example"})
 	for _, row := range []struct {
 		name   string
 		sender windowSender

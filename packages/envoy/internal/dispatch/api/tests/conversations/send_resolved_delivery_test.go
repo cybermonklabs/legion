@@ -423,10 +423,8 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
 			return api.SendOutcomeFailureForTest(&outcome)
 		}},
-		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "q1:btw", send: func(s *api.ServerForTest) string {
-			err := api.ServerSendSystemFrameForTest(s, context.Background(), api.NewSystemFrameForTest(api.SystemFrameFieldsForTest{
-				ID: "q1", Body: strings.Repeat("a", 2*model.StandInFieldBytes), Writer: "s1", Key: "q1:btw", Mode: "btw",
-			}))
+		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
+			err := api.ServerSendSystemFrameForTest(s, context.Background(), api.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
 			if err != nil {
 				return err.Error()
 			}
