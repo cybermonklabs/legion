@@ -317,7 +317,7 @@ func TestALaunchTriggerOfAnotherRoleGetsNoneOfTheOwnersRights(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openMigratedTestStore(t, migrationBefore(t, launchOwnerRightsVersion))
-	execFixture(t, ctx, db, "file a team, and make the table that only the owner writes", `
+	execScript(t, ctx, db, "file a team, and make the table that only the owner writes", `
 		insert into projects (key, name, default_assignee) values ('LIFE', 'Lifecycle', 'alice@example.com');
 		insert into issues (key, project_key, number, title, created_by, rank) values ('LIFE-1', 'LIFE', 1, 'Team', '{"kind":"user","id":"alice"}', 'L');
 		create table owner_only (written_by text not null);
