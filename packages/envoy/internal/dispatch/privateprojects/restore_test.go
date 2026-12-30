@@ -17,14 +17,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -477,7 +481,7 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 }
 
 func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	r := newRig(t, grant)
 	r.fillPublic(t)
@@ -923,4 +927,92 @@ func TestManyHeldProjectsShareOneWait(t *testing.T) {
 	require.True(t, writer.locked, "control: the projects stayed held")
 	require.Less(t, time.Since(began), 8*time.Second, "each held project takes the whole wait, so a later one passes the ten seconds of a repair")
 	held.release(t)
+}
+
+func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"public deletion marker", "private value", "completion marker"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newPublicRig(t)
+			r.setVisibility(t, "ONE", "private")
+			r.process(t, &logtest.Buffer{}).pass(t.Context())
+			key, visibility := "ONE", "private"
+			if kind == "public deletion marker" {
+				r.setVisibility(t, "ONE", "public")
+				r.process(t, &logtest.Buffer{}).pass(t.Context())
+				r.requireKeys(t)
+				visibility = "public"
+			} else if kind == "completion marker" {
+				key = envoybustest.PrivateProjectsSyncedKey
+			}
+			const stream = "KV_" + topology.PrivateProjectsBucket
+			before, err := r.admin.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: testnats.KVSubject(topology.PrivateProjectsBucket, key)})
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), before.State.Subjects[testnats.KVSubject(topology.PrivateProjectsBucket, key)],
+				"control: the stream lists the unread subject, including a public project's deletion marker")
+			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
+			require.NoError(t, err)
+			newest, systemEvents := r.newestRow(t, "ONE"), r.dispatchEvents(t, "ONE")
+			unread := bustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
+			unread.FailWhere(func(read bustest.StoredRead) bool {
+				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
+					return false
+				}
+				current, err := r.admin.GetLastMsg(stream, read.Subject)
+				if err != nil {
+					t.Errorf("read the faulted message's sequence: %v", err)
+					return true
+				}
+				return current.Sequence == value.Sequence
+			})
+			relayed := *r
+			relayed.server = unread.URL()
+			r.bucket = relayed.connect(t, "unread-metadata")
+			writer := r.restarted(t)
+			type observed struct {
+				visibility, newest string
+				events             []string
+				sequence           uint64
+				state              outcome
+			}
+			var passes []observed
+			for range 2 {
+				writer.pass(t.Context())
+				info, err := r.admin.StreamInfo(stream)
+				require.NoError(t, err)
+				passes = append(passes, observed{
+					visibility: r.visibility(t, "ONE"), newest: r.newestRow(t, "ONE"),
+					events: r.dispatchEvents(t, "ONE"), sequence: info.State.LastSeq, state: writer.state,
+				})
+			}
+			require.Equal(t, visibility, r.visibility(t, "ONE"), "two passes must not turn a public deletion marker into a private switch")
+			for i, pass := range passes {
+				require.Equal(t, visibility, pass.visibility, "pass %d", i+1)
+				require.Equal(t, newest, pass.newest, "pass %d changed the newest switch", i+1)
+				require.Equal(t, systemEvents, pass.events, "pass %d wrote a system event", i+1)
+				require.Equal(t, before.State.LastSeq, pass.sequence, "pass %d wrote project metadata or the completion marker", i+1)
+				require.Equal(t, failed, pass.state, "pass %d did not report the unread listing", i+1)
+			}
+			require.Contains(t, r.logs.String(), bus.ErrUnreadableSubject.Error())
+			require.Contains(t, r.logs.String(), key)
+			result, err := writer.sync(t.Context())
+			require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+			var named *bus.UnreadKeysError
+			require.ErrorAs(t, err, &named)
+			require.Equal(t, []string{key}, named.Keys)
+			require.False(t, result.Compared)
+			stored, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
+			require.NoError(t, err)
+			require.Equal(t, value, stored)
+			unread.Heal()
+			writer.pass(t.Context())
+			require.Equal(t, synced, writer.state)
+			require.Equal(t, visibility, r.visibility(t, "ONE"))
+			require.Equal(t, newest, r.newestRow(t, "ONE"))
+			require.Equal(t, systemEvents, r.dispatchEvents(t, "ONE"))
+			after, err := r.admin.StreamInfo(stream)
+			require.NoError(t, err)
+			require.Equal(t, before.State.LastSeq, after.State.LastSeq)
+		})
+	}
 }

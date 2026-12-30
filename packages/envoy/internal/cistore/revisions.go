@@ -54,9 +54,8 @@ type RecordRevisions struct {
 	ageKnown   bool
 	through    uint64
 	resumable  bool
-	attaching  func()
-	watching   func(from uint64)
-	ended      func(err error)
+
+	revisionsTestHooks
 }
 
 type revisionAt struct {
@@ -118,9 +117,7 @@ func (r *RecordRevisions) Run(ctx context.Context) {
 	for {
 		changed := r.client.ConnectionChanged()
 		err := r.watch(ctx, changed)
-		if r.ended != nil {
-			r.ended(err)
-		}
+		r.afterWatch(err)
 		if ctx.Err() != nil {
 			return
 		}
@@ -171,9 +168,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	if from > 0 {
 		options = append(options, jetstream.ResumeFromRevision(from))
 	}
-	if r.watching != nil {
-		r.watching(from)
-	}
+	r.beforeWatch(from)
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
 	watcher, err := kv.WatchKeys(watching, recordKeys, options...)
@@ -254,9 +249,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 				continue
 			}
 			silent.Stop()
-			if r.attaching != nil {
-				r.attaching()
-			}
+			r.beforeAttach()
 			current, err := sameStream(ctx, kv, state)
 			if err != nil {
 				return err
