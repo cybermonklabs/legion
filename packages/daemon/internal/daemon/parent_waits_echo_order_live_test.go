@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
@@ -45,10 +44,9 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	}
 	r.noParentEffects(mark)
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	testwait.Eventually(t, "the move to reach the child's record", func() bool {
-		child, _ := r.childAndMirror(r.child)
-		return child != nil && child.LastDispatchSeq == moved
-	})
+	// The issue worker writes nothing to a closed child's record for a move that changes no work, so the
+	// Dispatch consumer's acknowledgement shows that the daemon took the event.
+	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
 	child, _ = r.childAndMirror(r.child)
 	r.note("after the move's event: record phase %s, status %s, tree %s, in the workflow %t", child.Phase, child.Status, child.Tree, record.InWorkflow(*child))
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
@@ -83,6 +81,20 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	r.boot(r.tune)
 	r.apply = <-r.appliers
 	return r
+}
+
+func (r *parentWaitsCloseLive) eventHandled(subject string) {
+	r.t.Helper()
+	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	message, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+	if err != nil {
+		r.t.Fatalf("read the last envelope on %s: %v", subject, err)
+	}
+	dispatchHandled(r.t, r.js, r.cfg.Project, message.Sequence)
+	r.note("the daemon's Dispatch consumer acknowledged stream message %d, the envelope on %s", message.Sequence, subject)
 }
 
 //nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
