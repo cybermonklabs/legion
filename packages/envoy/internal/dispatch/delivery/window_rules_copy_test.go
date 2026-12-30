@@ -487,9 +487,11 @@ func startPausedAt(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, id 
 
 // An edit delivered while a read at a server start is under way, at the revision that read gives for
 // the ruleset but with other rules, cannot be ordered against the read's answer: GitHub's revisions
-// have whole seconds. The rules stay unread until the next pass reads the rulesets again.
+// have whole seconds. The rules stay unread until the next pass reads the rulesets again, also where
+// another delivery at that revision comes first.
 //
-// Fails where the read's answer, from before the edit, replaces the edit.
+// Fails where the read's answer, from before the edit, replaces the edit, or where a later delivery
+// at that revision fills the ruleset the copy could not order.
 func TestAnEditAtTheRevisionAStartReadsLeavesTheRulesUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -518,6 +520,17 @@ func TestAnEditAtTheRevisionAStartReadsLeavesTheRulesUnread(t *testing.T) {
 	letGo()
 	testwait.Receive(t, "the pass of the start", passed) // it can fail at its branch rules: the copy cannot say
 	requireWindowRules(t, r, "after the start's read wrote its answer from before the edit", false)
+	// GitHub's clock can run ahead of the database's, so a revision can be later than the list.
+	if _, err := r.pool.Exec(ctx, `update merge_window_readiness_policy_fences
+		set witness = witness || '{"updated_at": "2026-09-03T11:00:00Z", "listed_until": "2026-09-03T11:00:00Z"}'
+		where repo = 'acme/widgets' and ruleset_id = $1`, windowRulesReadID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:00:00Z",
+		[]map[string]any{windowCheckRule("merge-bot", 0)})); err != nil { // the earlier edit, delivered late
+		t.Fatal(err)
+	}
+	requireWindowRules(t, r, "after a delivery at that revision, before the next pass", false)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -526,10 +539,12 @@ func TestAnEditAtTheRevisionAStartReadsLeavesTheRulesUnread(t *testing.T) {
 
 // Two deliveries of one ruleset at one revision, with different rules, cannot be ordered: GitHub's
 // revisions have whole seconds, and its deliveries can come out of order. The rules stay unread until
-// the next pass reads the rulesets again, which gives GitHub's rules. A delivery that comes again
-// with the same rules changes nothing.
+// the next pass reads the rulesets again, which gives GitHub's rules; a third delivery at that
+// revision does not settle it, since it too can be older than the others. A delivery that comes again
+// with the same rules leaves the rules as they are.
 //
-// Fails where the delivery that came last is taken as the later edit.
+// Fails where the delivery that came last is taken as the later edit, or where a third delivery
+// fills the ruleset the copy could not order.
 func TestTwoEditsAtOneRevisionLeaveTheRulesUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -562,17 +577,59 @@ func TestTwoEditsAtOneRevisionLeaveTheRulesUnread(t *testing.T) {
 	requireWindowRules(t, r, "after that edit came again", true, "CodeQL", "ci-ok", "lint")
 	route("merge-bot", 99)
 	requireWindowRules(t, r, "after an edit at the same revision with other rules, delivered after it", false)
+	route("lint", 0)
+	requireWindowRules(t, r, "after a third delivery at that revision, before the next pass", false)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
 	requireWindowRules(t, r, "after the next pass read the rulesets again", true, "CodeQL", "ci-ok", "lint")
 }
 
+// Two deliveries of one ruleset at one revision whose rules differ only in their order are the same
+// ruleset: the copy compares rules as the read at a start does (sameRuleset), so the rules stay read.
+//
+// Fails where the order of the rules makes the deliveries a conflict.
+func TestTheSameRulesInAnotherOrderLeaveTheRulesRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	// The read's list came back before 12:00, so the events at 12:00 are later than it.
+	if _, err := r.pool.Exec(ctx, `update merge_window_readiness_policy_fences
+		set witness = witness || '{"updated_at": "2026-09-03T11:00:00Z", "listed_until": "2026-09-03T11:00:00Z"}'
+		where repo = 'acme/widgets' and ruleset_id = $1`, windowRulesReadID); err != nil {
+		t.Fatal(err)
+	}
+	route := func(rules ...map[string]any) *WindowRepository {
+		t.Helper()
+		if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:00:00Z", rules)); err != nil {
+			t.Fatal(err)
+		}
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil {
+			t.Fatalf("read the repository: %+v, %v", repository, err)
+		}
+		return repository
+	}
+	lint, merge := windowCheckRule("lint", 0), windowCheckRule("merge-bot", 99)
+	first := route(lint, merge)
+	if !first.Rules.Read || !slices.Contains(first.RequiredChecks, "lint") || !slices.Contains(first.RequiredChecks, "merge-bot") {
+		t.Fatalf("after the edit, the repository's rules = %+v; want read with lint and merge-bot", first)
+	}
+	if second := route(merge, lint); !second.Rules.Read || !slices.Equal(second.RequiredChecks, first.RequiredChecks) {
+		t.Fatalf("after the same rules in another order at that revision, the repository's rules = %+v; want read, %v",
+			second, first.RequiredChecks)
+	}
+}
+
 // A ruleset event that is parked owes a read of the rulesets: the copy may lack the change it
 // carried. Its body may not decode, or, on an organization's readiness subject, its payload may name
 // no ruleset. The rules stay unread until the next pass reads the rulesets again.
 //
-// Fails where the park records a gap and leaves the rules read.
+// Each case fails where the park records a gap and leaves the rules read.
 func TestAParkedRulesetEventLeavesTheRulesUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -601,20 +658,22 @@ func TestAParkedRulesetEventLeavesTheRulesUnread(t *testing.T) {
 		{"a ruleset event whose body does not decode", body},
 		{"an organization's ruleset event that names no ruleset", organization},
 	} {
-		requireWindowRules(t, r, "before "+tc.name, true, "CodeQL", "ci-ok")
-		_, err := in.route(ctx, nil, tc.event)
-		var window *windowDeliveryError
-		if !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
-			t.Fatalf("route of %s = %v; want its malformed source", tc.name, err)
-		}
-		if _, err := in.parkPastCap(withDeliveryID(ctx, fmt.Sprintf("delivery-parked-ruleset-%d", i)), tc.event.Topic, window); err != nil {
-			t.Fatal(err)
-		}
-		requireWindowRules(t, r, "after the park of "+tc.name, false)
-		if err := r.Pass(ctx); err != nil {
-			t.Fatal(err)
-		}
-		requireWindowRules(t, r, "after the next pass read the rulesets again", true, "CodeQL", "ci-ok")
+		t.Run(tc.name, func(t *testing.T) {
+			requireWindowRules(t, r, "before "+tc.name, true, "CodeQL", "ci-ok")
+			_, err := in.route(ctx, nil, tc.event)
+			var window *windowDeliveryError
+			if !errors.Is(err, errWindowMalformed) || !errors.As(err, &window) {
+				t.Fatalf("route of %s = %v; want its malformed source", tc.name, err)
+			}
+			if _, err := in.parkPastCap(withDeliveryID(ctx, fmt.Sprintf("delivery-parked-ruleset-%d", i)), tc.event.Topic, window); err != nil {
+				t.Fatal(err)
+			}
+			requireWindowRules(t, r, "after the park of "+tc.name, false)
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireWindowRules(t, r, "after the next pass read the rulesets again", true, "CodeQL", "ci-ok")
+		})
 	}
 }
 
@@ -724,13 +783,10 @@ func windowOrganizationRulesetEvent(t *testing.T, action string, id int64, updat
 // repository, and does not say which repositories the ruleset applies to. It reaches the intake on
 // the organization's readiness subject where the window reads a repository of that organization, and
 // the rulesets of each such repository are read again once, those of the organization included; the
-// rules are not read until then. This holds for an edit at the revision the copy already holds too,
-// which GitHub's whole-second revisions cannot order. A deletion of the organization's ruleset takes
-// no read.
+// rules are not read until then. A deletion of the organization's ruleset takes no read.
 //
 // Fails where the event is dropped, as an event with no repository was, or where it reaches one
-// repository's copy alone, or leaves a ruleset the copy holds at its revision read: the copy keeps
-// the rules it held before the organization's change.
+// repository's copy alone: the copy keeps the rules it held before the organization's change.
 func TestAnOrganizationsRulesetEventReadsItsRepositoriesRulesetsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -798,17 +854,6 @@ func TestAnOrganizationsRulesetEventReadsItsRepositoriesRulesetsAgain(t *testing
 	}
 	passes("after the organization's ruleset event", 2, 1)
 	rules("after the next pass read the rulesets again", true, "CodeQL", "ci-ok", "merge-bot")
-	lint := windowCheckRule("lint", 0)
-	lint["ruleset_id"] = 500
-	fake.mu.Lock()
-	fake.readinessBranchRules = append(windowDefaultRules(), lint) // an edit in the second of the revision the copy holds
-	fake.mu.Unlock()
-	if _, err := in.route(ctx, nil, windowOrganizationRulesetEvent(t, "edited", 500, "2026-09-03T12:00:00Z")); err != nil {
-		t.Fatal(err)
-	}
-	rules("after the organization edited its ruleset at the revision the copy holds", false)
-	passes("after that edit", 1, 1)
-	rules("after the next pass read the rulesets again", true, "CodeQL", "ci-ok", "lint")
 	fake.mu.Lock()
 	fake.readinessBranchRules = nil
 	fake.mu.Unlock()
@@ -817,6 +862,42 @@ func TestAnOrganizationsRulesetEventReadsItsRepositoriesRulesetsAgain(t *testing
 	}
 	rules("after the organization deleted its ruleset", true, "CodeQL", "ci-ok")
 	passes("after the organization deleted its ruleset", 1, 0)
+}
+
+// An organization's edit of its ruleset at the revision the copy already holds cannot be ordered
+// against the copy: GitHub's revisions have whole seconds, and the event's id alone does not replace
+// the ruleset the copy holds. The copy owes a read, so the rules stay unread until the next pass
+// reads the rulesets again.
+//
+// Fails where the copy keeps the rules it held before the organization's edit.
+func TestAnOrganizationsEditAtTheRevisionTheCopyHoldsLeavesTheRulesUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	organizationRule := func(check string, app int64) []any {
+		rule := windowCheckRule(check, app)
+		rule["ruleset_id"] = 500
+		return append(windowDefaultRules(), rule)
+	}
+	fake.mu.Lock()
+	fake.readinessBranchRules = organizationRule("merge-bot", 99)
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	requireWindowRules(t, r, "after the start's read", true, "CodeQL", "ci-ok", "merge-bot")
+	fake.mu.Lock()
+	fake.readinessBranchRules = organizationRule("lint", 0) // an edit in the second of the revision the copy holds
+	fake.mu.Unlock()
+	if _, err := in.route(ctx, nil, windowOrganizationRulesetEvent(t, "edited", 500, "2026-09-03T12:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	requireWindowRules(t, r, "after the organization edited its ruleset at the revision the copy holds", false)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireWindowRules(t, r, "after the next pass read the rulesets again", true, "CodeQL", "ci-ok", "lint")
 }
 
 // A read at a server start that fails leaves the rules unread, also where an earlier start wrote
