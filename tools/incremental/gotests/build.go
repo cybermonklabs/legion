@@ -23,11 +23,8 @@ import (
 
 // hook is the import path that rewritten code calls. It has no dot in it, so the go command looks for it
 // in the standard library, where the overlay puts it. So any module can import it, whatever its go.mod or
-// vendor directory says, and it can import the standard library's internal test logger.
+// vendor directory says.
 const hook = "legionrechook"
-
-//go:embed testlog.go.txt
-var testlog string
 
 //go:embed early.go.txt
 var early string
@@ -149,7 +146,7 @@ func installHook(ctx context.Context, root, work string, replace map[string]stri
 			return err
 		}
 	}
-	err = fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(reusego.Hook, "rechook", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -162,7 +159,6 @@ func installHook(ctx context.Context, root, work string, replace map[string]stri
 		text = strings.ReplaceAll(text, "rechook.", hook+".")
 		return add(strings.TrimPrefix(name, "rechook/"), strings.ReplaceAll(text, "legion"+hook, hook))
 	})
-	return errors.Join(err, add("testlog.go", strings.ReplaceAll(testlog, "PACKAGE", hook)))
 }
 
 // rewriting is one call of the rewriter: the files of one package that are compiled together.

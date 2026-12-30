@@ -17,7 +17,7 @@ A version may keep tests after these steps, also where only the last number chan
    For a version such as 1.28, `api/go1.28.txt` in Go's own directory lists every new name.
    Add each new way to `TestEachWayToAskTheRuntimeIsTold`, and to `told` where nothing there reports it.
    The number of the machine's processors (`numCPUStartup`) needs the same care: name each file that uses it in the list, and report each way in which a test can see it.
-   Add each new system call that takes a path to `legionPaths` (`asked/runtime.go.txt`).
+   Look for new ways to the variables of the process too, and add them to `TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs`.
 3. Write the list again, from the `src` directory of the new version: `sha256sum` of the same files, in the same order.
    For a version such as 1.28, change `knownGo` as well, and the name of the list.
 4. Run the tests with the new version as the `go` command.
@@ -124,14 +124,20 @@ After a run that was killed, `chmod u+r` lets you see and remove what is left.
 ## Another checkout
 
 A result counts in another checkout too, since a record names each file by its path from the root.
-A test that knows where the project is can still look into the first checkout from there.
-So a test rests on the place of the project, and runs once in each checkout, if it did one of these:
+A test that knows where the project is can give another result there, or still look into the first checkout.
+So a test rests on the place of the project, and runs once in each checkout, if it can know the place.
 
-- It gave Go's `os` or `syscall` package a whole path that leads below the root.
-- It asked for `PWD`, as `os.Getwd` does.
-- It started a program. Nobody can tell what whole path the program got, or read from a file.
+The engine's recorder hears of each whole path below the root, of each question to the kernel for the directory of the process, and of a look at `/proc/self/environ` or at the maps there.
+It can't hear who reads the variable `PWD`, which names the directory of the test here as it does under `go test`.
+The plug-in hears that, and says so to the engine (`"hears": ["PWD"]`). Without that, the engine would run every test once in each checkout.
+A test can know the place if it did one of these:
 
-All tests of a process rest on the place if somebody else can have used a whole path there: C code of the project or of a module is in the binary, or code gave the kernel a whole path past those two packages, as `golang.org/x/sys` does.
+- It read `PWD`, or all of its variables.
+- It started a program. Nobody can tell whether the program read `PWD`.
+
+All tests of a binary with C code of the project or of a module rest on the place for the same reason.
+
+The path of the test binary, `os.Args[0]`, does not name the place: the binary is in the plug-in's own directory, and a test that prints the path shows another one than under `go test`.
 
 ## What a test can see and no record shows
 

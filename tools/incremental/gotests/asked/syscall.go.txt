@@ -2,9 +2,9 @@ package syscall
 
 import "runtime"
 
-// legionWhole tells of a whole path that a program hands to the kernel. A relative one leads below the directory it is in.
-func legionWhole(path string) {
-	if path != "" && path[0] == '/' {
-		runtime.LegionWhole(path)
+// legionPath is given each path that a program hands to the kernel through this package or os.
+func legionPath(path string) {
+	if runtime.LegionItself(path) {
+		runtime.LegionAsked("itself")
 	}
 }

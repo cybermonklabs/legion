@@ -345,6 +345,7 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 	data = data[:max(size, 0)]`
 	for _, way := range []struct{ name, imports, read string }{
 		{"os", "", `data, err := os.ReadFile(string(at))`},
+		{"link", "", `data, err := os.ReadFile(string(at))`},
 		{"syscall", `"syscall"`, `fd, _ := syscall.Open(string(at), syscall.O_RDONLY, 0)` + read},
 		{"raw", "\"syscall\"\n\t\"unsafe\"", raw + read},
 		{"program", `"os/exec"`, `data, err := exec.Command("cat", string(at)).Output()`},
@@ -356,7 +357,16 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 					"p_test.go": fmt.Sprintf("package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t%s\n)\n\nfunc TestWhole(t *testing.T) {\n\tat, err := os.ReadFile(\"where.txt\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\t%s\n\tif string(data) != \"one\" {\n\t\tt.Fatal(string(data), err)\n\t}\n}\n", way.imports, way.read),
 					"data.txt":  "one",
 				},
-				make:   func(h *host) { h.write("where.txt", filepath.Join(h.root, "data.txt")) },
+				make: func(h *host) {
+					at := h.root
+					if way.name == "link" {
+						at = filepath.Join(h.t.TempDir(), "link")
+						if err := os.Symlink(h.root, at); err != nil {
+							h.t.Fatal(err)
+						}
+					}
+					h.write("where.txt", filepath.Join(at, "data.txt"))
+				},
 				test:   "TestWhole",
 				engine: true,
 				sees:   writing("data.txt", "two"),

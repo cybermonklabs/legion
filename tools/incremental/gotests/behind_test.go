@@ -389,42 +389,50 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 	}
 }
 
-// Here Go's own test logger reports to the hook, also what the hook does itself. A file that the hook makes
-// is no look of a test, and the hook must not wait for a lock that it holds.
-func TestTheRecordersOwnFileIsInNoRecord(t *testing.T) {
-	h := newHost(t)
+// go test keeps a result by the log that the test binary writes of what the test looked at. The log of a recorded binary is that
+// of the plain one, and what the hook does itself is not in it.
+func TestTheLogForGoTestIsThatOfThePlainBinary(t *testing.T) {
+	h := only(t, map[string]string{
+		"data.txt":  "one",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestLooks(t *testing.T) {\n\tif _, err := os.ReadFile(\"data.txt\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(\"none\"); err == nil || os.Getenv(\"HOME\") == \"\" {\n\t\tt.Fatal(err)\n\t}\n\tif err := os.Chdir(\"..\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "recorded.test")
+	recorded, plain := filepath.Join(dir, "recorded.test"), filepath.Join(dir, "plain.test")
 	t.Chdir(h.root)
-	if err := prepare([]string{"-rewrite", h.args[1], "-binary", binary, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
+	t.Setenv("GOWORK", "off")
+	if err := prepare([]string{"-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
 		t.Fatal(err)
 	}
-	for name, given := range map[string]string{"absolute": filepath.Join(dir, "absolute"), "relative": "relative"} {
-		t.Run(name, func(t *testing.T) {
-			at := given
-			if name == "relative" {
-				at = filepath.Join(h.root, given)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, "-test.run=^TestArea$", "-test.count=1")
-			cmd.Dir, cmd.Env = h.root, append(os.Environ(), "LEGION_RECORD_RAW="+given, "LEGION_RECORD_WHOLE=1")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("the recorded binary: %v\n%s", err, out)
-			}
-			processes, err := marks.ReadDir(at)
-			if err != nil || len(processes) != 1 || len(processes[0].Tests) != 3 {
-				t.Fatalf("the marks are %+v: %v", processes, err)
-			}
-			looks := processes[0].SharedSeen
-			for _, one := range processes[0].Tests {
-				looks = append(looks, one.Seen...)
-			}
-			for _, one := range looks {
-				if strings.HasPrefix(at+"/", strings.TrimSuffix(one[1], "/")+"/") || strings.HasPrefix(one[1], at+"/") {
-					t.Errorf("the record holds the hook's own look %q", one)
-				}
-			}
-		})
+	if out, err := exec.Command("go", "test", "-c", "-o", plain, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	log := func(binary, marks string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		file := filepath.Join(t.TempDir(), "log")
+		cmd := exec.CommandContext(ctx, binary, "-test.count=1", "-test.testlogfile="+file)
+		cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+marks, "LEGION_RECORD_WHOLE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", binary, err, out)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	want := log(plain, "")
+	for _, line := range []string{"open data.txt\n", "stat none\n", "getenv HOME\n", "chdir " + filepath.Dir(h.root) + "\n"} {
+		if !strings.Contains(want, line) {
+			t.Fatalf("UNKNOWN: the plain binary's log does not say %q:\n%s", line, want)
+		}
+	}
+	raw := filepath.Join(dir, "marks")
+	if got := log(recorded, raw); got != want {
+		t.Errorf("the log of the recorded binary is\n%swant\n%s", got, want)
+	}
+	if processes, err := marks.ReadDir(raw); err != nil || len(processes) != 1 || len(processes[0].Tests) != 1 {
+		t.Errorf("the marks are %+v: %v", processes, err)
 	}
 }

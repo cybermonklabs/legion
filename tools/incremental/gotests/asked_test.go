@@ -249,17 +249,15 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		"TestElsewhere", "TestSubtest", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestProgram")
 }
 
-// A test that knows where the project is can look there from another checkout too. The others are kept there.
-func TestInAnotherCheckoutOnlyATestRunsThatKnowsWhereTheProjectIs(t *testing.T) {
-	link := filepath.Join(t.TempDir(), "link")
-	h := only(t, map[string]string{
+// A test that is told a whole path can look into the first checkout from another one. The others are kept there.
+func TestInAnotherCheckoutOnlyATestRunsThatUsesAWholePath(t *testing.T) {
+	w := watch(t, map[string]string{
 		"data.txt": "one",
 		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"syscall\"\n\t\"testing\"\n)\n\n" +
 			"func read(t *testing.T, name string) string {\n\tdata, err := os.ReadFile(name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\treturn string(data)\n}\n\n" +
 			"func TestPlain(t *testing.T) { read(t, \"data.txt\") }\n\n" +
 			"func TestTemporary(t *testing.T) {\n\tname := filepath.Join(t.TempDir(), \"x\")\n\tif err := os.WriteFile(name, nil, 0o600); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tread(t, name)\n}\n\n" +
 			"func TestTold(t *testing.T) { read(t, read(t, \"where.txt\")) }\n\n" +
-			"func TestLinked(t *testing.T) { read(t, read(t, \"link.txt\")) }\n\n" +
 			"func TestGone(t *testing.T) {\n\tif _, err := os.Stat(read(t, \"where.txt\") + \"/no/such\"); err == nil {\n\t\tt.Fatal()\n\t}\n}\n\n" +
 			"func open(t *testing.T, name string) {\n\tfd, err := syscall.Open(name, syscall.O_RDONLY, 0)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tsyscall.Close(fd)\n}\n\n" +
 			"func link(t *testing.T, name string) {\n\tif err := os.Link(name, filepath.Join(t.TempDir(), \"x\")); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n" +
@@ -267,100 +265,28 @@ func TestInAnotherCheckoutOnlyATestRunsThatKnowsWhereTheProjectIs(t *testing.T) 
 			"func TestPlainLink(t *testing.T) { link(t, \"data.txt\") }\n\n" +
 			"func TestToldSyscall(t *testing.T) { open(t, read(t, \"where.txt\")) }\n\n" +
 			"func TestToldLink(t *testing.T) { link(t, read(t, \"where.txt\")) }\n\n" +
-			"func TestToldProgram(t *testing.T) {\n\tif err := exec.Command(\"cat\", read(t, \"where.txt\")).Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n" +
-			"func TestAsks(t *testing.T) {\n\tif _, err := os.Getwd(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n\n" +
-			"func TestVariable(t *testing.T) {\n\tif os.Getenv(\"PWD\") == \"\" {\n\t\tt.Fatal()\n\t}\n}\n",
+			"func TestToldProgram(t *testing.T) {\n\tif err := exec.Command(\"cat\", read(t, \"where.txt\")).Run(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
 	})
-	if err := os.Symlink(h.root, link); err != nil {
-		t.Fatal(err)
-	}
-	h.write("where.txt", filepath.Join(h.root, "data.txt"))
-	h.write("link.txt", filepath.Join(link, "data.txt"))
-	h.settle()
-	if ran := h.settle(); len(ran) != 0 {
-		t.Fatalf("with no edit %v ran", ran)
-	}
-	before := h.root
-	h.root = t.TempDir()
-	if err := os.CopyFS(h.root, os.DirFS(before)); err != nil {
-		t.Fatal(err)
-	}
-	ran := slices.Sorted(maps.Keys(h.settle()))
-	if want := []string{"TestAsks", "TestGone", "TestLinked", "TestTold", "TestToldLink", "TestToldProgram", "TestToldSyscall", "TestVariable"}; !slices.Equal(ran, want) {
-		t.Errorf("in another checkout %v ran, want %v", ran, want)
-	}
+	w.write("where.txt", filepath.Join(w.root, "data.txt"))
+	w.settled()
+	w.elsewhere("another")
+	w.expect("a checkout in another directory", "TestGone", "TestTold", "TestToldLink", "TestToldProgram", "TestToldSyscall")
 }
 
-// C of the project or of a module can open any path, and tells nobody.
+// C of the project or of a module can read PWD, and tells nobody.
 func TestInAnotherCheckoutATestWithCInItsBinaryRuns(t *testing.T) {
 	needsCompiler(t)
-	h := only(t, foreign)
-	h.env = append(h.env, "CGO_ENABLED=1")
-	withC("static int count(void) { return 2; }\n")(h)
-	h.settle()
-	if ran := h.settle(); len(ran) != 0 {
-		t.Fatalf("with no edit %v ran", ran)
+	w := watch(t, foreign)
+	w.env = append(w.env, "CGO_ENABLED=1")
+	withC("#include <stdlib.h>\n#include <string.h>\nstatic int count(void) { return strstr(getenv(\"PWD\"), \"another-checkout\") ? -1 : 2; }\n")(w.host)
+	w.settled()
+	w.elsewhere(another)
+	if said := w.goTest("TestForeign"); said != "FAIL" {
+		t.Fatalf("UNKNOWN: go test says %s of TestForeign in another checkout, so this shows nothing", said)
 	}
-	before := h.root
-	h.root = t.TempDir()
-	if err := os.CopyFS(h.root, os.DirFS(before)); err != nil {
-		t.Fatal(err)
-	}
-	if ran := h.settle(); len(ran) != 1 || ran["TestForeign"] == "" {
-		t.Errorf("in another checkout %v ran, want TestForeign", ran)
-	}
-}
-
-// Bytes that a program hands to the kernel itself, as golang.org/x/sys does, can hold a whole path too. Nobody can tell which
-// test of a process that was, so in another checkout all of them run.
-func TestInAnotherCheckoutEachRunsWhoseProcessGaveTheKernelAWholePathItself(t *testing.T) {
-	for _, way := range []struct {
-		name, path string
-		args, want []string
-	}{
-		{"whole", "/", nil, []string{"TestRaw"}},
-		{"whole, one process", "/", []string{"-together"}, []string{"TestPlain", "TestRaw"}},
-		{"relative", ".", []string{"-together"}, nil},
-	} {
-		t.Run(way.name, func(t *testing.T) {
-			h := only(t, map[string]string{"data.txt": "one", "p_test.go": fmt.Sprintf(`package project
-
-import (
-	"os"
-	"syscall"
-	"testing"
-	"unsafe"
-)
-
-func TestPlain(t *testing.T) {
-	if _, err := os.ReadFile("data.txt"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRaw(t *testing.T) {
-	path, here := []byte("%s\x00"), -100
-	fd, _, err := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(here), uintptr(unsafe.Pointer(&path[0])), 0, 0, 0, 0)
-	if err != 0 {
-		t.Fatal(err)
-	}
-	syscall.Close(int(fd))
-}
-`, way.path)})
-			h.args = append(h.args, way.args...)
-			h.settle()
-			if ran := h.settle(); len(ran) != 0 {
-				t.Fatalf("with no edit %v ran", ran)
-			}
-			before := h.root
-			h.root = t.TempDir()
-			if err := os.CopyFS(h.root, os.DirFS(before)); err != nil {
-				t.Fatal(err)
-			}
-			if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, way.want) {
-				t.Errorf("in another checkout %v ran, want %v", ran, way.want)
-			}
-		})
+	lines, _, _ := w.try("run", w.program, w.store)
+	if said := byTest(lines); strings.HasPrefix(said["TestForeign"], "kept ") {
+		t.Errorf("WRONG KEEP: TestForeign fails in another checkout: %q", said["TestForeign"])
 	}
 }
 

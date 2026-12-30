@@ -28,8 +28,7 @@ type Process struct {
 	Why        string
 }
 
-// Seen is something outside the process that code looked at: "open" or "stat" with a path, or "getenv"
-// with the name of a variable. What the Go runtime was asked is there as well (../asked.go).
+// Seen is something that code asked the Go runtime, by its kind and what was asked of it (../asked.go).
 type Seen [2]string
 
 // Test is one test or subtest. Name is as go test reports it, and Decls are the declarations that ran

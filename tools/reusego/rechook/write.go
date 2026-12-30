@@ -22,8 +22,7 @@ func init() {
 var raw = struct {
 	dir string
 
-	// Nothing that runs under mu may call what the os package tells Go's test logger of (Saw), because Saw
-	// waits for mu.
+	// Nothing that runs under mu may ask what is told to Saw, because Saw waits for mu.
 	mu       sync.Mutex
 	file     *os.File
 	packages []*Pkg
@@ -214,8 +213,8 @@ func write(line any) error {
 	return err
 }
 
-// create makes this process's file. It asks the kernel itself. The os package would tell the test logger of each
-// look, which would then stand among the looks of a test, or wait for raw.mu, which is held here.
+// create makes this process's file. It asks the kernel itself. The os package would tell Go's test log, and go test would
+// take the file for one that the test read.
 func create() (*os.File, error) {
 	for at, c := range raw.dir + "/" {
 		if c == '/' && at > 0 {

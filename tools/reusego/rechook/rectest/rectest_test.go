@@ -258,55 +258,47 @@ func TestASubtestNamesThePackageOfTheTestAroundIt(t *testing.T) {
 	}
 }
 
-// A test that calls another test as a function gives it its own name, so the called one is no unit
-// that a run has. Its line names no package, which keeps its record from being whole, and what it
-// ran is in the record of the test that called it.
-// What a test looks at through the os package is in its own line, with the files and variables of the tests
-// above it and below it, and nothing of the test beside it. A subtest's line holds what the test above it had
-// looked at itself when the subtest ended, as it holds what that test had run. What a process looks at before its first test
-// belongs to no test. Saw is called by the test logger of the standard library, which only code compiled into
-// the standard library can hand over, so the fixture calls it as that logger would.
-func TestEachTestNamesWhatItLookedAtOutsideTheProcess(t *testing.T) {
+// What a test asks is in its own line, with what the tests above it and below it asked, and nothing of the test beside it. A
+// subtest's line holds what the test above it had asked itself when the subtest ended, as it holds what that test had run. What
+// a process asks before its first test belongs to no test. Only code in the standard library can tell what a test asks, so the
+// fixture calls Saw as that code would.
+func TestEachTestNamesWhatItAsked(t *testing.T) {
 	seen := map[string][][2]string{}
-	for _, held := range childWith(t, "^(TestRecordedLooking|TestRecordedLookingBeside)$", true, "RECTEST_LOOK_FIRST=1") {
+	for _, held := range childWith(t, "^(TestRecordedAsking|TestRecordedAskingBeside)$", true, "RECTEST_ASK_FIRST=1") {
 		name := strings.Join(held.Parts, "/")
 		if held.Kind == "unattributed" {
 			name = "no test"
 		}
 		seen[name] = append(seen[name], held.Seen...)
 	}
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := map[string][][2]string{
-		"no test":                   {{"getenv", "BEFORE_ANY_TEST"}},
-		"TestRecordedLooking":       {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
-		"TestRecordedLooking/inner": {{"getenv", "LOOKED_AT"}, {"open", here + "/inner.txt"}, {"stat", "/absolute"}},
-		"TestRecordedLookingBeside": {{"getenv", "BESIDE"}},
+		"no test":                  {{"place", "before.go:1"}},
+		"TestRecordedAsking":       {{"place", "asks.go:1"}, {"place", "inner.go:1"}, {"text", ""}},
+		"TestRecordedAsking/inner": {{"place", "asks.go:1"}, {"place", "inner.go:1"}, {"text", ""}},
+		"TestRecordedAskingBeside": {{"place", "beside.go:1"}},
 	}
 	for name, list := range want {
 		if got := seen[name]; !slices.Equal(got, list) {
-			t.Errorf("%s saw %q, want %q", name, got, list)
+			t.Errorf("%s asked %q, want %q", name, got, list)
 		}
 	}
 }
 
 func init() {
-	if os.Getenv("RECTEST_LOOK_FIRST") != "" {
-		rechook.Saw("getenv", "BEFORE_ANY_TEST")
+	if os.Getenv("RECTEST_ASK_FIRST") != "" {
+		rechook.Saw("place", "before.go:1")
 	}
 }
 
-// A subtest cannot depend on what the test above it looks at once the subtest has ended.
-func TestALookAfterASubtestIsInTheLineOfTheTestThatMadeIt(t *testing.T) {
+// A subtest cannot depend on what the test above it asks once the subtest has ended.
+func TestAQuestionAfterASubtestIsInTheLineOfTheTestThatAskedIt(t *testing.T) {
 	want := map[string][][2]string{
-		"TestRecordedLookingAfter":       {{"getenv", "AFTER"}, {"getenv", "BEFORE"}, {"getenv", "INNER"}},
-		"TestRecordedLookingAfter/inner": {{"getenv", "BEFORE"}, {"getenv", "INNER"}},
+		"TestRecordedAskingAfter":       {{"place", "after.go:1"}, {"place", "before.go:1"}, {"place", "inner.go:1"}},
+		"TestRecordedAskingAfter/inner": {{"place", "before.go:1"}, {"place", "inner.go:1"}},
 	}
-	for _, held := range child(t, "^TestRecordedLookingAfter$", true) {
+	for _, held := range child(t, "^TestRecordedAskingAfter$", true) {
 		if name := strings.Join(held.Parts, "/"); held.Kind == "test" && !slices.Equal(held.Seen, want[name]) {
-			t.Errorf("%s saw %q, want %q", name, held.Seen, want[name])
+			t.Errorf("%s asked %q, want %q", name, held.Seen, want[name])
 		} else {
 			delete(want, name)
 		}
@@ -316,36 +308,12 @@ func TestALookAfterASubtestIsInTheLineOfTheTestThatMadeIt(t *testing.T) {
 	}
 }
 
-func TestRecordedLookingAfter(t *testing.T) {
+func TestRecordedAskingAfter(t *testing.T) {
 	childOnly(t)
 	rectest.Start(marks, t)
-	rechook.Saw("getenv", "BEFORE")
-	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("getenv", "INNER") })
-	rechook.Saw("getenv", "AFTER")
-}
-
-// A relative path can be meant from a directory that the process has left, as one of an os.Root is.
-func TestARelativeLookIsNamedFromEachDirectoryTheProcessWasIn(t *testing.T) {
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := [][2]string{{"stat", "/etc/hosts"}, {"stat", here + "/etc/hosts"}, {"stat", here + "/first"}}
-	slices.SortFunc(want, func(a, b [2]string) int { return strings.Compare(a[1], b[1]) })
-	for _, held := range child(t, "^TestRecordedLookingFromElsewhere$", true) {
-		if held.Kind == "test" && !slices.Equal(held.Seen, want) {
-			t.Errorf("the test saw %q, want %q", held.Seen, want)
-		}
-	}
-}
-
-func TestRecordedLookingFromElsewhere(t *testing.T) {
-	childOnly(t)
-	rectest.Start(marks, t)
-	rechook.Saw("stat", "first")
-	t.Chdir("/")
-	rechook.Moved("/")
-	rechook.Saw("stat", "etc/hosts")
+	rechook.Saw("place", "before.go:1")
+	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("place", "inner.go:1") })
+	rechook.Saw("place", "after.go:1")
 }
 
 // The first line of the marks is written when the first test ends, and that test can have moved the process.
@@ -373,20 +341,23 @@ func TestRecordedMoving(t *testing.T) {
 	rectest.Start(marks, t)
 }
 
-func TestRecordedLooking(t *testing.T) {
+func TestRecordedAsking(t *testing.T) {
 	childOnly(t)
 	rectest.Start(marks, t)
-	rechook.Saw("getenv", "LOOKED_AT")
-	rechook.Saw("stat", "/absolute")
-	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("open", "inner.txt") })
+	rechook.Saw("place", "asks.go:1")
+	rechook.Saw("text", "")
+	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("place", "inner.go:1") })
 }
 
-func TestRecordedLookingBeside(t *testing.T) {
+func TestRecordedAskingBeside(t *testing.T) {
 	childOnly(t)
 	rectest.Start(marks, t)
-	rechook.Saw("getenv", "BESIDE")
+	rechook.Saw("place", "beside.go:1")
 }
 
+// A test that calls another test as a function gives it its own name, so the called one is no unit
+// that a run has. Its line names no package, which keeps its record from being whole, and what it
+// ran is in the record of the test that called it.
 func TestATestCalledAsAFunctionIsNoUnitOfItsOwn(t *testing.T) {
 	lines := child(t, "^TestRecordedCaller$", true)
 	compare(t, records(t, lines), map[string][]int{

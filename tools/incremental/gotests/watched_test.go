@@ -1269,6 +1269,233 @@ func TestAfter(t *testing.T) {}
 	w.expect("an edit to what a process reads whose parent has ended", "TestOrphan")
 }
 
+// elsewhere goes on in another checkout of the same commit, which has this name. The first one stays as it is.
+func (w *watching) elsewhere(name string) {
+	w.t.Helper()
+	second := filepath.Join(w.t.TempDir(), name)
+	if err := os.CopyFS(second, os.DirFS(w.root)); err != nil {
+		w.t.Fatal(err)
+	}
+	w.root = second
+}
+
+// Each test below fails in a checkout with this name if it can tell the name.
+const another = "another-checkout"
+
+const placed = `package project
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+func learned(t *testing.T, said string, err error) {
+	t.Helper()
+	if err != nil || strings.Contains(said, "another-checkout") {
+		t.Fatal(said, err)
+	}
+}
+
+func reads(t *testing.T, name string) {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	learned(t, string(data), err)
+}
+
+func starts(t *testing.T, name string, args ...string) {
+	t.Helper()
+	out, err := exec.Command(name, args...).Output()
+	learned(t, string(out), err)
+}
+
+func TestGetwd(t *testing.T)          { at, err := os.Getwd(); learned(t, at, err) }
+func TestSyscallGetwd(t *testing.T)   { at, err := syscall.Getwd(); learned(t, at, err) }
+func TestAbs(t *testing.T)            { at, err := filepath.Abs("."); learned(t, at, err) }
+func TestReadlinkCwd(t *testing.T)    { at, err := os.Readlink("/proc/self/cwd"); learned(t, at, err) }
+func TestGetenv(t *testing.T)         { learned(t, os.Getenv("PWD"), nil) }
+func TestLookupEnv(t *testing.T)      { at, _ := os.LookupEnv("PWD"); learned(t, at, nil) }
+func TestExpandEnv(t *testing.T)      { learned(t, os.ExpandEnv("$PWD"), nil) }
+func TestSyscallGetenv(t *testing.T)  { at, _ := syscall.Getenv("PWD"); learned(t, at, nil) }
+func TestEnviron(t *testing.T)        { learned(t, strings.Join(os.Environ(), " "), nil) }
+func TestSyscallEnviron(t *testing.T) { learned(t, strings.Join(syscall.Environ(), " "), nil) }
+func TestProcEnviron(t *testing.T)    { reads(t, "/proc/self/environ") }
+func TestThreadEnviron(t *testing.T)  { reads(t, "/proc/thread-self/environ") }
+func TestNumberEnviron(t *testing.T)  { reads(t, fmt.Sprintf("/proc/%d/environ", os.Getpid())) }
+func TestCaller(t *testing.T)         { _, at, _, _ := runtime.Caller(0); learned(t, at, nil) }
+
+func TestWholePath(t *testing.T) {
+	at, err := filepath.Abs("data.txt")
+	learned(t, "", err)
+	_, err = os.ReadFile(at)
+	learned(t, at, err)
+}
+
+// go test runs these tests in one process, so a test that moves goes back.
+func moves(t *testing.T, dir string) {
+	here, err := os.Open(".")
+	learned(t, "", err)
+	t.Cleanup(func() {
+		learned(t, "", here.Chdir())
+		here.Close()
+	})
+	learned(t, "", os.Chdir(dir))
+}
+
+func TestNearEnviron(t *testing.T) {
+	moves(t, "/proc/self")
+	reads(t, "environ")
+}
+
+func TestRawEnviron(t *testing.T) {
+	name, here := []byte("/proc/self/environ\x00"), -100
+	fd, _, wrong := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(here), uintptr(unsafe.Pointer(&name[0])), 0, 0, 0, 0)
+	if wrong != 0 {
+		t.Fatal(wrong)
+	}
+	data := make([]byte, 1<<16)
+	size, err := syscall.Read(int(fd), data)
+	learned(t, string(data[:max(size, 0)]), err)
+}
+
+func TestOpenFile(t *testing.T) {
+	f, err := os.Open("data.txt")
+	learned(t, "", err)
+	defer f.Close()
+	at, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	learned(t, at, err)
+}
+
+func TestMapped(t *testing.T) {
+	f, err := os.Open("data.txt")
+	learned(t, "", err)
+	defer f.Close()
+	_, err = syscall.Mmap(int(f.Fd()), 0, 1, syscall.PROT_READ, syscall.MAP_PRIVATE)
+	learned(t, "", err)
+	reads(t, "/proc/self/maps")
+}
+
+func TestPrintenv(t *testing.T)      { starts(t, "printenv", "PWD") }
+func TestEnv(t *testing.T)           { starts(t, "env") }
+func TestPwd(t *testing.T)           { starts(t, "pwd") }
+func TestShell(t *testing.T)         { starts(t, "sh", "-c", "echo $PWD") }
+func TestCatEnviron(t *testing.T)    { starts(t, "cat", "/proc/self/environ") }
+func TestStartsTrue(t *testing.T)    { starts(t, "true") }
+func TestStartsCat(t *testing.T)     { starts(t, "cat", "data.txt") }
+
+func TestNothing(t *testing.T)       {}
+func TestReadsByName(t *testing.T)   { reads(t, "data.txt") }
+func TestReadsOutside(t *testing.T)  { reads(t, "/etc/passwd") }
+func TestAnother(t *testing.T)       { at, _ := syscall.Getenv("PATH"); learned(t, at+os.Getenv("HOME"), nil) }
+func TestArgs(t *testing.T)          { learned(t, strings.Join(os.Args, " "), nil) }
+func TestBuildInfo(t *testing.T)     { info, _ := debug.ReadBuildInfo(); learned(t, info.String(), nil) }
+func TestMovesAway(t *testing.T)     { moves(t, t.TempDir()) }
+`
+
+// The plug-in names the directory of a test in PWD, as go test does. A test that can know it from there, or in any other way,
+// runs in another checkout. go test there says which ones can.
+func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
+	w := watch(t, map[string]string{
+		"data.txt":            "one",
+		"p_test.go":           placed,
+		"start/start.go":      "package start\n\nimport (\n\t\"os\"\n\t\"strings\"\n)\n\nvar All = strings.Join(os.Environ(), \" \")\n",
+		"start/start_test.go": "package start\n\nimport (\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestAtTheStart(t *testing.T) {\n\tif strings.Contains(All, \"another-checkout\") {\n\t\tt.Fatal(All)\n\t}\n}\n\nfunc TestBesideTheStart(t *testing.T) {}\n",
+	})
+	w.args = append(w.args, ".", "./start")
+	w.settled()
+	w.elsewhere(another)
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", ".", "./start")
+	cmd.Dir, cmd.Env = w.root, w.environ()
+	out, _ := cmd.CombinedOutput()
+	lines, _, _ := w.try("run", w.program, w.store)
+	said := byTest(lines)
+	t.Logf("in another checkout:\n%s", strings.Join(w.words(said), "\n"))
+	// These can not tell the name, and nobody knows that: what a program reads of its variables, and which test uses what the
+	// process read as it started.
+	unknown := []string{"TestBesideTheStart", "TestStartsCat", "TestStartsTrue"}
+	for test, line := range said {
+		kept := strings.HasPrefix(line, "kept ")
+		knows, plain := strings.Contains(string(out), "--- FAIL: "+test+" "), strings.Contains(string(out), "--- PASS: "+test+" ")
+		switch {
+		case knows == plain:
+			t.Errorf("UNKNOWN: go test does not say how %s ended:\n%.2000s", test, out)
+		case knows && kept:
+			t.Errorf("WRONG KEEP: %s fails in this checkout", test)
+		case plain && kept == slices.Contains(unknown, test):
+			t.Errorf("%s passes in this checkout, and the engine says %q", test, line)
+		}
+	}
+	if len(said) != 35 {
+		t.Errorf("%d tests, want 35", len(said))
+	}
+}
+
+// Nobody sees which variables a test reads, so each one that the client gives counts for every test, however it is read. One
+// that the client does not give reaches no test.
+func TestAGivenVariableCountsHoweverATestReadsIt(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func one(t *testing.T, is bool) {
+	if !is {
+		t.Fatal("READER_WORDS is not 1")
+	}
+}
+
+func TestGetenv(t *testing.T)        { one(t, os.Getenv("READER_WORDS") == "1") }
+func TestEnviron(t *testing.T)       { one(t, slices.Contains(os.Environ(), "READER_WORDS=1")) }
+func TestSyscallGetenv(t *testing.T) { is, _ := syscall.Getenv("READER_WORDS"); one(t, is == "1") }
+
+func TestProcEnviron(t *testing.T) {
+	all, err := os.ReadFile("/proc/self/environ")
+	one(t, err == nil && slices.Contains(strings.Split(string(all), "\x00"), "READER_WORDS=1"))
+}
+
+func TestStartedProgram(t *testing.T) {
+	out, _ := exec.Command("printenv", "READER_WORDS").Output()
+	one(t, string(out) == "1\n")
+}
+
+func TestNotGiven(t *testing.T) {
+	if _, is := os.LookupEnv("NOBODY_GIVES"); is {
+		t.Fatal("a variable that the client did not give is here")
+	}
+}
+`,
+	})
+	first := w.env
+	w.env = append(slices.Clone(first), "READER_WORDS=1", "NOBODY_GIVES=1")
+	w.settled()
+	w.env = append(slices.Clone(first), "READER_WORDS=1", "NOBODY_GIVES=2")
+	w.expect("another value of a variable that the client does not give")
+	w.env = append(slices.Clone(first), "READER_WORDS=2", "NOBODY_GIVES=1")
+	lines, _, _ := w.try("run", w.program, w.store)
+	said := byTest(lines)
+	for _, test := range []string{"TestGetenv", "TestEnviron", "TestSyscallGetenv", "TestProcEnviron", "TestStartedProgram"} {
+		if line := said[test]; !strings.HasPrefix(line, "failed ") {
+			t.Errorf("WRONG KEEP: %s fails with another READER_WORDS, and the engine says %q", test, line)
+		}
+	}
+	w.env = append(slices.Clone(first), "READER_WORDS=1", "NOBODY_GIVES=1")
+	w.expect("the first value once more")
+}
+
 // The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
 func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
 	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})

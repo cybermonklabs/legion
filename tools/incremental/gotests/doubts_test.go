@@ -498,7 +498,7 @@ func (h *host) proxy(path, version string, files map[string]string) {
 }
 
 // Go starts the packages of a binary in the order of their names where their imports allow it, so a module such as
-// github.com/… starts before the hook that takes the test logger.
+// github.com/… starts before the hook.
 func TestDoubtAVariableThatAModuleReadsAsItStarts(t *testing.T) {
 	doubt{
 		files: map[string]string{

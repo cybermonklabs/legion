@@ -122,7 +122,8 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	}
 	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
+	// By its path from the root: a whole one would say that the test knows where the project is.
+	cmd.Dir, cmd.SysProcAttr = r.named, endWithUs()
 	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
 	if _, given := os.LookupEnv(counters); !given {
 		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
@@ -269,8 +270,8 @@ func (f *facts) number(q question, answer any) any {
 
 // usesItself says whether these looks show that a test gave the kernel the path of its own binary, as one does that starts it
 // again or reads it. A use by another program is not among them. Then the binary counts as a file that is gone, and the test runs.
-func (p *process) usesItself(looks []marks.Seen) bool {
-	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "whole" && one[1] == p.binary })
+func usesItself(looks []marks.Seen) bool {
+	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "itself" })
 }
 
 // say reports one process: its shared questions, and each of its tests.
@@ -313,12 +314,12 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		shared.Asked = append(shared.Asked, f.number(own(kindTotal, ""), total()))
 	}
 	place := func(looks []marks.Seen) (out []any) {
-		if knowsPlace(p.root, looks) {
+		if knowsPlace(looks) {
 			out = append(out, f.number(question{kind: "place"}, p.root))
 		}
 		return out
 	}
-	// C can open any path, and it tells nobody here.
+	// C can read PWD, and it tells nobody.
 	if foreignC(b) {
 		shared.Asked = append(shared.Asked, f.number(question{kind: "place"}, p.root))
 	}
@@ -370,7 +371,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		}
 		if !p.foreign {
 			itself := part{Files: []string{p.binary}, Asked: r.Asked, Start: true}
-			if p.usesItself(p.marks.SharedSeen) || p.usesItself(looked[test]) {
+			if usesItself(p.marks.SharedSeen) || usesItself(looked[test]) {
 				// The next build puts it elsewhere, and such a test can see all of it.
 				itself.Start, itself.Asked = false, append(itself.Asked, of([]question{own(kindWhole, b.Name)})...)
 				if p.made != "" {

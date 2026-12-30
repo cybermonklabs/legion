@@ -136,7 +136,8 @@ func run() error {
 	if _, err := place(); err != nil {
 		return err
 	}
-	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes}); err != nil {
+	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "hears": []string{"PWD"}}); err != nil {
 		return err
 	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.

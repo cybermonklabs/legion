@@ -29,10 +29,11 @@ import (
 //	amount how much memory or time something took
 //	total  the processors of the machine, and "mask" those that the process may use
 //	child  a program was started, which can ask for anything of the machine
-//	whole  a whole path that the os package or the syscall package gave to the kernel, and "raw" where somebody else gave it one
+//	pwd    the variable PWD, alone or with all the others
+//	itself the os package or the syscall package gave the path of the test binary to the kernel
 //
 // Of text and amount the test depends on the whole binary (kindWhole), and of total, mask and child on the processors of the
-// machine (kindTotal). For child, whole and raw see knowsPlace.
+// machine (kindTotal). For child and pwd see knowsPlace, and for itself see usesItself.
 //
 //go:embed asked
 var askedFiles embed.FS
@@ -91,8 +92,10 @@ var told = []struct{ file, call, functions string }{
 	{"runtime/symtab.go", `legionFileLine(f, pc); defer func() { legionAsked("place", file, line) }()`, `Func.FileLine`},
 	{"runtime/symtab.go", `defer func() { legionAsked("place", frame.File, frame.Line) }()`, `Frames.Next`},
 	{"syscall/exec_unix.go", `runtime.LegionAsked("child")`, `forkExec Exec`},
-	{"syscall/syscall.go", `legionWhole(s)`, `ByteSliceFromString`},
-	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }; runtime.LegionCall(trap, a1, a2, a3, a4, a5)`, `RawSyscall6`},
+	{"syscall/env_unix.go", `if key == "PWD" { runtime.LegionAsked("pwd") }`, `Getenv`},
+	{"syscall/env_unix.go", `runtime.LegionAsked("pwd")`, `Environ`},
+	{"syscall/syscall.go", `legionPath(s)`, `ByteSliceFromString`},
+	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }`, `RawSyscall6`},
 }
 
 // opening matches the line that opens a function, whose calls go to the end of it: so no line of the file moves.
@@ -240,30 +243,12 @@ func (s standing) find(place string) (ids []int32, known bool) {
 	return nil, slices.ContainsFunc(fixed[1:], func(dir string) bool { return strings.HasPrefix(file, dir+"/") })
 }
 
-// leadsBelow says whether a whole path leads below the root, also through a link.
-func leadsBelow(root, path string) bool {
-	for {
-		// What is gone by now was below the directory that is still there.
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			return real == root || strings.HasPrefix(real, root+"/")
-		}
-		path = filepath.Dir(path)
-	}
-}
-
-// knowsPlace says whether these looks show that a test can know where the project is. The record names what it read there by the
-// path from the root, and in another checkout that is another file. Nobody can tell where the whole path of a raw call led, or
-// whether a started program used one, so those always count.
-func knowsPlace(root string, looks []marks.Seen) bool {
-	return slices.ContainsFunc(looks, func(one marks.Seen) bool {
-		switch one[0] {
-		case "child", "raw":
-			return true
-		case "getenv":
-			return one[1] == "PWD"
-		}
-		return one[0] == "whole" && leadsBelow(root, one[1])
-	})
+// knowsPlace says whether these looks show that a test can know where the project is, where the engine's recorder can't tell. The
+// recorder hears of each whole path below the root and of each question for the directory of a process. But the plug-in names
+// that directory in PWD, as go test does, and nothing outside a process shows that it reads a variable: a program that the test
+// started can have done it.
+func knowsPlace(looks []marks.Seen) bool {
+	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "child" || one[0] == "pwd" })
 }
 
 // asked gives the questions that stand for what these looks show of the program and the machine.

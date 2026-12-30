@@ -3,6 +3,7 @@ package early
 import (
 	"runtime"
 	"strconv"
+	"sync"
 )
 
 func init() {
@@ -16,4 +17,37 @@ func init() {
 		}
 		Early.tell(what, file)
 	})
+}
+
+// Early is told what the program asks from the start of the process on, and keeps it until the hook takes over.
+var Early = &early{}
+
+type early struct {
+	mu   sync.Mutex
+	held [][2]string
+	over bool
+	to   func(what, given string)
+}
+
+// Hand gives to what was held and what comes from now on. Where to is nil, both are dropped.
+func (e *early) Hand(to func(what, given string)) {
+	e.mu.Lock()
+	held := e.held
+	e.held, e.over, e.to = nil, true, to
+	e.mu.Unlock()
+	for _, one := range held {
+		e.tell(one[0], one[1])
+	}
+}
+
+func (e *early) tell(what, given string) {
+	e.mu.Lock()
+	to := e.to
+	if !e.over {
+		e.held = append(e.held, [2]string{what, given})
+	}
+	e.mu.Unlock()
+	if to != nil {
+		to(what, given)
+	}
 }

@@ -49,7 +49,7 @@ const (
 )
 
 // processors is what the Go runtime makes of the machine, its cgroup and GOMAXPROCS. It reads the cgroup's
-// files with no word to the test logger, and they differ from one container to the next where this does not.
+// files as it starts, and they differ from one container to the next where this does not.
 func processors() string { return fmt.Sprint(runtime.GOMAXPROCS(0)) }
 
 // total is what a program finds that asks for the processors of the machine, or for those that it may use. The runtime uses
