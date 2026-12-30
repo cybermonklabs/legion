@@ -81,6 +81,7 @@ interface Sender {
 }
 
 const senders = new Map<string, Sender>();
+const refusalsBeingTold = new Set<string>();
 
 export function taskReportWaits(session: string, work: string | undefined): boolean {
   for (const sender of senders.values()) {
@@ -190,7 +191,7 @@ export class TaskReportStore {
   }
 
   async send(report: SavedReport, caller: "agent" | "replay", options: SendOptions): Promise<Sent> {
-    const key = [this.#file, report.identity, report.submission].join("\n");
+    const key = this.#key(report);
     let sender = senders.get(key);
     if (sender === undefined) {
       const alone = Promise.withResolvers<Sent>();
@@ -310,12 +311,19 @@ export class TaskReportStore {
     }
   }
 
+  #key(report: SavedReport): string {
+    return [this.#file, report.identity, report.submission].join("\n");
+  }
+
   async #tellRefusal(
     report: SavedReport,
     refusedInput: string,
     tell: () => void | Promise<void>,
     pause: () => Promise<void>
   ): Promise<void> {
+    const key = this.#key(report);
+    if (refusalsBeingTold.has(key)) return;
+    refusalsBeingTold.add(key);
     try {
       for (;;) {
         try {
@@ -328,6 +336,8 @@ export class TaskReportStore {
       if (report.settled === 0) this.#settle(report, refusedInput);
     } catch {
       return;
+    } finally {
+      refusalsBeingTold.delete(key);
     }
   }
 

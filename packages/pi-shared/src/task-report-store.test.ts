@@ -223,14 +223,17 @@ test("a refusal that no message can carry ends the wait, answers a repeat, and i
   await session.holding();
   expect(session.rows("pending_reports")).toBe(1);
   await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
-  expect(session.sent).toHaveLength(8);
+  await session.replay();
+  await session.replay();
+  expect(session.sent).toHaveLength(10);
 
   session.inboxOpen(true);
   session.wake();
   await until("the refused report to end", () => session.rows("refused_reports") === 1);
   expect(session.told).toEqual([expect.stringContaining("RUN_REPORT_CONFLICT: the run ended")]);
   expect(session.rows("pending_reports")).toBe(0);
-  expect(session.sent).toHaveLength(8);
+  await session.replay();
+  expect(session.sent).toHaveLength(10);
 });
 
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
