@@ -165,4 +165,4 @@ business.
    [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 
 Read on in [Legion](/legion/legion/), [Dispatch](/legion/dispatch/) and the
-[Secrets Broker](/legion/broker/).
+[Secrets Broker](/legion/broker-missing/).
