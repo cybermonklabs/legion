@@ -85,7 +85,7 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 func (e *Engine) keepClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil || stopSeq(fact) == 0 {
 		return err
 	}
 	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
