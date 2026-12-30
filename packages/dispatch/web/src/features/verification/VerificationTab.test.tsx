@@ -576,18 +576,33 @@ test("a check Dispatch read no repository for, holding no GitHub reader, says so
         pass_stands: { answer: "unknown" },
       }
     ),
+    check(
+      "c-stored-head",
+      [
+        result({
+          check_block_id: "c-stored-head",
+          commit_sha: otherCommit,
+          commit_stands: { answer: "unknown", reason: "no_github_reader", repo: "acme/tools" },
+          id: "result-2",
+        }),
+      ],
+      { pass_stands: { answer: "unknown" } }
+    ),
   ]);
   restore = () => {
     getIssueResults.mockRestore();
     view.unmount();
   };
   await screen.findByTestId("verification-checks");
-  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+  expect(screen.getAllByTestId("verification-check-compared-with")[0].textContent).toBe(
     "Dispatch has no GitHub reader configured, so it read no repository."
   );
-  expect(screen.getByTestId("verification-result-commit-stands").textContent).toBe(
-    "Not known. Dispatch has no GitHub reader configured, so it read no repository."
-  );
+  expect(
+    screen.getAllByTestId("verification-result-commit-stands").map((field) => field.textContent)
+  ).toEqual([
+    "Not known. Dispatch has no GitHub reader configured, so it read no repository.",
+    "Not known. Dispatch has no GitHub reader configured, so it could not read acme/tools.",
+  ]);
 });
 
 test("a basis in a linked repository names that repository", async () => {

@@ -10906,6 +10906,23 @@ describe("executeDispatchTool", () => {
               pass_stands: { answer: "unknown" },
               results: [],
             },
+            {
+              ...threeResults.checks[0],
+              block_id: "k2",
+              ref: "dispatch://DSP-42/artifact/verification-md#b-k2",
+              pass_stands: { answer: "unknown" },
+              results: [
+                {
+                  ...threeResults.checks[0].results[0],
+                  check_block_id: "k2",
+                  commit_stands: {
+                    answer: "unknown",
+                    reason: "no_github_reader",
+                    repo: "acme/tools",
+                  },
+                },
+              ],
+            },
           ],
         });
       }
@@ -10923,7 +10940,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(read.text).toBe(
+    expect(read.text).toContain(
       [
         "Checks of DSP-42:",
         "",
@@ -10931,6 +10948,9 @@ describe("executeDispatchTool", () => {
         "  The check's words: Run the scratch branch and see it pass.",
         "  No result is recorded for this check.",
       ].join("\n")
+    );
+    expect(read.text).toContain(
+      "Where that commit stands is not known: Dispatch has no GitHub reader configured, so it could not read acme/tools."
     );
   });
 

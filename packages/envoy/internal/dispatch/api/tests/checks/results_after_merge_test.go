@@ -229,6 +229,27 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 	apitest.ComparedNothing(t, apitest.ReadResults(t, handler, issue), "k5", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 }
 
+// With no GitHub reader, a merge stored for a linked repository cannot be placed on that
+// repository's default branch, so the after_merge check compares with nothing because Dispatch
+// holds no reader, and so does the default_branch check of the issue's own repository.
+func TestAnAfterMergeCheckOfALinkedMergeComparesNothingWithNoGitHubReader(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	if deps.ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+	}
+	issue := testserver.IssueInRepository(t, handler, "REL", own, "Linked work with no GitHub reader").Key
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
+	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", apitest.AfterMergeM)
+
+	read := apitest.ReadResults(t, handler, issue)
+	for _, check := range []string{"k5", "k6"} {
+		apitest.ComparedNothing(t, read, check, model.ReasonNoGitHubReader, model.PassStandsUnknown)
+	}
+}
+
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
 // `after_merge` check counts results only at a commit of the branch that holds the merge.
 // Conflicting verdicts at the newest eligible commit need an explicit supersession.
