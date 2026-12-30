@@ -392,6 +392,8 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
 	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
+	began := time.Now()
+	phase := func(what string) { t.Logf("phase %s at +%s", what, time.Since(began).Round(time.Millisecond)) }
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
 		orphanSweep:   admittedParkSweep,
@@ -468,6 +470,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		}
 		setDispatchStatus(t, p.board.base, tree.root, "todo")
 	}
+	phase("rigs up and roots made")
 	settled(t, p.api, "admit each labelled root", func(s api.State) bool {
 		for _, tree := range p.trees {
 			if !slices.Contains(s.Admission.Active, tree.root) {
@@ -486,15 +489,18 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			p.agents.setPlan(tree.child, string(claim.RoleArchitect), idleRigPlan{StayInTurn: true})
 		}
 	}
+	phase("roots admitted and children made")
 	for _, tree := range p.trees {
 		if tree.outside != "" {
 			p.outsideTeam(t, tree)
 		}
 	}
+	phase("outside teams made")
 	for _, tree := range p.trees {
 		p.release(t, tree)
 		setDispatchStatus(t, p.board.base, tree.child, "todo")
 	}
+	phase("children released")
 	for _, tree := range p.trees {
 		worker := p.worker(t, tree.child)
 		state := p.api.state()
@@ -527,11 +533,13 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			tree.name, tree.grandchild, tree.child, p.other.cfg.Project, state.Issues[tree.grandchild].Tree, state.Issues[tree.grandchild].Phase,
 			grandchild.role, grandchild.pid, tree.child, child.role, child.pid)
 	}
+	phase("grandchildren admitted")
 	for _, tree := range p.trees {
 		if tree.outside != "" {
 			p.holdOutside(t, tree)
 		}
 	}
+	phase("outside tasks held")
 	return p
 }
 
