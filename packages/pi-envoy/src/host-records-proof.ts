@@ -25,6 +25,9 @@ export interface HostRecordsProofPoint {
   readonly identity?: HandledIdentity | undefined;
   readonly row?: RowReference | undefined;
   readonly recordIds?: readonly string[];
+  readonly recordKinds?: readonly string[];
+  readonly commandStates?: readonly string[];
+  readonly commands?: readonly string[];
 }
 
 export interface ProofUnavailable {
@@ -62,7 +65,7 @@ export async function hostRecordsProof(
 ): Promise<ProofUnavailable | undefined> {
   const directory = process.env.LEGION_HOST_RECORDS_PROOF_DIR;
   if (directory === undefined || directory === "") return undefined;
-  const { binding, identity, row, recordIds } = point;
+  const { binding, identity, row, recordIds, recordKinds, commandStates, commands } = point;
   const event = {
     at: Date.now(),
     operation,
@@ -73,14 +76,24 @@ export async function hostRecordsProof(
       ? {}
       : { row: { binding: row.binding, journal: row.journal, location: row.location } }),
     ...(recordIds === undefined ? {} : { recordIds }),
+    ...(recordKinds === undefined ? {} : { recordKinds }),
+    ...(commandStates === undefined ? {} : { commandStates }),
+    ...(commands === undefined ? {} : { commands }),
   };
-  await appendFile(join(directory, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+  const note = async (phase: string, at = Date.now()): Promise<void> => {
+    await appendFile(join(directory, "events.jsonl"), `${JSON.stringify({ ...event, at, phase })}\n`, { mode: 0o600 });
+  };
+  await note("entered", event.at);
+  let held = false;
   for (;;) {
     let control: { operation?: unknown; action?: unknown; eventId?: unknown };
     try {
       control = JSON.parse(await readFile(join(directory, "control.json"), "utf8"));
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        if (held) await note("released");
+        return undefined;
+      }
       if (!(error instanceof SyntaxError)) throw error;
       await delay(CONTROL_POLL_MS);
       continue;
@@ -89,12 +102,21 @@ export async function hostRecordsProof(
       control.operation !== operation ||
       (control.eventId !== undefined && control.eventId !== identity?.eventId)
     ) {
+      if (held) await note("released");
       return undefined;
     }
     if (control.action === "unavailable") {
+      await note("refused");
       return { kind: "unavailable", reason: `Proof control holds ${operation} unavailable` };
     }
-    if (control.action !== "hold") return undefined;
+    if (control.action !== "hold") {
+      if (held) await note("released");
+      return undefined;
+    }
+    if (!held) {
+      held = true;
+      await note("held");
+    }
     await delay(CONTROL_POLL_MS);
   }
 }
@@ -130,7 +152,14 @@ export function provenRecords(records: EntryRecords): EntryRecords {
     saved: readonly HostRecord[],
     append: () => Promise<Answer>
   ): Promise<Answer | ProofUnavailable> => {
-    const point = { binding, recordIds: saved.map(({ id }) => id), identity: identityIn(saved) };
+    const point = {
+      binding, recordIds: saved.map(({ id }) => id), identity: identityIn(saved),
+      recordKinds: saved.map(({ kind }) => kind),
+      commandStates: saved.flatMap(({ kind, payload }) =>
+        kind === "command-state" && "state" in payload ? [String(payload.state)] : []),
+      commands: saved.flatMap(({ kind, payload }) =>
+        kind === "command-state" && "command" in payload ? [String(payload.command)] : []),
+    };
     const turn = appending.then(async () => {
       const refused = await hostRecordsProof("append", point);
       return refused ?? { pending: append() };
