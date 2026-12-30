@@ -1,4 +1,10 @@
 import { expect, test } from "bun:test";
+import type {
+  DeploymentFacts,
+  Order,
+} from "../../../skills/owner-proxy/scripts/kinds/deployments/rule.ts";
+import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/judgement.ts";
+import { newEntry, parseEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   base,
   environment,
@@ -145,6 +151,207 @@ test.each([true, false])(
   }
 );
 
+test("keeps unreadable candidates while finding a separately approved newer deployment", async () => {
+  const table = routes(zip(preview));
+  table[`${base}/deployments?environment=sandbox&per_page=100`] = [];
+  const approved = {
+    ...originalRun,
+    id: 41,
+    run_number: 10,
+    status: "completed",
+    head_sha: olderHead,
+    created_at: "2026-12-01T00:21:00Z",
+  };
+  const jobUnreadable = {
+    ...approved,
+    id: 42,
+    run_number: 11,
+    head_sha: "d".repeat(40),
+    created_at: "2026-12-01T00:22:00Z",
+  };
+  const approvalUnreadable = {
+    ...approved,
+    id: 43,
+    run_number: 12,
+    head_sha: "e".repeat(40),
+    created_at: "2026-12-01T00:23:00Z",
+  };
+  const pendingUnreadable = {
+    ...approved,
+    id: 44,
+    run_number: 13,
+    status: "waiting",
+    head_sha: "f".repeat(40),
+    created_at: "2026-12-01T00:24:00Z",
+  };
+  table[`${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`] = {
+    total_count: 5,
+    workflow_runs: [originalRun, approved, jobUnreadable, approvalUnreadable, pendingUnreadable],
+  };
+  table[`${base}/actions/runs/44/pending_deployments`] = new Response(null, { status: 503 });
+  table[`${base}/actions/runs/43/approvals?per_page=100`] = new Response(null, { status: 502 });
+  const approval = { state: "approved", environments: [environment] };
+  table[`${base}/actions/runs/42/approvals?per_page=100`] = [approval];
+  table[`${base}/actions/runs/41/approvals?per_page=100`] = [approval];
+  Object.assign(
+    table,
+    jobProof(44, 854, pendingUnreadable.head_sha),
+    jobProof(43, 853, approvalUnreadable.head_sha, "completed"),
+    jobProof(42, 852, jobUnreadable.head_sha, "completed"),
+    jobProof(41, 851, olderHead, "completed")
+  );
+  table[`${base}/actions/runs/42/attempts/1/jobs?per_page=100`] = new Response(null, {
+    status: 504,
+  });
+
+  const { facts, verdict } = await packets(table);
+  const replacement = {
+    item: `${origin}/actions/runs/41#environment-5`,
+    revision: { run_id: 41, run_attempt: 1, environment_id: 5, job_id: 851 },
+    confirmation: "approved",
+  };
+  const candidates = [
+    {
+      item: `${origin}/actions/runs/44#environment-5`,
+      revision: { run_id: 44, run_attempt: 1, environment_id: 5, job_id: 854 },
+      reason: expect.stringContaining("HTTP 503"),
+    },
+    {
+      item: `${origin}/actions/runs/43#environment-5`,
+      revision: { run_id: 43, run_attempt: 1, environment_id: 5, job_id: 853 },
+      reason: expect.stringContaining("HTTP 502"),
+    },
+    {
+      item: `${origin}/actions/runs/42#environment-5`,
+      revision: { run_id: 42, run_attempt: 1, environment_id: 5 },
+      reason: expect.stringContaining("HTTP 504"),
+    },
+  ];
+  expect(facts.deploymentFacts.comparison.status).toBe("incomplete");
+  expect(facts.deploymentFacts.order).toMatchObject({
+    status: "newer",
+    candidates,
+    replacement,
+  });
+  expect(verdict).toMatchObject({
+    verdict: "act",
+    action: "reject",
+    act_text: expect.stringContaining(replacement.item),
+    supersession: [
+      { ...replacement, reason: expect.stringContaining("approved") },
+      ...candidates.map((candidate) => ({ ...candidate, confirmation: "unknown" })),
+    ],
+  });
+  expect("depends_on" in verdict).toBe(false);
+});
+
+test("ignores a failed gate read when the newer run is proven to be a different job", async () => {
+  const table = routes();
+  const other = {
+    ...originalRun,
+    id: 41,
+    run_number: 10,
+    head_sha: olderHead,
+    created_at: "2026-12-01T00:21:00Z",
+  };
+  table[`${base}/actions/runs?created=%3E%3D2026-12-01T00%3A19%3A00Z&per_page=100`] = {
+    total_count: 2,
+    workflow_runs: [originalRun, other],
+  };
+  table[`${base}/actions/runs/41/pending_deployments`] = new Response(null, { status: 503 });
+  Object.assign(table, jobProof(41, 851, olderHead));
+  table[`${base}/actions/runs/41/attempts/1/jobs?per_page=100`] = {
+    total_count: 1,
+    jobs: [
+      {
+        id: 851,
+        run_id: 41,
+        run_attempt: 1,
+        head_sha: olderHead,
+        name: "Deploy worker",
+        status: "waiting",
+      },
+    ],
+  };
+
+  const { facts, verdict } = await packets(table);
+  expect(facts.deploymentFacts.comparison.status).toBe("covered");
+  expect(facts.deploymentFacts.order).toEqual({ status: "newest" });
+  expect(verdict).toMatchObject({ verdict: "act", action: "approve" });
+});
+
+test("retains supersession identity and reason in the serialized deployment ledger verdict", () => {
+  const ref = {
+    item: `${origin}/actions/runs/42#environment-5`,
+    revision: {
+      run_id: 42,
+      run_attempt: 2,
+      environment_id: 5,
+      environment: "sandbox",
+      head: "d".repeat(40),
+      workflow_file: workflow,
+      job_id: 852,
+      job_name: job,
+    },
+  };
+  const unconfirmed = {
+    ...ref,
+    confirmation: "unconfirmed",
+    reason: "the newer preview includes an unreviewed change",
+    evidence: [{ link: ref.item, quote: "service.txt:1 +unreviewed" }],
+  } as const;
+  const unknown = {
+    ...ref,
+    confirmation: "unknown",
+    reason: "GitHub did not bind approval to the newer run attempt",
+  } as const;
+  const cases: { order: Order; expected: typeof unconfirmed | typeof unknown }[] = [
+    { order: { status: "newer", replacement: unconfirmed }, expected: unconfirmed },
+    {
+      order: {
+        status: "unknown",
+        reason: unknown.reason,
+        candidates: [{ ...ref, reason: unknown.reason }],
+      },
+      expected: unknown,
+    },
+  ];
+  for (const { order, expected } of cases) {
+    const { item: link, revision, kind, project, mode } = item;
+    const deploymentFacts: DeploymentFacts = {
+      subject: { item: link, revision },
+      preview: { status: "readable", artifact: "release-diff", link, text: pinnedPreview },
+      comparison: { status: "covered", evidence: [] },
+      order,
+    };
+    const facts = { subject: link, evidence: [], deploymentFacts };
+    const verdict = verdictFor(
+      kind,
+      facts,
+      { verdict: "cannot_judge", cannot_judge_reason: "apply deployment rule", evidence: [] },
+      []
+    );
+    const entry = newEntry({
+      ...verdict,
+      item: link,
+      revision,
+      kind,
+      project,
+      mode,
+      type: "verdict",
+      state: "final",
+      session: "synthetic-judge",
+      actor: "proxy",
+    });
+    expect(parseEntry(JSON.parse(JSON.stringify(entry)))).toMatchObject({
+      verdict: "cannot_judge",
+      cannot_judge_reason: expected.reason,
+      supersession: [expected],
+    });
+    expect("depends_on" in entry).toBe(false);
+  }
+});
+
 test("retains the exact newer waiting run and reason when the owner cannot approve it", async () => {
   const table = routes();
   const next = {
@@ -245,7 +452,7 @@ test.each(["tied creation times", "conflicting decisions", "later failed read"])
           item: nextItem,
           revision: { run_id: 41, run_attempt: 1, head: olderHead, environment_id: 5, job_id: 851 },
         },
-        ...(cause === "tied creation times"
+        ...(!conflictingDecisions
           ? [
               {
                 item: `${origin}/actions/runs/42#environment-5`,
@@ -269,7 +476,7 @@ test.each(["tied creation times", "conflicting decisions", "later failed read"])
       link: nextItem,
       quote: expect.stringContaining(reason),
     });
-    if (cause === "tied creation times") {
+    if (!conflictingDecisions) {
       expect(verdict.evidence).toContainEqual({
         link: `${origin}/actions/runs/42#environment-5`,
         quote: expect.stringContaining(reason),

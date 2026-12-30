@@ -38,8 +38,21 @@ export interface SourceItem {
   ownerWait?: boolean;
 }
 
+export interface SourcePartial {
+  unread: string[];
+  continuation: JsonValue;
+}
+
 export type SourceResult =
-  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
+  | {
+      ok: true;
+      count: number;
+      items: SourceItem[];
+      emptyConfirmed?: true;
+      partial?: SourcePartial;
+      population_count?: number;
+      [key: string]: unknown;
+    }
   | { ok: false; error: string; [key: string]: unknown };
 
 export interface EventIndexRow {
@@ -77,8 +90,9 @@ export interface GitHubReviewEventResult {
 
 export interface Source {
   kind: string;
-  readWaiting(scope: SourceScope): Promise<SourceResult>;
-  readFull(scope: SourceScope): Promise<SourceResult>;
+  readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult>;
+  readFull(scope: SourceScope, continuation?: unknown): Promise<SourceResult>;
+  fullFromWaiting?: true;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(
     scope: SourceScope,

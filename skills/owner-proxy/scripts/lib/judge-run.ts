@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
+import { keepJudgement, promptFor, revisePrompt, verdictFor } from "../kinds/github/judgement.ts";
 import { GitHubAuthorityChanged, verdictAuthority } from "../kinds/github/register.ts";
 import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
@@ -12,7 +12,7 @@ import {
 } from "./judge-files.ts";
 import { type JudgeModelSession, judgeModel } from "./judge-model.ts";
 import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
-import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
+import { type JudgeVerdict, judgeInStages } from "./judge-stages.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
@@ -103,7 +103,7 @@ async function runJudge(job: JudgeJob) {
           : 0;
         const output = await activeModel.prompt(prompt);
         initialReads = await readInitialJudgeReads(logPath, previous);
-        return verdictFor(work.kind, facts, output, config.always_ask);
+        return verdictFor(work.kind, facts, output, config.always_ask, initialReads);
       },
       initialReads: () => initialReads,
       resume: fixed,
@@ -134,15 +134,21 @@ async function runJudge(job: JudgeJob) {
       final: async (argument, before) => {
         if (
           facts.cannotRead ||
-          before.verdict === "hold" ||
+          keepJudgement(work.kind, before) ||
           (judgedRevision && instructionsChanged)
         )
           return { verdict: before };
         const output = await activeModel.prompt(
-          `${fixed ? `${prompt}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
+          revisePrompt(work.kind, { before, argument, link: item.item }, fixed ? prompt : undefined)
         );
         return {
-          verdict: verdictFor(work.kind, facts, output, config.always_ask),
+          verdict: verdictFor(
+            work.kind,
+            facts,
+            output,
+            config.always_ask,
+            await readFile(logPath, "utf8")
+          ),
           new_fact: stringField(output, "new_fact"),
           new_fact_span: stringField(output, "new_fact_span"),
         };

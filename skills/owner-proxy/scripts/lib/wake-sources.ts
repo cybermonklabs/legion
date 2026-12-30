@@ -1,4 +1,5 @@
-import type { SourceResult } from "../kinds/registry.ts";
+import type { SourcePartial, SourceResult } from "../kinds/registry.ts";
+import { asObject, field } from "./json.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import {
   type Discovery,
@@ -8,7 +9,12 @@ import {
   type WakeState,
 } from "./wake-state.ts";
 
-export type SourceStatus = Record<string, unknown> & { ok: boolean; count: number; error?: string };
+export type SourceStatus = Record<string, unknown> & {
+  ok: boolean;
+  count: number;
+  error?: string;
+  partial?: SourcePartial;
+};
 
 const RECONCILE_MS = 24 * 60 * 60_000;
 
@@ -24,9 +30,13 @@ function needsFullRead(state: WakeState, scope: WakeScope): boolean {
   return state.runtime.now.getTime() - Date.parse(previous.at) >= RECONCILE_MS;
 }
 
-async function read(scope: WakeScope, method: "full" | "waiting"): Promise<SourceResult> {
+async function read(
+  scope: WakeScope,
+  method: "full" | "waiting",
+  previousGood?: Record<string, unknown>
+): Promise<SourceResult> {
   try {
-    return await scope[method]();
+    return await scope[method](field(previousGood?.partial, "continuation"));
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -69,11 +79,13 @@ async function accept(
   if (!Array.isArray(items) || result.count !== items.length) {
     return unavailable(state, scope, path, "Source count does not match its keys", previous);
   }
+  const priorCount = lastGood?.population_count ?? lastGood?.count;
   if (
     items.length === 0 &&
+    !result.partial &&
     result.emptyConfirmed !== true &&
-    typeof lastGood?.count === "number" &&
-    lastGood.count > 0
+    typeof priorCount === "number" &&
+    priorCount > 0
   ) {
     return unavailable(
       state,
@@ -97,27 +109,32 @@ export async function readSources(state: WakeState, gap: boolean) {
     const lastGood = snapshots.findLast((result) => result?.ok === true);
     const recovered =
       gap && DISPATCH_KINDS.some((kind) => kind === scope.kind)
-        ? await accept(state, scope, "gap", await read(scope, "waiting"), last, lastGood)
+        ? await accept(state, scope, "gap", await read(scope, "waiting", lastGood), last, lastGood)
         : undefined;
     let waiting = await accept(
       state,
       scope,
       "waiting_read",
-      await read(scope, "waiting"),
+      await read(scope, "waiting", recovered?.ok ? recovered : lastGood),
       recovered ?? last,
       recovered?.ok ? recovered : lastGood
     );
     if (recovered) waiting = { ...waiting, gap_read: recovered };
     if (needsFullRead(state, scope)) {
-      const full = await accept(
-        state,
-        scope,
-        "reconcile",
-        await read(scope, "full"),
-        waiting,
-        waiting.ok ? waiting : lastGood
-      );
-      if (full.ok) fullSources.push(scope.kind);
+      const lastFull = snapshots
+        .map((snapshot) => asObject(snapshot?.reconcile))
+        .findLast((snapshot) => snapshot?.ok === true);
+      const full = scope.fullFromWaiting
+        ? waiting
+        : await accept(
+            state,
+            scope,
+            "reconcile",
+            await read(scope, "full", lastFull ?? undefined),
+            waiting,
+            waiting.ok ? waiting : lastGood
+          );
+      if (full.ok && !full.partial) fullSources.push(scope.kind);
       waiting = { ...waiting, reconcile: full };
     }
     sources[scope.kind] = waiting;

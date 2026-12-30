@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { stringField } from "../../lib/json.ts";
 import { type ProjectAmbiguities, type ProjectIndex, projectInScope } from "../github/projects.ts";
@@ -20,28 +21,68 @@ export function projectFor(
   return projectInScope(scope, projects, repository, ambiguities)?.project;
 }
 
+export function reviewScopeKey(
+  scope: SourceScope,
+  projects: ProjectIndex,
+  ambiguities: ProjectAmbiguities
+): string {
+  const binding = [...projects.keys()]
+    .sort()
+    .map((repository) => [
+      repository,
+      projectFor(scope, projects, repository, ambiguities) ?? null,
+    ]);
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        owner: scope.config.owner.github.toLowerCase(),
+        orgs: scope.config.github.orgs.map((org) => org.toLowerCase()).sort(),
+        teams: scope.config.github.teams.map((team) => team.toLowerCase()).sort(),
+        projects: scope.projects ? [...scope.projects].sort() : null,
+        excluded: [...(scope.excludeProjects ?? [])].sort(),
+        binding,
+      })
+    )
+    .digest("hex");
+}
+
 export async function batches<T, R>(
   values: readonly T[],
-  read: (value: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = [];
+  read: (value: T) => Promise<R>,
+  accept: (value: T, result: R) => void
+): Promise<void> {
   for (let index = 0; index < values.length; index += 4) {
-    const batch = await Promise.allSettled(values.slice(index, index + 4).map(read));
-    for (const result of batch) {
-      if (result.status === "rejected") throw result.reason;
-      results.push(result.value);
+    const valuesInBatch = values.slice(index, index + 4);
+    const batch = await Promise.allSettled(valuesInBatch.map(read));
+    for (const [position, result] of batch.entries()) {
+      if (result.status === "fulfilled") accept(valuesInBatch[position], result.value);
     }
+    const failure =
+      batch.find(
+        (result) => result.status === "rejected" && !(result.reason instanceof ReviewScanDeadline)
+      ) ?? batch.find((result) => result.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
-  return results;
+}
+
+export class ReviewScanDeadline extends Error {
+  constructor() {
+    super("GitHub review scan could not finish within four minutes");
+  }
 }
 
 export function boundedRead(read: GitHubRead): GitHubRead {
-  const started = performance.now();
+  const deadline = performance.now() + 4 * 60_000;
   return async (...args) => {
-    if (performance.now() - started >= 4 * 60_000) {
-      throw new Error("GitHub review scan could not finish within four minutes");
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new ReviewScanDeadline();
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timeout.reject(new ReviewScanDeadline()), remaining);
+    try {
+      return await Promise.race([read(...args), timeout.promise]);
+    } finally {
+      clearTimeout(timer);
     }
-    return await read(...args);
   };
 }
 

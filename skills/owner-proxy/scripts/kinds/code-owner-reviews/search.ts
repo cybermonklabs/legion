@@ -2,7 +2,7 @@ import { field, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
 import { type GitHubRead, githubPages } from "../github/transport.ts";
 import type { SourceScope } from "../registry.ts";
-import { type PullTarget, pullTarget, repositoryName } from "./review-api.ts";
+import { pullTarget, repositoryName } from "./review-api.ts";
 import { batches, liveRepositories, projectFor } from "./scope.ts";
 
 interface SearchScope {
@@ -11,10 +11,17 @@ interface SearchScope {
   repository?: string;
 }
 
+export interface SearchProgress {
+  repositories: Map<string, string[]>;
+  matches: Map<string, string[]>;
+  unread: Set<string>;
+}
+
 async function searchScopes(
   read: GitHubRead,
   scope: SourceScope,
-  projects: ProjectIndex
+  projects: ProjectIndex,
+  progress: SearchProgress
 ): Promise<SearchScope[]> {
   if (scope.projects) {
     return [...projects.keys()]
@@ -26,51 +33,63 @@ async function searchScopes(
       }));
   }
   const organizations = [...new Set(scope.config.github.orgs.map((org) => org.toLowerCase()))];
-  return (
-    await batches(organizations, async (organization) => {
-      if (!/^[a-z\d-]+$/.test(organization))
-        throw new Error("Invalid GitHub organization in the review scope");
-      const excluded = [...projects.keys()].filter(
+  const boundaries = organizations.map((organization) => {
+    if (!/^[a-z\d-]+$/.test(organization))
+      throw new Error("Invalid GitHub organization in the review scope");
+    const excluded = [...projects.keys()].filter(
+      (repository) =>
+        repositoryName.test(repository) &&
+        repository.split("/")[0] === organization &&
+        !projectFor(scope, projects, repository)
+    );
+    return {
+      organization,
+      listRepositories: excluded.length > 5,
+      qualifier: [`org:${organization}`, ...excluded.map((repo) => `-repo:${repo}`)].join(" "),
+    };
+  });
+  const listings = boundaries.filter(
+    ({ organization, listRepositories }) =>
+      listRepositories && !progress.repositories.has(organization)
+  );
+  for (const { organization } of listings)
+    progress.unread.add(`GitHub repository list for org:${organization}`);
+  for (const { organization, qualifier, listRepositories } of boundaries) {
+    progress.unread.add(
+      `GitHub review searches in ${listRepositories ? `org:${organization}` : qualifier}`
+    );
+  }
+  await batches(
+    listings,
+    ({ organization }) => liveRepositories(read, scope, projects, organization),
+    ({ organization }, repositories) => {
+      progress.repositories.set(organization, repositories);
+      progress.unread.delete(`GitHub repository list for org:${organization}`);
+    }
+  );
+  return boundaries.flatMap(({ organization, qualifier, listRepositories }): SearchScope[] => {
+    if (!listRepositories) return [{ organization, qualifier }];
+    return (progress.repositories.get(organization) ?? [])
+      .filter(
         (repository) =>
-          repositoryName.test(repository) &&
-          repository.split("/")[0] === organization &&
-          !projectFor(scope, projects, repository)
-      );
-      if (excluded.length > 5) {
-        return (await liveRepositories(read, scope, projects, organization)).map((repository) => ({
-          organization,
-          repository,
-          qualifier: `repo:${repository}`,
-        }));
-      }
-      return [
-        {
-          organization,
-          qualifier: [
-            `org:${organization}`,
-            ...excluded.map((repository) => `-repo:${repository}`),
-          ].join(" "),
-        },
-      ];
-    })
-  ).flat();
-}
-
-interface Candidate extends PullTarget {
-  project: string;
+          repository.split("/")[0] === organization && projectFor(scope, projects, repository)
+      )
+      .map((repository) => ({ organization, repository, qualifier: `repo:${repository}` }));
+  });
 }
 
 export async function searchReviews(
   read: GitHubRead,
   scope: SourceScope,
-  projects: ProjectIndex
-): Promise<Candidate[]> {
+  projects: ProjectIndex,
+  progress: SearchProgress
+): Promise<Set<string>> {
   const owner = scope.config.owner.github.toLowerCase();
   if (!/^[a-z\d-]+$/.test(owner)) throw new Error("Invalid GitHub login in the review scope");
   const teams = [...new Set(scope.config.github.teams.map((team) => team.toLowerCase()))];
   if (teams.some((team) => !/^[a-z\d-]+\/[a-z\d_-]+$/.test(team)))
     throw new Error("Invalid GitHub team in the review scope");
-  const scopes = await searchScopes(read, scope, projects);
+  const scopes = await searchScopes(read, scope, projects, progress);
   const queries = scopes.flatMap((boundary) =>
     [
       `review-requested:${owner}`,
@@ -80,56 +99,64 @@ export async function searchReviews(
     ].map((reviewer) => ({ ...boundary, query: `is:pr is:open ${boundary.qualifier} ${reviewer}` }))
   );
 
-  const pages = await batches(queries, async ({ organization, repository, query }) => {
-    const params = new URLSearchParams({ q: query, per_page: "100" });
-    const matches = new Map<string, Candidate>();
-    let expectedCount: number | undefined;
-    for await (const page of githubPages(
-      read,
-      scope.config,
-      organization,
-      `/search/issues?${params}`
-    )) {
-      const count = field(page, "total_count");
-      const rows = field(page, "items");
-      if (
-        field(page, "incomplete_results") !== false ||
-        typeof count !== "number" ||
-        !Number.isSafeInteger(count) ||
-        count < 0 ||
-        count > 1_000 ||
-        !Array.isArray(rows) ||
-        (expectedCount !== undefined && expectedCount !== count)
-      ) {
-        throw new Error("GitHub review search returned incomplete or changing results");
-      }
-      expectedCount = count;
-      for (const row of rows) {
-        const target = pullTarget(stringField(field(row, "pull_request"), "html_url"));
-        const name = target?.repository.toLowerCase();
+  const remaining = queries.filter(({ query }) => !progress.matches.has(query));
+  progress.unread = new Set(remaining.map(({ query }) => query));
+  await batches(
+    remaining,
+    async ({ organization, repository, query }) => {
+      const params = new URLSearchParams({ q: query, per_page: "100" });
+      const matches = new Set<string>();
+      let expectedCount: number | undefined;
+      for await (const page of githubPages(
+        read,
+        scope.config,
+        organization,
+        `/search/issues?${params}`
+      )) {
+        const count = field(page, "total_count");
+        const rows = field(page, "items");
         if (
-          !target ||
-          !name ||
-          field(row, "number") !== target.number ||
-          name.split("/")[0] !== organization ||
-          (repository !== undefined && repository.toLowerCase() !== name)
+          field(page, "incomplete_results") !== false ||
+          typeof count !== "number" ||
+          !Number.isSafeInteger(count) ||
+          count < 0 ||
+          count > 1_000 ||
+          !Array.isArray(rows) ||
+          (expectedCount !== undefined && expectedCount !== count)
         ) {
-          throw new Error("GitHub review search returned a pull request outside the query scope");
+          throw new Error("GitHub review search returned incomplete or changing results");
         }
-        const project = projectFor(scope, projects, name);
-        if (!project)
-          throw new Error(
-            "GitHub review search returned a pull request outside the live project scope"
-          );
-        const key = `${name}#${target.number}`;
-        if (matches.has(key))
-          throw new Error("GitHub review search returned a duplicate across pages");
-        matches.set(key, { ...target, project });
+        expectedCount = count;
+        for (const row of rows) {
+          const target = pullTarget(stringField(field(row, "pull_request"), "html_url"));
+          const name = target?.repository.toLowerCase();
+          if (
+            !target ||
+            !name ||
+            field(row, "number") !== target.number ||
+            name.split("/")[0] !== organization ||
+            (repository !== undefined && repository.toLowerCase() !== name)
+          ) {
+            throw new Error("GitHub review search returned a pull request outside the query scope");
+          }
+          if (!projectFor(scope, projects, name))
+            throw new Error(
+              "GitHub review search returned a pull request outside the live project scope"
+            );
+          const key = `https://github.com/${name}/pull/${target.number}`;
+          if (matches.has(key))
+            throw new Error("GitHub review search returned a duplicate across pages");
+          matches.add(key);
+        }
       }
+      if (expectedCount !== matches.size)
+        throw new Error("GitHub review search did not return all matching pull requests");
+      return [...matches];
+    },
+    ({ query }, matches) => {
+      progress.matches.set(query, matches);
+      progress.unread.delete(query);
     }
-    if (expectedCount !== matches.size)
-      throw new Error("GitHub review search did not return all matching pull requests");
-    return matches;
-  });
-  return [...new Map(pages.flatMap((matches) => [...matches])).values()];
+  );
+  return new Set(queries.flatMap(({ query }) => progress.matches.get(query) ?? []));
 }

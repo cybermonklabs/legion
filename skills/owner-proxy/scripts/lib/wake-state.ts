@@ -27,8 +27,9 @@ export interface WakeEntry extends WakeFields {
 export interface WakeScope {
   kind: string;
   mode(project?: string): Mode;
-  waiting(): Promise<SourceResult>;
-  full(): Promise<SourceResult>;
+  waiting(continuation?: unknown): Promise<SourceResult>;
+  full(continuation?: unknown): Promise<SourceResult>;
+  fullFromWaiting?: true;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
   readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<GitHubReviewEventResult>;
   allowsWork?(item: string, project: string): Promise<boolean>;
