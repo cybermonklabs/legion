@@ -28,9 +28,6 @@ var triggerWholeReads = []triggerWholeRead{
 	},
 	{table: "merge_bot_tree_checks", function: "pull_request_item_heads_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
 	{table: "merge_bot_tree_checks", function: "pull_request_items_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
-	{table: "pull_request_heads", function: "refresh_issue_pull_request_item_claims", reason: movedIssue, bound: movedIssueCost},
-	{table: "delivery_pull_requests", function: "refresh_issue_pull_request_item_claims", reason: movedIssue, bound: movedIssueCost},
-	{table: "pull_request_items", function: "refresh_issue_pull_request_item_claims", reason: movedIssue, bound: movedIssueCost},
 	{
 		table: "issue_external_links", function: "check_states_owe_project",
 		reason: "a project's new default repository can change the checks of each of its issues that links a pull request", bound: changedProject,
@@ -58,10 +55,6 @@ const (
 	truncated      = "it follows a truncate, which no server runs"
 	truncatedAlone = "only the one after a truncate gives none"
 	truncatedRows  = "read once for each truncate"
-
-	movedIssue = "a moved issue finds its pull requests in columns without an index, which each write of a pull request would pay for. " +
-		"A new issue must not come here. A plan does not show which branch of a trigger runs, so only TestANewIssueAndANewLinkSearchTheItemsByAnIndex of the package delivery holds that"
-	movedIssueCost = "read once by a statement that changes the parent, key or repository of issues, or the default repository of projects; in a pod 20,000 pull requests took 48 to 77 ms"
 )
 
 const triggerSearchedRows = `

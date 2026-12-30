@@ -25,7 +25,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
+                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -50,17 +50,15 @@ func itemClaimRemovedHeadsSQL(removed string) string {
 func itemClaimRemovedDeliveriesSQL(removed string) string {
 	return `select jsonb_agg(jsonb_build_object(
             'repo', n.repo, 'number', d.number, 'head_sha', '',
-            'own_issue_keys', case when not n.unread then
-                array(
-                    select distinct k.key
-                    from unnest(
-                        coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
-                        || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
-                        || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
-                    ) k(key)
-                    order by k.key
-                )
-                else '{}'::text[] end,
+            'own_issue_keys', array(
+                select distinct k.key
+                from unnest(
+                    coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
+                    || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
+                    || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
+                ) k(key)
+                order by k.key
+            ),
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
                     where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `
@@ -277,41 +275,45 @@ begin
 end $$;
 
 create or replace function public.refresh_issue_pull_request_item_claims(p_keys text[]) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
+set plan_cache_mode = force_custom_plan as $$
 declare
+    v_keys text[];
     v_writes jsonb;
 begin
-    if p_keys is null or cardinality(p_keys) = 0 then
-        return;
-    end if;
     with recursive subtree (key) as (
         select distinct k from unnest(p_keys) k where k is not null
         union
         select i.key from public.issues i join subtree s on i.parent_key = s.key
-    ), direct_urls as (
-        select distinct lower(l.url) as url
-        from public.issue_external_links l join subtree s on s.key = l.issue_key
+    )
+    select array_agg(key) into v_keys from subtree;
+    if v_keys is null then
+        return;
+    end if;
+    -- One search for all keys compares each row that it finds with every key, which takes minutes for the issues of a project.
+    with named as materialized (
+        select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
+    ), linked as materialized (
+        select distinct public.item_search_hashes(array[lower(l.url)]) as hashes
+        from public.issue_external_links l where l.issue_key = any(v_keys)
     ), affected (repo, number) as (
-        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h
-        where h.issue_key in (select key from subtree)
-            or h.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or h.commit_keys && (select array_agg(key) from subtree)
-            or h.commit_trailer_keys && (select array_agg(key) from subtree)
+        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
-        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d
-        where d.issue_key in (select key from subtree)
-            or d.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or d.attribution_title_keys && (select array_agg(key) from subtree)
-            or d.attribution_branch_keys && (select array_agg(key) from subtree)
-            or d.attribution_commit_keys && (select array_agg(key) from subtree)
-            or d.attribution_body_trailer_keys && (select array_agg(key) from subtree)
-            or d.attribution_commit_trailer_keys && (select array_agg(key) from subtree)
-            or d.attribution_title_only_keys && (select array_agg(key) from subtree)
+        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from named n join public.pull_request_heads h
+            on public.item_search_hashes(h.item_claim_issue_keys || h.commit_keys || h.commit_trailer_keys) && n.hashes
         union
-        select item.repo, item.number from public.pull_request_items item
-        where item.own_issue_keys && (select array_agg(key) from subtree)
-            or item.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or item.cited_addresses && (select array_agg(url) from direct_urls)
+        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d where d.issue_key = any(v_keys)
+        union
+        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from named n join public.delivery_pull_requests d
+            on public.item_search_hashes(d.item_claim_issue_keys || d.attribution_title_keys || d.attribution_branch_keys || d.attribution_commit_keys
+                || d.attribution_body_trailer_keys || d.attribution_commit_trailer_keys || d.attribution_title_only_keys) && n.hashes
+        union
+        select i.repo, i.number from named n join public.pull_request_items i
+            on public.item_search_hashes(i.own_issue_keys || i.item_claim_issue_keys) && n.hashes
+        union
+        select i.repo, i.number from linked l join public.pull_request_items i
+            on i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && l.hashes
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);

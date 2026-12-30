@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -190,6 +193,69 @@ func TestAnIssueClaimsThePullRequestThatARemovedRowNamed(t *testing.T) {
 				rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, false, true)
 			})
 		}
+	}
+}
+
+func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/removed", 932
+	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source,
+			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
+		values ('acme/removed', 932, 'first', 'legion/OWN-KEY', 'main', 'open', 'Work', 'OWN-KEY', 'branch', array['HIDE-7'], '{}', 'first', 'main', RULE-VERSION)`
+	const headWithoutCommits = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
+		values ('acme/removed', 932, 'first', 'legion/OWN-KEY', 'main', 'open', 'Work', 'OWN-KEY', 'branch')`
+	const pushed = `update pull_request_heads set head_sha = 'second' where number = 932`
+	const read = `select settle_pull_request_item_claim_marks('acme/removed', 932);
+		update pull_request_items i set own_inputs = jsonb_build_object('version', RULE-VERSION, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
+			'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'url', 'x', 'inputs',
+			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":["OWN-KEY"],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"HeadRepo":"acme/removed","BodyTrailerKeys":[]}'::jsonb)
+		from pull_request_heads h where h.number = i.number;
+		select refresh_pull_request_item_claims('acme/removed', 932)`
+	const headDeleted = `delete from pull_request_heads where number = 932`
+	const staleDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
+			attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
+		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], '{}',
+			array['HIDE-7'], '{}', '{}', 'acme/removed', true)`
+	const deliveryDeleted = `delete from delivery_pull_requests where number = 932`
+
+	for _, tc := range []struct {
+		name   string
+		writes []string
+		hidden bool
+	}{
+		{"a commit of a head, then a push", []string{head, pushed}, true},
+		{"a commit of a head, then a push and its deletion", []string{head, pushed, headDeleted}, true},
+		{"a commit of a head, then a push that was read whole", []string{head, pushed, read}, false},
+		{"a commit of a head, then a push that was read whole and its deletion", []string{head, pushed, read, headDeleted}, false},
+		{"a stale delivery", []string{staleDelivery}, true},
+		{"a stale delivery, then its deletion", []string{staleDelivery, deliveryDeleted}, true},
+		{"a stale delivery beside a head", []string{headWithoutCommits, staleDelivery}, true},
+		{"a stale delivery beside a head, then its deletion", []string{headWithoutCommits, staleDelivery, deliveryDeleted}, true},
+		{"a stale delivery beside a head that was read whole", []string{headWithoutCommits, staleDelivery, read}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			if err := pgx.BeginFunc(rig.ctx, rig.pool, func(tx pgx.Tx) error {
+				for _, write := range tc.writes {
+					write = strings.NewReplacer("OWN-KEY", rig.own, "RULE-VERSION", strconv.Itoa(attributiontext.Version)).Replace(write)
+					if _, err := tx.Exec(rig.ctx, write); err != nil {
+						return fmt.Errorf("%s: %w", write, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.requireSpelledAdmission(t, "before the issue is made", repo, number, true, true)
+			if err := creatingIssue.run(rig.ctx, rig.pool); err != nil {
+				t.Fatal(err)
+			}
+			rig.requireSpelledAdmission(t, "with the issue made", repo, number, !tc.hidden, true)
+			rig.settle(t)
+			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, !tc.hidden, true)
+		})
 	}
 }
 

@@ -310,9 +310,7 @@ func storageCutoverRequireTailCommand(t *testing.T, builds *twoBuilds, binary tw
 		"DISPATCH_MERGE_WINDOW_REPOS=" + storageCutoverRepo,
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS=" + storageCutoverRepo + "=2",
 	}
-	file := openTwoBuildCommand(t, binary, command)
-	output, err := command.CombinedOutput()
-	recordTwoBuildCommand(t, binary, file, command)
+	output, err := runTwoBuildCommand(t, binary, command)
 	if err != nil {
 		t.Fatalf("%s merge-window-tail: %v: %s", binary.path, err, output)
 	}
