@@ -226,11 +226,11 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 	}
 	complete := func(refused error) error {
 		completing.Refused = refused
+		if refused != nil {
+			tx = nil
+		}
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
-	}
-	if tx != nil {
-		return complete(show.Refused)
 	}
 	return againWithoutRefusedRoutes(complete)
 }
