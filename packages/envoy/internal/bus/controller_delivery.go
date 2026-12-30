@@ -149,6 +149,9 @@ func decodeControllerDeliveryAnswer[T any](operation string, answer ControllerDe
 		if answer.Code == "ineligible" {
 			return result, fmt.Errorf("%w: %s", ErrAutomaticDeliveryIneligible, answer.Error)
 		}
+		if operation == ControllerHistoricalMailOperation && answer.Code == ControllerHistoricalMailUnknownCode {
+			return result, fmt.Errorf("controller delivery %s: %w", operation, ErrHistoricalDispatchMailUnknown)
+		}
 		return result, fmt.Errorf("controller delivery %s: %s", operation, answer.Error)
 	}
 	if err := json.Unmarshal(answer.Value, &result); err != nil {
@@ -252,12 +255,37 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 	return ack, sendErr
 }
 
+func guardedNoticeSession(effect nats.Msg) string {
+	form, _, ok := native.ParseLaneMessageID(effect.Header.Get(nats.MsgIdHdr))
+	if !ok || form != native.LaneMessageIDNoticeKept {
+		return ""
+	}
+	var item contracts.Envelope
+	if json.Unmarshal(effect.Data, &item) != nil || item.Source != "envoy" || item.SourceSession != "" ||
+		item.Role != "" || item.DispatchDeliveryClass() != ControllerDeliveryRoutine {
+		return ""
+	}
+	session, ok := strings.CutPrefix(item.Topic, contracts.AgentTopicPrefix)
+	if !ok || session == "" {
+		return ""
+	}
+	lane, err := native.NoticeSubject(contracts.NoProject, session)
+	if err != nil || (effect.Subject != lane && effect.Subject != item.Topic) {
+		return ""
+	}
+	return session
+}
+
 func automaticDeliveryDuplicate(session string, effect nats.Msg) string {
 	messageID := effect.Header.Get(nats.MsgIdHdr)
 	if messageID == "" {
 		return ""
 	}
-	key, _ := json.Marshal([]string{session, effect.Subject, effect.Header.Get(ControllerDeliveryEpochHeader), messageID})
+	subject := effect.Subject
+	if guardedNoticeSession(effect) == session {
+		subject = contracts.LegacyAgentSubject(session)
+	}
+	key, _ := json.Marshal([]string{session, subject, effect.Header.Get(ControllerDeliveryEpochHeader), messageID})
 	return fmt.Sprintf("%s%x", ControllerDeliveryDuplicates, sha256.Sum256(key))
 }
 
@@ -282,7 +310,13 @@ func (c *Client) readDeliveryEffect(ctx context.Context, sequence uint64, effect
 	}{Sequence: sequence}
 	stored, err := c.storedMessage(ctx, request, leaderReadTry)
 	header, headerErr := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	if err != nil || headerErr != nil || stored.Subject != effect.Subject || !sameDeliveryEffect(stored.Data, effect.Data, duplicate) ||
+	matchingSubject := stored.Subject == effect.Subject
+	if duplicate && !matchingSubject {
+		attemptSession := guardedNoticeSession(effect)
+		original := nats.Msg{Subject: stored.Subject, Header: header, Data: stored.Data}
+		matchingSubject = attemptSession != "" && guardedNoticeSession(original) == attemptSession
+	}
+	if err != nil || headerErr != nil || !matchingSubject || !sameDeliveryEffect(stored.Data, effect.Data, duplicate) ||
 		stored.MsgID != effect.Header.Get(nats.MsgIdHdr) || header.Get(ControllerDeliveryEpochHeader) != effect.Header.Get(ControllerDeliveryEpochHeader) {
 		return StoredAck{}, fmt.Errorf("%w: confirm the effect at sequence %d: %v", ErrUnacknowledged, sequence, errors.Join(err, headerErr))
 	}
@@ -346,7 +380,11 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 		return StoredAck{}, err
 	}
 	header := withMsgID(keep.header(), messageID)
-	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
+	effect := nats.Msg{Subject: subject, Header: header, Data: data}
+	if _, _, lane := native.ParseNoticeSubject(subject); lane && guardedNoticeSession(effect) != session {
+		return StoredAck{}, ControllerDeliveryClassError(subject, item)
+	}
+	return c.storeAutomaticDelivery(ctx, session, effect, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
 		return c.fitForward(message, item, keep.OriginDropped)
 	}, forwardDeadline, beforePublish)
 }

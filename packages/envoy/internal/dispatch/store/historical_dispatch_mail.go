@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // RecordHistoricalDispatchMail persists the leader's exact copy and confirms the saved evidence.
@@ -27,7 +28,7 @@ func (g *ControllerDeliveryGate) RecordHistoricalDispatchMail(ctx context.Contex
 		text(item.EventID), text(copy.Mail.IssueKey), text(copy.Mail.Author), text(item.SourceSession), text(item.DedupeKey), text(stored.MsgID),
 		data, header,
 	}
-	var created bool
+	var answer bus.ControllerHistoricalMailAnswer
 	err = pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local synchronous_commit = on`); err != nil {
 			return err
@@ -38,42 +39,45 @@ func (g *ControllerDeliveryGate) RecordHistoricalDispatchMail(ctx context.Contex
 				event_id, issue_key, author, source_session, dedupe_key, message_id, data, header_block)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			on conflict (stream_id, stream_sequence) do nothing`, args...)
-		created = tag.RowsAffected() == 1
-		return err
-	})
-	if err != nil {
-		return bus.ControllerHistoricalMailAnswer{}, err
-	}
-	var same bool
-	answer := bus.ControllerHistoricalMailAnswer{Recorded: true, Created: created}
-	err = g.pool.QueryRow(ctx, `
-		select (stream_epoch = $3 and subject = $4 and stored_at = $5 and stored_at_nanos = $6
-			and event_id = $7 and issue_key = $8 and author = $9 and source_session = $10
-			and dedupe_key = $11 and message_id = $12 and data = $13 and header_block = $14),
-			quarantined_at is not null, coalesce(delivered_sequence, 0)
-		from public.historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`, args...).Scan(&same, &answer.Quarantined, &answer.DeliveredSequence)
-	if err != nil {
-		return bus.ControllerHistoricalMailAnswer{}, err
-	}
-	if !same {
-		return bus.ControllerHistoricalMailAnswer{}, errors.New("stored historical custody differs from the broker copy")
-	}
-	if err := client.CheckHistoricalMailStream(ctx, copy.Stream); err != nil {
-		return bus.ControllerHistoricalMailAnswer{}, err
-	}
-	if !req.Quarantined || answer.Quarantined || answer.DeliveredSequence != 0 {
-		return answer, nil
-	}
-	probe, cancel := context.WithTimeout(ctx, bus.PublishBound/2)
-	defer cancel()
-	quarantined, settled := client.HistoricalMailQuarantine(probe, req, copy)
-	answer.Settled = settled
-	if !quarantined {
-		return answer, nil
-	}
-	err = pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local synchronous_commit = on`); err != nil {
+		if err != nil {
 			return err
+		}
+		answer.Recorded, answer.Created = true, tag.RowsAffected() == 1
+		var same bool
+		err = tx.QueryRow(ctx, `
+			select (stream_epoch = $3 and subject = $4 and stored_at = $5 and stored_at_nanos = $6
+				and event_id = $7 and issue_key = $8 and author = $9 and source_session = $10
+				and dedupe_key = $11 and message_id = $12 and data = $13 and header_block = $14),
+				quarantined_at is not null, coalesce(delivered_sequence, 0)
+			from public.historical_dispatch_mail where stream_id = $1 and stream_sequence = $2 for update`, args...).
+			Scan(&same, &answer.Quarantined, &answer.DeliveredSequence)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return errors.New("stored historical custody differs from the broker copy")
+		}
+		if err := client.CheckHistoricalMailStream(ctx, copy.Stream); err != nil {
+			return err
+		}
+		if answer.Quarantined || answer.DeliveredSequence != 0 {
+			return nil
+		}
+		probe, cancel := context.WithTimeout(ctx, bus.PublishBound/2)
+		defer cancel()
+		var pending bool
+		if req.Role == "" {
+			verdict, err := g.readHistoricalMailVerdict(probe, req, copy, false)
+			if err != nil {
+				return err
+			}
+			pending, answer.Settled = verdict == listenerwire.HistoricalMailPending, req.Quarantined && verdict == listenerwire.HistoricalMailSettled
+		} else if req.Quarantined {
+			cursor, err := client.ReadHistoricalKeptMailCursor(probe, copy.Stream, stored)
+			pending, answer.Settled = err == nil && cursor.Pending, err == nil && cursor.Settled
+		}
+		if !req.Quarantined || !pending {
+			return nil
 		}
 		return tx.QueryRow(ctx, `
 			update public.historical_dispatch_mail set quarantined_at = coalesce(quarantined_at, now())
@@ -85,6 +89,28 @@ func (g *ControllerDeliveryGate) RecordHistoricalDispatchMail(ctx context.Contex
 		return bus.ControllerHistoricalMailAnswer{}, err
 	}
 	return answer, nil
+}
+
+func (g *ControllerDeliveryGate) readHistoricalMailVerdict(ctx context.Context, req bus.ControllerHistoricalMailRequest, copy bus.HistoricalMailCopy, operator bool) (string, error) {
+	if g.historicalMailPosition == nil {
+		return "", errHistoricalMailPosition
+	}
+	request := listenerwire.HistoricalMailPositionRequest{
+		StreamID: copy.Stream.ID, StreamEpoch: copy.Stream.Epoch, Sequence: copy.Stored.Sequence, Subject: copy.Stored.Subject,
+		Operator: operator, RelaySequence: req.ConsumerSequence, RelayDeliveries: req.ConsumerDeliveries,
+	}
+	if req.ConsumerCreatedAt != nil {
+		request.RelayReaderCreatedNS = req.ConsumerCreatedAt.UnixNano()
+	}
+	position, err := g.historicalMailPosition.HistoricalMailPosition(ctx, req.SessionID, request)
+	if err != nil {
+		return "", errHistoricalMailPosition
+	}
+	if !operator && (req.ConsumerName != "" || request.RelayReaderCreatedNS != 0 || request.RelaySequence != 0 || request.RelayDeliveries != 0) &&
+		(position.Consumer != req.ConsumerName || req.ConsumerCreatedAt == nil || !position.ConsumerCreatedAt.Equal(*req.ConsumerCreatedAt)) {
+		return listenerwire.HistoricalMailIndeterminate, nil
+	}
+	return position.Verdict, nil
 }
 
 // ListHistoricalMailCustody reads unresolved custody without relying on retention of the original.

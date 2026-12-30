@@ -49,7 +49,7 @@ type relayTooLargePayload struct {
 var errOversizeNoticeDeferred = errors.New("the oversized frame remains pending without a replacement notice")
 var errOversizeNoticeDeclined = errors.New("the oversized automatic frame is declined")
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID string, refusal *bus.MessageTooLargeError) error {
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
 	class := item.DispatchDeliveryClass()
 	if class != contracts.ControllerDeliveryDeliberate && (class != "" || item.Source != "agent" && item.Source != "human") {
 		epoch, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, frame.Header.Get(bus.ControllerDeliveryEpochHeader), "oversize_notice_refused")
@@ -63,6 +63,9 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 		if epoch != 0 {
 			frame.Header.Set(bus.ControllerDeliveryEpochHeader, strconv.FormatUint(epoch, 10))
 		}
+	}
+	if judgedBy != "" {
+		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
 	}
 	frameSize := int64(bus.MessageBytes(frame))
 	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))

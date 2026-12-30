@@ -56,7 +56,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before := readFormState(t, tree.Database, first.Key)
 	requireFormRefusal(t, "path 1, open a request", apitest.RequestFormApproval(t, tree.Handler, first.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(first, 1)...)
 	requireFormRefusal(t, "path 3 with no request open", apitest.ReviewFormDocument(t, tree.Handler, first.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(first, 1)...)
-	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
+	requireFormRefusal(t, "path 4 with no request open", apitest.ReviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
 	testserver.AwaitSettled(t, tree.Database, first.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, first.Key); after != before {
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
@@ -69,7 +69,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before = readFormState(t, tree.Database, moved.Key)
 	requireFormRefusal(t, "path 2, hand the moved request back", apitest.RequestFormApproval(t, tree.Handler, moved.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 3 on the moved request", apitest.ReviewFormDocument(t, tree.Handler, moved.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(moved, 2)...)
-	requireFormRefusal(t, "path 4 on the moved request", reviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
+	requireFormRefusal(t, "path 4 on the moved request", apitest.ReviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.Findings(moved, 2)...)
 	testserver.AwaitSettled(t, tree.Database, moved.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, moved.Key); after != before {
@@ -100,6 +100,16 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	seq := testserver.ReopenFormIssue(t, tree, reopened.Key)
 	testserver.RequireLeftResolved(t, tree.Handler, tree.Database, reopened.Key, seq, request, strings.Join(fault.Lines(1), "\n"), model.Actor{Kind: "user", ID: "alice"})
 	requireRestoredOpen(t, tree, reopened.Key, seq, question)
+	var order string
+	if err := tree.Database.Pool.QueryRow(t.Context(), `
+		select string_agg(type || ' ' || (payload->>'id'), ', ' order by seq) from events
+		where issue_key = $1 and seq > $2 and type in ('ask.opened', 'ask.resolved')
+	`, reopened.Key, seq).Scan(&order); err != nil {
+		t.Fatalf("read the events of the reopening: %v", err)
+	}
+	if want := "ask.opened " + question + ", ask.resolved " + request; order != want {
+		t.Errorf("the reopening wrote %q, want the asks that opened first: %q", order, want)
+	}
 	testserver.AwaitSettled(t, tree.Database, reopened.PrimaryArtifactID)
 	reviews := readFormState(t, tree.Database, reopened.Key).reviews
 	answered := answerFormApproval(t, tree.Handler, request, docs.ApprovalOptionApprove, "")
@@ -214,7 +224,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 		t.Fatalf("path 3: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	versioned := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 4 control", statement.Document(twentyFiveWords))
-	if response := reviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
+	if response := apitest.ReviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
 		t.Fatalf("path 4: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	inbox := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 5 control", statement.Document(statement.Clean))

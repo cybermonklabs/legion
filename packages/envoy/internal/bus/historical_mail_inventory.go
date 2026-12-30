@@ -138,10 +138,10 @@ func (f HistoricalMailboxFloor) Covers(subject string, sequence uint64) bool {
 
 // ReadHistoricalMailboxFloor reads selection and INFO directly. It never finishes a consumer operation.
 func (c *Client) ReadHistoricalMailboxFloor(ctx context.Context, streamID, session string, last uint64) (HistoricalMailboxFloor, error) {
-	return c.readHistoricalMailboxFloor(ctx, streamID, session, last, c.ConsumerNames() == consumernames.ModeFresh)
+	return c.readHistoricalMailboxFloor(ctx, streamID, session, last, c.ConsumerNames() == consumernames.ModeFresh, true)
 }
 
-func (c *Client) readHistoricalMailboxFloor(ctx context.Context, streamID, session string, last uint64, fresh bool) (HistoricalMailboxFloor, error) {
+func (c *Client) readHistoricalMailboxFloor(ctx context.Context, streamID, session string, last uint64, fresh, readResume bool) (HistoricalMailboxFloor, error) {
 	floor := HistoricalMailboxFloor{}
 	name, ok := SessionConsumerName(session)
 	if !ok {
@@ -187,6 +187,10 @@ func (c *Client) readHistoricalMailboxFloor(ctx context.Context, streamID, sessi
 			}
 			return historicalConsumerFloor(info, floor, name, session, last, fresh)
 		}
+	}
+	if !readResume {
+		floor.Source, floor.Name = "missing", name
+		return floor, nil
 	}
 	stored, err := c.LastStoredMessage(ctx, SessionResumeSubject(session))
 	if errors.Is(err, nats.ErrMsgNotFound) {

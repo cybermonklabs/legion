@@ -417,7 +417,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		r.log = slog.Default()
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
-		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
 	r.launchers.reported = r.launcherReported
 	r.podShapes = podShapes(r)
 	return r, nil
@@ -898,6 +898,45 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return "", err
+	}
+	pod, err := r.apiPod(ctx, name)
+	if err != nil || pod == nil {
+		return "", err
+	}
+	return string(pod.UID), nil
+}
+
+// NativeTaskScopeEnd reads the current Pod and the authenticated launcher for an exact task launch.
+// The roles container runs the launcher as PID 1. A container restart ends its old scope
+// when the Pod leaves ShareProcessNamespace and HostPID disabled.
+func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, launchRecordedAt *time.Time) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
+		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
+	}
+	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return false, err
+	}
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		return false, runtime.ErrPodGone
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	if terminal(pod) && status != nil && status.State.Terminated != nil {
+		return true, nil
+	}
+	privatePID := !pod.Spec.HostPID && (pod.Spec.ShareProcessNamespace == nil || !*pod.Spec.ShareProcessNamespace)
+	restarted := privatePID && launchRecordedAt != nil && status != nil && status.RestartCount > 0 &&
+		status.State.Running != nil && status.State.Running.StartedAt.Time.After(*launchRecordedAt)
+	return r.launchers.nativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
 }
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {

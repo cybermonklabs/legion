@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"reflect"
@@ -21,13 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenfd"
 )
 
 const historicalMailInventoryCommand = "inventory-historical-controller-mail"
+const historicalMailPositionCommand = "serve-historical-mail-position"
 const historicalMailInventoryScope = "controller-mailboxes"
 
 type historicalMailInventory struct {
@@ -106,6 +112,140 @@ type historicalMailKeptLane struct {
 	Finished      uint64 `json:"finished_through"`
 	Examined      uint64 `json:"messages_examined"`
 	historicalMailDebt
+}
+
+func isHistoricalMailPositionRequest(r *http.Request) bool {
+	sessionPath, prefix := strings.CutPrefix(r.URL.Path, "/v1/sessions/")
+	session, suffix := strings.CutSuffix(sessionPath, "/historical-mail-position")
+	return r.Method == http.MethodPost && prefix && suffix && session != "" && !strings.Contains(session, "/")
+}
+
+func historicalMailPositionHandler(d *listenerDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+			writeJSONError(w, http.StatusForbidden, "only Dispatch can read a historical mailbox position")
+			return
+		}
+		if !d.historicalMailPosition {
+			writeJSONError(w, http.StatusServiceUnavailable, "UNKNOWN: this listener does not serve historical mailbox positions")
+			return
+		}
+		var request listenerwire.HistoricalMailPositionRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid historical mailbox position request")
+			return
+		}
+		if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+			writeJSONError(w, http.StatusBadRequest, "invalid historical mailbox position request")
+			return
+		}
+		session, direct := bus.HistoricalDirectMailboxSession(request.Subject)
+		if !direct || session != r.PathValue("session") || len(request.Nonce) != 26 ||
+			request.StreamID == "" || request.StreamEpoch <= 0 || request.Sequence == 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid historical mailbox position coordinates")
+			return
+		}
+		ctx, cancel := d.clk().WithTimeout(r.Context(), bus.PublishBound/2)
+		defer cancel()
+		answer, err := d.client.ConfirmHistoricalMailPosition(ctx, session, request)
+		if err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "UNKNOWN: historical mailbox position could not be verified")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, answer)
+	}
+}
+
+func runHistoricalMailPosition(args []string, stdout, stderr io.Writer) int {
+	const usage = "usage: envoy-listener serve-historical-mail-position\nServe Dispatch's read-only position proof while mailbox admission is held.\n"
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if len(args) != 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := serveHistoricalMailPosition(ctx); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func serveHistoricalMailPosition(ctx context.Context) error {
+	cfg, err := config.Load(9020)
+	if err != nil {
+		return err
+	}
+	if cfg.NoSessionConsumerGrant || cfg.HostListener || len(cfg.EdgeProjects) != 0 {
+		return errors.New("historical mailbox position needs a full listener's broker grant")
+	}
+	issuer, audience, err := resolveListenerOIDCConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	accounts, err := resolveListenerOIDCAccounts(os.Getenv, issuer)
+	if err != nil {
+		return err
+	}
+	principal, err := resolveListenerDispatchPrincipal(os.Getenv, issuer, accounts, nil)
+	if err != nil {
+		return err
+	}
+	if principal == "" || !slices.Equal(accounts, []string{principal}) {
+		return errors.New("historical mailbox position needs one Dispatch issuer, audience and principal")
+	}
+	client, err := bus.Connect(cfg.NATSURLs, bus.WithName("envoy-"+historicalMailPositionCommand),
+		bus.WithConsumerNames(cfg.ConsumerNames), bus.WithStreamMessageReads())
+	if err != nil {
+		return errors.New("connect to the listener's notification broker")
+	}
+	defer client.Close()
+	verifier := oidc.NewLazyVerifier(issuer, audience, listenerDiscoveryOptions...)
+	go verifier.Run(ctx)
+	logger := logging.New(cfg.MachineID)
+	deps := &listenerDeps{client: client, dispatchPrincipal: principal, historicalMailPosition: true}
+	mux := http.NewServeMux()
+	mux.Handle("POST "+listenerwire.HistoricalMailPositionRoute,
+		apiAuth(listenerAPIAuth{verifier: verifier, logger: logger}, historicalMailPositionHandler(deps)))
+	health := func(w http.ResponseWriter, _ *http.Request) {
+		if !client.Connected() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /livez", health)
+	mux.HandleFunc("GET /readyz", health)
+	var bound net.Listener
+	if cfg.ListenSocket != nil {
+		bound, err = listenfd.Adopt(*cfg.ListenSocket)
+	} else {
+		bound, err = net.Listen("tcp", cfg.ListenAddress())
+	}
+	if err != nil {
+		return err
+	}
+	defer bound.Close()
+	server := newHTTPServer(mux, bus.PublishBound)
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(bound) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), bus.PublishBound)
+		defer cancel()
+		defer server.Close()
+		return server.Shutdown(shutdown)
+	}
 }
 
 func runHistoricalMailInventory(args []string, stdout, stderr io.Writer) int {

@@ -337,17 +337,6 @@ func (a *Admission) BlockersOf(key string) []string {
 	return []string{}
 }
 
-func (a *Admission) withheldBlockers() map[string]bool {
-	if a == nil {
-		return nil
-	}
-	withheld := make(map[string]bool, len(a.Blocked))
-	for _, blocked := range a.Blocked {
-		withheld[blocked.Issue] = blocked.Withheld
-	}
-	return withheld
-}
-
 // IssueCurrent is one issue's Legion state as Dispatch holds it (ReadIssue): whether the daemon
 // records the issue, its newest observations, whether Dispatch saw its phase start, and the
 // project's admission block, which places it in the waiting line and names what holds it.

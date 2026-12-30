@@ -113,9 +113,9 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
 			received = rolenotice.FormerHolder
 		}
-		return e.sentTo(), received
+		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := sessionNamedBy(e.addressed)
+	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
@@ -127,7 +127,17 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
-		if refusal := publishOriginSizeNotice(ctx, cfg, e.item.SourceSession, letter, key); refusal != nil {
+		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
+		if err != nil {
+			return err
+		}
+		if path.onLane {
+			letter, key, err = identifyNotice(letter, newNoticeIdentity())
+			if err != nil {
+				return err
+			}
+		}
+		if refusal := publishOriginSizeNotice(ctx, cfg, path, letter, key); refusal != nil {
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
@@ -138,19 +148,22 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	return nil
 }
 
-func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, sender string, letter contracts.Envelope, key string) error {
-	if err := deadLetterRefusal(sender, letter); err != nil {
+func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, path sessionNoticePath, letter contracts.Envelope, key string) error {
+	if err := deadLetterRefusal(path.session, letter); err != nil {
 		return err
 	}
 	if !cfg.controllerDeliveryGate {
 		return fmt.Errorf("automatic origin-size notice requires controller delivery admission while %s is off", bus.ControllerDeliveryGateEnvVar)
 	}
 	letter.ControllerDelivery = contracts.ControllerDeliveryRoutine
-	if err := cfg.client.RelayFrameTooLarge(letter.Topic, letter, key, bus.Keep{}); err != nil {
+	if err := cfg.client.RelayFrameTooLarge(path.subject, letter, key, bus.Keep{}); err != nil {
 		return err
 	}
-	_, err := cfg.client.PublishAutomaticEnvelopeWithin(ctx, sender, letter.Topic, letter, key, bus.Keep{}, roleForwardBound())
-	return err
+	cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, messageID string) error {
+		_, err := cfg.client.PublishAutomaticEnvelopeWithin(ctx, path.session, subject, notice, messageID, bus.Keep{}, roleForwardBound())
+		return err
+	}
+	return path.publish(ctx, cfg, letter, key)
 }
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {

@@ -106,10 +106,12 @@ type Sender interface {
 	Stop()
 }
 
-// RequestOptions shapes one Request.
+// RequestOptions shapes one Request. LaterCopy says that the message is a copy of one the stream holds
+// already, which left the room that this copy may use (native.OriginHeaderRoomBytes).
 type RequestOptions struct {
-	MsgID   string
-	Timeout time.Duration
+	MsgID     string
+	Timeout   time.Duration
+	LaterCopy bool
 }
 
 // WindowUntil returns a Sender whose sends all go out on one connection, or not at all. Its first
@@ -171,9 +173,12 @@ type RequestOptions struct {
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
 // headers included: the client's limit until the window pins its connection, then the limit the
-// window read on that connection, to which it holds each later send (window.checkSend). A message
-// refused there once the pinned connection has ended answers that loss instead: the limit read may
-// be the next connection's.
+// window read on that connection, to which it holds the send that pinned it and each later one
+// (window.pinFitting). A copy for
+// one session or for a role's kept lane, in a fast batch too, must leave
+// native.OriginHeaderRoomBytes of that limit free, unless it is a later copy
+// (RequestOptions.LaterCopy). A message refused there once the pinned connection has ended answers
+// that loss instead: the limit read may be the next connection's.
 // Its first send waits for a connection no later than the deadline, and every send checks it again
 // once pinned, the last act before the write; a send that finds it passed at any of these answers
 // ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is
@@ -306,7 +311,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
+	if err := w.pinFitting(msg, false); err != nil {
 		return nil, err
 	}
 	return w.writeMessage(msg)
@@ -340,9 +345,6 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 }
 
 func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
-	}
 	written, err := w.admit()
 	if err != nil {
 		return nil, unsentBy(err)
@@ -575,11 +577,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := w.client.lineFits(msg, inboxReply); err != nil {
 		return nil, err
 	}
-	if err := w.checkSend(msg); err != nil {
+	if err := w.pinFitting(msg, opts.LaterCopy); err != nil {
 		return nil, err
-	}
-	if err := w.pinToSend(); err != nil {
-		return nil, unsentBy(err)
 	}
 	ended := w.lifeEnded()
 	msg.Reply = w.conn.NewInbox()

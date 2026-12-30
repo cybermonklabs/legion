@@ -59,22 +59,23 @@ func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 }
 
 type listenerAPIAuth struct {
-	token          string
-	verifier       *oidc.LazyVerifier
-	accounts       []string
-	google         *googleIdentities
-	brokers        *brokerTokens
-	brokerRequired bool
-	edgeProjects   []string
-	trustedProxies []netip.Prefix
-	proxyRefusals  *metrics.Counter
-	directRefusals *metrics.Counter
-	allowedHosts   []string
-	logger         *logging.Logger
-	requests       *metrics.Counter
-	refusals       *registrationRefusals
-	route          func(*http.Request) string
-	clock          clock.Clock
+	token                      string
+	verifier                   *oidc.LazyVerifier
+	accounts                   []string
+	historicalMailPositionOnly bool
+	google                     *googleIdentities
+	brokers                    *brokerTokens
+	brokerRequired             bool
+	edgeProjects               []string
+	trustedProxies             []netip.Prefix
+	proxyRefusals              *metrics.Counter
+	directRefusals             *metrics.Counter
+	allowedHosts               []string
+	logger                     *logging.Logger
+	requests                   *metrics.Counter
+	refusals                   *registrationRefusals
+	route                      func(*http.Request) string
+	clock                      clock.Clock
 }
 
 func (a listenerAPIAuth) clk() clock.Clock {
@@ -463,6 +464,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
+					if auth.historicalMailPositionOnly && !isHistoricalMailPositionRequest(r) {
+						writeJSONError(w, http.StatusForbidden, "the historical mail identity can only read mailbox positions")
+						return
+					}
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), subject)), credentialOIDC)
 					return
 				}

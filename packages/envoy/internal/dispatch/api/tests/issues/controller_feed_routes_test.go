@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -41,6 +42,7 @@ func feedMutationFixtures() []feedMutationFixture {
 	}
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", exerciseFeedStatusChange)
 	add(http.MethodPost, "/api/v2/issues/{key}/close", exerciseFeedIssueClose)
+	add(http.MethodPut, "/api/v2/issues/{key}/state", exerciseFeedStatusChange)
 	add(http.MethodPost, "/api/v2/projects/{key}/legion-outages", exerciseFeedOutage)
 	add(http.MethodPut, "/api/v2/going-runs/{id}/reversal", exerciseFeedGoingReversal)
 	return fixtures
@@ -55,9 +57,13 @@ func feedMutationInventory(routes []core.ApiRoute) []string {
 			continue
 		}
 		shape := route.ShapeForAPI()
-		switch shape.Request.(type) {
+		request := shape.Request
+		if route.Body.Kind == core.BodyStateUnionForAPI {
+			request = route.Body.Arms["done"]
+		}
+		switch request.(type) {
 		case core.CreateIssueInput, core.UpdateIssueInput, api.PatchIssueV2InputForTest, core.StatusChangeInput, api.IssueStatusWriteInputForTest,
-			core.IssueCloseInput, core.LegionOutageInput, api.CreatePriorityInputForTest, api.PatchPriorityInputForTest:
+			core.IssueCloseInput, issues.StateInput, core.LegionOutageInput, api.CreatePriorityInputForTest, api.PatchPriorityInputForTest:
 		case core.ActorInput:
 			if route.Method != http.MethodDelete || (route.Resource != "priorities" && route.Successor.Pattern != "/priorities/{id}") {
 				continue
@@ -92,22 +98,26 @@ func TestControllerFeedMutationRouteCensus(t *testing.T) {
 		return slices.DeleteFunc(slices.Clone(list), func(route string) bool { return slices.Contains(fixtures, route) })
 	}
 
-	const marked = "/api/v2/issues/{key}/status-writes"
-	index := slices.IndexFunc(routes, func(route core.ApiRoute) bool {
-		return route.Method == http.MethodPost && route.Pattern == marked
-	})
-	if index < 0 {
-		t.Fatalf("route census UNKNOWN: the control could not find POST %s in the mounted registry", marked)
+	for _, control := range []api.MountedRoute{
+		{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/status-writes"},
+		{Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state"},
+	} {
+		index := slices.IndexFunc(routes, func(route core.ApiRoute) bool {
+			return route.Method == control.Method && route.Pattern == control.Pattern
+		})
+		if index < 0 {
+			t.Fatalf("route census UNKNOWN: the control could not find %s %s in the mounted registry", control.Method, control.Pattern)
+		}
+		alias := routes[index]
+		alias.Pattern += "-alias"
+		withAlias := feedMutationInventory(append(slices.Clone(routes), alias))
+		want := append(uncovered(inventory), control.Method+" "+alias.Pattern)
+		slices.Sort(want)
+		if got := uncovered(withAlias); !slices.Equal(got, want) {
+			t.Fatalf("census control missed an uncovered matching route: got %v, want %v", got, want)
+		}
+		t.Logf("census control detected uncovered %s %s", control.Method, alias.Pattern)
 	}
-	alias := routes[index]
-	alias.Pattern += "-alias"
-	withAlias := feedMutationInventory(append(slices.Clone(routes), alias))
-	want := append(uncovered(inventory), "POST "+alias.Pattern)
-	slices.Sort(want)
-	if got := uncovered(withAlias); !slices.Equal(got, want) {
-		t.Fatalf("census control missed an uncovered matching route: got %v, want %v", got, want)
-	}
-	t.Logf("census control detected uncovered POST %s", alias.Pattern)
 
 	if !slices.Equal(inventory, fixtures) {
 		t.Fatalf("mounted feed-related routes %v; HTTP fixtures %v; uncovered routes %v", inventory, fixtures, uncovered(inventory))
@@ -209,10 +219,14 @@ func exerciseFeedIssuePatch(t *testing.T, rig *testserver.ControllerAPIRig, rout
 }
 
 func exerciseFeedStatusChange(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
-	if route.Method == http.MethodPost {
+	statusField := "status"
+	if route.Method == http.MethodPut {
+		statusField = "state"
+	}
+	if route.Method != http.MethodPatch {
 		issue := rig.Issue(t, apitest.BrokerTestProject, "Close one issue through the status change form", nil)
 		from := apitest.LastEventID(t, rig.Database)
-		apitest.RequireTaken(t, "apply the status change without options", sendFeedMutation(t, rig, route, issue.Key, map[string]any{"status": "done"}), http.StatusOK)
+		apitest.RequireTaken(t, "apply the status change without options", sendFeedMutation(t, rig, route, issue.Key, map[string]any{statusField: "done"}), http.StatusOK)
 		requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {feedClosed(issue, "triage")}})
 	}
 	for _, option := range []string{"include_children", "unlink_children"} {
@@ -221,7 +235,7 @@ func exerciseFeedStatusChange(t *testing.T, rig *testserver.ControllerAPIRig, ro
 			parent := rig.Issue(t, project, "Close the parent through the status change form", map[string]any{"priority": 3})
 			child := rig.Issue(t, project, "Apply the selected option to the child", map[string]any{"parent": parent.Key})
 			from := apitest.LastEventID(t, rig.Database)
-			body := map[string]any{"status": "done", option: true, "dry_run": true}
+			body := map[string]any{statusField: "done", option: true, "dry_run": true}
 			apitest.RequireTaken(t, "preview the status change", sendFeedMutation(t, rig, route, parent.Key, body), http.StatusOK)
 			requireFeedChanges(t, rig.Database, from, "", nil)
 			delete(body, "dry_run")

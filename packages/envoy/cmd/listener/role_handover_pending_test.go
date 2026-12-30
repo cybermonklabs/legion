@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1011,24 +1012,28 @@ func servingDispatchAside(t *testing.T, recipient, issue string) (*string, strin
 func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 	t.Parallel()
 	for _, treatment := range []struct {
-		name     string
-		takeover bool
-		fail     bool
-		shape    string
+		name          string
+		takeover      bool
+		fail          bool
+		shape         string
+		deletedReader bool
 	}{
-		{"takeover", true, false, "issue"},
-		{"relay", false, false, "issue"},
-		{"re-keyed relay", false, false, "re-keyed"},
-		{"bare relay", false, false, "bare"},
-		{"takeover write failure", true, true, "issue"},
-		{"relay write failure", false, true, "issue"},
+		{"takeover", true, false, "issue", false},
+		{"takeover without original reader", true, false, "issue", true},
+		{"relay", false, false, "issue", false},
+		{"re-keyed relay", false, false, "re-keyed", false},
+		{"bare relay", false, false, "bare", false},
+		{"takeover write failure", true, true, "issue", false},
+		{"relay write failure", false, true, "issue", false},
 	} {
 		t.Run(treatment.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			rig := newGateRig(t)
 			client := rig.harness.client
 			db := migratedDispatchDatabase(t)
-			serveKeptControllerDelivery(t, client, dispatchstore.NewControllerDeliveryGate(db.Pool))
+			positionHTTP, tokenFile := historicalPositionHTTPFixture(t, client)
+			position := dispatchenvoy.New(positionHTTP.URL, dispatchenvoy.WithAccountTokenFile(tokenFile))
+			serveKeptControllerDelivery(t, client, dispatchstore.NewControllerDeliveryGate(db.Pool).WithHistoricalMailPosition(position))
 			if treatment.fail {
 				_, err := db.Pool.Exec(ctx, `alter table public.historical_dispatch_mail add constraint custody_fixture_refusal check (false)`)
 				require.NoError(t, err)
@@ -1071,7 +1076,7 @@ func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 			require.NoError(t, err)
 			var later contracts.Envelope
 			if treatment.takeover {
-				if !treatment.fail {
+				if treatment.deletedReader {
 					name, valid := bus.SessionConsumerName(gateReplaced)
 					require.True(t, valid)
 					require.NoError(t, client.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx)))
@@ -1083,6 +1088,8 @@ func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, "resume", floor.Source)
 					require.Less(t, floor.AckFloor, stored.Sequence)
+				}
+				if !treatment.fail {
 					payload, key := servingDispatchAside(t, gateReplaced, "")
 					later = contracts.AgentSendEnvelope(gateReplaced, key, contracts.Message{
 						Source: "dispatch", Text: "Continue with the next manuscript.", Payload: payload,
@@ -1097,6 +1104,10 @@ func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 				testwait.Eventually(t, "Dispatch reaches the rejected custody table write", func() bool {
 					return strings.Contains(rig.harness.logs.String(), "custody_fixture_refusal")
 				})
+			} else if treatment.deletedReader {
+				testwait.Eventually(t, "the missing-reader refusal to reach takeover", func() bool {
+					return strings.Contains(rig.harness.logs.String(), "UNKNOWN: historical mail")
+				})
 			} else {
 				testwait.Eventually(t, "Dispatch records the exact ambiguous message", func() bool {
 					var exists bool
@@ -1106,12 +1117,19 @@ func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 			}
 			seen := rig.watch(t, standIn, gateClaimant, role)
 			require.Zero(t, seen[item.EventID])
-			if later.EventID != "" {
-				require.Equal(t, 1, seen[later.EventID], "takeover must continue past the recorded copy with unresolved delivery position")
+			if treatment.deletedReader {
+				require.Zero(t, seen[later.EventID], "takeover must hold the cursor at the unconfirmed original")
+			} else if later.EventID != "" {
+				require.Equal(t, 1, seen[later.EventID], "takeover must continue past the durably quarantined copy")
 				takeover, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, gateReplaced, gateClaimant))
 				require.NoError(t, err)
 				require.Greater(t, takeover.Record.Next, stored.Sequence)
-				require.Equal(t, stored.Sequence, takeover.Record.RefusedDirectFrom)
+				require.Zero(t, takeover.Record.RefusedDirectFrom, "the live reader proved the original was pending")
+				var quarantined bool
+				require.NoError(t, db.Pool.QueryRow(ctx, `
+					select quarantined_at is not null from public.historical_dispatch_mail
+					where stream_id = $1 and stream_sequence = $2`, stream.ID, stored.Sequence).Scan(&quarantined))
+				require.True(t, quarantined)
 			}
 			wantStoredAtClaimant := 1
 			if treatment.takeover {
@@ -1131,7 +1149,7 @@ func TestControllerRecordsAnAmbiguousServingDispatchCopy(t *testing.T) {
 				select event_id, issue_key, author, subject, stream_epoch, stored_at, stored_at_nanos, data, header_block
 				from public.historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
 				stream.ID, stored.Sequence).Scan(&eventID, &savedIssue, &savedAuthor, &subject, &epoch, &storedAt, &nanos, &body, &header)
-			if treatment.fail {
+			if treatment.fail || treatment.deletedReader {
 				require.ErrorIs(t, err, pgx.ErrNoRows)
 				if treatment.takeover {
 					takeover, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, gateReplaced, gateClaimant))

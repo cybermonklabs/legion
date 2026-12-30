@@ -305,3 +305,22 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 		t.Errorf("the successors of %s at the edge = %v, want only the PRIV session [%s]", replaced, answer.Successors, priv)
 	}
 }
+
+func TestHistoricalMailPositionRouteRefusesNonDispatchPrincipals(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{dispatchPrincipal: testDispatchPrincipal}, "test-machine", logging.New("test"))
+	for _, principal := range []string{"", "system:serviceaccount:example-ns:other"} {
+		request := httptest.NewRequestWithContext(withVerifiedPrincipal(t.Context(), principal),
+			http.MethodPost, "/v1/sessions/ses_custody_example/historical-mail-position",
+			strings.NewReader(`{"nonce":"one-challenge","stream_id":"stream","stream_epoch":312,"sequence":17,"subject":"notifications.agent.ses_custody_example"}`))
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, request)
+		requireStatus(t, recorder, http.StatusForbidden, "the custody position of another principal")
+	}
+	dedicated := httptest.NewRequestWithContext(withVerifiedPrincipal(t.Context(), testDispatchPrincipal),
+		http.MethodPost, "/v1/sessions/ses_custody_example/historical-mail-position", nil)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, dedicated)
+	requireStatus(t, recorder, http.StatusServiceUnavailable, "the ordinary listener with no position reader")
+}

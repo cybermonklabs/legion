@@ -1783,3 +1783,96 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoricalMailPositionRequiresBoundCurrentProof(t *testing.T) {
+	t.Parallel()
+	path, token := identityTokenFile(t)
+	request := listenerwire.HistoricalMailPositionRequest{
+		StreamID: "historical-stream", StreamEpoch: 30, Sequence: 12, Subject: "notifications.agent.ses_history",
+	}
+	for _, scenario := range []string{"correct", "replay", "changed coordinates", "empty reader", "missing verdict", "missing revision", "invalid body", "old route", "forbidden", "unauthenticated", "timeout", "redirect"} {
+		t.Run(scenario, func(t *testing.T) {
+			var mu sync.Mutex
+			var prior listenerwire.HistoricalMailPosition
+			var nonce string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/sessions/ses_history/historical-mail-position" ||
+					r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("position request used the wrong route or credential")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				var received listenerwire.HistoricalMailPositionRequest
+				if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+					t.Errorf("decode position request: %v", err)
+					return
+				}
+				if received.Nonce == "" || (received.Nonce == nonce && scenario != "unauthenticated") {
+					t.Error("position request must use a fresh nonce")
+				}
+				nonce = received.Nonce
+				proof := listenerwire.HistoricalMailPosition{
+					Request: received, Verdict: listenerwire.HistoricalMailPending,
+					Consumer: "s-ses_history", ConsumerCreatedAt: time.Now(), SelectionRevision: new(uint64),
+				}
+				switch scenario {
+				case "replay":
+					if prior.Request.Nonce != "" {
+						proof = prior
+					}
+					prior = proof
+				case "changed coordinates":
+					proof.Request.Sequence++
+				case "empty reader":
+					proof.Consumer = ""
+				case "missing verdict":
+					proof.Verdict = ""
+				case "missing revision":
+					proof.SelectionRevision = nil
+				case "invalid body":
+					_, _ = io.WriteString(w, "{")
+					return
+				case "old route":
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				case "forbidden":
+					w.WriteHeader(http.StatusForbidden)
+					return
+				case "unauthenticated":
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case "timeout":
+					<-r.Context().Done()
+					return
+				case "redirect":
+					http.Redirect(w, r, "/another-proof", http.StatusTemporaryRedirect)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(proof)
+			}))
+			defer server.Close()
+			client := New(server.URL, WithAccountTokenFile(path), WithToken("must-not-use-shared-token"))
+			ctx := t.Context()
+			if scenario == "timeout" {
+				timeout, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				ctx = timeout
+			}
+			if scenario == "replay" {
+				if _, err := client.HistoricalMailPosition(ctx, "ses_history", request); err != nil {
+					t.Fatalf("control: first request should be accepted: %v", err)
+				}
+			}
+			got, err := client.HistoricalMailPosition(ctx, "ses_history", request)
+			if scenario == "correct" {
+				if err != nil || got.Verdict != listenerwire.HistoricalMailPending {
+					t.Fatalf("matching position: got %v, %v", got, err)
+				}
+			} else if err == nil || got != (listenerwire.HistoricalMailPosition{}) {
+				t.Fatalf("ineligible proof: got %v, %v", got, err)
+			}
+		})
+	}
+}

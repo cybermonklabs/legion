@@ -1,5 +1,7 @@
 package listenerwire
 
+import "time"
+
 // ControllerDeliveryState describes eligibility at one session's membership epoch.
 type ControllerDeliveryState struct {
 	Epoch      uint64 `json:"epoch"`
@@ -38,4 +40,34 @@ type ControllerClaimChange struct {
 type ControllerPendingClaimChange struct {
 	Change       ControllerClaimChange           `json:"change"`
 	Reservations []ControllerDeliveryReservation `json:"reservations"`
+}
+
+const HistoricalMailPositionRoute = "/v1/sessions/{session}/historical-mail-position"
+
+const (
+	HistoricalMailPending       = "pending"
+	HistoricalMailSettled       = "settled"
+	HistoricalMailIndeterminate = "indeterminate"
+)
+
+// HistoricalMailPositionRequest binds the listener's read to an exact retained copy.
+type HistoricalMailPositionRequest struct {
+	Nonce                string `json:"nonce"`
+	StreamID             string `json:"stream_id"`
+	StreamEpoch          int64  `json:"stream_epoch"`
+	Sequence             uint64 `json:"sequence"`
+	Subject              string `json:"subject"`
+	Operator             bool   `json:"operator,omitempty"`
+	RelaySequence        uint64 `json:"relay_sequence,omitempty"`
+	RelayDeliveries      uint64 `json:"relay_deliveries,omitempty"`
+	RelayReaderCreatedNS int64  `json:"relay_reader_created_ns,omitempty"`
+}
+
+// HistoricalMailPosition binds the listener's verdict to the original and its reader.
+type HistoricalMailPosition struct {
+	Request           HistoricalMailPositionRequest `json:"request"`
+	Verdict           string                        `json:"verdict"`
+	Consumer          string                        `json:"consumer"`
+	ConsumerCreatedAt time.Time                     `json:"consumer_created_at"`
+	SelectionRevision *uint64                       `json:"selection_revision"`
 }

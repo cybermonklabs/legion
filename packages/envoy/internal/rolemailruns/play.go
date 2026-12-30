@@ -199,13 +199,19 @@ func (w *world) step(s Step) {
 		w.givesUp(l, true)
 		after = func() { client.HandBack(w.Named(l)); w.gaveUp(l) }
 	case "stop":
-		w.stopping, w.stoppedOn, w.stoppedAt = true, -1, now
-		if w.up && w.beaten {
-			w.stoppedOn = w.conn
+		w.stopping, w.stoppedOn, w.stoppedAt, w.within = true, standing{conn: -1}, now, s.Within.d()
+		if w.up {
+			w.stoppedOn = w.standing()
+		}
+		for l := range w.of {
+			w.heldAtStop[l] = w.of[l].told == ToldHeld
+			w.moves(l)
 		}
 		after = func() { client.Stop(s.Within.d()) }
 		if s.Within > 0 && running {
 			w.goneAfter(s.Within.d())
+		} else if running {
+			w.judgeStop()
 		}
 	case "break":
 	case "crash":
@@ -217,6 +223,7 @@ func (w *world) step(s Step) {
 		w.movesAll()
 		for _, r := range w.of {
 			r.barred, r.shut, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, false, true, false
+			r.notAllowedAt = time.Time{}
 		}
 		w.giveUpOpen()
 		after = func() { client.Rights(s.Rights) }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type TaskWorkflowImport struct {
@@ -110,7 +111,10 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, ErrTaskStale
 	case !errors.Is(err, pgx.ErrNoRows):
 		return answer, false, err
-	case w.Plan.TaskForm():
+	case w.Plan.TaskForm(), input.Plan.Issue != "" && input.Plan.Issue != w.Issue:
+		return answer, false, ErrTaskStale
+	}
+	if slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool { return !w.importedLaunchesPlaced(input.Plan, a) }) {
 		return answer, false, ErrTaskStale
 	}
 	if input.TeamRun != "" {
@@ -290,6 +294,41 @@ func (w *TaskWorkflow) preparedPlacementMatches(task PlanTask, place *report.Pla
 		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision)
 }
 
+func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportAttempt) bool {
+	own := "default/" + a.Task
+	if i := slices.IndexFunc(plan.Tasks, func(task report.PlanTask) bool { return task.ID == a.Task }); i >= 0 && plan.Tasks[i].BlockID != "" {
+		own = plan.Tasks[i].BlockID
+	}
+	branch := "legion/" + w.Issue
+	for _, launch := range a.Launches {
+		place := launch.Placement
+		if place == nil {
+			continue
+		}
+		switch place.Workspace {
+		case "issue":
+			if place.PlaceKey != branch && place.PlaceKey != w.Issue && (place.PlaceKey != own || placeNamesAnotherIssue(own, w.Issue)) {
+				return false
+			}
+		case "worktree":
+			part, legion := strings.CutPrefix(place.PlaceKey, branch+".")
+			rest, native := strings.CutPrefix(place.PlaceKey, w.Issue+"/")
+			if (!legion || part == "") && (!native || rest == "") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func placeNamesAnotherIssue(key, issue string) bool {
+	first, _, _ := strings.Cut(key, "/")
+	first, _, _ = strings.Cut(first, ".")
+	return strings.HasPrefix(key, "legion/") || (!strings.EqualFold(first, issue) && dispatchtext.IsIssueKey(strings.ToUpper(first)))
+}
+
 func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 	tasks := make([]PlanTask, len(input.Tasks))
 	for i, task := range input.Tasks {
@@ -305,7 +344,7 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 }
 
 func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
-	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
+	if input.ID == "" || input.Generation < 1 || w.Plan != nil && input.Generation < w.Plan.Generation {
 		return Plan{}, ErrTaskStale
 	}
 	var document PlanDocument

@@ -34,7 +34,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		slog.String("receipt", frame.receipt.ID), slog.Uint64("delivered", frame.delivered)}
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
-		err = deadLetterRefusal(sender, receipt)
+		err = noticeRefusal(sender, receipt)
 	}
 	if daemon && err == nil {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
@@ -94,5 +94,11 @@ func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, fram
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+		return
+	}
+	if reply == bus.RelayReplyDone && frame.withheld {
+		m.framesMu.Lock()
+		m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
+		m.framesMu.Unlock()
 	}
 }

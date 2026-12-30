@@ -10,10 +10,18 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ControllerHistoricalMailOperation records a retained copy without returning any of its content.
 const ControllerHistoricalMailOperation = "record-historical-mail"
+
+// ControllerHistoricalMailUnknownCode is the custody authority's refusal to confirm the copy.
+const ControllerHistoricalMailUnknownCode = "historical_mail_unknown"
+
+// ErrHistoricalDispatchMailUnknown means custody or delivery has no confirmed proof.
+var ErrHistoricalDispatchMailUnknown = errors.New("UNKNOWN: historical mail has no confirmed proof")
 
 // ControllerHistoricalMailRequest identifies a retained notification by its broker coordinates.
 type ControllerHistoricalMailRequest struct {
@@ -213,80 +221,80 @@ func historicalMailAtDestination(req ControllerHistoricalMailRequest, stored Sto
 	return mail, nil
 }
 
-// HistoricalMailQuarantine checks the candidate listener's attestation under the old-writer
-// fence. A lower ACK floor alone leaves open an out-of-order ACK of this exact copy.
-// An exact relay redelivery uses the broker's delivery count because each retry increments
-// Delivered.Consumer while only the original copy contributes to AckPending.
-func (c *Client) HistoricalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (quarantined, settled bool) {
-	if req.Role != "" {
-		cursor, err := c.ReadHistoricalKeptMailCursor(ctx, copy.Stream, copy.Stored)
-		return err == nil && cursor.Pending, err == nil && cursor.Settled
+// ConfirmHistoricalMailPosition returns the listener's verdict for an exact retained direct copy.
+func (c *Client) ConfirmHistoricalMailPosition(ctx context.Context, session string, request listenerwire.HistoricalMailPositionRequest) (listenerwire.HistoricalMailPosition, error) {
+	coordinates := ControllerHistoricalMailRequest{SessionID: session, StreamID: request.StreamID, Sequence: request.Sequence}
+	copy, err := c.ReadHistoricalMailCopy(ctx, coordinates)
+	if err != nil || copy.Stream.Epoch != request.StreamEpoch || copy.Stored.Subject != request.Subject {
+		return listenerwire.HistoricalMailPosition{}, ErrHistoricalMailCoordinates
 	}
-	return c.historicalMailQuarantine(ctx, req, copy, false)
+	floor, err := c.readHistoricalMailPosition(ctx, copy.Stream, session)
+	if err != nil || floor.Source != "consumer" || !floor.Covers(request.Subject, request.Sequence) ||
+		floor.Created == nil || floor.RawAckFloor == nil || floor.Delivered == nil || floor.AckPending < 0 {
+		return listenerwire.HistoricalMailPosition{}, errors.New("the historical mailbox position could not be verified")
+	}
+	return listenerwire.HistoricalMailPosition{
+		Request: request, Verdict: historicalMailPositionVerdict(floor, request, copy),
+		Consumer: floor.Name, ConsumerCreatedAt: *floor.Created, SelectionRevision: new(floor.SelectionRevision),
+	}, nil
 }
 
-// HistoricalMailOperatorQuarantine reads proof that a retained original has not settled while the
-// operator holds ordinary writers and consumers at the cutover fence. It consumes no messages.
-func (c *Client) HistoricalMailOperatorQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (pending, settled bool) {
-	return c.historicalMailQuarantine(ctx, req, copy, true)
-}
-
-func (c *Client) historicalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy, operator bool) (pending, settled bool) {
+func (c *Client) readHistoricalMailPosition(ctx context.Context, expected HistoricalMailStream, session string) (HistoricalMailboxFloor, error) {
 	stream, err := c.readHistoricalMailStreamInfo(ctx, []byte(`{}`))
-	if err != nil || stream.identity() != copy.Stream || req.Sequence < stream.State.First || req.Sequence > stream.State.Last {
-		return false, false
-	}
-	selection, fresh, err := c.historicalMailSelection(ctx, copy.Stream.ID)
 	if err != nil {
-		return false, false
+		return HistoricalMailboxFloor{}, err
 	}
-	floor, err := c.readHistoricalMailboxFloor(ctx, req.StreamID, req.SessionID, stream.State.Last, fresh)
-	if err != nil || !floor.Covers(copy.Stored.Subject, copy.Stored.Sequence) {
-		return false, false
+	if stream.identity() != expected {
+		return HistoricalMailboxFloor{}, ErrHistoricalMailCoordinates
 	}
-	if after, afterFresh, err := c.historicalMailSelection(ctx, copy.Stream.ID); err != nil || fresh != afterFresh ||
+	selection, fresh, err := c.historicalMailSelection(ctx, expected.ID)
+	if err != nil {
+		return HistoricalMailboxFloor{}, err
+	}
+	floor, err := c.readHistoricalMailboxFloor(ctx, expected.ID, session, stream.State.Last, fresh, false)
+	if err != nil {
+		return HistoricalMailboxFloor{}, err
+	}
+	if after, afterFresh, err := c.historicalMailSelection(ctx, expected.ID); err != nil || fresh != afterFresh ||
 		!reflect.DeepEqual(selection, after) {
-		return false, false
+		return HistoricalMailboxFloor{}, errors.New("the mailbox selection changed while reading its position")
 	}
-	if err := c.CheckHistoricalMailStream(ctx, copy.Stream); err != nil {
-		return false, false
-	}
-	relay := !operator && req.hasRelayDelivery()
-	if relay && (req.ConsumerSequence == 0 || req.ConsumerDeliveries == 0 || req.ConsumerDeliveries > req.ConsumerSequence ||
-		req.ConsumerName == "" || req.ConsumerName != floor.Name ||
-		req.ConsumerCreatedAt == nil || floor.Created == nil || !req.ConsumerCreatedAt.Equal(*floor.Created)) {
-		return false, false
+	return floor, c.CheckHistoricalMailStream(ctx, expected)
+}
+
+func historicalMailPositionVerdict(floor HistoricalMailboxFloor, req listenerwire.HistoricalMailPositionRequest, copy HistoricalMailCopy) string {
+	relay := !req.Operator && (req.RelaySequence != 0 || req.RelayDeliveries != 0 || req.RelayReaderCreatedNS != 0)
+	if relay && (req.RelaySequence == 0 || req.RelayDeliveries == 0 || req.RelayDeliveries > req.RelaySequence ||
+		req.RelayReaderCreatedNS != floor.Created.UnixNano()) {
+		return listenerwire.HistoricalMailIndeterminate
 	}
 	if floor.AckFloor >= copy.Stored.Sequence {
-		return false, true
+		return listenerwire.HistoricalMailSettled
 	}
-	if floor.Source != "consumer" || floor.Delivered == nil || floor.Created == nil || floor.Created.After(copy.Stored.Time) {
-		return false, false
+	if floor.Created.After(copy.Stored.Time) {
+		return listenerwire.HistoricalMailIndeterminate
 	}
-	if floor.Delivered.Stream < copy.Stored.Sequence {
-		return !relay && floor.Pending > 0, false
+	if floor.Delivered.Stream < copy.Stored.Sequence && !relay && floor.Pending > 0 {
+		return listenerwire.HistoricalMailPending
 	}
-	if floor.RawAckFloor == nil || floor.AckPending <= 0 || floor.Delivered.Consumer <= floor.RawAckFloor.Consumer {
-		return false, false
+	if floor.Delivered.Stream < copy.Stored.Sequence || floor.AckPending <= 0 || floor.Delivered.Consumer <= floor.RawAckFloor.Consumer {
+		return listenerwire.HistoricalMailIndeterminate
 	}
 	if relay {
-		if req.ConsumerSequence <= floor.RawAckFloor.Consumer || req.ConsumerSequence > floor.Delivered.Consumer {
-			return false, false
+		if req.RelaySequence <= floor.RawAckFloor.Consumer || req.RelaySequence > floor.Delivered.Consumer {
+			return listenerwire.HistoricalMailIndeterminate
 		}
-		if req.ConsumerDeliveries > 1 {
-			return true, false
+		if req.RelayDeliveries > 1 {
+			return listenerwire.HistoricalMailPending
 		}
 	}
 	if uint64(floor.AckPending) != floor.Delivered.Consumer-floor.RawAckFloor.Consumer {
-		return false, false
+		return listenerwire.HistoricalMailIndeterminate
 	}
-	if operator {
-		return true, false
+	if req.Operator || (relay && (req.RelaySequence == floor.Delivered.Consumer) == (copy.Stored.Sequence == floor.Delivered.Stream)) {
+		return listenerwire.HistoricalMailPending
 	}
-	if !relay {
-		return false, false
-	}
-	return (req.ConsumerSequence == floor.Delivered.Consumer) == (copy.Stored.Sequence == floor.Delivered.Stream), false
+	return listenerwire.HistoricalMailIndeterminate
 }
 
 // CheckHistoricalMailStream rejects a changed or unreadable broker generation.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -175,48 +176,89 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 
 func TestAControllerFeedRecordsTheRoleServicesExactPlacement(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	rig := newRoleRig(t)
-	seedProject(t, rig.database)
 	const actual = "ses_feed_actual_holder"
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-	sender := &toldRoles{}
-	deps := rig.deps()
-	deps.RoleSender = sender
-	outbox := holding(t, deps)
-	for _, holder := range []string{actual, ""} {
-		event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-		item, err := envelope(event, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		item.Topic = feedTopic
-		if holder != "" {
-			subject := contracts.LegacyAgentSubject(holder)
-			item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
-			if err := rig.client.PublishStoredAs(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject)); err != nil {
-				t.Fatalf("store the frame before the replayed service answer: %v", err)
+	for _, tc := range []struct {
+		name      string
+		holder    string
+		subject   string
+		copyForm  bool
+		retained  bool
+		wantSends int
+	}{
+		{name: "legacy copy after switching on", holder: actual, subject: "notifications.agent." + actual, copyForm: true, retained: true},
+		{name: "project copy after switching off", holder: actual, subject: "notifications.dispatch.agent.TT." + actual, retained: true},
+		{name: "other project does not retain the copy", holder: actual, subject: "notifications.dispatch.agent.OTHER." + actual, wantSends: 1},
+		{name: "answer names no holder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newRoleRig(t)
+			seedProject(t, rig.database)
+			testnats.CreateStreamOn(t, rig.conn, natsgo.StreamConfig{
+				Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+				MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+			})
+			registered := roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer}
+			rig.claim(t, feedRole, feedHolder, registered)
+			sender := &toldRoles{}
+			deps := rig.deps()
+			deps.RoleSender = sender
+			deps.SessionCopyForm = subjectnames.SessionCopyForm(tc.copyForm)
+			outbox := holding(t, deps)
+			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+			item, err := envelope(event, "", nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID, Holder: holder})
-		outbox.scan(ctx, unfenced{})
+			item.Topic = feedTopic
+			if tc.subject != "" {
+				item.DedupeKey = contracts.RoleForwardDedupeKey(item, tc.holder)
+				messageID := bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(tc.holder))
+				if err := rig.client.PublishStoredAs(ctx, tc.subject, item, messageID); err != nil {
+					t.Fatalf("store the frame before the replayed service answer: %v", err)
+				}
+			}
+			sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID, Holder: tc.holder})
+			outbox.scan(ctx, unfenced{})
 
-		var due controllerFeedPlacement
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select holder_session, sent_since from outbox_controller_feeds
-			where event_id = $1 and accepted_at is null
-		`, event.ID).Scan(&due.holder, &due.at); err != nil {
-			t.Fatalf("read outstanding feed custody for event %d: %v", event.ID, err)
-		}
-		if due.holder != holder {
-			t.Fatalf("outstanding feed custody holder = %q, want %q", due.holder, holder)
-		}
-		if holder != "" {
-			retained, err := retainedControllerFeed(ctx, rig.client, bus.ControllerFeedReceiptIDs(item), due.holder, due.at)
-			if err != nil || !retained {
-				t.Fatalf("find the exact stored frame from %s on %q: found %t, error %v", due.at, due.holder, retained, err)
+			var due controllerFeedPlacement
+			if err := rig.database.Pool.QueryRow(ctx, `
+				select holder_session, sent_since from outbox_controller_feeds
+				where event_id = $1 and accepted_at is null
+			`, event.ID).Scan(&due.holder, &due.at); err != nil {
+				t.Fatalf("read outstanding feed custody for event %d: %v", event.ID, err)
 			}
-		}
+			if due.holder != tc.holder {
+				t.Fatalf("outstanding feed custody holder = %q, want %q", due.holder, tc.holder)
+			}
+			if tc.holder == "" {
+				return
+			}
+			retained, err := retainedControllerFeed(ctx, rig.client, bus.ControllerFeedReceiptIDs(item), event.Project, due.holder, due.at)
+			if err != nil || retained != tc.retained {
+				t.Fatalf("find the exact stored frame from %s on %q: found %t, error %v, want found %t", due.at, due.holder, retained, err, tc.retained)
+			}
+
+			rig.claimRegisteredAt(t, feedRole, feedHolder, roleresolution.GoneHorizon+time.Minute)
+			rig.claim(t, feedRole, tc.holder, registered)
+			if _, err := rig.database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = now() where event_id = $1`, event.ID); err != nil {
+				t.Fatalf("make the custody check due: %v", err)
+			}
+			sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID, Holder: tc.holder})
+			outbox.passControllerFeedCustody(ctx, unfenced{})
+			var deferred bool
+			if err := rig.database.Pool.QueryRow(ctx, `select check_at > now() from outbox_controller_feeds where event_id = $1`, event.ID).Scan(&deferred); err != nil || !deferred {
+				t.Fatalf("the due custody check deferred the next check = %t, error %v", deferred, err)
+			}
+			requests := sender.requests()
+			if len(requests) != tc.wantSends {
+				t.Fatalf("custody requested %d sends for %s, want %d", len(requests), item.EventID, tc.wantSends)
+			}
+			if len(requests) > 0 && requests[0].Envelope.EventID != item.EventID {
+				t.Errorf("custody reissued %s, want %s", requests[0].Envelope.EventID, item.EventID)
+			}
+		})
 	}
 }
 
@@ -816,7 +858,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{"name": "Renamed"},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	appended := appendEvents(t, rig.database, rig.broker, writes...)
 	control := appended[len(appended)-1]

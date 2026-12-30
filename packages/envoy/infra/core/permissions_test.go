@@ -459,6 +459,7 @@ func TestDaemonPermissions(t *testing.T) {
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
+			"notifications.github.repository_cache",
 			"_INBOX.>",
 		}},
 	}, core.DaemonPermissions())

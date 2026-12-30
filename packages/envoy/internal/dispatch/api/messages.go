@@ -19,11 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
@@ -91,8 +95,8 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.WithAdvice(issueMessageResponse{
-		ShapedMessage: core.NewShapedMessage(message, core.WantsDisplayTrees(r)), People: people,
+	core.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
+		ShapedMessage: core.NewShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
 }
 
@@ -101,6 +105,9 @@ func (s *server) confirmSearchIntakeDestination(ctx context.Context, tx pgx.Tx, 
 		return err
 	}
 	set, err := s.configuredNewIssue(ctx, tx)
+	if err == nil {
+		set, err = s.withholdNewIssueSession(ctx, tx, set)
+	}
 	if err != nil {
 		return err
 	}
@@ -156,7 +163,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
-		messageInput.SendRequestKey = &claim.Key
+		messageInput.SendRequestKey = &claim.Logical
 	}
 	message, _, err := s.CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
@@ -165,7 +172,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, core.WantsDisplayTrees(r)))
+	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func noteAgentSend(ctx context.Context, message *model.Message) {
@@ -190,7 +197,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, core.WantsDisplayTrees(r)))
+	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -251,7 +258,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(reply, core.WantsDisplayTrees(r)))
+	s.WriteRefreshed(w, r, status, stored, core.NewShapedMessage(reply, texttrees.Wanted(r)))
 }
 
 func isSessionSwitchCommand(body string) bool {
@@ -308,7 +315,7 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	read, err := s.readMessage(r.Context(), who, r.PathValue("key"), r.PathValue("id"), trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -323,7 +330,7 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, core.WantsDisplayTrees(r))
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -364,7 +371,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 	}
-	reads, err := s.hydrateMessageThreads(ctx, s.RequestReader(r), []model.Message{root}, core.WantsDisplayTrees(r))
+	reads, err := s.hydrateMessageThreads(ctx, s.RequestReader(r), []model.Message{root}, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
@@ -384,6 +391,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return read, true
 }
@@ -462,12 +470,12 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || core.RefuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := core.ParseThreadPage(r.URL.Query(), "in", "none")
+	page, err := threadpage.Parse(r.URL.Query(), "in", "none")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if page != nil {
 		result, err := s.readMessageThreadPage(r.Context(), who, r.PathValue("key"), *page, trees)
 		if err != nil {
@@ -487,7 +495,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, core.ElementsOf(""), trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
 	core.WriteJSON(w, http.StatusOK, result)
 }
 
@@ -564,7 +572,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
-	result, _, err := s.agentConversations(r.Context(), actor, sessionID, nil, core.WantsDisplayTrees(r))
+	result, _, err := s.agentConversations(r.Context(), actor, sessionID, nil, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -635,7 +643,7 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 	return result, total, nil
 }
 
-func (s *server) readAgentConversations(ctx context.Context, q core.Queryer, who model.Actor, query string, args []any, reader *core.DisplayTreeReader) ([]agentConversationRead, error) {
+func (s *server) readAgentConversations(ctx context.Context, q core.Queryer, who model.Actor, query string, args []any, reader *texttrees.Reader) ([]agentConversationRead, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -716,7 +724,7 @@ func ownsSendRequestKey(who, author model.Actor) bool {
 	return who.Kind == "user" && who.Act == nil && who.SameAs(author)
 }
 
-func (result *agentConversationMessage) shapeFor(message model.Message, sendRequestKey *string, who model.Actor, reader *core.DisplayTreeReader) {
+func (result *agentConversationMessage) shapeFor(message model.Message, sendRequestKey *string, who model.Actor, reader *texttrees.Reader) {
 	result.ShapedMessage.Message = message
 	if sendRequestKey != nil && ownsSendRequestKey(who, message.Author) {
 		result.SendRequestKey = sendRequestKey

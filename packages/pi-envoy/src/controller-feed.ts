@@ -25,6 +25,10 @@ const manifestShape = manifestHeader.extend({
   }),
 });
 
+// The journal entry that records a controller feed this session wrote. Its data holds the session
+// and the SHA-256 digest of the feed frame; the journal reads it when it walks the session.
+export const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
+
 type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
 export type ControllerFeed = { role: string; manifest?: FeedManifest };
 

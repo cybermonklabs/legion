@@ -5,8 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +26,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -40,23 +47,27 @@ const historicalTestBody = `{
 }`
 
 type historicalMailTestRig struct {
-	client   *bus.Client
-	database *store.Store
-	gate     *store.ControllerDeliveryGate
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	consumer jetstream.Consumer
-	request  bus.ControllerHistoricalMailRequest
-	stored   bus.StoredMessage
-	proxy    *testnats.Proxy
-	url      string
+	client        *bus.Client
+	database      *store.Store
+	gate          *store.ControllerDeliveryGate
+	js            jetstream.JetStream
+	stream        jetstream.Stream
+	consumer      jetstream.Consumer
+	request       bus.ControllerHistoricalMailRequest
+	stored        bus.StoredMessage
+	proxy         *testnats.Proxy
+	positionEnv   map[string]string
+	positionFault *atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
+	url           string
 }
 
 func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig {
 	t.Helper()
 	ctx := t.Context()
+	var reader *bus.Client
 	database := storetest.Open(t)
-	gate := store.NewControllerDeliveryGate(database.Pool)
+	listener, positionFault := historicalMailPositionTestServer(t, func() *bus.Client { return reader })
+	gate := newHistoricalMailGate(database.Pool, bootEnvironment(listener))
 	require.NoError(t, gate.Initialize(ctx, map[string]string{historicalTestRole: historicalTestSuccessor}))
 	_, url := testnats.Start(t)
 	via := url
@@ -67,6 +78,9 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	}
 	client := connectDispatchPublisher(t, url, via)
 	admin := testnats.Connect(t, url)
+	reader, err := bus.Connect([]string{url})
+	require.NoError(t, err)
+	t.Cleanup(reader.Close)
 	t.Cleanup(admin.Close)
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)
@@ -97,7 +111,42 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NoError(t, err)
 	require.NotEmpty(t, stored.HeaderBlock)
 	require.Equal(t, []byte(historicalTestBody), stored.Data)
-	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url}
+	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url,
+		positionEnv: listener, positionFault: positionFault}
+}
+
+func historicalMailPositionTestServer(t *testing.T, reader func() *bus.Client) (map[string]string, *atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]) {
+	t.Helper()
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "historical-position")
+	token := issuer.Mint(t, key, issuer.Claims("system:serviceaccount:dispatch:historical-test", "history-position"))
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+	fault := new(atomic.Pointer[func(http.ResponseWriter, *http.Request) bool])
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+listenerwire.HistoricalMailPositionRoute, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "test identity is missing", http.StatusForbidden)
+			return
+		}
+		var request listenerwire.HistoricalMailPositionRequest
+		if json.NewDecoder(r.Body).Decode(&request) != nil {
+			http.Error(w, "bad position request", http.StatusBadRequest)
+			return
+		}
+		if intercept := fault.Load(); intercept != nil && (*intercept)(w, r) {
+			return
+		}
+		proof, err := reader().ConfirmHistoricalMailPosition(r.Context(), r.PathValue("session"), request)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(proof)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return map[string]string{historicalPositionURLSetting: server.URL, historicalPositionTokenSetting: tokenFile}, fault
 }
 
 func (rig historicalMailTestRig) relayCustody(t *testing.T, req bus.ControllerHistoricalMailRequest, delivery *jetstream.MsgMetadata) bus.ControllerHistoricalMailRequest {
@@ -194,7 +243,7 @@ func TestHistoricalDispatchMailCustody(t *testing.T) {
 	ctx := t.Context()
 	rig := setupHistoricalMailTest(t, false)
 	startup := startupState{
-		env: bootEnvironment(nil), ctx: ctx, natsClient: rig.client, database: rig.database,
+		env: bootEnvironment(rig.positionEnv), ctx: ctx, natsClient: rig.client, database: rig.database,
 		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true, WorkerOutboxHold: true},
 	}
 	stop, err := startup.startControllerDeliveryService("historical-mail-test", []string{rig.url})
@@ -428,6 +477,57 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		var terminal bool
 		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select delivered_sequence is not null from historical_dispatch_mail`).Scan(&terminal))
 		require.False(t, terminal)
+	})
+	t.Run("ordinary ACK after authorization commit stops publish", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, false)
+		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+		require.NoError(t, err)
+		original, err := rig.consumer.Next(jetstream.FetchMaxWait(time.Second))
+		require.NoError(t, err)
+		atPublish, proceed := make(chan struct{}, 1), make(chan struct{})
+		release := sync.OnceFunc(func() { close(proceed) })
+		defer release()
+		observe := func(_ http.ResponseWriter, r *http.Request) bool {
+			var bound bool
+			err := rig.database.Pool.QueryRow(r.Context(),
+				`select permit_id is not null and operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound)
+			if err != nil {
+				t.Errorf("cannot read the committed authorization: %v", err)
+			}
+			if bound {
+				atPublish <- struct{}{}
+				select {
+				case <-proceed:
+				case <-r.Context().Done():
+				}
+			}
+			return false
+		}
+		rig.positionFault.Store(&observe)
+		done := make(chan error, 1)
+		go func() {
+			_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+			done <- err
+		}()
+		select {
+		case <-atPublish:
+		case err := <-done:
+			t.Fatalf("operator exited before the position read after authorization commit: %v", err)
+		case <-time.After(bus.PublishBound):
+			t.Fatal("the position read after authorization commit did not start")
+		}
+		row := rig.historicalRow(t)
+		require.NoError(t, original.DoubleAck(ctx))
+		release()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, store.ErrHistoricalDispatchMailDenied)
+		case <-time.After(bus.PublishBound):
+			t.Fatal("operator did not decide the reread")
+		}
+		require.Equal(t, row, rig.historicalRow(t))
+		require.Equal(t, rig.request.Sequence+1, rig.historicalBrokerPosition(t).LastSequence)
 	})
 	t.Run("ordinary ACK after inventory cannot release a replacement", func(t *testing.T) {
 		ctx := t.Context()
@@ -844,8 +944,10 @@ func TestServeHistoricalMailCustodyOnly(t *testing.T) {
 	_, err := rig.database.Pool.Exec(ctx, `update controller_delivery_projection set initialized = false where singleton`)
 	require.NoError(t, err)
 	env := bootEnvironment(map[string]string{
-		"DATABASE_URL": rig.database.Pool.Config().ConnString(),
-		"NATS_URLS":    rig.url,
+		"DATABASE_URL":                 rig.database.Pool.Config().ConnString(),
+		"NATS_URLS":                    rig.url,
+		historicalPositionURLSetting:   rig.positionEnv[historicalPositionURLSetting],
+		historicalPositionTokenSetting: rig.positionEnv[historicalPositionTokenSetting],
 	})
 	ready, done := make(historicalMailReady, 1), make(chan int, 1)
 	var stderr bytes.Buffer
@@ -948,4 +1050,167 @@ func TestServeHistoricalMailCustodyOnly(t *testing.T) {
 	case <-time.After(bus.PublishBound):
 		t.Fatal("custody command did not exit on cancellation")
 	}
+}
+
+func TestHistoricalMailPositionRefusalLeavesCustodyUnchanged(t *testing.T) {
+	t.Parallel()
+	t.Run("new row rolls back after insert", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, false)
+		_, err := rig.database.Pool.Exec(ctx, `
+			create sequence custody_test_insert;
+			create function custody_test_observe() returns trigger language plpgsql as $$
+			begin
+				perform nextval('custody_test_insert');
+				return new;
+			end $$;
+			create trigger custody_test_observe after insert on historical_dispatch_mail
+				for each row execute function custody_test_observe()`)
+		require.NoError(t, err)
+		refuse := func(w http.ResponseWriter, r *http.Request) bool {
+			var observed bool
+			err := rig.database.Pool.QueryRow(r.Context(), `select is_called from custody_test_insert`).Scan(&observed)
+			if err != nil || !observed {
+				t.Errorf("position read preceded the actual insert: observed %t, error %v", observed, err)
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		rig.positionFault.Store(&refuse)
+		before := rig.historicalBrokerPosition(t)
+		req := rig.request
+		req.Quarantined = true
+		startup := startupState{
+			env: bootEnvironment(rig.positionEnv), ctx: ctx, natsClient: rig.client, database: rig.database,
+			boot: bootConfig{Roles: dispatchroles.Set(dispatchroles.Worker), ControllerDeliveryGate: true, WorkerOutboxHold: true},
+		}
+		stop, err := startup.startControllerDeliveryService("historical-position-race", []string{rig.url})
+		require.NoError(t, err)
+		t.Cleanup(stop)
+		answer, err := bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailAnswer](ctx, rig.client, bus.ControllerHistoricalMailOperation, req)
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		require.Equal(t, bus.ControllerHistoricalMailAnswer{}, answer)
+		require.Empty(t, rig.historicalRow(t))
+		require.Equal(t, before, rig.historicalBrokerPosition(t))
+	})
+	t.Run("refusal after pending publication leaves authorization unbound", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, true)
+		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+		require.NoError(t, err)
+		row, before := rig.historicalRow(t), rig.historicalBrokerPosition(t)
+		published := rig.proxy.WithholdPublishAck(bus.Stream, rig.request.Sequence+1)
+		defer published.Drop()
+		done := make(chan error, 1)
+		go func() {
+			_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+			done <- err
+		}()
+		select {
+		case <-published.Held():
+		case err := <-done:
+			t.Fatalf("operator exited before the pending permit reached the broker: %v", err)
+		case <-time.After(bus.PublishBound):
+			t.Fatal("broker never acknowledged the pending permit")
+		}
+		pending, err := rig.stream.GetMsg(ctx, rig.request.Sequence+1)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(pending.Subject, bus.ControllerDeliveryPermits))
+		require.Equal(t, string(bus.DeliveryPermitPending), string(pending.Data))
+		refuse := func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		rig.positionFault.Store(&refuse)
+		published.Release()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		case <-time.After(2 * bus.PublishBound):
+			t.Fatal("the operator never returned its refusal")
+		}
+		require.Equal(t, row, rig.historicalRow(t))
+		before.LastSequence++
+		require.Equal(t, before, rig.historicalBrokerPosition(t))
+	})
+	t.Run("refused bound retry never reconciles a newly readable effect", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, true)
+		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+		require.NoError(t, err)
+		delivered, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err)
+		var permit bus.DeliveryPermit
+		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id, permit_sequence from historical_dispatch_mail`).Scan(&permit.ID, &permit.Sequence))
+		_, err = rig.database.Pool.Exec(ctx, `update historical_dispatch_mail set delivered_sequence = null, delivered_at = null`)
+		require.NoError(t, err)
+		row, before := rig.historicalRow(t), rig.historicalBrokerPosition(t)
+		subject := bus.ControllerDeliveryPermits + permit.ID
+		missing := rig.proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, subject)
+		defer missing.Drop()
+		var refusals atomic.Int32
+		refuse := func(w http.ResponseWriter, _ *http.Request) bool {
+			select {
+			case <-missing.Held():
+			default:
+				t.Error("the initial exact witness was not intercepted")
+			}
+			missing.Drop()
+			refusals.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		rig.positionFault.Store(&refuse)
+		_, err = rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		require.EqualValues(t, 1, refusals.Load())
+		require.Equal(t, row, rig.historicalRow(t))
+		require.Equal(t, before, rig.historicalBrokerPosition(t))
+		generation, err := rig.client.HistoricalMailStreamFromLeader(ctx)
+		require.NoError(t, err)
+		effect, err := bus.HistoricalMailReplacement(rig.stored.Subject, rig.stored.Data, rig.stored.HeaderBlock)
+		require.NoError(t, err)
+		sequence, err := rig.client.ReadCommittedHistoricalMail(ctx, generation, permit, effect)
+		require.NoError(t, err)
+		require.Equal(t, delivered.Sequence, sequence, "the second witness lookup would have reconciled the delivery")
+	})
+	t.Run("unreadable old route", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, false)
+		refuse := func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return true
+		}
+		rig.positionFault.Store(&refuse)
+		before := rig.historicalBrokerPosition(t)
+		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		require.Empty(t, rig.historicalRow(t))
+		require.Equal(t, before, rig.historicalBrokerPosition(t))
+	})
+}
+
+func (rig historicalMailTestRig) historicalRow(t *testing.T) string {
+	t.Helper()
+	var rows string
+	require.NoError(t, rig.database.Pool.QueryRow(t.Context(),
+		`select coalesce(jsonb_agg(to_jsonb(h) order by stream_sequence)::text, '') from historical_dispatch_mail h`).Scan(&rows))
+	return rows
+}
+
+type historicalBrokerPosition struct {
+	LastSequence uint64
+	Delivered    jetstream.SequenceInfo
+	AckFloor     jetstream.SequenceInfo
+	Pending      uint64
+	AckPending   int
+}
+
+func (rig historicalMailTestRig) historicalBrokerPosition(t *testing.T) historicalBrokerPosition {
+	t.Helper()
+	stream, err := rig.stream.Info(t.Context())
+	require.NoError(t, err)
+	reader, err := rig.consumer.Info(t.Context())
+	require.NoError(t, err)
+	return historicalBrokerPosition{stream.State.LastSeq, reader.Delivered, reader.AckFloor, reader.NumPending, reader.NumAckPending}
 }

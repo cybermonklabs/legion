@@ -77,8 +77,8 @@ type projection struct {
 	// is no difference.
 	pastBound string
 	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks or ask_followers row a process of the release before wrote, which graph_edges' old
-	// arms answer until the decisions step's backfill or catch-up marks it. It is a full
+	// asks or ask_followers row a process of an earlier release wrote, which graph_edges' old
+	// arms answer. It is a full
 	// `select count(*)` of the rows of the kind's own population - an ask's
 	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
 	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
@@ -291,7 +291,7 @@ func (r *StoreReport) Refused() bool {
 // that no row projects, named with its state.
 //
 // Two writes can state one fact twice by design and nothing here reads wrong for it: a tuple at
-// the source_event sentinel is outside both repeat keys, and the backfill writes every fact it
+// the source_event sentinel is outside every repeat key, and the backfill writes every fact it
 // cannot date from a row's own event at that sentinel, so two runs at once that both read a row
 // before either names its node each append a tuple stating the same fact. The current read takes
 // the newest asserting tuple per far end, which is that same fact, and this census counts nodes

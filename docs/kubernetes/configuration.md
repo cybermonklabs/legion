@@ -39,7 +39,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (docs/kubernetes/a-test-database-in-the-pod.md)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, docs/kubernetes/the-memory-guard-in-the-controllers-pod.md, and docs/kubernetes/memory-in-a-microvm-pod.md)
-      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
+      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults; far below act_percent the guard waits up to 1 second between two readings, also where interval_milliseconds is less
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
     volume_trim: { enabled: true, high_percent: 85, low_percent: 70, min_age_minutes: 15, interval_seconds: 60 }   # optional, the defaults: the cache trimmer in each issue pod's launcher (below)
 bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
@@ -706,13 +706,14 @@ Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names 
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
-The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+The proof checks one of the daemon's two readers of its project's wakes.
+Without `--private` that is `legion-go-<KEY>-wake-project`, so the release must be one whose daemon opens its own project's public wake reader.
+With `--private` it is `legion-go-<KEY>-private-wake`, which each daemon with `scoped_nats_intake: true` opens.
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
 Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
 Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
 The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
 Give the scratch notification stream both wake subjects and enable direct reads.
-Start the daemon with a scratch wake boundary so it opens its own project durable.
 Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores.
 Give the proof's reader access to `public.processed_events`.
 The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
@@ -724,7 +725,8 @@ Run it while the old daemon is connected: a daemon that has left the hub gives `
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
+It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.
@@ -755,8 +757,12 @@ At boot the `connect Envoy NATS` probe waits out a refusal of the token as it wa
 a refusal of a seed, or of no credential, still refuses the boot at once.
 After the connect, a refused reconnect is tried again at those growing waits and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
-The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
-once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
+A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
+So the connection logs in again 2 minutes before that shortest end (`natscred.ServiceLoginRenewBefore`), which is 8 minutes 30 seconds after a login on a token with 15 minutes or more left, on the same token, and moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`), whichever comes first:
+once the hub would admit the token the file holds (for the move, a later one the kubelet has written), the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
+While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
 At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
 `legion config check` reads the token as boot does and adds ` nats-daemon-service-account=<account>` to its OK line, where a daemon seed would add `nats-daemon-nkey-user=`.
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.

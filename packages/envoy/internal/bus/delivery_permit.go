@@ -74,8 +74,20 @@ func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPerm
 	if err != nil {
 		return StoredAck{}, err
 	}
-	if effect.Subject == subject || !StreamCaptures(effect.Subject) {
+	if effect.Subject == subject {
 		return StoredAck{}, fmt.Errorf("invalid reserved notification subject %q", effect.Subject)
+	}
+	if !StreamCaptures(effect.Subject) {
+		if duplicateSubject == "" || guardedNoticeSession(effect) == "" {
+			return StoredAck{}, fmt.Errorf("invalid reserved notification subject %q", effect.Subject)
+		}
+		captured, err := c.CapturesNow(ctx, effect.Subject)
+		if err != nil {
+			return StoredAck{}, err
+		}
+		if !captured {
+			return StoredAck{}, subjectNotDeployed(effect.Subject)
+		}
 	}
 	witness := &nats.Msg{Subject: subject, Data: []byte(DeliveryPermitCommitted), Header: expectLastSubjectSequence(permit.Sequence)}
 	witness.Header.Set(nats.ExpectedStreamHdr, Stream)

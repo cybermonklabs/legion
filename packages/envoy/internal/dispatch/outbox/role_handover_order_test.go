@@ -57,7 +57,7 @@ func TestOutboxHandoverDeliberateCopyPassesRoutineDebt(t *testing.T) {
 			}
 			handed := newKeptHandovers()
 			forward := func(item contracts.Envelope) error {
-				return handOverKeptCopy(ctx, deps, rig.client.WindowUntil(nil), role, item, time.Now(), handed)
+				return handOverKeptCopy(ctx, deps, rig.client.WindowUntil(nil), &roleForward{keptFor: role}, item, time.Now(), handed)
 			}
 			earlier, earlierSequence := save("41", row.earlierClass)
 			var cursorSequence uint64
@@ -199,11 +199,11 @@ func TestOutboxHandoverKeepsAnUnreadableEarlierDeliberateCopyAhead(t *testing.T)
 	deps := Deps{KeptLanes: reader, RoleClaims: holder, Sessions: holder}
 	sender := &sentForwards{}
 	handed := newKeptHandovers()
-	if err := handOverKeptCopy(ctx, deps, sender, role, later, time.Now(), handed); err != nil || len(sender.sent) != 0 {
+	if err := handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, later, time.Now(), handed); err != nil || len(sender.sent) != 0 {
 		t.Fatalf("a search that missed deliberate source %d must not send source %d: %v (%v)", hidden, last, sender.sent, err)
 	}
 	lanes.end(t, role, hidden, 0)
-	if err := handOverKeptCopy(ctx, deps, sender, role, later, time.Now(), handed); err != nil || len(sender.sent) != 1 ||
+	if err := handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, later, time.Now(), handed); err != nil || len(sender.sent) != 1 ||
 		sender.sent[0] != contracts.LegacyAgentSubject(holder.session)+" "+later.EventID {
 		t.Fatalf("after cursor settles source %d, source %d should pass routine source %d: %v (%v)", hidden, last, middle, sender.sent, err)
 	}
@@ -248,7 +248,7 @@ func TestOutboxHandoverRecoversAfterAnExactClaimReplyIsLost(t *testing.T) {
 	require.NoError(t, sink.FlushWithContext(ctx))
 	relay.Misdirect(1, 1, lost.Subject)
 	first, bounded := context.WithTimeout(ctx, 650*time.Millisecond)
-	err = handOverKeptCopy(first, deps, lanes.client.WindowUntil(nil), role, later, time.Now(), newKeptHandovers())
+	err = handOverKeptCopy(first, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, later, time.Now(), newKeptHandovers())
 	bounded()
 	require.Error(t, err)
 	request, err := lost.NextMsgWithContext(ctx)
@@ -259,7 +259,7 @@ func TestOutboxHandoverRecoversAfterAnExactClaimReplyIsLost(t *testing.T) {
 	require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
 	t.Logf("dropped exact GET source=%d cursor=%d candidate=%d requests=%d inbox=%s", source, cursor, last, relay.Sent(), inbox)
 	relay.Arm(0)
-	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), role, later, time.Now(), newKeptHandovers()))
+	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, later, time.Now(), newKeptHandovers()))
 	stored, err := lanes.client.LastStoredMessage(ctx, inbox)
 	require.NoError(t, err)
 	require.Contains(t, string(stored.Data), `"event_id":"62"`)
@@ -304,10 +304,10 @@ func TestOutboxHandoverRechecksTheCursorAfterStreamRecreation(t *testing.T) {
 		require.NoError(t, js.DeleteMsg(bus.Stream, oldSource, natsgo.Context(ctx)))
 		t.Logf("recreated stream cursor=%d reused_then_deleted=%d new_candidate=%d old_created=%s new_created=%s", oldCursor, oldSource, last, info.Created, now.Created)
 	}}
-	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), role, later, time.Now(), newKeptHandovers()))
+	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, later, time.Now(), newKeptHandovers()))
 	_, err = lanes.client.LastStoredMessage(ctx, inbox)
 	require.ErrorIs(t, err, natsgo.ErrMsgNotFound, "new stream membership cannot settle its predecessor's claim")
-	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), role, later, time.Now(), newKeptHandovers()))
+	require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, later, time.Now(), newKeptHandovers()))
 	stored, err := lanes.client.LastStoredMessage(ctx, inbox)
 	require.NoError(t, err)
 	require.Contains(t, string(stored.Data), `"event_id":"63"`)
@@ -347,14 +347,14 @@ func TestOutboxHandoverUsesTheStoredDeliveryClass(t *testing.T) {
 			stored, err := lanes.client.StoredCopyAt(ctx, before.Sequence)
 			require.NoError(t, err)
 			t.Logf("stored predecessor=%d key=%s bytes=%s", stored.Sequence, stored.MsgID, stored.Data)
-			require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), role, item, time.Now(), newKeptHandovers()))
+			require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, item, time.Now(), newKeptHandovers()))
 			_, err = lanes.client.LastStoredMessage(ctx, inbox)
 			require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
 			lanes.end(t, role, before.Sequence, 0)
 			if name == "duplicate old classless copy" {
 				lanes.keepItem(t, role, item)
 			}
-			require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), role, item, time.Now(), newKeptHandovers()))
+			require.NoError(t, handOverKeptCopy(ctx, deps, lanes.client.WindowUntil(nil), &roleForward{keptFor: role}, item, time.Now(), newKeptHandovers()))
 			recovered, err := lanes.client.LastStoredMessage(ctx, inbox)
 			require.NoError(t, err)
 			require.Contains(t, string(recovered.Data), `"event_id":"67"`)
@@ -381,7 +381,7 @@ func TestOutboxHandoverResumesASlicedSearchPastRoutineDebt(t *testing.T) {
 	walk := &slicedWalk{KeptLaneReader: lanes.client, reads: lanes.reads, crosses: 6}
 	deps := Deps{KeptLanes: walk, RoleClaims: current, Sessions: current}
 	sender := &sentForwards{}
-	err := handOverKeptCopy(ctx, deps, sender, role, later, time.Now(), newKeptHandovers())
+	err := handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, later, time.Now(), newKeptHandovers())
 	t.Logf("routine=%d deliberate=%d slices=%d reads=%d sends=%v err=%v", older, last, walk.slices, len(lanes.reads.Reads()), sender.sent, err)
 	require.GreaterOrEqual(t, walk.slices, 4)
 	require.NoError(t, err)

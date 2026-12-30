@@ -221,8 +221,8 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 
 func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
-	const unassignedBranch = "legion/unassigned"
+	const repository, claim = "acme/widgets", "legion-example-implementer"
+	branch, unassignedBranch := "legion/"+rig.Issue.Key, "legion/"+rig.Issue.Key+".unassigned"
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 	team := testserver.ActivateTaskTeam(t, rig)
 	other := rig.RouteTour.Issue(t)
@@ -284,6 +284,9 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
+	apitest.SeedExec(t, rig.Database, "record the launch's own branch as the merged pull's head",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		repository, 73, branch)
 	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
 	after := read(worker)
 	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {

@@ -66,11 +66,10 @@ type HandoffRecordedEventPayload struct {
 
 // HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
 // body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
-// empty list or anything but a list of texts. The member's name is matched exactly, as the
-// handoff's readers read it. The body is stored as text, which
-// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
-// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
-// still waits, and its write never fails on the event.
+// empty list or anything but a list of texts. The member's name is case-sensitive. The body is
+// stored as text and keeps an escaped U+0000 (`\u0000`) as written. The event is jsonb, which
+// cannot hold U+0000, so the event replaces each decoded U+0000 with U+FFFD
+// (text.StorableReplacement). The handoff still waits, and the null character does not fail the write.
 func HandoffWaitsFor(body string) []string {
 	var object map[string]json.RawMessage
 	if json.Unmarshal([]byte(body), &object) != nil {
@@ -169,10 +168,11 @@ type IssueAttestations struct {
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
 // steps, in the order they ran. Needs are the tasks of that plan this task needs, each by its id,
-// as the plan node records them, [] for a task that needs none; null where the node did not record
-// them (a daemon of the release before wrote the plan, or a Dispatch of the release before took the
-// write and dropped its needs) and for a task the plan does not hold. It is a pointer, as
-// PlanTask.Needs is, so null and [] are two values of the type and not a nil and an empty slice.
+// as the plan node records them, less each need of an issue the caller cannot see, [] for a task
+// with no other; null where the node did not record them (a daemon of the release before wrote the
+// plan, or a Dispatch of the release before took the write and dropped its needs) and for a task the
+// plan does not hold. It is a pointer, as PlanTask.Needs is, so null and [] are two values of the
+// type and not a nil and an empty slice.
 // Planned are the steps that plan gives the task, in order, each with where it stands; absent for
 // a task the plan does not hold, which only its runs show. Steps are [] for a task of the plan
 // none of whose steps ran.

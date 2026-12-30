@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -13,8 +14,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -184,7 +187,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
 
-			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, role, item, time.Now(), newKeptHandovers())
+			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, item, time.Now(), newKeptHandovers())
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
@@ -225,7 +228,7 @@ func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
 		sender := &sentForwards{}
 		began := time.Now()
 
-		err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, role, keptItem(role, "1"), began, newKeptHandovers())
+		err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, &roleForward{keptFor: role}, keptItem(role, "1"), began, newKeptHandovers())
 
 		if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took != keptHandoverBound {
 			t.Errorf("a handover whose every slice got further ended after %s (%v), want context.DeadlineExceeded after %s", took, err, keptHandoverBound)
@@ -264,7 +267,7 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 		handed := newKeptHandovers()
 		began := time.Now()
 		keep := func(event string) error {
-			return handOverKeptCopy(ctx, deps, sender, role, keptItem(role, event), time.Now(), handed)
+			return handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
 		}
 
 		if err := keep("1"); !errors.Is(err, context.DeadlineExceeded) || len(walk.from) != walk.stuck {
@@ -359,6 +362,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	}
 }
 
+// Not parallel: the damaged expiry read captures the default logger.
 func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	ctx := context.Background()
 	server, url := testnats.Start(t)
@@ -399,9 +403,7 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	}
 	flipAndReconnect()
 
-	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
-		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
-	}
+	checkUnreadableExpiryPass(t, ctx, outbox)
 	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
 		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
 	}
@@ -411,5 +413,34 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	}
 	if rows := expiryRows(t, rig.database, newer.ID, unread); len(rows) != 1 {
 		t.Fatalf("role %s's notice, once whole again, left %+v, want its one record", unread, rows)
+	}
+}
+
+func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox) {
+	t.Helper()
+	var logged logtest.Recorder
+	restore := logtest.Swap(t, &logged)
+	_, failed := outbox.readKeptExpiries(ctx, unfenced{})
+	restore()
+	if !failed {
+		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
+	}
+	var reasons []error
+	for _, record := range logged.Records() {
+		if record.Level != slog.LevelError || record.Message != "dispatch outbox: read the expiry notices" {
+			continue
+		}
+		var reason error
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key != "error" {
+				return true
+			}
+			reason, _ = attr.Value.Any().(error)
+			return false
+		})
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
+		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
 	}
 }

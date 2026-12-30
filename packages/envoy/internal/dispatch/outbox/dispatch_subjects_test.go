@@ -114,6 +114,97 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	build("Dispatch's start announcement", contracts.NoProject, startup.Subject)
 }
 
+func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		event model.Event
+		slug  string
+		want  []string
+	}{
+		{
+			name:  "issue",
+			event: model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "comment.created"},
+			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created", "notifications.dispatch.issue.ACME.ACME-7.comment.created"},
+		},
+		{
+			name:  "issue without project",
+			event: model.Event{IssueKey: new("ACME-7"), Type: "comment.created"},
+			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created"},
+		},
+		{
+			name:  "document",
+			event: model.Event{ArtifactID: new("00000000-0000-0000-0000-000000000040"), Project: "ACME", Type: "artifact.version"},
+			slug:  "spec",
+			want:  []string{"notifications.dispatch.document.ACME.spec.artifact.version"},
+		},
+		{
+			name:  "project",
+			event: model.Event{Project: "ACME", Type: "project.updated"},
+			want:  []string{"notifications.dispatch.project.ACME.project.updated"},
+		},
+		{
+			name:  "record",
+			event: model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "step.recorded"},
+			want:  []string{"notifications.dispatch.record.ACME.ACME-7.step.recorded"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.event.ID, row.event.CreatedAt = 1, fixtureTime
+			_, got, err := Envelope(row.event, row.slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("%s published subjects = %q, recorded %q", row.event.Type, got, row.want)
+			}
+		})
+	}
+	for _, row := range []struct{ route, want string }{
+		{"session:s-subjects", "notifications.agent.s-subjects"},
+		{"role:legion-acme-controller", "notifications.role.legion-acme-controller"},
+	} {
+		d := &destinations{seen: map[string]struct{}{}}
+		if err := addRoute(d, &row.route); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.list) != 1 {
+			t.Fatalf("%s added %d destinations, want one", row.route, len(d.list))
+		}
+		if got := d.list[0].subject; got != row.want {
+			t.Errorf("%s subject = %q, recorded %q", row.route, got, row.want)
+		}
+	}
+	for _, row := range []struct{ target, holder, want string }{
+		{"role:legion-acme-controller", "", "notifications.role.legion-acme-controller"},
+		{"role:legion-acme-controller", "s-subjects", "notifications.agent.s-subjects"},
+		{"session:s-subjects", "", "notifications.agent.s-subjects"},
+	} {
+		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects"}, row.holder); got != row.want {
+			t.Errorf("%s intent key with holder %q = %q, recorded %q", row.target, row.holder, got, row.want)
+		}
+	}
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopic("legion-acme-controller"), "dispatch-1")
+	forwarded, kept := &subjectsSent{}, &subjectsSent{}
+	(&roleForward{holder: "s-subjects", resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
+	(&roleForward{keptFor: "legion-acme-controller", keepAttempt: 1}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
+	if !slices.Equal(forwarded.subjects, []string{"notifications.agent.s-subjects"}) {
+		t.Errorf("role forward = %q, recorded notifications.agent.s-subjects", forwarded.subjects)
+	}
+	if !slices.Equal(kept.subjects, []string{"notifications.envoy.kept.role.legion-acme-controller"}) {
+		t.Errorf("kept role copy = %q, recorded notifications.envoy.kept.role.legion-acme-controller", kept.subjects)
+	}
+	if keptExpiryNotices != "notifications.envoy.kept.expired.>" || keptMessages != "notifications.envoy.kept.>" {
+		t.Errorf("kept expiry and message filters = %q, %q, not their recorded names", keptExpiryNotices, keptMessages)
+	}
+	if startup.Subject != "notifications.dispatch.server.started" {
+		t.Errorf("server announcement = %q, recorded notifications.dispatch.server.started", startup.Subject)
+	}
+	if got, want := publishedRoleTopic(t, "legion-acme-controller"), "notifications.role.legion-acme-controller"; got != want {
+		t.Errorf("listener role publish = %q, recorded %q", got, want)
+	}
+}
+
 func underFamily(subject, family string) bool {
 	prefix, wildcard := strings.CutSuffix(family, ">")
 	if !wildcard {

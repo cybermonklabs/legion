@@ -42,12 +42,23 @@ var ErrControllerClaimReservations = errors.New("controller claim change has unr
 // ControllerDeliveryGate orders routine deliveries and role changes. Its write transactions lock
 // one row until commit. The broker calls run after commit, while durable rows record their obligations.
 type ControllerDeliveryGate struct {
-	pool *Pool
+	pool                   *Pool
+	historicalMailPosition HistoricalMailPositionReader
 }
 
 // NewControllerDeliveryGate opens the gate over the Dispatch database pool.
 func NewControllerDeliveryGate(pool *Pool) *ControllerDeliveryGate {
 	return &ControllerDeliveryGate{pool: pool}
+}
+
+// HistoricalMailPositionReader supplies the listener's verdict for one retained direct copy.
+type HistoricalMailPositionReader interface {
+	HistoricalMailPosition(context.Context, string, listenerwire.HistoricalMailPositionRequest) (listenerwire.HistoricalMailPosition, error)
+}
+
+func (g *ControllerDeliveryGate) WithHistoricalMailPosition(reader HistoricalMailPositionReader) *ControllerDeliveryGate {
+	g.historicalMailPosition = reader
+	return g
 }
 
 const controllerDeliveryInitialized = `select initialized from public.controller_delivery_projection where singleton`

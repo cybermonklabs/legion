@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -202,7 +203,7 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	if err != nil {
 		return previous, time.Time{}, err
 	}
-	item.Topic = contracts.RoleTopicPrefix + debt.id.Role
+	item.Topic = contracts.RoleTopic(debt.id.Role)
 	ids := bus.ControllerFeedReceiptIDs(item)
 	if len(ids) == 0 || ids[0].IssuedAt != debt.id.IssuedAt {
 		return previous, time.Time{}, fmt.Errorf("invalid committed controller feed %d", debt.id.EventID)
@@ -216,12 +217,12 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	if err != nil || resolution.Holder == "" {
 		return previous, time.Time{}, err
 	}
-	currentCopy, err := retainedControllerFeed(ctx, lane, ids, resolution.Holder, previous.at)
+	currentCopy, err := retainedControllerFeed(ctx, lane, ids, event.project(), resolution.Holder, previous.at)
 	if err != nil || currentCopy {
 		return previous, time.Time{}, err
 	}
 	if resolution.Holder != previous.holder {
-		original, err := retainedControllerFeed(ctx, lane, ids, previous.holder, previous.at)
+		original, err := retainedControllerFeed(ctx, lane, ids, event.project(), previous.holder, previous.at)
 		if err != nil {
 			return previous, time.Time{}, err
 		}
@@ -240,7 +241,8 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	}
 	deps := o.deps
 	deps.holdDeadline = hold.Deadline
-	forward := eventRoleForward(deps, event.event, debt.id.Role, item, roleResolution{resolution: resolution, at: resolvedAt})
+	event.item = item
+	forward := eventRoleForward(deps, event, debt.id.Role, roleResolution{resolution: resolution, at: resolvedAt})
 	if forward.err != nil || forward.skip != "" {
 		return previous, time.Time{}, nil
 	}
@@ -269,11 +271,24 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	return placement, time.Time{}, nil
 }
 
-func retainedControllerFeed(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, holder string, since time.Time) (bool, error) {
+func retainedControllerFeed(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, project, holder string, since time.Time) (bool, error) {
 	if holder == "" {
 		return false, nil
 	}
-	subject := contracts.LegacyAgentSubject(holder)
+	agent := contracts.LegacyAgentSubject(holder)
+	placed, _ := subjectnames.SessionCopyForm(true).Place(project, holder)
+	found, err := retainedControllerFeedOn(ctx, lane, ids, agent, since)
+	if found || agent == placed.Subject {
+		return found, err
+	}
+	other, otherErr := retainedControllerFeedOn(ctx, lane, ids, placed.Subject, since)
+	if other {
+		return true, nil
+	}
+	return false, errors.Join(err, otherErr)
+}
+
+func retainedControllerFeedOn(ctx context.Context, lane controllerFeedLane, ids []bus.ControllerFeedID, subject string, since time.Time) (bool, error) {
 	message, err := lane.FirstStoredMessageSince(ctx, subject, since)
 	for err == nil {
 		var item contracts.Envelope

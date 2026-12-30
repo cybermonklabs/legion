@@ -706,7 +706,11 @@ func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 			require.Equal(t, item.EventID, letter.SourceEventID)
 			require.Equal(t, "envoy", letter.Source)
 			require.Equal(t, subject, letter.Topic)
-			require.Equal(t, fmt.Sprintf("envoy.dead-letter.%s.%d", role, ack.Sequence), letters[0].MsgID)
+			if row.reports {
+				require.Equal(t, fmt.Sprintf("envoy.dead-letter.%s.%d", role, ack.Sequence), letters[0].MsgID)
+			} else {
+				requireNoticeIdentity(t, letters[0])
+			}
 			require.Contains(t, letter.Payload, "The event ID of the message is "+item.EventID+".")
 			if row.reports {
 				return
@@ -820,7 +824,13 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			require.Equal(t, later.Sequence, source[1].Sequence)
 			target := contracts.LegacyAgentSubject(holder)
 			letterSubject := contracts.LegacyAgentSubject(sender)
-			letterKey := fmt.Sprintf("envoy.dead-letter.%s.%d", role, first.Sequence)
+			checkIdentity := func(letter bus.StoredMessage, want bus.NoticeIdentity) {
+				t.Helper()
+				envelope := requireNoticeIdentity(t, letter)
+				require.Equal(t, "notice.kept."+want.Nonce, letter.MsgID)
+				require.Equal(t, want.EventID, envelope.EventID)
+				require.Equal(t, want.DedupeKey, envelope.DedupeKey)
+			}
 			expirySubject := bus.KeptExpiredSubject(role)
 			require.Empty(t, stored(target))
 			require.Empty(t, stored(letterSubject))
@@ -847,6 +857,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 
 			var beforeErr error
 			var committedLetter uint64
+			var committedIdentity bus.NoticeIdentity
 			var permitSubject string
 			if replies == nil {
 				beforeErr = walk(start)
@@ -863,7 +874,11 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 				}
 				letter, err := reader.LastStoredMessage(ctx, letterSubject)
 				require.NoError(t, err)
-				require.Equal(t, letterKey, letter.MsgID)
+				claim, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+				require.NoError(t, err)
+				require.Equal(t, first.Sequence, claim.Cursor.Claiming)
+				committedIdentity = claim.Cursor.Notice
+				checkIdentity(letter, committedIdentity)
 				require.Greater(t, letter.Sequence, uint64(2))
 				committedLetter = letter.Sequence
 				// The batch stores the committed permit, duplicate marker, and letter in order.
@@ -883,7 +898,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 					return read.Kind == bustest.LastRead && read.Subject == permitSubject && read.Unread
 				}), "the walk must reach the exact permit read")
 				t.Logf("withheld atomic acknowledgement destination=%s key=%s letter_sequence=%d permit=%s witness_sequence=%d first_walk=%v",
-					letterSubject, letterKey, committedLetter, permitSubject, witness.Sequence, beforeErr)
+					letterSubject, letter.MsgID, committedLetter, permitSubject, witness.Sequence, beforeErr)
 				t.Logf("holder keep time remaining after the isolated acknowledgement wait: %s", time.Until(deliberateSince.Add(listenerRoleKeepWindow)))
 			}
 			before := stored(target)
@@ -977,12 +992,25 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			if fault != "healthy" {
 				require.Less(t, debt.Cursor.Kept, first.Sequence)
 				require.Zero(t, debt.Cursor.Claiming)
+				require.NotNil(t, debt.Cursor.Progress)
+				require.Len(t, debt.Cursor.Progress.Owed, 1)
+				identity := debt.Cursor.Progress.Owed[0].Notice
+				require.NotEmpty(t, identity.Nonce)
+				require.NotEmpty(t, identity.EventID)
+				require.NotEmpty(t, identity.DedupeKey)
+				if committedLetter != 0 {
+					require.Equal(t, committedIdentity, identity)
+				}
 				require.Equal(t, &bus.KeptRoleProgress{Through: later.Sequence, Owed: []bus.KeptRoleOwedCopy{
-					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true},
+					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true, Notice: identity},
 				}}, debt.Cursor.Progress)
 			}
 			require.Len(t, letters, 1)
-			require.Equal(t, letterKey, letters[0].MsgID)
+			if fault == "healthy" {
+				requireNoticeIdentity(t, letters[0])
+			} else {
+				checkIdentity(letters[0], debt.Cursor.Progress.Owed[0].Notice)
+			}
 			frame, err = roleframe.Read(letters[0].Data)
 			require.NoError(t, err)
 			require.Equal(t, firstCopy.EventID, frame.Envelope().SourceEventID)

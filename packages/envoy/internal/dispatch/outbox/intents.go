@@ -87,7 +87,7 @@ func intentRole(intent model.DeliveryIntent) string {
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	key := contracts.LegacyAgentSubject(intent.Addressee)
 	if role := intentRole(intent); role != "" {
-		key = contracts.RoleTopicPrefix + role
+		key = contracts.RoleTopic(role)
 		if roleHolder != "" {
 			key = contracts.LegacyAgentSubject(roleHolder)
 		}

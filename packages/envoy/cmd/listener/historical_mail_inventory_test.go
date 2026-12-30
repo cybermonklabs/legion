@@ -2,8 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,11 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -142,7 +152,9 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 	require.NoError(t, err)
 
 	db := migratedDispatchDatabase(t)
-	gate := dispatchstore.NewControllerDeliveryGate(db.Pool)
+	positionReader := bustest.Client(t, server.URL(), answeredClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithConsumerNames(consumernames.ModeFresh))...)
+	positionHTTP, positionToken := historicalPositionHTTPFixture(t, positionReader)
+	gate := dispatchstore.NewControllerDeliveryGate(db.Pool).WithHistoricalMailPosition(dispatchenvoy.New(positionHTTP.URL, dispatchenvoy.WithAccountTokenFile(positionToken)))
 	dispatchClient := bustest.Client(t, server.URL(), answeredClient(t, bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))...)
 	serveKeptControllerDelivery(t, dispatchClient, gate)
 	unclaimedRole := contracts.ControllerRoleToken("unclaimed")
@@ -347,9 +359,42 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 				require.Equal(t, resumeAck.Sequence, mailbox.Before.ResumeSequence)
 			}
 		}
+		probe := listenerwire.HistoricalMailPositionRequest{
+			Nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAA", StreamID: stream.ID, StreamEpoch: stream.Epoch,
+			Sequence: second, Subject: contracts.LegacyAgentSubject(current), Operator: true,
+		}
+		status, proof := historicalPositionHTTPProbe(t, positionHTTP, positionToken, current, probe)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, probe, proof.Request)
+		require.Equal(t, freshName, proof.Consumer)
+		require.Equal(t, &revision, proof.SelectionRevision)
+		require.False(t, proof.ConsumerCreatedAt.IsZero())
+		beforeDelete, err := client.JS().ConsumerInfo(bus.Stream, freshName, nats.Context(ctx))
+		require.NoError(t, err)
+		_, err = client.LastStoredMessage(ctx, bus.SessionResumeSubject(current))
+		require.ErrorIs(t, err, nats.ErrMsgNotFound)
 		fresh.Op = &consumernames.Op{Kind: consumernames.OpDelete, Old: freshName, Owner: "stopped-fixture", ReservedAt: time.Now().Add(-time.Minute)}
 		revision, err = selection.Write(ctx, current, fresh, revision)
 		require.NoError(t, err)
+		beforeSelection, beforeRevision, err := selection.Read(ctx, current)
+		require.NoError(t, err)
+		require.Equal(t, revision, beforeRevision)
+		t.Run("HTTP treats pending delete as unknown without recovering it", func(t *testing.T) {
+			status, proof := historicalPositionHTTPProbe(t, positionHTTP, positionToken, current, probe)
+			require.Equal(t, http.StatusServiceUnavailable, status)
+			require.Empty(t, proof.Verdict)
+			reader, err := client.JS().ConsumerInfo(bus.Stream, freshName, nats.Context(ctx))
+			require.NoError(t, err, "the pending delete must not remove the reader")
+			require.Equal(t, beforeDelete.AckFloor, reader.AckFloor)
+			require.Equal(t, beforeDelete.Delivered, reader.Delivered)
+			require.Equal(t, beforeDelete.Created, reader.Created)
+			selected, afterRevision, err := selection.Read(ctx, current)
+			require.NoError(t, err)
+			require.Equal(t, revision, afterRevision)
+			require.Equal(t, beforeSelection, selected)
+			_, err = client.LastStoredMessage(ctx, bus.SessionResumeSubject(current))
+			require.ErrorIs(t, err, nats.ErrMsgNotFound)
+		})
 		unknown := run(t, seed, 1, mode)
 		require.Contains(t, unknown.Reason, "pending operation or restore")
 		require.Nil(t, unknown.Ambiguous)
@@ -361,8 +406,17 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 		fresh.Op = nil
 		_, err = selection.Write(ctx, current, fresh, revision)
 		require.NoError(t, err)
+		for _, absent := range []struct {
+			session  string
+			sequence uint64
+		}{{prior, first}, {registeredOnly, third}} {
+			probe.Subject, probe.Sequence = contracts.LegacyAgentSubject(absent.session), absent.sequence
+			status, proof := historicalPositionHTTPProbe(t, positionHTTP, positionToken, absent.session, probe)
+			require.Equal(t, http.StatusServiceUnavailable, status, "a resume record cannot prove the original reader")
+			require.Empty(t, proof.Verdict)
+		}
 	})
-	t.Run("a readable copy with a missing mailbox position enters custody", func(t *testing.T) {
+	t.Run("a readable copy with a missing mailbox position keeps inventory unknown", func(t *testing.T) {
 		const name = "ses_history_without_position"
 		entry, err := json.Marshal(session.SessionEntry{SessionID: name, MachineID: machine,
 			UpdatedAt: time.Now().UnixMilli(), Delivery: session.DeliveryConsumer, Projects: []string{"ACME"}})
@@ -370,20 +424,16 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 		_, err = sessionKV.Put(name, entry)
 		require.NoError(t, err)
 		original := plant(name, "ACME-47")
-		report := run(t, seed, 0, "ENVOY_CONSUMER_NAMES=fresh")
-		require.Equal(t, "complete", report.Status)
-		for _, mailbox := range report.Mailboxes {
-			if mailbox.Session != name {
-				continue
-			}
-			require.NotNil(t, mailbox.Before)
-			require.Equal(t, "missing", mailbox.Before.Source)
-			require.Equal(t, mailbox.Before, mailbox.After)
-			require.Len(t, mailbox.Subjects, 1)
-			require.Equal(t, []uint64{original}, mailbox.Subjects[0].Ambiguous)
-			return
-		}
-		t.Fatal("the readable mailbox without a consumer or resume position was omitted")
+		t.Cleanup(func() {
+			require.NoError(t, client.JS().DeleteMsg(bus.Stream, original, nats.Context(ctx)))
+		})
+		report := run(t, seed, 1, "ENVOY_CONSUMER_NAMES=fresh")
+		require.Equal(t, "UNKNOWN", report.Status)
+		require.Contains(t, report.Reason, "the original mailbox position could not be verified")
+		require.Nil(t, report.Ambiguous)
+		var stored bool
+		require.NoError(t, db.Pool.QueryRow(ctx, `select exists (select 1 from historical_dispatch_mail where stream_sequence = $1)`, original).Scan(&stored))
+		require.False(t, stored)
 	})
 
 	t.Run("an absent unread copy still holds the deciding inventory", func(t *testing.T) {
@@ -578,4 +628,178 @@ type inventoryFixtureReport struct {
 	Mailboxes        []historicalMailMailbox    `json:"mailboxes"`
 	KeptLanes        []historicalMailKeptLane   `json:"kept_role_lanes"`
 	Takeovers        []json.RawMessage          `json:"takeovers"`
+}
+
+func historicalPositionHTTPFixture(t *testing.T, listener *bus.Client) (*httptest.Server, string) {
+	t.Helper()
+	issuer := newClusterIssuer(t)
+	token := issuer.token(t, testDispatchPrincipal)
+	logger := logging.New("custody-fixture")
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: listener, dispatchPrincipal: testDispatchPrincipal, historicalMailPosition: true}, "custody-fixture", logger)
+	server := httptest.NewServer(apiAuth(listenerAPIAuth{
+		verifier: issuer.verifier, accounts: []string{testDispatchPrincipal}, historicalMailPositionOnly: true, logger: logger,
+	}, mux))
+	t.Cleanup(server.Close)
+	tokenFile := filepath.Join(t.TempDir(), "position-token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+	for _, view := range []string{listenerwire.LiveMoveRegistrationView, listenerwire.StoppedMoveOwnerView} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/v1/registry/ses_history_current?view="+view, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := server.Client().Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	}
+	return server, tokenFile
+}
+
+func historicalPositionHTTPProbe(t *testing.T, server *httptest.Server, tokenFile, session string, position listenerwire.HistoricalMailPositionRequest) (int, listenerwire.HistoricalMailPosition) {
+	t.Helper()
+	data, err := json.Marshal(position)
+	require.NoError(t, err)
+	route := strings.Replace(listenerwire.HistoricalMailPositionRoute, "{session}", session, 1)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+route, strings.NewReader(string(data)))
+	require.NoError(t, err)
+	token, err := os.ReadFile(tokenFile)
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer "+string(token))
+	request.Header.Set("Content-Type", "application/json")
+	response, err := server.Client().Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	var proof listenerwire.HistoricalMailPosition
+	if response.StatusCode == http.StatusOK {
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&proof))
+	}
+	return response.StatusCode, proof
+}
+
+func TestHistoricalMailPositionOnlyListener(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const machine, session = "history-window", "ses_custody_window"
+	seed, key := testnats.User(t)
+	grant := natsgrant.Listener(machine)
+	broker := testnats.StartGranted(t, testnats.GrantedUser{Public: key, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}})
+	bustest.ProvisionURL(t, broker.AdminURL, 1)
+	client := bustest.Client(t, broker.AdminURL, answeredClient(t)...)
+	js, err := jetstream.New(client.Connection())
+	require.NoError(t, err)
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
+		Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+		Metadata: map[string]string{bus.StreamIDMetadataKey: "historical-mail-position-fixture"},
+	})
+	require.NoError(t, err)
+	name, ok := bus.SessionConsumerName(session)
+	require.True(t, ok)
+	subject := contracts.LegacyAgentSubject(session)
+	reader, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: name, FilterSubject: subject, AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+	position := func() map[string][2]jetstream.SequenceInfo {
+		t.Helper()
+		readers := stream.ListConsumers(ctx)
+		result := make(map[string][2]jetstream.SequenceInfo)
+		for info := range readers.Info() {
+			result[info.Name] = [2]jetstream.SequenceInfo{info.Delivered, info.AckFloor}
+		}
+		require.NoError(t, readers.Err())
+		require.Contains(t, result, name)
+		return result
+	}
+	before := position()
+	issuer := newClusterIssuer(t)
+	dispatch := issuer.token(t, testDispatchPrincipal)
+	notDispatch := issuer.token(t, "system:serviceaccount:dispatch:other")
+	tokenFile := filepath.Join(t.TempDir(), "dispatch-token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(dispatch), 0o600))
+	held := cmdtest.HoldPort(t)
+	child := exec.Command(cmdtest.Build(t, "envoy-listener"), historicalMailPositionCommand)
+	child.Env = []string{
+		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + machine, "NATS_URLS=" + broker.URL(), "NATS_NKEY_SEED=" + seed,
+		"ENVOY_OIDC_ISSUER=" + issuer.issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience,
+		"ENVOY_OIDC_ACCOUNTS=" + testDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + testDispatchPrincipal,
+		"ENVOY_API_TOKEN=must-not-enable-shared-token-access",
+	}
+	held.Pass(child, "ENVOY_LISTEN_FD")
+	process := cmdtest.Start(t, "historical position only", child)
+	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)
+	health := &http.Client{Timeout: 200 * time.Millisecond}
+	testwait.Until(t, "the custody-only listener to answer health", func() (string, bool) {
+		reply, err := health.Get(base + "/healthz")
+		if err != nil {
+			return process.Output.String(), false
+		}
+		_ = reply.Body.Close()
+		return process.Output.String(), reply.StatusCode == http.StatusOK
+	})
+	require.Equal(t, before, position(), "startup must leave the notification consumers and positions unchanged")
+	payload, dedupe := servingDispatchAside(t, session, "ACME-48")
+	item := contracts.AgentSendEnvelope(session, dedupe, contracts.Message{Source: "dispatch", Text: "A held note.", Payload: payload})
+	ack, err := storeServingDispatchSend(t, client, item)
+	require.NoError(t, err)
+	generation, err := client.HistoricalMailStreamFromLeader(ctx)
+	require.NoError(t, err)
+	input := listenerwire.HistoricalMailPositionRequest{
+		StreamID: generation.ID, StreamEpoch: generation.Epoch, Sequence: ack.Sequence, Subject: subject, Operator: true,
+	}
+	positionClient := dispatchenvoy.New(base, dispatchenvoy.WithAccountTokenFile(tokenFile))
+	result, err := positionClient.HistoricalMailPosition(ctx, session, input)
+	require.NoError(t, err)
+	require.Equal(t, listenerwire.HistoricalMailPending, result.Verdict)
+	require.Equal(t, name, result.Consumer)
+	require.Equal(t, before, position(), "the proof must leave every consumer and its delivery position unchanged")
+	pending, err := reader.Info(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pending.NumPending)
+	require.Zero(t, pending.NumAckPending)
+
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/sessions"},
+		{http.MethodPost, "/v1/messages/send"},
+		{http.MethodPost, "/v1/roles/set"},
+		{http.MethodGet, "/v1/registry/" + session + "?view=" + listenerwire.LiveMoveRegistrationView},
+		{http.MethodGet, "/v1/registry/" + session + "?view=" + listenerwire.StoppedMoveOwnerView},
+		{http.MethodGet, "/metrics"},
+	} {
+		request, err := http.NewRequestWithContext(ctx, route.method, base+route.path, nil)
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer "+dispatch)
+		status, _ := do(t, request)
+		require.Equal(t, http.StatusNotFound, status, route.path)
+	}
+	input.Nonce = "BBBBBBBBBBBBBBBBBBBBBBBBBB"
+	bytes, err := json.Marshal(input)
+	require.NoError(t, err)
+	for token, want := range map[string]int{notDispatch: http.StatusForbidden, "must-not-enable-shared-token-access": http.StatusUnauthorized} {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			base+strings.Replace(listenerwire.HistoricalMailPositionRoute, "{session}", session, 1), strings.NewReader(string(bytes)))
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		status, _ := do(t, request)
+		require.Equal(t, want, status)
+	}
+	require.Equal(t, before, position())
+	clients, err := broker.Connz()
+	require.NoError(t, err)
+	var custodyClients int
+	for _, connection := range clients.Conns {
+		if connection.Name == "envoy-"+historicalMailPositionCommand {
+			custodyClients++
+			require.LessOrEqual(t, connection.NumSubs, uint32(1), "the position reader may keep only its request reply inbox")
+		}
+	}
+	require.Equal(t, 1, custodyClients)
+	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGTERM))
+	process.WaitExit(t, "custody-only listener to stop on its own signal")
+	require.Zero(t, process.Cmd.ProcessState.ExitCode())
 }

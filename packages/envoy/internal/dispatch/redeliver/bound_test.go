@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -163,10 +163,10 @@ func (h *harness) requireNoneWhole(texts ...string) {
 	}
 }
 
-func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.KeyValue) {
-	kv := bus.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
+func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, envoybustest.KeyValue) {
+	kv := envoybustest.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return kv, nil }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return kv, nil }
 	return sweeper, kv
 }
 
@@ -477,7 +477,7 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the sweep whose record read was refused answered no error")
 			}
-			if !errors.Is(err, bus.ErrInvalidKey) || !errors.Is(err, natsgo.ErrInvalidKey) {
+			if !errors.Is(err, envoybustest.ErrInvalidKey) || !errors.Is(err, natsgo.ErrInvalidKey) {
 				t.Fatalf("the error the sweep answered, %.200v, is not a bus.ErrInvalidKey and a nats.ErrInvalidKey", err)
 			}
 			_, refused := kv.Get("guid." + texts.guid)
@@ -509,7 +509,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 		check func(t *testing.T, h *harness, guid string)
 	}{
 		{"a GUID holding a space", longText("guid with a space-"), func(t *testing.T, h *harness, guid string) {
-			if err := h.state.RefusesRead("guid." + guid); !errors.Is(err, bus.ErrInvalidSubject) {
+			if err := h.state.RefusesRead("guid." + guid); !errors.Is(err, envoybustest.ErrInvalidSubject) {
 				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key no read takes", err)
 			}
 		}},
@@ -517,7 +517,7 @@ func TestASweepLeavesOutADeliveryWhoseGUIDTheBucketCannotKey(t *testing.T) {
 			if err := h.state.RefusesRead("guid." + guid); err != nil {
 				t.Fatalf("a read of the record's key is refused with %.80v; the case needs a key a read takes", err)
 			}
-			if _, err := h.state.Put(redeliver.PendingKey(h.clock.Now(), guid), nil); !errors.Is(err, bus.ErrTooLarge) {
+			if _, err := h.state.Put(redeliver.PendingKey(h.clock.Now(), guid), nil); !errors.Is(err, envoybustest.ErrTooLarge) {
 				t.Fatalf("a write of the index entry's key answered %.80v; the case needs a key the bucket refuses as too long", err)
 			}
 		}},

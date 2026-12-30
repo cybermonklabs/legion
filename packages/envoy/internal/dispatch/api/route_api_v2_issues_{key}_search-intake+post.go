@@ -6,12 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight:      core.SightPathForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsNewIssueSettings},
 		Description: "Post the search capture's first issue message for automatic delivery to the named session. " +
 			"The session must still be configured when Dispatch records the send. Dispatch does not send it if the " +
 			"recipient holds a controller role when the relay is ready to send. A repeat under the same Idempotency-Key " +
@@ -20,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "search-intake", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: searchIntakeMessageInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: core.WriteAdvice{},
+			Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ErrorBody{}},
 				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},

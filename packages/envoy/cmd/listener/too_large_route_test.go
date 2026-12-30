@@ -85,15 +85,18 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 		{name: "connected-only-send", path: "send", role: "inventory-connected-send", fields: map[string]any{"target_session": stopped, "role": "inventory-connected-send", "source": "dispatch", "connected_only": true}, dispatch: true, status: 409},
 		{name: "dispatch-post", path: "publish", subject: bus.KeptRoleSubject("inventory-post"), role: "inventory-post", fields: map[string]any{"topic": contracts.RoleTopicPrefix + "inventory-post", "source": "dispatch", "dispatch_post": map[string]any{"kind": "comment", "id": "11111111-1111-4111-8111-111111111111"}}, dispatch: true, status: 202},
 		{name: "no-source-session", path: "publish", role: "inventory-no-source", fields: map[string]any{"topic": contracts.RoleTopicPrefix + "inventory-no-source"}, status: 404},
+		{name: "dispatch-direct-send", path: "send", subject: contracts.LegacyAgentSubject(target), fields: map[string]any{"target_session": target, "source": "dispatch"}, dispatch: true, relayed: true, status: 200},
+		{name: "dispatch-live-role-forward", path: "publish", subject: contracts.LegacyAgentSubject(target), role: heldRole, fields: map[string]any{"topic": contracts.RoleTopicPrefix + heldRole, "source": "dispatch", "dispatch_post": map[string]any{"kind": "comment", "id": "22222222-2222-4222-8222-222222222222"}}, dispatch: true, relayed: true, status: 200},
 		{name: "daemon-handoff", path: "publish", subject: listenerwire.LegionHandoffSubject(entry.LegionProject, entry.SessionID), role: entry.RoleToken, fields: map[string]any{"topic": contracts.RoleTopicPrefix + entry.RoleToken, "source_session": "ses_inventory_sender"}, status: 200},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			fields := maps.Clone(row.fields)
+			if row.dispatch {
+				fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
+			}
 			call := func(t *testing.T, text string) *httptest.ResponseRecorder {
-				fields := maps.Clone(row.fields)
-				if row.dispatch {
-					fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
-				}
+				fields := maps.Clone(fields)
 				fields["message"] = text
 				return inventoryMessageCall(t, rig.mux, row.path, fields, row.dispatch, principal)
 			}
@@ -103,15 +106,24 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes, originBytes := 0, 0, 0
+			sentBytes, sentHeaderBytes := inventoryEnvelopeBytes(t, row.path, fields, calibration)
+			overhead, headerBytes := sentBytes-len(calibration), sentHeaderBytes
+			storedMore, storedHeaderBytes, originBytes, leaves := 0, 0, 0, 0
+			if row.dispatch {
+				leaves = native.OriginHeaderRoomBytes
+			}
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
-				overhead = len(stored.Data) - len(calibration)
+				storedOverhead := len(stored.Data) - len(calibration)
 				withoutOrigin := maps.Clone(stored.Header)
 				withoutOrigin.Del(native.HeaderOriginSubject)
-				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
-				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - headerBytes
+				storedHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
+				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - storedHeaderBytes
+				if !row.dispatch {
+					overhead, headerBytes = storedOverhead, storedHeaderBytes
+				}
+				storedMore = storedOverhead - overhead
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -121,31 +133,23 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					}
 				}
 			} else {
-				fields := maps.Clone(row.fields)
-				if row.dispatch {
-					fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
-				}
-				size, headers := inventoryEnvelopeBytes(t, row.path, fields, calibration)
-				overhead, headerBytes = size-len(calibration), headers
 				subject, _ = row.fields["topic"].(string)
 				if subject == "" {
 					subject = contracts.LegacyAgentSubject(stopped)
 				}
 			}
 			room := maxPayload - bus.RelayFrameHeaderBytes(subject)
-			physical := maxPayload - headerBytes
-			if room >= physical {
-				t.Fatalf("no relay band on %s: relay room %d, physical data room %d", subject, room, physical)
+			physical := maxPayload - leaves - headerBytes
+			if (room < physical) == row.dispatch {
+				t.Fatalf("on %s the relay room is %d and the physical data room %d, want the smaller to be the relay's but for Dispatch's own messages", subject, room, physical)
 			}
-			probes := []struct {
+			type probe struct {
 				name string
 				data int
-			}{
-				{"below-relay-room", room - 1},
-				{"at-relay-room", room},
-				{"relay-band", room + 1},
-				{"at-physical-bound", physical},
-				{"past-physical-bound", physical + 1},
+			}
+			probes := []probe{{"at-physical-bound", physical}, {"past-physical-bound", physical + 1}}
+			if !row.dispatch {
+				probes = append([]probe{{"below-relay-room", room - 1}, {"at-relay-room", room}, {"relay-band", room + 1}}, probes...)
 			}
 			counted := row.subject
 			if counted == "" {
@@ -156,7 +160,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					text := calibrationText + strings.Repeat("m", probe.data-overhead-len(calibrationText))
 					before := inventoryStoredCount(t, rig.harness.client, counted)
 					want := row.status
-					physicalRefusal := probe.data+headerBytes > maxPayload
+					physicalRefusal := probe.data+headerBytes+leaves > maxPayload
 					relayRefusal := row.relayed && probe.data > room
 					if physicalRefusal || relayRefusal {
 						want = http.StatusRequestEntityTooLarge
@@ -188,12 +192,13 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						t.Fatalf("stored count on %s = %d, want %d", row.subject, after, before+1)
 					}
 					stored := inventoryLastStored(t, rig.harness.client, row.subject)
-					wantBytes := probe.data + headerBytes
+					wantData := probe.data + storedMore
+					wantBytes := wantData + storedHeaderBytes
 					if wantBytes+originBytes <= maxPayload {
 						wantBytes += originBytes
 					}
-					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != probe.data || storedBytes != wantBytes {
-						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, probe.data, wantBytes)
+					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != wantData || storedBytes != wantBytes {
+						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, wantData, wantBytes)
 					}
 					var response contracts.Envelope
 					if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
@@ -308,10 +313,13 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 		}
 		item = contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReplyUnset), request.Topic, bus.PublishDedupePrefix+id.New())
 		item.ControllerDelivery = request.ControllerDelivery
+		if request.DispatchPost != nil {
+			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
+		}
 	}
 	headerBytes := 0
-	if path == "send" && contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}
+	if item.Source == "dispatch" || item.Role != "" || path == "send" {
+		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.StoredMsgID(item)}}
 		headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
 	}
 	return len(marshalListenerEnvelope(t, item)), headerBytes
@@ -472,7 +480,7 @@ func inventoryWebhooks(t *testing.T) {
 	}
 	rows := map[string]inventoryWebhook{
 		"/webhook/github": {
-			filter: "notifications.github.>",
+			filter: "notifications.github.acme.widgets.>",
 			body: func(_ string, pads [inventoryWebhookPads]string) string {
 				return `{"ref":"refs/heads/main","after":"abcdef1234567890","before":"` + pads[0] + `","repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},"head_commit":{"message":"inventory"},"pusher":{"name":"tester"},"sender":{"login":"` + pads[1] + `"},"compare":"https://example.com/` + pads[2] + `"}`
 			},
@@ -657,9 +665,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	rig := newQuietKnownSessionRig(t)
 	rig.deps.clock = clock.Real()
 	budgetsUntilTheDeadline(t, rig.deps)
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
+	rig.deps.wakes = newTestWakeReporter(t, rig.harness.client)
 	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
 	const (
 		live, stopped, unknown, limited = "ses_413_live", "ses_413_stopped", "ses_413_unknown", "ses_413_limited"

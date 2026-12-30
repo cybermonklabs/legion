@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const bodyDrainLimit = time.Minute
@@ -31,7 +34,7 @@ func expectsContinue(r *http.Request) bool {
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", core.TokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version := route.Version
+	form := route.RefusalFormForAPI()
 	limit, tooLarge := s.bodyBoundOf(&route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
@@ -42,7 +45,8 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
-			version:        version,
+			req:            r,
+			form:           form,
 			body:           body,
 			limit:          limit,
 			tooLarge:       tooLarge,
@@ -52,7 +56,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
-func (s *server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *core.ApiError) {
+func (s *server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
 	tooLarge = core.BodyLimitRefusal(route.BodyLimit)
 	if tooLarge == core.ErrUploadTooLarge {
 		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
@@ -83,10 +87,11 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 
 type drainingWriter struct {
 	http.ResponseWriter
-	version       core.ApiVersion
+	req           *http.Request
+	form          apirefusal.Form
 	body          *drainedBody
 	limit         int64
-	tooLarge      *core.ApiError
+	tooLarge      *apicode.Refused
 	askedContinue bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
@@ -125,7 +130,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	core.WriteVersionedError(w.ResponseWriter, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
+	apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
 	w.replaced = true
 }
 

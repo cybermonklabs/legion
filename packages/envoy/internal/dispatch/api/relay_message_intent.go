@@ -190,17 +190,14 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
 	}
-	project := ""
-	if m.message.IssueKey != nil {
-		project, _ = contracts.IssueProject(*m.message.IssueKey)
-	}
 	return resolvedDelivery{
-		target: pending.resolved, route: core.MessageTarget(m.message.Target),
+		project: pending.project, target: pending.resolved, route: core.MessageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		controllerDelivery: classification,
-		directSend:         directSend, project: project, checked: strings.HasPrefix(m.intent.DedupeID, core.TaskFixFindingIntentPrefix),
+		directSend:         directSend,
+		checked:            strings.HasPrefix(m.intent.DedupeID, core.TaskFixFindingIntentPrefix),
 	}, nil, nil
 }
 

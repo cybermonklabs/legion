@@ -318,13 +318,21 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			topic := contracts.RoleTopicPrefix + role
 			return rig.harness, routeSend(rig, publishRoute, bus.KeptRoleSubject(role), topic, roleFields(topic), http.StatusAccepted)
 		}},
-		{"the send route's role keep", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
+		{"the role-marked send's kept copy at the historical size boundary", originCopyKeep, 1, func(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 			const role, target = "sized-send-keep", "ses_sized_target"
-			rig := newSizedRoutes(t)
-			rig.live(t, target, nil)
-			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h",
-					"controller_delivery": contracts.ControllerDeliveryDeliberate}, http.StatusAccepted)
+			rig := newSizedRig(t)
+			origin := contracts.LegacyAgentSubject(target)
+			return rig.harness, func(t *testing.T, payload string) (string, string, string) {
+				t.Helper()
+				item := contracts.AgentSendEnvelope(target, uuid.NewString(), contracts.Message{Source: "dispatch", Text: payload})
+				item.Role = role
+				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+				keep := bus.ForwardKeep(origin, bus.Keep{For: 2 * time.Hour})
+				if _, err := keepForNextHolder(rig.cfg, role, item, keep); err != nil {
+					t.Fatalf("keep the historical role-marked send of %d bytes: %v", len(payload), err)
+				}
+				return bus.KeptRoleForSubject(keep.For, role), item.EventID, origin
+			}
 		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},
@@ -1162,11 +1170,13 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                                         string
-		marked, claims, inherited, deliver, conflict bool
+		name                                                       string
+		marked, claims, inherited, deliver, conflict, nativeNotice bool
 	}{
 		{name: "ordinary", marked: true, deliver: true},
 		{name: "stale", marked: true, claims: true},
+		{name: "ordinary_native_notice", marked: true, nativeNotice: true, deliver: true},
+		{name: "stale_native_notice", marked: true, nativeNotice: true, claims: true},
 		{name: "legacy_controller", claims: true},
 		{name: "legacy_unknown"},
 		{name: "legacy_handover_unknown", inherited: true},
@@ -1180,6 +1190,13 @@ func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T
 			url := testnats.URL(t)
 			provisionOriginSizeNoticeStream(t, url)
 			client := relayRigClient(t, url)
+			noticeSubject := subject
+			if row.nativeNotice {
+				addStreamSubject(t, client.JS(), native.NoticePrefix+">")
+				var err error
+				noticeSubject, err = native.NoticeSubject(contracts.NoProject, recipient)
+				require.NoError(t, err)
+			}
 			harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{store.WithControllerDeliveryClaims(client)})
 			if row.marked || row.claims {
 				enableOriginSizeNoticeAdmission(t, &harness.config, client)
@@ -1201,10 +1218,14 @@ func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T
 			const role = "sized-intake-target"
 			original := listenerCopy(role, sender, "The original message.")
 			notice, key := endedOriginCopy{path: originCopyLane, role: role, item: original}.deadLetter(time.Now())
+			if row.nativeNotice {
+				notice, key, err = identifyNotice(notice, newNoticeIdentity())
+				require.NoError(t, err)
+			}
 			switch {
 			case row.marked:
 				notice.ControllerDelivery = contracts.ControllerDeliveryRoutine
-				_, err = client.PublishAutomaticEnvelope(ctx, recipient, subject, notice, key, bus.Keep{})
+				_, err = client.PublishAutomaticEnvelope(ctx, recipient, noticeSubject, notice, key, bus.Keep{})
 				require.NoError(t, err)
 			case row.conflict:
 				unrelated := listenerTestEnvelope(subject, "envoy.dead-letter.role.7")
@@ -1223,7 +1244,7 @@ func TestOriginSizeIntakeSettlesRefusalBeforeRelayingDeliberateMail(t *testing.T
 				require.NoError(t, err)
 				require.NoError(t, handOverDirectFrame(ctx, harness.config, previous, recipient, frame, stored))
 			}
-			storedNotice := rawCopy(t, client, subject, notice.EventID)
+			storedNotice := rawCopy(t, client, noticeSubject, notice.EventID)
 			if row.claims {
 				_, claim, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 					SessionID: recipient, MachineID: harness.config.machineID, Role: contracts.ControllerRoleToken("infra"),

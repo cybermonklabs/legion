@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -322,14 +324,14 @@ func writeEventVisible(viewer model.Viewer, project, kind, child string) bool {
 	if kind == model.ControllerFeedEventType {
 		return false
 	}
-	if project != "" && !ViewerReads(viewer, project) {
+	if project != "" && !viewer.Reads(project) {
 		return false
 	}
 	if !contracts.IsDispatchChildEvent(kind) {
 		return true
 	}
 	childProject, ok := contracts.IssueProject(child)
-	return ok && (childProject == project || ViewerReads(viewer, childProject))
+	return ok && (childProject == project || viewer.Reads(childProject))
 }
 
 func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) *model.WriteRecipients {
@@ -355,8 +357,11 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	selected, resolveErr := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
 	if carried && slices.ContainsFunc(selected, func(selection model.WriteEventDestinations) bool {
 		event := selection.Event
+		if event.Type == model.ControllerFeedEventType {
+			return false
+		}
 		return contracts.IsDispatchChildEvent(event.Type) ||
-			event.Project != "" && !ViewerReads(audienceViewer, event.Project)
+			event.Project != "" && !audienceViewer.Reads(event.Project)
 	}) {
 		audienceViewer, viewerErr = readViewer()
 	}
@@ -488,11 +493,12 @@ func (s *Server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 	return answer
 }
 
-var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $1 and ` + inboxsql.InboxOpenAsk
+var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
+	where a.id = $1 and a.open and a.issue_open`
 
-var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
+var inboxRecipientVisibleQuery = `select exists (select 1 from ` +
+	askrows.Seen("$3", askrows.ID, askrows.ProjectKey, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
+	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
@@ -716,7 +722,7 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	kind := ""
 	switch fresh.(type) {
-	case ShapedComment, model.Comment, replayedComment:
+	case displaymodel.ShapedComment, model.Comment, replayedComment:
 		kind = "comment.created"
 	case ShapedMessage, model.Message:
 		kind = "message.created"

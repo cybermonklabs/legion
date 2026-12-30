@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -472,7 +471,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
 		return nil, nil, false, err
 	}
-	event.item.Topic = contracts.RoleTopicPrefix + held.role
+	event.item.Topic = contracts.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	event.item = classifyOutboxRoleCopy(event.item, event.event, held.role)
 	resolution, resolveErr := resolveRole(ctx, deps, held.role)
@@ -480,7 +479,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	if held.deferredForOrdinaryHolder && !resolved.live() {
 		deps.RoleSender = nil
 	}
-	forward = eventRoleForward(deps, event.event, held.role, event.item, resolved)
+	forward = eventRoleForward(deps, event, held.role, resolved)
 	holder := ""
 	if forward.service != nil {
 		holder = forward.holder

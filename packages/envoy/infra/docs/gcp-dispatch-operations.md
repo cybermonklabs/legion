@@ -73,6 +73,7 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    The worker reads or initializes the controller membership projection and serves the `envoy.dispatch.controller-delivery.state` NATS request while its outbox is held.
    Check that `dispatch-outbox` has no live publisher and that pending intents have not been taken.
    Use the authenticated NATS state request with `{"session_id":"<session>"}` to read a settled nonzero epoch for a known recipient.
+   Complete the [held historical mailbox inventory](#held-historical-mailbox-inventory) before admitting the compatible listener or releasing the outbox.
    Admit the compatible listener with the delivery gate on, then confirm the same state through `GET /v1/registry/<session>/controller-delivery`.
    Compare the HTTP decimal epoch string to the NATS epoch without rounding, and keep the original NATS state for the release request.
    Read each held worker's `process` identifier from its `dispatch: worker outbox held` log.
@@ -94,3 +95,31 @@ The ordinary event outbox backs off and logs at its dead-letter threshold, and t
 With continuing input an unresolved event backlog can keep growing over a day or a week, even after its oldest intents and parked copies have expired.
 An owed definition side question keeps its existing answer window and can expire before activation.
 Sample debt before a delay and again before the shortest relevant retention window ends.
+
+## Held historical mailbox inventory
+
+Keep the serving hold and the Dispatch outbox hold in force throughout this procedure.
+Both full serving listener Deployments must report zero replicas, the dedicated listener must be held, and the ordinary listener Services (including the internal load balancer) must have empty endpoints.
+Read the stream leader and record its notification consumer names, creation times, delivered sequences, and acknowledged sequences before starting the temporary listener.
+
+1. Set the Envoy Cluster `historicalMailPositionImage` to the verified listener image digest while the serving hold is in force.
+   The `envoy-historical-mail-position` Deployment runs `envoy-listener serve-historical-mail-position` with the existing full listener's broker grant.
+   Its Service has its own selector and admits connections from the Dispatch namespace.
+   Recheck the ordinary listener endpoints and the stream's notification consumers after the position listener becomes Ready.
+2. Set the Dispatch `historicalMailPositionUrl` to `http://envoy-historical-mail-position.<envoy-namespace>.svc.cluster.local:9020`.
+   The worker and the standalone custody command read this destination through `DISPATCH_HISTORICAL_MAIL_POSITION_URL`.
+   Both present the same Dispatch service account's separate projected token from `DISPATCH_HISTORICAL_MAIL_POSITION_TOKEN_FILE`, with the position Service URL as its audience.
+   Ordinary Dispatch delivery uses its existing dedicated listener and token.
+3. Before counting custody, make a position request for one known retained, unread copy from the real Dispatch caller.
+   Post to `/v1/sessions/{session}/historical-mail-position` with a fresh nonce and the copy's `stream_id`, `stream_epoch`, `sequence`, and `subject`.
+   Require a bound verdict and unchanged consumer positions, then demonstrate that the dedicated listener cannot return that proof.
+   Also check the same position token cannot read the live or stopped move views and cannot send a message through the temporary listener.
+4. Start one compatible custody authority with the position settings.
+   Use the held Dispatch worker when it serves the custody operations.
+   When staging has no compatible running worker, start `envoy-dispatch serve-historical-mail-custody` after the custody migrations and wait for `historical Dispatch mail custody ready`.
+   Run the listener inventory and read the queued SQL population.
+   Keep both holds when either population is nonzero or UNKNOWN.
+   A missing reader, a transport refusal, or an unbound position leaves the original pending for a later verified decision.
+5. Clear the temporary image and Dispatch position settings when the deciding reads succeed.
+   Apply their removal while the holds are still in force.
+   Verify that the position Deployment, its Pod UID, and its Service and endpoints are gone before releasing serving admission.

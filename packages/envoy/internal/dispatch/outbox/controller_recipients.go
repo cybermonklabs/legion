@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -235,7 +234,8 @@ func (d *destinations) addLateControllerReplies() {
 		if !native.ValidSubjectToken(reply.session) {
 			continue
 		}
-		if _, selected := d.seen[contracts.LegacyAgentSubject(reply.session)]; selected {
+		placed, _ := d.copyForm.Place(d.project, reply.session)
+		if _, selected := d.seen[placed.Subject]; selected {
 			continue
 		}
 		dest := d.addDirectSession(reply.session, "publish addressed reply to", reply.session, false)
@@ -257,15 +257,16 @@ func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
 		if item.delivered.has(dest.subject) {
 			continue
 		}
-		forward := eventRoleForward(Deps{}, item.event, dest.role, item.item, d.roles[dest.role])
+		forward := eventRoleForward(Deps{}, item, dest.role, d.roles[dest.role])
 		if forward.holder == "" || forward.err != nil || forward.skip != "" || !d.controllerSession(forward.holder) {
 			continue
 		}
 		if !native.ValidSubjectToken(forward.holder) {
 			continue
 		}
-		direct := contracts.LegacyAgentSubject(forward.holder)
-		if _, refused := item.refused[direct]; refused {
+		placed, _ := d.copyForm.Place(d.project, forward.holder)
+		direct := placed.Subject
+		if refusedControllerAnswer(item.refused, direct) {
 			continue
 		}
 		drop := direct
@@ -291,4 +292,14 @@ func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
 			return drop
 		})
 	}
+}
+
+func refusedControllerAnswer(refused map[string]string, subject string) bool {
+	key := recordedKey(subject)
+	for addressed := range refused {
+		if recordedKey(addressed) == key {
+			return true
+		}
+	}
+	return false
 }

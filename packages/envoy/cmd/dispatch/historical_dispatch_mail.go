@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,7 +60,7 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	defer database.Pool.Close()
 	defer client.Close()
 
-	result, err := store.NewControllerDeliveryGate(database.Pool).DeliverHistoricalDispatchMail(ctx, client, in)
+	result, err := newHistoricalMailGate(database.Pool, env).DeliverHistoricalDispatchMail(ctx, client, in)
 	switch {
 	case errors.Is(err, store.ErrHistoricalDispatchMailAbsent):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailAbsent)
@@ -113,7 +114,7 @@ func serveHistoricalMailCustody(ctx context.Context, args []string, env settingV
 		fmt.Fprintln(errOut, name, "could not read the notification stream's leader")
 		return 1
 	}
-	gate := store.NewControllerDeliveryGate(database.Pool)
+	gate := newHistoricalMailGate(database.Pool, env)
 	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		if operation == bus.ControllerHistoricalMailListOperation {
 			return answerHistoricalMailCustodyList(ctx, client, gate, data)
@@ -170,4 +171,16 @@ func openHistoricalMailServices(ctx context.Context, env settingValues, name str
 		return nil, nil, 1
 	}
 	return database, client, 0
+}
+
+func newHistoricalMailGate(pool *store.Pool, env settingValues) *store.ControllerDeliveryGate {
+	gate := store.NewControllerDeliveryGate(pool)
+	raw := strings.TrimSpace(env.get(historicalPositionURLSetting))
+	tokenFile := strings.TrimSpace(env.get(historicalPositionTokenSetting))
+	if raw != "" && tokenFile != "" {
+		if base, err := httpURLSetting(historicalPositionURLSetting, "the full Envoy listener's URL", raw); err == nil {
+			gate.WithHistoricalMailPosition(envoy.New(base, envoy.WithAccountTokenFile(tokenFile)))
+		}
+	}
+	return gate
 }

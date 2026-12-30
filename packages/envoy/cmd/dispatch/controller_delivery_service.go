@@ -29,7 +29,7 @@ func (startup *startupState) startControllerDeliveryService(workerID string, url
 		return nil, fmt.Errorf("%s=on requires NATS for the Dispatch worker", bus.ControllerDeliveryGateEnvVar)
 	}
 	ctx, cancel := context.WithCancel(startup.ctx)
-	gate := store.NewControllerDeliveryGate(startup.database.Pool)
+	gate := newHistoricalMailGate(startup.database.Pool, startup.env)
 	if err := initializeControllerDelivery(ctx, startup.natsClient, gate); err != nil {
 		cancel()
 		return nil, err
@@ -275,7 +275,7 @@ func answerHistoricalMailCustody(ctx context.Context, client *bus.Client, gate *
 	return answerControllerDelivery(data, func(req bus.ControllerHistoricalMailRequest) (bus.ControllerHistoricalMailAnswer, error) {
 		req.Quarantined = req.Quarantined && allowQuarantine
 		answer, err := gate.RecordHistoricalDispatchMail(ctx, client, req)
-		if err != nil && !errors.Is(err, bus.ErrHistoricalMailCoordinates) {
+		if err != nil && !errors.Is(err, bus.ErrHistoricalMailCoordinates) && !errors.Is(err, store.ErrHistoricalDispatchMailUnknown) {
 			return bus.ControllerHistoricalMailAnswer{}, errors.New("could not confirm durable custody for the retained Dispatch copy")
 		}
 		return answer, err
@@ -302,6 +302,9 @@ func answerControllerDelivery[Request, Response any](data []byte, run func(Reque
 		answer := bus.ControllerDeliveryAnswer{Error: err.Error()}
 		if errors.Is(err, store.ErrControllerDeliveryMember) {
 			answer.Code = "ineligible"
+		}
+		if errors.Is(err, store.ErrHistoricalDispatchMailUnknown) {
+			answer.Code = bus.ControllerHistoricalMailUnknownCode
 		}
 		return answer
 	}

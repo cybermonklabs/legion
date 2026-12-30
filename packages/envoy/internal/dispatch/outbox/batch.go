@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -27,6 +26,8 @@ import (
 // subject itself.
 type destination struct {
 	subject                string
+	topic                  string
+	unnamed                error
 	label                  string
 	id                     string
 	role                   string
@@ -112,7 +113,8 @@ func (d destination) orderKey(event *batchEvent) string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	copyForm subjectnames.SessionCopyForm
+	item     contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -289,16 +291,17 @@ func (s *chainSend) useStandIn(item contracts.Envelope) error {
 	return nil
 }
 
-func controllerFeedNeedsManifest(publisher Publisher, holder string, item contracts.Envelope) bool {
-	sizer, ok := publisher.(interface {
+func controllerFeedNeedsManifest(deps Deps, project, holder string, item contracts.Envelope) bool {
+	sizer, ok := deps.Publisher.(interface {
 		RelayFrameTooLarge(string, contracts.Envelope, string, bus.Keep) error
 	})
 	if !ok {
 		return false
 	}
-	subject := contracts.LegacyAgentSubject(holder)
+	placed, _ := deps.SessionCopyForm.Place(project, holder)
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
-	return sizer.RelayFrameTooLarge(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{}) != nil
+	messageID := bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(holder))
+	return sizer.RelayFrameTooLarge(placed.Subject, item, messageID, bus.Keep{}) != nil
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -596,13 +599,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			if bus.RequiresControllerDeliveryClass(routed.Topic, routed) {
+			subject := send.dest.subject
+			if bus.RequiresControllerDeliveryClass(subject, routed) {
 				if !validOutboxDeliveryClass(routed.ControllerDelivery) {
-					send.answer = failedAnswer(bus.ControllerDeliveryClassError(routed.Topic, routed))
+					send.answer = failedAnswer(bus.ControllerDeliveryClassError(subject, routed))
 					break
 				}
 				if ordinaryOutboxDelivery(routed) {
-					sessionID, _ := subjectnames.AgentSession(routed.Topic)
+					sessionID, _ := subjectnames.AgentSession(subject)
 					controllers := readControllerRecipients(ctx, deps)
 					if controllers.unread != nil {
 						send.answer = failedAnswer(controllers.unread)
@@ -616,16 +620,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 						break
 					}
 					old := routed
-					old.Topic = subjectnames.OldForm(routed.Topic)
+					old.Topic = subjectnames.OldForm(subject)
 					messageID := bus.StoredMsgID(old)
 					if copy := send.dest.architectReoffer; copy != nil {
 						messageID = fmt.Sprintf("%s:returned:%s:%d", messageID, copy.StreamID, copy.Sequence)
 					}
-					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, messageID), plainSendKind(routed.Topic)
+					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, subject, routed, messageID), plainSendKind(subject)
 					break
 				}
 			}
-			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
+			send.answer, send.published = publishCopy(sender, subject, routed), plainSendKind(subject)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -643,7 +647,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state, send.answer = skipped, failedAnswer(nil)
 			default:
 				if send.event.event.Type == model.ControllerFeedEventType && send.standIn == nil &&
-					controllerFeedNeedsManifest(deps.Publisher, forward.holder, routed) {
+					controllerFeedNeedsManifest(deps, send.event.project(), forward.holder, routed) {
 					if err := send.useStandIn(routed); err != nil {
 						send.answer = failedAnswer(err)
 						break
@@ -864,6 +868,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.launchedAhead = false
 		if err == nil && send.published != "" {
 			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+			if send.dest.unnamed != nil {
+				warnNoForm(send.event.item.EventID, send.dest.subject, send.dest.unnamed)
+			}
 		}
 		settle(index, err)
 	}
@@ -936,10 +943,15 @@ func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
 
-func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
 	old := item
-	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
-		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	if old.Topic = subjectnames.OldForm(subject); old.Topic != subject {
+		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old))
 	}
 	return sender.PublishAsync(item)
+}
+
+func warnNoForm(eventID, subject string, err error) {
+	slog.Warn("dispatch outbox: a copy stays on the session's agent subject, since Dispatch's form cannot name it",
+		"event_id", eventID, "subject", subject, "error", err)
 }

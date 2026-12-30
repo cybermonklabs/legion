@@ -42,14 +42,14 @@ func limitedClientCalls() []limitedClientCall {
 	return []limitedClientCall{
 		{"Send", "/v1/messages/send", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.Send(ctx, SendInput{
-				TargetSession: "s1", Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
+				TargetSession: "s1", Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed, ControllerDelivery: testDeliberateDelivery,
 			})
 			return result.EnvelopeID, err
 		}},
 		{"PublishToRole", "/v1/messages/publish", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
 			result, err := client.PublishToRole(ctx, RolePublishInput{
 				Role: "reviewer", Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "post"},
-				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
+				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed, ControllerDelivery: testDeliberateDelivery,
 			})
 			return result.EnvelopeID, err
 		}},
@@ -128,6 +128,33 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 			if tokens != 2 || calls != 1 {
 				t.Errorf("identity reads = %d, HTTP requests = %d; want two identity reads and only the refused request", tokens, calls)
+			}
+			requireUnsentLimitError(t, err)
+		})
+	}
+}
+
+func TestAListenerSendLimitIsCheckedBeforeTheSmallCopy(t *testing.T) {
+	t.Parallel()
+	for _, call := range limitedClientCalls() {
+		t.Run(call.name, func(t *testing.T) {
+			start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+			fake := clocktest.New(start)
+			limit := start.Add(time.Second)
+			calls := 0
+			transport := sendLimitTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				fake.Set(limit)
+				answer := httptest.NewRecorder()
+				answer.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = answer.WriteString(`{"error":"the message is too large"}`)
+				return answer.Result(), nil
+			})
+			client := New("http://listener.invalid", WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client.identity = sendLimitIdentity{}
+			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
+			if calls != 1 {
+				t.Errorf("HTTP requests = %d, want only the whole copy, which the listener refused", calls)
 			}
 			requireUnsentLimitError(t, err)
 		})

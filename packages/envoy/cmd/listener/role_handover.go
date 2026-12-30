@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const handoverRecordLife = contracts.DeliveryDuplicateWindow
@@ -92,9 +94,20 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, controller := bus.ControllerNoticeLane(role); controller {
 		return nil
 	}
-	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	err := publishNoticeToOrdinarySession(ctx, cfg, successor, notice, msgID)
-	if err != nil && !errors.Is(err, bus.ErrAutomaticDeliveryIneligible) {
+	path, err := chooseSessionNoticePath(ctx, cfg, successor)
+	if err != nil {
+		return err
+	}
+	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
+	if err != nil {
+		return err
+	}
+	notice, msgID, err := identifyNotice(handoverPendingNoticeBody(previous, successor, at, endsAt), identity)
+	if err != nil {
+		return err
+	}
+	notice.SourceEventID = notice.EventID
+	if err := publishNoticeToOrdinarySession(ctx, cfg, path, notice, msgID); err != nil && !errors.Is(err, bus.ErrAutomaticDeliveryIneligible) {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -378,7 +391,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -404,29 +417,52 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 const handoverPendingNoticePrefix = "envoy.handover-pending."
 const handoverPendingSummaryPrefix = "The handover to you of the messages of session "
 
-func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := handoverPendingNoticePrefix + role + "." + previous + "." + successor
+func handoverPendingNoticeBody(previous, successor string, at, endsAt time.Time) contracts.Envelope {
+	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		handoverPendingSummaryPrefix + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := id.Keyed(key)
 	return contracts.Envelope{
-		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(successor),
-		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
 		PayloadSummary: handoverPendingSummaryPrefix + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
-	}, key
+	}
+}
+
+func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
+	key := handoverPendingNoticePrefix + role + "." + previous + "." + successor
+	notice := handoverPendingNoticeBody(previous, successor, at, endsAt)
+	notice.EventID, notice.DedupeKey = id.Keyed(key), key
+	notice.SourceEventID = notice.EventID
+	return notice, key
+}
+
+func identifiedSessionNotice(sessionID, subject, messageID string, item contracts.Envelope) bool {
+	agent := contracts.LegacyAgentSubject(sessionID)
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" || item.Topic != agent {
+		return false
+	}
+	if subject != agent {
+		lane, err := native.NoticeSubject(contracts.NoProject, sessionID)
+		if err != nil || subject != lane {
+			return false
+		}
+	}
+	form, _, ok := native.ParseLaneMessageID(messageID)
+	key, keyed := strings.CutPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+	return ok && form == native.LaneMessageIDNoticeKept && keyed && isOriginSizeDigest(key) && isOriginSizeDigest(item.EventID)
 }
 
 func isHandoverPendingNotice(sessionID, subject, messageID string, item contracts.Envelope) bool {
+	if identifiedSessionNotice(sessionID, subject, messageID, item) {
+		return item.SourceEventID == item.EventID && handoverPendingText(item)
+	}
 	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
 		subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != subject || item.SourceEventID != item.EventID {
 		return false
@@ -435,11 +471,15 @@ func isHandoverPendingNotice(sessionID, subject, messageID string, item contract
 		return strings.HasSuffix(item.DedupeKey, "."+sessionID) && messageID == item.DedupeKey &&
 			item.EventID == id.Keyed(item.DedupeKey)
 	}
-	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
 	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
 		messageID != handedOverMsgID(sessionID, item.EventID) {
 		return false
 	}
+	return handoverPendingText(item)
+}
+
+func handoverPendingText(item contracts.Envelope) bool {
 	lines := strings.SplitN(item.Payload, "\n", 5)
 	return len(lines) == 4 && lines[0] == item.PayloadSummary &&
 		strings.HasPrefix(lines[0], handoverPendingSummaryPrefix) && strings.HasSuffix(lines[0], " is pending.") &&

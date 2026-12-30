@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -130,6 +133,19 @@ func HandsOff(err error) bool {
 // reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
 // which the delivery attempt records.
 var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
+
+// ErrTooLarge reports the listener's 413 to a send or a role publish: the message leaves too little room
+// under the message bus's max payload, or its request is past what the listener reads. Send and
+// PublishToRole then send the frame's stand-in once under the same key, so a caller that gets it knows
+// that the stand-in was refused too. It reads as the listener's own reason, which the delivery attempt
+// records.
+var ErrTooLarge = errors.New("envoy listener: the message is too large")
+
+type tooLargeError struct{ text string }
+
+func (e tooLargeError) Error() string { return e.text }
+
+func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
 type noSessionError struct{ text string }
 
@@ -247,7 +263,8 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	return session
 }
 
-// SendInput is a targeted Dispatch delivery through the listener.
+// SendInput is a targeted Dispatch delivery through the listener. Project is the event's project,
+// empty for no project; the client's SessionCopyForm chooses whether the send names it.
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
@@ -260,6 +277,7 @@ type SendInput struct {
 	ConnectedOnly          bool
 	DirectSend             *listenerwire.DirectSend
 	Role                   string
+	Project                string
 	ControllerDelivery     string
 	GuardAutomaticDelivery bool
 	LimitPassed            func() bool
@@ -292,14 +310,15 @@ type SendResult struct {
 
 // Client reads live session metadata from the Envoy listener.
 type Client struct {
-	baseURL      string
-	apiToken     string
-	identity     listenerIdentity
-	httpClient   *http.Client
-	window       time.Duration
-	clock        clock.Clock
-	callDeadline clock.Deadline
-	logger       *slog.Logger
+	baseURL         string
+	apiToken        string
+	identity        listenerIdentity
+	httpClient      *http.Client
+	window          time.Duration
+	clock           clock.Clock
+	callDeadline    clock.Deadline
+	logger          *slog.Logger
+	sessionCopyForm subjectnames.SessionCopyForm
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -457,6 +476,12 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
+// WithSessionCopyForm configures whether Send names a project on each send so the listener stores
+// the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
+func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
+	return func(c *Client) { c.sessionCopyForm = form }
+}
+
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
 // HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
 // listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
@@ -501,10 +526,10 @@ func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
 	client := c.httpClient
-	if strings.HasSuffix(request.URL.Path, searchSendRoute) {
-		searchClient := *client
-		searchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &searchClient
+	if strings.HasSuffix(request.URL.Path, searchSendRoute) || strings.HasSuffix(request.URL.Path, "/historical-mail-position") {
+		direct := *client
+		direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &direct
 	}
 	response, err := client.Do(request.WithContext(ctx))
 	if err != nil {
@@ -926,6 +951,36 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 	return answer, nil
 }
 
+// HistoricalMailPosition asks the full listener for a verdict bound to this request and original.
+func (c *Client) HistoricalMailPosition(ctx context.Context, session string, request listenerwire.HistoricalMailPositionRequest) (listenerwire.HistoricalMailPosition, error) {
+	var position listenerwire.HistoricalMailPosition
+	if c == nil || !c.presentsIdentity() {
+		return position, ErrNoListenerIdentity
+	}
+	request.Nonce = rand.Text()
+	route := strings.Replace(listenerwire.HistoricalMailPositionRoute, "{session}", url.PathEscape(session), 1)
+	response, err := c.post(ctx, route, nil, request)
+	if err != nil {
+		return position, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return position, fmt.Errorf("%w: historical mailbox position returned %d", ErrUnavailable, response.StatusCode)
+	}
+	const maxProofSize = 4096
+	proof, err := io.ReadAll(io.LimitReader(response.Body, maxProofSize+1))
+	if err != nil || len(proof) > maxProofSize || json.Unmarshal(proof, &position) != nil ||
+		position.Request != request || position.Consumer == "" || position.ConsumerCreatedAt.IsZero() || position.SelectionRevision == nil {
+		return listenerwire.HistoricalMailPosition{}, fmt.Errorf("%w: invalid historical mailbox position proof", ErrUnavailable)
+	}
+	switch position.Verdict {
+	case listenerwire.HistoricalMailPending, listenerwire.HistoricalMailSettled, listenerwire.HistoricalMailIndeterminate:
+		return position, nil
+	default:
+		return listenerwire.HistoricalMailPosition{}, fmt.Errorf("%w: unknown historical mailbox position verdict", ErrUnavailable)
+	}
+}
+
 // Session returns one session's listener metadata, whatever its state, or ErrNotFound if the
 // listener holds no record of it: a 404, or a session id the listener refuses as a KV key (a
 // 400 for one outside nats.go's key alphabet or holding an empty token, a 413 for one too
@@ -1152,7 +1207,20 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the source dispatch
 // from every other credential, and a send for a role made unmarked would not reach the session
 // that takes the role from the target.
+//
+// A send that the listener refuses for its size (ErrTooLarge) goes out once more with the frame's
+// stand-in as its payload (model.StandInFrame), under the same key.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
+	sent, err := c.send(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return sent, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.send(ctx, input)
+}
+
+func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
 	body, err := deliveryBody(message.Source, message.Text, message.Payload, input.IdempotencyKey, message.Urgency, message.ExpectsReply)
 	if err != nil {
@@ -1184,6 +1252,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		ConnectedOnly:          input.ConnectedOnly,
 		DirectSend:             input.DirectSend,
 		Role:                   input.Role,
+		Project:                c.sessionCopyForm.SendProject(input.Project),
 		ControllerDelivery:     input.ControllerDelivery,
 		GuardAutomaticDelivery: guarded,
 		SearchIntake:           search,
@@ -1271,7 +1340,7 @@ type RolePublishResult struct {
 	Session    string
 }
 
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
+// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopic)
 // through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
@@ -1294,7 +1363,29 @@ type RolePublishResult struct {
 // (neither WithAccountTokenFile nor WithGoogleIdentity) refuses it before any listener call
 // (ErrNoListenerIdentity, logged at Error). A listener of an earlier release ignores the post and
 // answers the publish its 404, which keeps nothing: the attempt fails with the listener's text.
+//
+// A publish that the listener refuses for its size goes out once more with the frame's stand-in, as
+// Send's does.
 func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
+	published, err := c.publishToRole(ctx, input)
+	if !errors.Is(err, ErrTooLarge) {
+		return published, err
+	}
+	c.warnStandIn(input.described(), input.IdempotencyKey, err)
+	input.Payload = standInPayload(input.Payload)
+	return c.publishToRole(ctx, input)
+}
+
+func standInPayload(frame json.RawMessage) json.RawMessage {
+	return json.RawMessage(model.StandInFrame(string(frame)))
+}
+
+func (c *Client) warnStandIn(send, key string, refusal error) {
+	c.logger.Warn("dispatch: the listener refused a message for its size, so it goes out again with the payload left out",
+		"send", send, "idempotency_key", key, "error", refusal.Error())
+}
+
+func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
 	payload := string(input.Payload)
 	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)
 	if err != nil {
@@ -1316,7 +1407,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:        body,
-		Topic:              contracts.RoleTopicPrefix + input.Role,
+		Topic:              contracts.RoleTopic(input.Role),
 		Keep:               &keep,
 		DispatchPost:       &post,
 		ControllerDelivery: input.ControllerDelivery,
@@ -1440,6 +1531,9 @@ func (e controllerDeliveryUnavailableError) Unwrap() error { return e.error }
 
 func listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode
+	if code == http.StatusRequestEntityTooLarge {
+		return tooLargeError{text: cmp.Or(reason, fmt.Sprintf("listener returned %d", code))}
+	}
 	if reason != "" {
 		if listenerwire.Outage(code) {
 			return unreachable(fmt.Errorf("%w: listener returned %d: %s", ErrUnavailable, code, reason))

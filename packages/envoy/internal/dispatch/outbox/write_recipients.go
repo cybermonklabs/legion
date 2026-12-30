@@ -157,7 +157,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)

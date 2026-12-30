@@ -50,6 +50,13 @@ type architectReoffer struct {
 	Due      bool   `json:"due"`
 }
 
+func (e *pendingEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
+}
+
 type recordIssue struct {
 	key     string
 	project string
@@ -269,10 +276,15 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 				item.failure = fmt.Errorf("decode event actor: %w", err)
 				item.failureLog = "dispatch outbox: decode event actor"
-			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-				item.failure = fmt.Errorf("decode event payload: %w", err)
-				item.failureLog = "dispatch outbox: decode event payload"
 			} else {
+				var decodeErr error
+				item.event.Payload, decodeErr = model.DecodeEventPayload(item.event.Type, payload)
+				if decodeErr != nil {
+					if item.due {
+						deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
+					}
+					item.event.Payload = model.UndecodedEventPayload(payload)
+				}
 				item.event, item.asksUnfollow = asPublished(item.event)
 				if refused != nil {
 					if err := json.Unmarshal(refused, &item.refused); err != nil {
