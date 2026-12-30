@@ -1351,10 +1351,6 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 	if status == http.StatusProxyAuthRequired || status == http.StatusForbidden {
 		return &cutCall{status, code, why}
 	}
-	if proved, established := podperson.ProvedPodOf(ctx); established && proved.ExpiredAt(s.clock.Now()) {
-		status, code, why = s.grantRefusal(ctx, read, podperson.ErrManagedPodUnverified)
-		return &cutCall{status, code, why}
-	}
 	return nil
 }
 
