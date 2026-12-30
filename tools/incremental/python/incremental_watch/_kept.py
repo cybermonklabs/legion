@@ -95,6 +95,7 @@ class Kept:
         self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, Space]] = {}
         self._new: dict[int, Space] = {}  # the project's modules that were imported
+        self._names_of_new: dict[str, int] = {}
         # What was looked at for that, with the modules which were being imported then.
         self._for_imports: dict[str, set[int]] = {}
         self._variables_for_imports: dict[str, set[int]] = {}
@@ -116,6 +117,7 @@ class Kept:
         self._places.clear()
         self._kinds.clear()
         self._new.clear()
+        self._names_of_new.clear()
         self._for_imports.clear()
         self._variables_for_imports.clear()
         self._thread = threading.get_ident()
@@ -157,6 +159,19 @@ class Kept:
             else:
                 known.clear()
 
+    def is_asked_as(self, folder: str, module: str, path: str) -> None:
+        """Whoever looked for the module there looked for this file, and the module has that too."""
+        name = f"{folder}/{module}"
+        if module in self._names_of_new:
+            self._for_imports.setdefault(path, set()).add(self._names_of_new[module])
+        if name in self._askers:
+            self._askers[path] = self._askers.get(path, _NOBODY) | self._askers[name]
+            self._lines.setdefault(path, set()).update(self._lines.get(name, ()))
+            if name in self._kept_for_all:
+                self._kept_for_all.add(path)
+            if name in self._for_imports:
+                self._for_imports.setdefault(path, set()).update(self._for_imports[name])
+
     def asked_for_variable(
         self, name: str, frame: types.FrameType | None, own: tuple[str, ...]
     ) -> None:
@@ -168,7 +183,7 @@ class Kept:
         # Who started another thread is not to be seen from there.
         if threading.get_ident() != self._thread:
             askers.imports.update(
-                at for at, one in self._spaces().items() if _is_being_imported(one)
+                address(one) for one in self._spaces().values() if _is_being_imported(one)
             )
         while frame is not None:
             space = frame.f_globals
@@ -226,7 +241,7 @@ class Kept:
         space, at = names_in(module), address(names_in(module))
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
             self._for_imports.setdefault(whole(file), set()).add(at)
-            self._new[at] = space
+            self._new[at], self._names_of_new[name] = space, at
             self._reach.imported(space)
         elif at in self._libraries and self._libraries[at][1] is None:
             self._libraries[at] = space, state(space)

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import builtins
+import xml.etree.ElementTree
+import io
 import functools
 import gc
 import importlib
@@ -885,6 +888,122 @@ def test_what_sets_the_loggers_counts_for_all(root: pathlib.Path, stage: Finish)
         root_logger.handlers[:] = handlers
 
 
+# Beside this, `finds` keeps whether there is such a module.
+LOOKS = """
+has = None
+def looks():
+    try:
+        import a_plugin
+    except ImportError:
+        return False
+def finds():
+    global has
+    has = looks()
+def reads():
+    global has
+    has = open("own.txt").read()
+"""
+
+
+@pytest.mark.parametrize(
+    ("used", "is_left"),
+    [
+        ("one.looks", False),
+        ("one.finds", True),
+        ("one.looks, two.finds", True),
+        ("one.looks, two.reads", False),
+    ],
+)
+def test_a_library_that_looked_for_a_module_holds_that_if_it_is_another_one_since(
+    used: str, is_left: bool, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    libraries = {name: load(LOOKS, name, f"{sys.prefix}/lib/{name}.py") for name in ("one", "two")}
+    calls = [one.split(".") for one in used.split(", ")]
+    first = stage(lambda: [getattr(libraries[name], what)() for name, what in calls])
+    assert "a_plugin.py" in first["links"]
+    assert ("a_plugin.py" in stage(ask_for_all)["links"]) == is_left
+
+
+@pytest.mark.usefixtures("modules")
+def test_a_module_that_looked_for_another_one_as_it_was_imported_has_that(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "tries.py").write_text(
+        "try:\n    import a_plugin\nexcept ImportError:\n    a_plugin = 0"
+    )
+    tables = load("""
+        def imports(): import alone, tries
+        def asks_other(): import alone
+        def asks(): import tries
+        """)
+    try:
+        for work, has in ((tables.imports, True), (tables.asks_other, False), (tables.asks, True)):
+            assert ("a_plugin.py" in stage(work)["links"]) == has
+    finally:
+        del sys.modules["tries"]
+
+
+def test_a_library_that_imports_through_the_host_is_on_the_way_to_what_the_module_reads(
+    root: pathlib.Path,
+    installed: pathlib.Path,
+    stage: Finish,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (root / "reads.py").write_text("text = open('own.txt').read()")
+    (installed / "takes_lib.py").write_text("""
+text = None
+def takes():
+    global text
+    import reads
+    text = reads.text
+""")
+    library, real = importlib.import_module("takes_lib"), builtins.__import__
+    space = {"real": real}
+    exec(
+        compile(
+            "def __import__(*given, **named): return real(*given, **named)",
+            str(root / "host/hook.py"),
+            "exec",
+        ),
+        space,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", space["__import__"])
+        stage(library.takes)
+    assert "own.txt" in stage(lambda: 1)["files"], "that a library holds it"
+    for name in ("reads", "takes_lib"):
+        del sys.modules[name]
+
+
+def test_a_library_that_looked_for_a_module_as_it_was_imported_holds_that(
+    installed: pathlib.Path, stage: Finish
+) -> None:
+    (installed / "tries_lib.py").write_text(
+        "try:\n    import a_plugin\nexcept ImportError:\n    a_plugin = 0"
+    )
+    stage(lambda: __import__("tries_lib"))
+    assert "a_plugin.py" in stage(lambda: 1)["links"]
+    del sys.modules["tries_lib"]
+
+
+def test_a_fault_in_the_last_look_at_what_changed_ends_no_stage(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = load("text = 1\ndef work(then):\n    global text\n    text = 2\n    then()")
+
+    def breaks(self: object, *given: object) -> None:
+        raise RuntimeError("a fault of the watch")
+
+    with monkeypatch.context() as patch:
+
+        def then() -> None:
+            open("own.txt").close()
+            patch.setattr(_things.Things, "look_at", breaks)
+
+        stage(lambda: tables.work(then))
+    assert stage(lambda: 1)["files"] == ["own.txt"], "nobody knows for whom it counts"
+
+
 ANSWERS = """
     import abc, functools
     @functools.cache
@@ -924,6 +1043,19 @@ ANSWERS = """
         lazy(path).load()
     def loads_of_few(path):
         lazy_of_few(path)[0].load()
+    @functools.cache
+    def fails(path):
+        raise ValueError(open(path).read())
+    def fails_and_counts(path):
+        try:
+            fails(path)
+        except ValueError:
+            return counts(path)
+    @functools.cache
+    def lists():
+        return []
+    def puts(path):
+        lists().append(open(path).read())
     held = [None]
     def again(path):
         held[0] = None
@@ -940,6 +1072,8 @@ ANSWERS = """
         ("tells", ["own.txt"]),
         ("loads", ["own.txt"]),
         ("loads_of_few", ["own.txt"]),
+        ("puts", ["own.txt"]),
+        ("fails_and_counts", []),
     ],
 )
 def test_an_answer_that_a_library_keeps_is_one_of_the_file_if_it_was_read_for_that(
@@ -973,6 +1107,94 @@ def test_what_is_put_into_an_answer_later_is_held_too(
     assert "own.txt" in stage(tables.asks)["files"]
 
 
+def test_what_c_code_read_for_an_answer_that_a_library_keeps_is_held(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Of C code nobody knows from where it was called."""
+    library = load(
+        """
+        import functools, os
+        def looks(): return os.path.exists("table.txt")
+        @functools.cache
+        def reads(by_c_code): return by_c_code()
+        """,
+        "answers",
+        f"{sys.prefix}/lib/answers.py",
+    )
+
+    def by_c_code() -> str:
+        assert _stage._running is not None
+        _stage._hear_path(_stage._running, "r", str(root / "own.txt"))
+        return "own"
+
+    stage(lambda: (library.looks(), library.reads(by_c_code)) and None)
+    assert stage(lambda: 1)["files"] == ["own.txt"]
+
+
+def test_a_library_that_took_another_module_holds_what_it_read_for_that(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Such a module is not one that the import system put into its package."""
+    library = load(
+        """
+        import types
+        plugin = None
+        def takes():
+            global plugin
+            made = types.ModuleType("made")
+            made.text = open("own.txt").read()
+            plugin = made
+        """,
+        "takes_lib",
+        f"{sys.prefix}/lib/takes_lib.py",
+    )
+    stage(lambda: library.takes())
+    assert stage(lambda: 1)["files"] == ["own.txt"]
+
+
+def test_what_a_library_prints_is_nothing_that_it_holds(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    library = load(
+        """
+        import sys
+        out = [sys.stdout]
+        def prints():
+            text = open("own.txt").read()
+            print(len(text), file=out[0])
+        """,
+        "prints_lib",
+        f"{sys.prefix}/lib/prints_lib.py",
+    )
+    stage(lambda: library.prints())
+    assert stage(ask_for_all)["files"] == []
+
+
+def test_what_a_module_of_pythons_own_has_is_nothing_of_the_file(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "own.xml").write_text("<a/>")
+    names = xml.etree.ElementTree._namespace_map
+
+    def work() -> None:
+        xml.etree.ElementTree.parse("own.xml")
+        xml.etree.ElementTree.register_namespace("own", "http://own")
+
+    stage(work)
+    assert names.pop("http://own") == "own"
+    assert stage(ask_for_all)["files"] == []
+
+
+def test_two_places_in_a_module_of_pythons_own_are_two(root: pathlib.Path, stage: Finish) -> None:
+    """`Path.mkdir` finds something there, and then asks whether that is a directory."""
+    (root / "made").mkdir()
+    stage(lambda: pathlib.Path("made").mkdir(exist_ok=True))
+    assert not _stage._kept.is_of_one_place(str(root / "made"))
+    stage(lambda: [pathlib.Path("made").is_dir() for _ in range(2)])
+    assert _stage._kept.is_of_one_place(str(root / "made"))
+
+
 def test_no_other_text_gets_the_place_of_one_that_a_library_had() -> None:
     """Python gives the memory of one that is gone to the next one of its size."""
     held = ["".join(["a"] * 90)]
@@ -986,11 +1208,13 @@ def test_no_other_text_gets_the_place_of_one_that_a_library_had() -> None:
 def test_a_part_of_a_library_that_is_imported_late_is_no_news(
     stage: Finish, installed: pathlib.Path
 ) -> None:
+    """`use` imports it after the first look at what the library holds."""
     (installed / "parts_lib").mkdir()
     (installed / "parts_lib/__init__.py").write_text("""
 def use(name):
+    text = open(name).read()
     import parts_lib.late
-    return open(name).read()
+    return text
 """)
     (installed / "parts_lib/late.py").write_text("")
     __import__("parts_lib")
@@ -1009,6 +1233,9 @@ def modules(root: pathlib.Path) -> Iterator[None]:
         "takes": "from reads import text as mine",
         "takes_that": "import takes\nmine = takes.mine",
         "looks_it_up": "import importlib\nmine = importlib.import_module('reads').text",
+        "finds_it": "import sys\nmine = vars(sys.modules['re' + 'ads'])['text']",
+        "in_a_thread": "import concurrent.futures as cf, pathlib\nwith cf.ThreadPoolExecutor(1) as pool:\n"
+        "    mine = pool.submit(pathlib.Path('table.txt').read_text).result()",
         "alone": "mine = 1",
         "reads_own": "mine = open('own.txt').read()",
         "needs_all": "import reads, alone, reads_own\nmine = 1",
@@ -1026,6 +1253,9 @@ IMPORTED = {
     "one that took it": ("takes", "takes", ["table.txt"]),
     "one that took it from that": ("takes_that", "takes_that", ["table.txt"]),
     "one that found it by a text": ("looks_it_up", "looks_it_up", ["table.txt"]),
+    "one that took it later": ("reads, takes", "takes", ["table.txt"]),
+    "one that found it by a text later": ("reads, finds_it", "finds_it", ["table.txt"]),
+    "one that has it from a thread": ("in_a_thread", "in_a_thread", ["table.txt"]),
     "what one imports has it": ("takes_that", "reads", ["table.txt"]),
     "another one": ("reads, alone", "alone", []),
     "another one that has its own": ("needs_all", "reads_own", ["own.txt"]),
@@ -1057,7 +1287,7 @@ def test_what_an_import_read_counts_for_who_gets_at_the_module(
         stage(first.use)
     record = stage(later.ask)
     assert [one for one in record["files"] if not one.endswith(".py")] == files
-    assert ("TABLE" in record["variables"]) == ("table.txt" in files)
+    assert ("TABLE" in record["variables"]) == ("table.txt" in files and imports != "in_a_thread")
 
 
 def test_that_a_module_is_in_its_package_now_is_no_news(
@@ -1077,6 +1307,11 @@ def test_that_a_module_is_in_its_package_now_is_no_news(
             made = types.ModuleType("made")
             made.text = open("own.txt").read()
             parts.plain = made
+        def puts_by_a_library():
+            import operator
+            made = types.ModuleType("made")
+            made.text = open("own.txt").read()
+            operator.methodcaller("__setattr__", "reads", made)(parts)
         def asks_other(): return parts.plain
         def asks(): return parts.reads.text
         """)
@@ -1085,6 +1320,8 @@ def test_that_a_module_is_in_its_package_now_is_no_news(
     assert "table.txt" in stage(tables.asks)["files"]
     stage(tables.puts)
     assert "own.txt" in stage(tables.asks_other)["files"]
+    stage(tables.puts_by_a_library)
+    assert "own.txt" in stage(tables.asks)["files"]
     for name in ("parts", "parts.plain", "parts.reads"):
         del sys.modules[name]
 
@@ -2051,6 +2288,59 @@ def test_what_is_read_between_two_stages_counts_where_something_was_left_too(
     watch.before_stages(str(root), str(root / ".scratch"))
     read_own()
     assert stage(tables.asks_nothing)["files"] == ["own.txt"]
+
+
+def test_what_is_read_after_a_stage_that_failed_counts_for_all(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Nobody heard which code that was, whatever is known of the stage."""
+    tables = load("def asks_nothing(): return 1")
+    watch.begin(str(root), str(root / ".scratch"))
+    tables.asks_nothing()
+    watch.pause()
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], ["own.txt"]]
+
+
+def test_what_a_library_keeps_between_two_stages_counts_for_each_later_one(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Though the stage before asked it too, and it kept nothing then."""
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    library = load(
+        """
+        text = None
+        def looks(): return len(open("own.txt").read())
+        def keeps():
+            global text
+            text = open("own.txt").read()
+        """,
+        "keeps_lib",
+        f"{sys.prefix}/lib/keeps_lib.py",
+    )
+    stage(lambda: (tables.use(), library.looks()) and None)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    library.keeps()
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], ["own.txt"]]
+
+
+def test_a_class_that_the_host_fills_between_two_stages_has_nothing_of_a_file(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = type("Sent", (), {"level": 1})
+    pickles = types.ModuleType("cloudpickle.cloudpickle")
+    vars(pickles)["_DYNAMIC_CLASS_TRACKER_BY_ID"] = {"one": sent}
+    monkeypatch.setitem(sys.modules, pickles.__name__, pickles)
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    read_own()
+    vars(type)["__setattr__"](sent, "level", 2)
+    assert [stage(tables.asks_nothing)["files"] for _ in range(2)] == [["own.txt"], []]
 
 
 def test_what_is_used_between_two_stages_again_is_as_the_stage_before_saw_it(

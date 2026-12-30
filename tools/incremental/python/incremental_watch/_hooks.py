@@ -24,6 +24,7 @@ import posix
 import stat
 import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
+import tempfile
 import threading
 import types
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -505,6 +506,14 @@ def _hear(
                 with quiet():
                     path = os.path.realpath(path)
                 at = there(path, follow=False)
+            if at is not None and stat.S_ISDIR(at.st_mode):
+                # No open changes a directory. `tempfile` names it for its files, as if it opened
+                # that to write, and then opens each of them itself.
+                if mode is None or caller(1).f_code.co_filename != tempfile.__file__:
+                    told.opens_directory(path)
+                if flags & os.O_TMPFILE == os.O_TMPFILE:
+                    _tell_right(told, path)
+                return
             if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
             else:
