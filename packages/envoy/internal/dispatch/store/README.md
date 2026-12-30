@@ -112,13 +112,14 @@ The statements of a baseline, and of a file that it covers, are not edited.
 An edit leaves `earlierTexts` as it is, so the version table names the first text as applied, whichever text ran.
 Squawk reads added files only, so the reviewer looks at the locks of an edited one.
 `/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
-If it does, the migration has run, unless it is a deferred index whose build failed.
+If it does, the migration has run.
+A marked index build is the exception: its version can be recorded while its index is still owed ([Background index builds](background-index-builds.md)), so for one the author reads in the catalog whether the index is valid.
 If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
 [`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
 The author puts the answer in the pull request.
 The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
 
-A concurrent index build must say `IF NOT EXISTS`, because its version is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
+A concurrent index build must say `IF NOT EXISTS`, because a step that builds it records its version after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
 For a rename or an edit, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
 After a duplicate version, keep the version that merged first because a database may already record it; rename the other file under the set's naming rule.
 An editor swap file in `migrations` is embedded, since `all:` takes names that begin with a dot or an underscore, and stops the binary from booting: remove it and rebuild the binary.
@@ -263,6 +264,8 @@ Where that resolves to a relation other than the table the owed set names, the s
 It refuses a marked build on a partitioned table before it reads a size, since PostgreSQL builds no index concurrently on a partitioned table (SQLSTATE 0A000): the migration is not recorded, and the error (`store.PartitionedIndexBuildError`) names the fix, a background task of the store that builds the index on each partition, as `api.RunMeaningVectorIndexBuild` builds each partition's HNSW index, which for any other index is new work.
 At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and logs `dispatch: built an index in the step` (`migration`, `index`, `table`, `took`).
 Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size (`table_bytes`) and the bound (`limit_bytes`), and the background job builds the index once the process serves ([Background index builds](background-index-builds.md)).
+So in the release that declares a marked index, unique or not, no other migration and no statement with a time limit may need that index for its speed: the migrations run before the job builds the index, so such a migration can fail at each try, and the release with it.
+A background statement that is tried again, and whose delay gives no wrong answer, may need the index, as the write of a repository's default branch does ([`delivery/repository_branches.go`](../delivery/repository_branches.go)).
 A store opened with `store.WithIndexBuildBudget` gives the small builds of one run one budget, which each build's whole statement spends, its waits and its work alike.
 The server's start and `envoy-dispatch migrate` open theirs with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
 Right before a small build's statement, once the runner has set the session up, the step reads what is left of the budget, bounds each of the build's lock waits by it, and sets the session's `statement_timeout` to it, so PostgreSQL ends the build at the budget's end, in a lock wait or in any phase; `pgmigrate` gives the session's earlier `statement_timeout` back on return.
@@ -286,8 +289,8 @@ The release before the one that declares it writes no duplicate of its key: that
 Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it.
 `neededByTheirRelease` (`index_builds.go`) lists the one migration that broke this rule, `20261229000827_pull_request_heads_one_row`: its index is the conflict target of each insert into `pull_request_heads` in the release that declares it, so while the build is owed each such insert fails with SQLSTATE 42P10.
 The step therefore builds it whatever the size of its table and with no budget, and first drops an INVALID index that a failed build left: the release waits for it, and it is never owed.
-No new migration may join that list: its code ships one release later.
-A migration does not rely on it either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
+A later migration joins that list only with a person's approval of its own: without one, the code that relies on its index ships one release later.
+A migration does not rely on a marked unique build either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
@@ -452,6 +455,7 @@ One is the file's own, or the next deploy skips that migration and the columns s
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
+It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
 Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
@@ -589,7 +593,18 @@ A step that is cut off logs a warning, and its join starts again from the beginn
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
 
-A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
+A `VACUUM` of `search_items` takes a bm25 index's lock for each round of dead rows and in the clean-up of the index, and an `ANALYZE` takes it in the same clean-up.
+It does not have the lock for the whole clean-up: it writes the index's memory out before it takes the lock, and frees old pages after it has given the lock back.
+So a step first looks in `pg_locks`, and leaves an index to a `VACUUM` or an `ANALYZE` that has the index's lock or waits for it; the job goes on with the other indexes, and with this one at a later poll.
+Such a step does not wait for the index's lock; its two reads of the segment counts can wait a moment for a page that the `VACUUM` changes, which ends no `VACUUM`.
+A step can still end an automatic one in two moments, and a later poll then sees its successor:
+- When the `VACUUM` or the `ANALYZE` takes the lock between the look and the step's own request.
+- When it writes the index's memory out in its clean-up, which takes about a second, while a step that has joined waits to publish.
+
+After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
+
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 

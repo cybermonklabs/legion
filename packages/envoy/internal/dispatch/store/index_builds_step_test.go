@@ -1,13 +1,13 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,80 +29,6 @@ const (
 
 func markedBuildText(index, on string) []byte {
 	return []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";")
-}
-
-func openStepTestStore(t *testing.T, opts ...OpenOption) (*Store, string) {
-	t.Helper()
-	admin := adminDatabaseURL(t)
-	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
-	store, err := Open(context.Background(), databaseURL, opts...)
-	if err != nil {
-		t.Fatalf("open the test's database: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the test store's pool to come back, so the pool closes", store.Pool.Close)
-	})
-	return withTestDeadline(t, store), databaseURL
-}
-
-func holdSnapshot(t *testing.T, store *Store) (end func() error, pid uint32) {
-	t.Helper()
-	ctx := context.Background()
-	holder := connectForTest(t, ctx, store)
-	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatalf("begin the snapshot holder's transaction: %v", err)
-	}
-	if _, err := tx.Exec(ctx, "select 1"); err != nil {
-		t.Fatalf("take the snapshot holder's snapshot: %v", err)
-	}
-	var once sync.Once
-	var committed error
-	end = func() error {
-		once.Do(func() { committed = tx.Commit(context.Background()) })
-		return committed
-	}
-	t.Cleanup(func() { _ = end() })
-	return end, holder.PgConn().PID()
-}
-
-func connectWithTheJobsKey(t *testing.T, store *Store, application string) *pgx.Conn {
-	t.Helper()
-	config := store.Pool.Config().ConnConfig.Copy()
-	config.RuntimeParams["application_name"] = application
-	conn, err := pgx.ConnectConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("connect as %s: %v", application, err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if _, err := conn.Exec(context.Background(), "select pg_advisory_lock($1)", OwedIndexLockKey); err != nil {
-		t.Fatalf("take the owed index build's key on the session of %s: %v", application, err)
-	}
-	return conn
-}
-
-func startStatement(t *testing.T, conn *pgx.Conn, store *Store, sql string) <-chan error {
-	t.Helper()
-	pid := conn.PgConn().PID()
-	done := make(chan error, 1)
-	returned := make(chan struct{})
-	go func() {
-		_, err := conn.Exec(context.Background(), sql)
-		done <- err
-		close(returned)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-returned:
-			return
-		default:
-		}
-		if _, err := store.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", pid); err != nil {
-			t.Errorf("cancel the statement of pid %d: %v", pid, err)
-		}
-		testwait.Receive(t, fmt.Sprintf("the cancelled statement of pid %d to return", pid), returned)
-	})
-	return done
 }
 
 type declaration struct {
@@ -314,51 +239,6 @@ func TestAJobsBuildGivesWayToAMigrationsNowaitLock(t *testing.T) {
 				t.Errorf("migrate of the position migration beside S returned after %v, want within 5s", took)
 			}
 		})
-	}
-}
-
-type giveWayRow struct {
-	name, application string
-	givesWay          bool
-}
-
-var giveWayRows = []giveWayRow{
-	{name: "a build of the job's application gives way", application: IndexBuildApplication, givesWay: true},
-	{name: "control: a build of another application keeps the table", application: "dispatch-test-other"},
-}
-
-// startBuildBehindSnapshot holds H's snapshot and has S, a session of application that holds
-// OwedIndexLockKey, build index on on behind it: once the index stands INVALID, S holds SHARE
-// UPDATE EXCLUSIVE on its table until H lets the snapshot go. It answers the end of S's statement.
-func startBuildBehindSnapshot(t *testing.T, store *Store, application, index, on string) <-chan error {
-	t.Helper()
-	holdSnapshot(t, store)
-	builder := connectWithTheJobsKey(t, store, application)
-	built := startStatement(t, builder, store, "create index concurrently "+index+" on "+on)
-	waitForInvalidIndex(t, store, index)
-	return built
-}
-
-// checkGaveWay checks what of the run, which took took, answered beside S's build: where S is the
-// job's, nil, and S's build ends with 57014; else an error, and S still builds.
-func checkGaveWay(t *testing.T, row giveWayRow, what string, err error, took time.Duration, built <-chan error) {
-	t.Helper()
-	if !row.givesWay {
-		if err == nil {
-			t.Fatalf("%s beside a build of %s = nil after %v, want its bound to end it", what, row.application, took)
-		}
-		select {
-		case buildErr := <-built:
-			t.Errorf("the build of %s ended with %v during %s, want it still building", row.application, buildErr, what)
-		default:
-		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("%s beside S = %v after %v, want nil", what, err, took)
-	}
-	if err := testwait.Receive(t, "S's build to end", built); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Errorf("S's build returned %v, want SQLSTATE 57014: %s gives way to it at its refused lock", err, what)
 	}
 }
 

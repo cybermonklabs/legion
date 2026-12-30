@@ -353,7 +353,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build)
+		return uniqueBuildError(execErr, statement.Build, options.DeferLeftover)
 	}
 	return execErr
 }
@@ -364,7 +364,7 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 
 const uniqueViolation = "23505"
 
-func uniqueBuildError(err error, index indexStatement) error {
+func uniqueBuildError(err error, index indexStatement, callerDrops bool) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -373,7 +373,11 @@ func uniqueBuildError(err error, index indexStatement) error {
 	if detail != "" {
 		detail += " "
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
+	next := ", and the next attempt drops it and builds it again: delete or change the rows that share a key first"
+	if callerDrops {
+		next = ": delete or change the rows that share a key before its next build"
+	}
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index.Idxname}.Sanitize(), next)
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name

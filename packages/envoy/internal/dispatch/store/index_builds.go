@@ -5,11 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -52,29 +50,6 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
-// WithLargeTableBytes replaces LargeTableBytes as the store's bound (Store.LargeTableBytes), so a
-// test's table of a few rows reads as large. cmd/dispatch passes it only from a setting of
-// dispatchd-test, the build with -tags testhooks. A bound that is not positive is refused.
-func WithLargeTableBytes(bytes int64) OpenOption {
-	return func(options *openOptions) {
-		options.largeTableBytes = bytes
-		options.hasLargeTableBytes = true
-	}
-}
-
-// WithExtraMigrations joins the forward migrations and rollback scripts at the root of fsys, named
-// as the embedded set's files are (<version>_<name>.up.sql and <version>_<name>.down.sql), to the
-// embedded set, so a test process applies, and owes, marked builds of its own beside the release's.
-// Open loads the joined set once for the store (extendedMigrations), and Migrate and MigrateThrough
-// apply it; it refuses what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded
-// file carries, a file of an embedded file's name among them. cmd/dispatch passes it only from a
-// setting of dispatchd-test, the build with -tags testhooks.
-func WithExtraMigrations(fsys fs.FS) OpenOption {
-	return func(options *openOptions) {
-		options.extraMigrations = fsys
-	}
-}
-
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget, and dispatchd-test, the build with -tags testhooks, a shorter one from a
@@ -86,35 +61,6 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 		options.indexBuildBudget = budget
 		options.hasIndexBuildBudget = true
 	}
-}
-
-// WithRetiredIndexes retires the named indexes beside RetiredIndexes, each written
-// schema.table.index: the store's owed set and its declarations (DeclaredIndexes) leave them out,
-// and RetireIndexes deletes their declarations and drops each by its name, as it does a listed
-// index. It is a test's own retirement of a marked build of its extra migrations.
-func WithRetiredIndexes(indexes ...string) OpenOption {
-	return func(options *openOptions) {
-		options.retired = append(options.retired, indexes...)
-	}
-}
-
-// CheckRetiredIndexes refuses an entry that is not written schema.table.index, as WithRetiredIndexes'
-// Open does.
-func CheckRetiredIndexes(entries ...string) error {
-	_, err := parseRetiredIndexes(entries)
-	return err
-}
-
-func parseRetiredIndexes(entries []string) ([]retiredIndex, error) {
-	var retired []retiredIndex
-	for _, entry := range entries {
-		parts := strings.Split(entry, ".")
-		if len(parts) != 3 || slices.Contains(parts, "") {
-			return nil, fmt.Errorf("store.WithRetiredIndexes(%q): a retired index is written schema.table.index", entry)
-		}
-		retired = append(retired, retiredIndex{schema: parts[0], table: parts[1], name: parts[2]})
-	}
-	return retired, nil
 }
 
 // LargeTableBytes is the store's bound: the one WithLargeTableBytes gave Open, or LargeTableBytes,
@@ -461,7 +407,10 @@ func recordMarkedVersion(ctx context.Context, conn *pgx.Conn, build markedBuild)
 }
 
 func versionRecordedFirst(err error) bool {
-	pgErr := ReadSQLState(err).PgError()
-	return pgErr != nil && pgErr.Code == pgerrcode.UniqueViolation && pgErr.SchemaName == migrationSchema &&
-		pgErr.TableName == versionTable && pgErr.ConstraintName == versionTable+"_pkey"
+	state := ReadSQLState(err)
+	if !state.Is(pgerrcode.UniqueViolation) {
+		return false
+	}
+	refused := state.PgError()
+	return refused.SchemaName == migrationSchema && refused.TableName == versionTable && refused.ConstraintName == versionTable+"_pkey"
 }

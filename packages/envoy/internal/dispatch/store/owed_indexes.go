@@ -53,11 +53,15 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // OwedIndexLockKey.
 var ErrIndexBuildDeferred = errors.New("an index build is deferred to a later round")
 
-const owedIndexBuildLockTimeout = 2147483647 * time.Millisecond
+const (
+	owedIndexBuildLockTimeout   = 2147483647 * time.Millisecond
+	owedIndexBuildWatchInterval = time.Minute
+)
 
 const (
 	owedIndexBuildingLine = "dispatch: building an owed index"
 	owedIndexBuiltLine    = "dispatch: built an owed index"
+	owedIndexHeldUpLine   = "dispatch: a session holds up an owed index build"
 )
 
 // OwedIndex is an index the store's set owes: an OwableIndex whose version schema_migrations
@@ -267,10 +271,13 @@ var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - 
 	order by w.place`
 
 // OwedIndexes reads the store's owed set (OwedIndex), in version order, in one statement over
-// OwableIndexes on a connection of the shared pool.
+// OwableIndexes on a connection of the shared pool. A database that no build has migrated owes none.
 func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	owable, err := s.OwableIndexes()
 	if err != nil || len(owable) == 0 {
+		return nil, err
+	}
+	if stands, err := s.runnerTableStands(ctx, "public."+versionTable); err != nil || !stands {
 		return nil, err
 	}
 	versions, uniques := make([]int64, len(owable)), make([]bool, len(owable))
@@ -296,6 +303,14 @@ func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	return owed, nil
 }
 
+func (s *Store) runnerTableStands(ctx context.Context, table string) (bool, error) {
+	var stands bool
+	if err := s.Pool.QueryRow(ctx, "select to_regclass($1) is not null", table).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether %s stands: %w", table, err)
+	}
+	return stands, nil
+}
+
 var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name, w.unique_build, w.owed_since,
 		(extract(epoch from now() - w.owed_since) * 1000000)::bigint, coalesce(x.building, false)
 	from public.index_build_declarations w
@@ -315,12 +330,8 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // index only a later build declared, which this build's job does not build
 // (store/background-index-builds.md).
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
-	var stands bool
-	if err := s.Pool.QueryRow(ctx, `select to_regclass('public.index_build_declarations') is not null`).Scan(&stands); err != nil {
-		return nil, fmt.Errorf("read whether index_build_declarations stands: %w", err)
-	}
-	if !stands {
-		return nil, nil
+	if stands, err := s.runnerTableStands(ctx, declarationsTable); err != nil || !stands {
+		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)
 	if err != nil {
@@ -369,8 +380,12 @@ type owedOutcome struct {
 // its own (finishIndexBuildSession): the key freed, the connection closed and never given back to
 // the pool, so no pooled session carries the name.
 //
-// It takes the owed indexes in version order, those last names after the others in last's order,
-// so an index whose failure comes back each round holds no later owed index behind it. Before each
+// It takes the owed indexes in version order, but two before all others. Until check_states_artifact
+// stands, each new document reads all of check_states; its table is small, so its build is short and
+// goes first. Until events_pull_request_finalized stands, the first write of a large repository's
+// default branch can reach its time limit, with that repository's pull request writes waiting
+// behind it. Those last names come after the others in last's order, those two too, so an index
+// whose failure comes back each round holds no later owed index behind it. Before each
 // index's drop and before its build it reads on its session, in the current database alone, in one
 // statement (readOwedIndexState): whether a session holds SearchIndexLockKey or the meaning vector
 // index build's key, since a search build, migrate's among them, or a meaning vector build would
@@ -471,19 +486,20 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	return built, nil
 }
 
+var buildFirst = []int{20261229080206, 20261229114100}
+
 func inBuildOrder(owed []OwedIndex, last []IndexName) []OwedIndex {
-	ordered := make([]OwedIndex, 0, len(owed))
-	for _, index := range owed {
-		if !slices.Contains(last, index.Name()) {
-			ordered = append(ordered, index)
+	place := func(index OwedIndex) int {
+		if at := slices.Index(last, index.Name()); at >= 0 {
+			return at + 1
 		}
-	}
-	for _, name := range last {
-		at := slices.IndexFunc(owed, func(index OwedIndex) bool { return index.Name() == name })
-		if at >= 0 && !slices.ContainsFunc(ordered, func(index OwedIndex) bool { return index.Name() == name }) {
-			ordered = append(ordered, owed[at])
+		if at := slices.Index(buildFirst, index.Version); at >= 0 {
+			return at - len(buildFirst)
 		}
+		return 0
 	}
+	ordered := slices.Clone(owed)
+	slices.SortStableFunc(ordered, func(a, b OwedIndex) int { return cmp.Compare(place(a), place(b)) })
 	return ordered
 }
 
@@ -531,7 +547,11 @@ func owedIndexRefused(index OwedIndex, alone bool, err error) (owedOutcome, erro
 	if alone {
 		return owedOutcome{deferred: owedDeferral{index: index.Name().String(), why: "its build failed for good in this process, and the job's read or drop of it meets a failure no retry fixes", err: err}}, nil
 	}
-	return owedOutcome{}, &IndexBuildFailure{Index: index.Name(), Table: index.qualifiedTable(), SQLState: ReadSQLState(err), Err: err}
+	state := ReadSQLState(err)
+	if state.Is(pgerrcode.UniqueViolation) {
+		err = fmt.Errorf("%w. The job drops the INVALID index, and this process does not build it again: once the rows differ, restart the worker", err)
+	}
+	return owedOutcome{}, &IndexBuildFailure{Index: index.Name(), Table: index.qualifiedTable(), SQLState: state, Err: err}
 }
 
 func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex) (owedOutcome, error) {
@@ -571,16 +591,18 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		}
 		return permanent
 	}
+	build := round.build
+	build.WatchInterval, build.OnWait = owedIndexBuildWatchInterval, logOwedBuildHolders(migration.Name, name, table)
 	var sent bool
 	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), answered, reportFailure, func(signal func()) error {
-		if err := round.build.PinSession(ctx, round.conn); err != nil {
+		if err := build.PinSession(ctx, round.conn); err != nil {
 			return fmt.Errorf("pin the owed index build's settings: %w", err)
 		}
 		options.Sent = func() {
 			sent = true
 			signal()
 		}
-		return round.build.ExecNonTransactionalWith(ctx, round.conn, migration, nil, options)
+		return build.ExecNonTransactionalWith(ctx, round.conn, migration, nil, options)
 	})
 	if outlived {
 		return owedOutcome{outlived: true}, fmt.Errorf("build the owed index %s: %w", name, err)
@@ -604,6 +626,19 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		return owedOutcome{built: true}, owedIndexError(ctx, index, err)
 	}
 	return owedOutcome{built: true}, nil
+}
+
+func logOwedBuildHolders(migration, index, table string) func(pgmigrate.LockWait) {
+	logged := map[uint32]bool{}
+	return func(wait pgmigrate.LockWait) {
+		for _, holder := range wait.Holders {
+			if logged[holder.PID] {
+				continue
+			}
+			logged[holder.PID] = true
+			slog.Info(owedIndexHeldUpLine, "migration", migration, "index", index, "table", table, "mode", wait.Mode, "object", wait.Object, "pid", holder.PID, "holder", holder.String())
+		}
+	}
 }
 
 func (s *Store) cleanUpFailedOwedBuild(ctx context.Context, round owedRound, index OwedIndex, failure *IndexBuildFailure) {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -61,19 +63,6 @@ func TestOwedMetadataIgnoresShadowTables(t *testing.T) {
 	}
 }
 
-type owedBoundaryGate struct {
-	mu      sync.Mutex
-	match   func(pgx.TraceQueryStartData) bool
-	hit     bool
-	arrived chan struct{}
-	resume  chan struct{}
-	once    sync.Once
-}
-
-func newOwedBoundaryGate(match func(pgx.TraceQueryStartData) bool) *owedBoundaryGate {
-	return &owedBoundaryGate{match: match, arrived: make(chan struct{}), resume: make(chan struct{})}
-}
-
 func owedFinalDropGate() *owedBoundaryGate {
 	reads := 0
 	return newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
@@ -83,36 +72,6 @@ func owedFinalDropGate() *owedBoundaryGate {
 		reads++
 		return reads == 2
 	})
-}
-
-func (g *owedBoundaryGate) open() { g.once.Do(func() { close(g.resume) }) }
-
-func (g *owedBoundaryGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	g.mu.Lock()
-	hit := !g.hit && g.match(data)
-	if hit {
-		g.hit = true
-	}
-	g.mu.Unlock()
-	if hit {
-		close(g.arrived)
-		select {
-		case <-g.resume:
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (*owedBoundaryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *Store {
-	t.Helper()
-	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = gate
-	})
-	store.migrations = database.migrations
-	return store
 }
 
 func TestOwedBuildDefersALeftoverThatArrivesAfterItsOuterRead(t *testing.T) {
