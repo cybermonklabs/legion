@@ -152,19 +152,18 @@ func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
-	tx, err := s.Begin(ctx)
+	owner := core.IssueOwner(key)
+	var parent string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if parent, err = lockParentApprover(ctx, tx, key, project, actor.ID); err != nil {
+			return err
+		}
+		return s.RequireOpenOwner(ctx, tx, owner)
+	})
 	if err != nil {
 		return response, "", err
 	}
 	defer tx.Rollback(ctx)
-	owner := core.IssueOwner(key)
-	parent, err := lockParentApprover(ctx, tx, key, project, actor.ID)
-	if err != nil {
-		return response, "", err
-	}
-	if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
-		return response, "", err
-	}
 	ctx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 

@@ -125,11 +125,6 @@ TOOLS = {
         data = ["//:go_work"],
         env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
-    "go_module_graph": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
-        data = ["//:go_work"],
-    ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
         files = {

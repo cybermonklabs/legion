@@ -91,7 +91,8 @@ type ClosedIssue struct {
 	Key string
 	// Withdrawn are the asks that the close closed.
 	Withdrawn []asks.Ask
-	// Hold takes the issue's lock and returns whether the issue is still closed.
+	// Hold takes the issue's lock and returns whether the issue is still closed. It is a
+	// Server.BeginInTurn's hold.
 	Hold func(ctx context.Context, tx store.Tx) (closed bool, err error)
 }
 
@@ -108,11 +109,11 @@ func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Act
 }
 
 func (a *Asks) sweepClosed(ctx context.Context, issue ClosedIssue, who model.Actor) error {
-	err := a.withDocuments(ctx, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
-		closed, err := issue.Hold(joined, tx)
-		if err != nil {
-			return err
-		}
+	var closed bool
+	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		closed, err = issue.Hold(ctx, tx)
+		return err
+	}, nil, func(joined context.Context, tx store.Tx, _ *docs.Ledger) error {
 		if !closed {
 			return errOpenAgain
 		}

@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
@@ -280,5 +282,44 @@ func TestAnInstallInvalidatesATransactionRefusalBeforeItEscapes(t *testing.T) {
 	}
 	if attempt != 2 {
 		t.Fatalf("stored attempt=%d, want the new schema's accepted second attempt", attempt)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAFencedWriteKeepsItsTurnUntilItsPublishIsOver(t *testing.T) {
+	database := serveCalloutKindUncreatable(t)
+	lock := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("DOC-1"))
+	}
+	next := make(chan error, 1)
+	if _, err := UnderTransactionSchema(t.Context(), func(ctx context.Context) (struct{}, error) {
+		tx, err := database.Pool.BeginInTurn(ctx, lock)
+		if err != nil {
+			return struct{}{}, err
+		}
+		tx = FenceTransactionSchema(ctx, tx)
+		defer tx.Rollback(ctx)
+		published := store.HoldTurn(tx)
+		defer published()
+		if err := tx.Commit(ctx); err != nil {
+			return struct{}{}, err
+		}
+		go func() {
+			tx, err := database.Pool.BeginInTurn(ctx, lock)
+			if err == nil {
+				err = tx.Rollback(ctx)
+			}
+			next <- err
+		}()
+		if err, early := storetest.AwaitWriterInMemory(t, database, "the next writer", next); early {
+			t.Errorf("the next writer ended with %v during the publish, want it to wait for its turn", err)
+			next <- err
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the next writer once the publish is over", next); err != nil {
+		t.Errorf("the next writer ended with %v, want its turn", err)
 	}
 }

@@ -66,19 +66,27 @@ func correctionActorOf(ctx context.Context, q core.Queryer, caller model.Actor, 
 	return actor.Recorded(), nil
 }
 
-func (s *server) lockedCommentForCorrection(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
-) (model.Comment, bool) {
-	comment, _, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+func (s *server) beginCommentCorrection(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, verb string,
+) (pgx.Tx, model.Comment, bool) {
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		if err == nil && verb == "delete" {
+			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
+		}
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Comment{}, false
+		return nil, model.Comment{}, false
 	}
 	if err := commentCorrectionRefusal(comment, actor, verb); err != nil {
+		_ = tx.Rollback(r.Context())
 		s.WriteHandlerError(w, r, err)
-		return model.Comment{}, false
+		return nil, model.Comment{}, false
 	}
-	return comment, true
+	return tx, comment, true
 }
 
 func commentCorrectionRefusal(comment model.Comment, writer model.Actor, verb string) error {
@@ -145,7 +153,11 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -153,11 +165,6 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := reopenRefusal(comment); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -263,18 +270,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "edit")
+	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
-	if !ok {
-		return
-	}
 	if match != nil {
 		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
@@ -551,24 +553,25 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	tx, err := s.Begin(r.Context())
+	mutation := core.GoingMutation(r.Context())
+	var comment model.Comment
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		err := mutation.PrepareIssueWrite(ctx, tx)
+		if err == nil {
+			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
+		}
+		if err == nil && action != "resolve" {
+			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
+		}
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	mutation := core.GoingMutation(r.Context())
-	if err := mutation.PrepareIssueWrite(r.Context(), tx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
 		effect := mutation.Reject

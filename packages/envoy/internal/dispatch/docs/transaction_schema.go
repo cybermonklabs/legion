@@ -86,6 +86,8 @@ type schemaTransaction struct {
 	root  bool
 }
 
+func (tx *schemaTransaction) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *schemaTransaction) Begin(ctx context.Context) (pgx.Tx, error) {
 	nested, err := tx.Tx.Begin(ctx)
 	if err != nil {
