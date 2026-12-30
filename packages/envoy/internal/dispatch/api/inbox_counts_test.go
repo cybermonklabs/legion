@@ -374,6 +374,7 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})
 	createTestProject(t, handler, countsPrivateProject)
 	const session = "session-counts-conversation"
+	useSession(t, database, session, "")
 	issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": countsPrivateProject, "title": "Private rollout", "assignee": "bob"}, "bob")).Key
 	privateAsk := openAskAs(t, handler, issue, session, "Which release is ready?")

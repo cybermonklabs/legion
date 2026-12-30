@@ -47,9 +47,13 @@ var agentFieldsJudgedElsewhere = map[string][]string{
 		"displaymodel.ReferenceTarget.ref", "api.meV2.session", "api.whoamiAgent.session",
 		"api.sessionMoveAnswer.session_id", "api.sessionMoveConsumed.session_id", "model.CheckResultRetraction.session",
 	},
-	"it is the agent of the message's own target":                                         {"api.messageRead.replaced_session"},
-	"it is the agent of the reader's own conversation":                                    {"displaymodel.MyReplyRow.ref"},
-	"only the run's daemon and its worker read it":                                        {"report.Receipt.session"},
+	"it is the agent of the message's own target":      {"api.messageRead.replaced_session"},
+	"it is the agent of the reader's own conversation": {"displaymodel.MyReplyRow.ref"},
+	"only the run's daemon and its worker read it":     {"report.Receipt.session"},
+	"only the secrets broker reads it": {
+		"oauthwire.NumberedUse.session", "oauthwire.OwnSessionUse.session", "oauthwire.OwnSessionUse.session_sha256",
+		"oauthwire.UseConfirmation.sessions_to_seal",
+	},
 	"the row stays only where its project is visible, and a conversation's file has none": {"api.searchRecordShown.ref"},
 	"it names no agent": {
 		"model.ActorAct.agent", "model.SpecCheckRecorder.session", "model.StepRecord.agent", "model.IssueClaimLiveness.holder_state",

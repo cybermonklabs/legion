@@ -12,7 +12,8 @@ begin
     from given_rows t where (exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
     union all
     select 'artifact_reviews:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (true)
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -34,7 +35,8 @@ begin
     from given_rows t where (exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.authors -> -1) ->> 'kind' = 'session' then (t.authors -> -1) ->> 'id' else (t.authors -> -1) -> 'act' ->> 'session' end) is not null
     union all
     select 'artifact_versions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.authors -> -1) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (coalesce(t.writer_origin, '') not in ('unseen-session', 'absent-session'))
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (coalesce(t.writer_origin, '') not in ('unseen-session', 'absent-session'))
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -57,6 +59,7 @@ begin
     union all
     select 'artifacts:' || jsonb_build_object('id', t.id)::text as entry, (t.session_id)::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.created_by) as writer
     from given_rows t where t.session_id is not null and coalesce(t.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = t.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))
     union all
     select above.*
     from given_rows t join public.artifact_versions p on (t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -151,7 +154,8 @@ begin
   )
   select origin.* from (
     select 'decision_keeps:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.kept_by)) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (true)
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -180,7 +184,8 @@ begin
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null)))
     union all
     select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.person)) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (true)
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.asks p on (p.id = t.ask_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -309,7 +314,8 @@ begin
     from given_rows t where (t.issue_key is null and t.project_key is null and (not (exists (select from public.asks p where t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) or exists (select from public.comments p where t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.issues p where t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key') or exists (select from public.issues p where t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue') or exists (select from public.projects p where p.key = t.project_key) or exists (select from public.issues p where p.key = t.issue_key) or exists (select from public.artifacts p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null) or exists (select from public.artifact_versions p where t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id'))))) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
     union all
     select 'events:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (t.issue_key is null and t.project_key is null)
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (t.issue_key is null and t.project_key is null)
     union all
     select above.*
     from given_rows t join public.messages p on (t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id'))
@@ -726,7 +732,8 @@ begin
   )
   select origin.* from (
     select 'user_document_reads:' || jsonb_build_object('login', t.login, 'artifact_id', t.artifact_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.read_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.login)) as writer
-    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')) and (true)
+    from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
+		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -1303,7 +1310,7 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.created_by is distinct from old.created_by or new.session_id is distinct from old.session_id));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.created_by is distinct from old.created_by or new.id is distinct from old.id or new.session_id is distinct from old.session_id));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then

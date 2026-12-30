@@ -114,6 +114,7 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	seedMember(t, deps.Store, deps, "bob", "full", "")
+	useSession(t, deps.Store, "s1", "")
 	var issueRoots []string
 	for _, login := range []string{"bob", "alice"} {
 		root := createIssueMessage(t, handler, issue.Key, map[string]any{

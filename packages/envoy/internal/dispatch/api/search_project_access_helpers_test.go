@@ -66,6 +66,7 @@ func accessWrite(t *testing.T, database *store.Store, what string, write func(tx
 
 func seedConversationFileComment(t *testing.T, database *store.Store) string {
 	t.Helper()
+	useSession(t, database, conversationSession, "")
 	var file string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
