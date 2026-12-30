@@ -1272,7 +1272,7 @@ const (
 
 var writtenTable = regexp.MustCompile(`(for |do )?(?:insert into|update|delete from) (?:only )?(?:public\.)?([a-z_]+)`)
 
-var splitTables = []string{"document_block_texts", "block_refs", "graph_nodes", "graph_tuples"}
+var splitTables = []string{"document_block_texts", "document_block_text_store", "block_refs", "graph_nodes", "graph_tuples"}
 
 func classOf(sql string) statementClass {
 	sql = strings.ToLower(sql)

@@ -198,7 +198,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end fun
 		return DocumentStamp{}, 0, err
 	}
 	if stored.through == 0 {
-		if err := tx.Commit(ctx); err != nil {
+		if err := store.Commit(ctx, tx); err != nil {
 			return DocumentStamp{}, 0, fmt.Errorf("commit document load: %w", err)
 		}
 		return stored.stamp, stored.generation, nil

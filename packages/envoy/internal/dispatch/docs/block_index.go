@@ -50,8 +50,8 @@ const (
 )
 
 // BlockIndexOwedWait is when to ask again for a block that waits for its index: the pass comes within
-// BlockIndexReconcileInterval, and gives one document defaultBlockPassRun before it goes on to the next.
-const BlockIndexOwedWait = BlockIndexReconcileInterval + defaultBlockPassRun
+// BlockIndexReconcileInterval, and a large document can need more than one run of defaultBlockPassRun.
+const BlockIndexOwedWait = BlockIndexReconcileInterval + 2*defaultBlockPassRun
 
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
 // same whichever process writes it, so two processes indexing the same batch is work done twice

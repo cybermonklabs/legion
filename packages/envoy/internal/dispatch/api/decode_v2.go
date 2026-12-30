@@ -498,7 +498,7 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
