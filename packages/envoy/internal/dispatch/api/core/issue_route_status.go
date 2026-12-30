@@ -160,7 +160,7 @@ func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 			}
 		}
 		var err error
-		if roster, left, now, seen, err = stored(ctx); err != nil {
+		if roster, left, now, seen, err = s.storedRouteRoster(ctx); err != nil {
 			return RouteRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 		}
 	}
