@@ -333,7 +333,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	acquisition := r.bindings.acquire()
 	defer acquisition.discard()
 	var info *nats.ConsumerInfo
-	var subject string
+	var name, subject string
 	take := &durableTake{start: start}
 	r.mu.Lock()
 	r.taking = take
@@ -404,7 +404,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		if info.PushBound && !beside {
 			continue
 		}
-		if subject, err = r.takeSubject(termCtx, take, info); err != nil {
+		if name, subject, err = r.takeSubject(termCtx, take, info); err != nil {
 			return false, r.abandon(err, status)
 		}
 		if subject == "" {
@@ -425,7 +425,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		attempt := time.Now()
 		r.undecided.begin(info.NumAckPending, info.Delivered.Stream, attempt)
-		err = r.begin(termCtx, subject, hold, status.Term, acquisition)
+		err = r.begin(termCtx, name, subject, hold, status.Term, acquisition)
 		if err == nil {
 			r.succeeded()
 			break
@@ -623,7 +623,7 @@ func (r *durableReceiver) awaitUnbound(ctx context.Context, acquisition *bindAcq
 	}
 }
 
-func (r *durableReceiver) begin(termCtx context.Context, subject string, hold time.Duration, term uint64, acquisition *bindAcquisition) error {
+func (r *durableReceiver) begin(termCtx context.Context, name, subject string, hold time.Duration, term uint64, acquisition *bindAcquisition) error {
 	t := &receiveTerm{
 		receiver:  r,
 		subject:   subject,
@@ -645,7 +645,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	if r.observeSessionConsumerEnds != nil {
 		t.stopObserving = r.observeSessionConsumerEnds(termCtx)
 	}
-	if err := r.subscribe(termCtx, t, subject, acquisition); err != nil {
+	if err := r.subscribe(termCtx, t, name, subject, acquisition); err != nil {
 		t.stopObserving()
 		t.cancel(nil)
 		return err
@@ -775,7 +775,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if old != nil {
 		_ = old.Unsubscribe()
 	}
-	if err := r.subscribe(bindCtx, t, subject, acquisition); err != nil {
+	if err := r.subscribe(bindCtx, t, info.Name, subject, acquisition); err != nil {
 		if errors.Is(err, errDurableHeld) {
 			r.leaveDurable(t)
 			return nil
@@ -794,7 +794,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	return nil
 }
 
-func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject string, acquisition *bindAcquisition) error {
+func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, name, subject string, acquisition *bindAcquisition) error {
 	conn := r.clientConn.Load()
 	if err := openDurableMarker(ctx, r.client); err != nil {
 		return err
@@ -812,12 +812,12 @@ func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject
 		}
 	}
 	sub, err := r.client.SubscribeAccepted(ctx, func() *nats.Conn { return conn }, subject, func() (*nats.Subscription, error) {
-		return conn.Subscribe(subject, intake)
+		return conn.Subscribe(subject, r.client.OwnMessages(conn, bus.Stream, name, intake))
 	})
 	var reconnects uint64
 	if err == nil {
 		if reconnects, err = receiveReconnects(ctx, conn); err == nil {
-			err = r.claimDurable(ctx, subject)
+			err = r.claimDurable(ctx, name, subject)
 		}
 	}
 	if err != nil {
