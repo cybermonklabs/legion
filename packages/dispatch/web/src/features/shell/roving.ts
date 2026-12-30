@@ -13,6 +13,13 @@ export function focusIsLoose(place: Element | null): boolean {
 
 let pageReading: { readonly ends: AbortController; readonly main: HTMLElement } | null = null;
 
+function takesFocus(element: Element): boolean {
+  return (
+    element.hasAttribute("tabindex") ||
+    (element instanceof HTMLElement && (element.tabIndex >= 0 || element.isContentEditable))
+  );
+}
+
 function endPageReading(): void {
   pageReading?.ends.abort();
   pageReading = null;
@@ -24,14 +31,22 @@ export function readPageFrom(main: HTMLElement | null): void {
   const ends = new AbortController();
   pageReading = { ends, main };
   document.addEventListener(
-    "focusin",
-    ({ target }) => {
-      if (target === main) return;
-      if (!(target instanceof Element) || target.closest('[role="dialog"]') === null) {
-        endPageReading();
-      }
+    "mousedown",
+    (event) => {
+      if (event.defaultPrevented) return;
+      let at = event.target instanceof Element ? event.target : null;
+      while (at !== null && !takesFocus(at)) at = at.parentElement;
+      if (at === main) endPageReading();
     },
-    { capture: true, signal: ends.signal }
+    { signal: ends.signal }
+  );
+  document.addEventListener(
+    "click",
+    ({ target }) => {
+      const skips = `a[href="#${CSS.escape(main.id)}"]`;
+      if (target instanceof Element && target.closest(skips) !== null) endPageReading();
+    },
+    { signal: ends.signal }
   );
 }
 

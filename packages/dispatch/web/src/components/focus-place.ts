@@ -402,7 +402,7 @@ function handOffHeldControl(control: Element, place: RegionPlace, partOnly = fal
   return false;
 }
 
-const DIALOG = `[role="dialog"], [${PANEL_ATTRIBUTE}]`;
+export const DIALOG = `[role="dialog"], [${PANEL_ATTRIBUTE}]`;
 
 function rowsAround(element: Element): Element[] {
   const rows: Element[] = [];

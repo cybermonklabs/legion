@@ -2617,20 +2617,14 @@ function InboxBody({
       const target = event.target;
       if (!(target instanceof HTMLElement) || isEditableTarget(target)) return;
       // Leave native activation on a visible control alone. The pane shortcuts come from the
-      // list, its own focus stop, or the body, not from the earlier pane's controls.
+      // list, its own focus stop, or the page itself, not from the earlier pane's controls.
       if (event.key === "Enter") {
-        if (
-          target !== document.body &&
-          target !== paneScroller() &&
-          !target.matches(ROW_SELECTOR)
-        ) {
+        if (!readsThePage() && target !== paneScroller() && !target.matches(ROW_SELECTOR)) {
           return;
         }
       } else if (
         !/^[0-9abdhlnoqrwy]$/.test(event.key) ||
-        (target !== document.body &&
-          target !== paneScroller() &&
-          !listRef.current?.contains(target))
+        (!readsThePage() && target !== paneScroller() && !listRef.current?.contains(target))
       ) {
         return;
       }

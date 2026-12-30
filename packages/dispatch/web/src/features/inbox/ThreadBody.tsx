@@ -433,6 +433,7 @@ function CommentThreadBody({
           postDeletion(root) !== null ? (
             <KeptReplyToDeleted
               actor={root.author}
+              landing={PANE_SCROLLER_SELECTOR}
               mutationKey={threadSendKey(thread.thread_id)}
               parentKind="comment"
             />
@@ -565,6 +566,7 @@ function MessageThreadBody({
           postDeletion(root) !== null ? (
             <KeptReplyToDeleted
               actor={root.author}
+              landing={PANE_SCROLLER_SELECTOR}
               mutationKey={threadSendKey(thread.thread_id)}
               parentKind="message"
             />
