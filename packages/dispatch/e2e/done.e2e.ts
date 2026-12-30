@@ -519,6 +519,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(

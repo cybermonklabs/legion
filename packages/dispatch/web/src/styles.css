@@ -371,10 +371,6 @@ html[data-issue-page-drawn] {
   font-size: 0.875rem;
 }
 
-[data-inbox-count-on-scale] {
-  padding: 4px;
-}
-
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
     --bar-control-height: 36px;
