@@ -3969,7 +3969,13 @@ impl<'a> Engine<'a> {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
                 Some((Since::CannotTell, _)) if is_said(note) => {}
-                Some((_, why)) => {
+                Some((since, why)) => {
+                    eprintln!(
+                        "DIAG moved {unit}: {since:?} {why:?}; seen {:?}, is_before {is_before}, as_of {}, at {:?}",
+                        held.seen.get(&question),
+                        as_of.contains_key(&question),
+                        held.at
+                    );
                     moved = true;
                     miss(why);
                 }
