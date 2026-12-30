@@ -3027,6 +3027,52 @@ describe("a row's place in the conversation", () => {
     ]);
   });
 
+  test("an event that follows a row stands a quarter after it, live and restored, moves no row after it, and is not drawn while that row is not held", () => {
+    const reply = { content: [], role: "assistant", stopReason: "error", timestamp: 50 };
+    const event = (id: string, timestamp: number, follows?: string) =>
+      ({
+        id,
+        origin: "Oh My Pi",
+        role: "event",
+        timestamp,
+        ...(follows !== undefined && { follows }),
+      }) satisfies AgentStreamEvent;
+    const notice = event("failed", 50, "m:a50");
+    const { publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+    expect(
+      publisher.record(SUBJECT, event("orphan", 50, "m:a49"), false, undefined, "journal")
+    ).toBe(false);
+    publisher.record(SUBJECT, notice, false, undefined, "journal");
+    publisher.record(SUBJECT, event("next", 51), false, undefined, "journal");
+    const expected: (readonly [string, number])[] = [
+      ["a50", 50],
+      ["e:failed", 50.25],
+      ["e:next", 51],
+    ];
+    expect(placed(publisher.replay("s1").frames)).toEqual(expected);
+
+    const restored = journalHarness().publisher;
+    restored.restore([reply, notice, event("next", 51)]);
+    restored.noteViewer();
+    expect(placed(restored.replay("s1").frames)).toEqual(expected);
+
+    for (const watched of [false, true]) {
+      const ordered = journalHarness().publisher;
+      ordered.attachHistory("s1", { read: () => undefined });
+      if (watched) {
+        ordered.noteViewer();
+        ordered.record(SUBJECT, reply, false, undefined, "journal");
+        ordered.record(SUBJECT, notice, false, undefined, "journal");
+      }
+      ordered.restore(watched ? [] : [reply, notice], undefined, () => [reply, notice]);
+      ordered.noteViewer();
+      ordered.record(SUBJECT, event("next", 51), false, undefined, "journal");
+      expect(placed(ordered.replay("s1").frames)).toEqual(expected);
+    }
+  });
+
   test("a message that supersedes a copy names it on its frames and the ring keeps it alone", () => {
     const { published, publisher } = harness();
     publisher.attachHistory("s1", { read: () => undefined });
