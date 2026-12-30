@@ -623,6 +623,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestSettingsReachTheirReaders"],
+        rule = dict(
+            name = "dispatch_settings_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",
