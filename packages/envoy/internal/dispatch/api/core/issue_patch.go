@@ -557,6 +557,9 @@ func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *Issu
 	}
 	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
 	}
 	return nil, nil
 }
@@ -689,19 +692,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -800,6 +790,26 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	var rankOrdersBefore rankOrders
+	if call.outageEnd != nil {
+		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.outageEnd.project); err != nil {
+			return IssueWriteResult{}, err
+		}
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
@@ -1102,8 +1112,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	var rankOrdersBefore rankOrders
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
+	if call.outageEnd == nil && (statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
