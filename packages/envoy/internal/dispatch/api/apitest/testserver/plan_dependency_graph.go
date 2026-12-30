@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type DependencyPlanIssue struct {
@@ -91,6 +95,54 @@ func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project s
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// OnRequestPool serves tour's database from a second server, each of whose requests runs under row security and sees the public projects alone.
+func OnRequestPool(t *testing.T, tour *RouteTour) *RouteTour {
+	t.Helper()
+	deps := *api.ServerDepsForTest(tour.Served)
+	deps.Store = storetest.Request(t, tour.Database)
+	mux := http.NewServeMux()
+	served := api.RegisterForTest(mux, store.WithSystemWork(t.Context()), deps)
+	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(SeeingPublicProjects(t, r.Context(), tour)))
+	})
+	return &RouteTour{Handler: handler, Database: tour.Database, Served: served, BrokerTokens: tour.BrokerTokens}
+}
+
+func SeeingPublicProjects(t *testing.T, ctx context.Context, tour *RouteTour) context.Context {
+	t.Helper()
+	var public []string
+	if err := tour.Database.Pool.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from projects where visibility = 'public'`).Scan(&public); err != nil {
+		t.Errorf("read the public projects: %v", err)
+	}
+	return store.WithViewer(ctx, store.Viewer{Sees: public, Open: true})
+}
+
+func RequireHiddenRow(t *testing.T, limited *RouteTour, issue string) {
+	t.Helper()
+	var rows int
+	if err := api.ServerDepsForTest(limited.Served).Store.Pool.QueryRow(SeeingPublicProjects(t, t.Context(), limited),
+		`select count(*) from issues where key = $1`, issue).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("a request's own select of %s gave %d rows, %v; want none", issue, rows, err)
+	}
+}
+
+// CloseVerified closes issue, marks its close verified and returns the event that proves it.
+func CloseVerified(t *testing.T, tour *RouteTour, issue string) string {
+	t.Helper()
+	apitest.WantStatus(t, "close "+issue, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]string{"status": "done"}, "alice"), http.StatusOK)
+	var evidence string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		update events set payload = payload || jsonb_build_object(
+			'close', jsonb_build_object('disposition', 'verified', 'request_id', gen_random_uuid(), 'actor', actor))
+		where id = (select max(id) from events where issue_key = $1 and type = 'issue.closed')
+		returning id::text`, issue).Scan(&evidence); err != nil {
+		t.Fatalf("mark the close of %s verified: %v", issue, err)
+	}
+	return evidence
 }
 
 func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) api.IssueWorkflowSnapshotForTest {

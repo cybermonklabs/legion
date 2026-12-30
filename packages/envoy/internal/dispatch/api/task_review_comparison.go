@@ -39,7 +39,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := core.TaskDependencyContext(request.Context(), write.writer.CallerProject)
+	ctx := request.Context()
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err

@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/runs/{run}/launches/{number}/task-text", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight:      core.SightPathForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs},
 		Description: "Read the text of a task as the worker that its launch is bound to, with that worker's own credential. " +
 			"The daemon saved the text when it confirmed the launch. " +
 			"The launch must still be the one that may work on the task, and its inputs must be ready. " +

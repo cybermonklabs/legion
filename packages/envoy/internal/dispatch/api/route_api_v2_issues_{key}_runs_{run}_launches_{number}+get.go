@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, Read: core.ReadNoHistory,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs},
 		Description: "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, " +
 			"X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. " +
 			"The bound worker proves its own session and omits those headers when receiving notices about its launch. " +

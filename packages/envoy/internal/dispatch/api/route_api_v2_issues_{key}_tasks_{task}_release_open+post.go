@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Caller: core.CallerRule{Kind: core.CallerTaskReleaseForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, OutsideTeam: core.OutsideTeamWithAttempt, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs},
 		Description: "Open a closed task for a fresh take using its standing release ID, as a signed-in person or as its executing team's proven daemon. " +
 			"The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. " +
 			"A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. " +

@@ -221,9 +221,14 @@ func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string,
 	return rows.Err()
 }
 
-// ReadTaskWorkflow reads the attempt graph and derives its standings from stored evidence.
-func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
-	return readTaskWorkflow(ctx, q, issue, nil)
+// ReadTaskWorkflow reads the attempt graph and derives its standings from stored evidence, hidden issues' included.
+// The caller has admitted its reader to issue, and cuts what it answers (FilterTaskDependencyEvidence).
+func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (w *TaskWorkflow, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsTaskInputs, func(q store.Queryer) error {
+		w, err = readTaskWorkflow(ctx, q, issue, nil)
+		return err
+	})
+	return w, err
 }
 
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {

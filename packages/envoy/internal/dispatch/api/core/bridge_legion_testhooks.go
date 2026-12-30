@@ -62,8 +62,6 @@ var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
-var TaskDependencyContextForTest = TaskDependencyContext
-
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
 const ViewMaxWaitForTest = viewMaxWait

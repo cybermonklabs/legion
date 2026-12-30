@@ -6,13 +6,15 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	replay := core.ReplayRecovered(s, (&server{Server: s}).replayRunReport)
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight:      core.SightPathForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsTaskInputs},
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +

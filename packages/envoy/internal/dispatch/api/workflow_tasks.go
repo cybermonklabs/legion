@@ -127,15 +127,8 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
-		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
-			return err
-		}
 		answer.TaskWorkflow = workflow
 		answer.OpeningPullRequest = workflow.OpeningGitHubReference.PullRequest()
-		if workflow.Plan != nil {
-			plan := core.PlanRecord(*workflow.Plan)
-			answer.Plan = &plan
-		}
 		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
 		if err != nil {
 			return err
@@ -169,6 +162,13 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					Current: wait.Current, TaskWait: &wait,
 				})
 			}
+		}
+		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
+			return err
+		}
+		if workflow.Plan != nil {
+			plan := core.PlanRecord(*workflow.Plan)
+			answer.Plan = &plan
 		}
 		return nil
 	})
@@ -270,7 +270,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -354,7 +354,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject, input, authority, func() error {
+		grant, changed, err := workflow.Take(core.TaskDependencyContext(ctx, writer.CallerProject), tx, task, writer.CallerProject, input, authority, func() error {
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
@@ -557,7 +557,6 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 	if err != nil {
 		return text, err
 	}
-	ctx = core.TaskDependencyContext(ctx, writer.CallerProject)
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := core.TaskSourceScope(ctx, tx, writer, target.Issue); err != nil {
 			return err
@@ -684,7 +683,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := write.request.Context()
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -838,7 +837,7 @@ func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := write.request.Context()
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
@@ -1318,7 +1317,7 @@ type taskReportWrite struct {
 }
 
 func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
-	ctx := core.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := write.request.Context()
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err

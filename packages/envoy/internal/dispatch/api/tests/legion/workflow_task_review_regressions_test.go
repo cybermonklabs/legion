@@ -315,6 +315,120 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestATaskThatNeedsHiddenResultsRunsAsForAReaderOfEveryProject(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	limited := testserver.OnRequestPool(t, tour)
+	const neededCommit, delegatedInput = "abababababababababababababababababababab", "the delegated child"
+	needed := testserver.DefaultDependencyIssue(t, tour)
+	needed.SetPlan(t, apitest.GraphTask("work"))
+	neededProject := core.LegionProjectOfForTest(needed.Issue.Key)
+	neededTeam := uuid.NewString()
+	neededAttempt := needed.Take(t, "work", neededTeam)
+	neededWorker := needed.Worker(t, "session-needed-result")
+	apitest.WantStatus(t, "deliver the needed task", needed.Submit(t, neededAttempt, needed.Confirm(t, neededAttempt, neededTeam, neededWorker), neededWorker,
+		report.Facts{Summary: "Finished", Commit: neededCommit, Body: "{}"}), http.StatusOK)
+
+	waiting := func() (testserver.TaskWorkflowRig, string) {
+		t.Helper()
+		consumer, child := testserver.DefaultDependencyIssue(t, tour), tour.IssueIn(t, neededProject).Key
+		apitest.WantStatus(t, "attach the delegated child", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+child,
+			map[string]string{"parent": consumer.Issue.Key}, "alice"), http.StatusOK)
+		delegated := apitest.GraphTask("delegated")
+		delegated["child_issue"] = child
+		consumer.SetPlan(t, delegated, apitest.GraphTask("work", "delegated", "dispatch://"+needed.Issue.Key+"/tasks/default/work"))
+		testserver.CloseVerified(t, tour, child)
+		return consumer, child
+	}
+	type storedTask struct {
+		Inputs           []workflowstore.TaskDependencyResult
+		Report, Decision string
+		Launches, Waits  int
+	}
+	run := func(consumer testserver.TaskWorkflowRig, child string, answeredInputs int, hidden ...string) storedTask {
+		t.Helper()
+		before := apitest.LastEventID(t, tour.Database)
+		asked := consumer
+		asked.RouteTour = limited
+		accepted := func(what string, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			t.Helper()
+			for _, name := range hidden {
+				if strings.Contains(response.Body.String(), name) {
+					t.Errorf("%s: the answer names %s of a hidden issue: %s", what, name, response.Body)
+				}
+			}
+			return apitest.WantStatus(t, what, response, http.StatusOK)
+		}
+		read := func(what string) api.IssueWorkflowSnapshotForTest {
+			t.Helper()
+			return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, accepted(what, asked.Call(t, http.MethodGet, "/workflow", consumer.Daemon, nil)))
+		}
+		slot := apitest.TaskSlotIn(t, *read("read the waiting task").TaskWorkflow, "work")
+		if !slot.Ready || len(slot.DependencyInputs) != answeredInputs {
+			t.Fatalf("the waiting task is %+v, want it ready with %d inputs in the answer", slot, answeredInputs)
+		}
+		team := uuid.NewString()
+		take := apitest.TakeTaskBody(team, uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, accepted("take the task",
+			asked.Call(t, http.MethodPost, "/tasks/work/take", consumer.Daemon, take)))
+		worker, binding, wait := consumer.Worker(t, "session-of-"+strings.ToLower(consumer.Issue.Key)), uuid.NewString(), uuid.NewString()
+		accepted("confirm the launch", asked.Call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+apitest.DurableReportBind, consumer.Daemon,
+			map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding,
+				"readiness_revision": apitest.TaskSlotIn(t, *read("read the taken task").TaskWorkflow, "work").ReadinessRevision}))
+		accepted("declare a wait", asked.Call(t, http.MethodPut, "/workflow/waits/"+wait, consumer.Daemon, map[string]any{
+			"task_wait": report.TaskWaitDeclaration{
+				TaskWaitProof: report.TaskWaitProof{Task: grant.Task, Attempt: grant.Attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: binding},
+				WaitingOn:     "a long build", WakeAt: time.Now().Add(time.Hour),
+			},
+		}))
+		if waits := read("read the declared wait").People.Waits; !slices.ContainsFunc(waits, func(held workflowstore.WorkflowWait) bool { return held.ID == wait && held.Current }) {
+			t.Errorf("the waits are %+v, want %s current", waits, wait)
+		}
+		accepted("report the pass", asked.Submit(t, grant.Attempt, binding, worker, report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}))
+		if attempt := apitest.TaskAttemptIn(t, *read("read the passed task").TaskWorkflow, grant.Attempt); !attempt.PassStands || len(attempt.Definition.DependencyInputs) != answeredInputs {
+			t.Errorf("the passed attempt is %+v, want a standing pass with %d inputs in the answer", attempt, answeredInputs)
+		}
+		var disclosed int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from events e
+			where e.id > $1 and exists (select from unnest($2::text[]) name where position(name in e.payload::text) > 0)`,
+			before, hidden).Scan(&disclosed); err != nil || disclosed != 0 {
+			t.Errorf("%d events of the run name a hidden issue, %v; want none", disclosed, err)
+		}
+		var stored storedTask
+		if err := tour.Database.Pool.QueryRow(t.Context(), `
+			select a.task->'dependency_inputs', r.state, coalesce(r.task_decision, ''),
+			       (select count(*) from workflow_run_launches l where l.issue_key = a.issue_key and l.run_id = a.id),
+			       (select count(*) from workflow_task_waits w where w.issue_key = a.issue_key and w.attempt = a.id)
+			from workflow_task_attempts a join workflow_run_reports r on r.issue_key = a.issue_key and r.run_id = a.id
+			where a.issue_key = $1 and a.id = $2::uuid`, consumer.Issue.Key, grant.Attempt).
+			Scan(&stored.Inputs, &stored.Report, &stored.Decision, &stored.Launches, &stored.Waits); err != nil {
+			t.Fatal(err)
+		}
+		for i, input := range stored.Inputs {
+			if input.Issue == child && input.Evidence != "" {
+				stored.Inputs[i] = workflowstore.TaskDependencyResult{Issue: delegatedInput}
+			}
+		}
+		return stored
+	}
+	shown, shownChild := waiting()
+	concealed, concealedChild := waiting()
+	open := run(shown, shownChild, 2)
+	if len(open.Inputs) != 2 || open.Inputs[0].Issue != delegatedInput || open.Inputs[1].Attempt != neededAttempt || open.Decision != string(report.TaskPass) {
+		t.Fatalf("a reader of every project stored %+v, want a pass on the delegated child's close and on %s's result", open, needed.Issue.Key)
+	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, neededProject)
+	for _, issue := range []string{needed.Issue.Key, concealedChild} {
+		testserver.RequireHiddenRow(t, limited, issue)
+	}
+	if got := run(concealed, concealedChild, 0, needed.Issue.Key, concealedChild, neededCommit); !reflect.DeepEqual(got, open) {
+		t.Errorf("a caller who may not see the inputs stored %+v, want the rows of a reader of every project, %+v", got, open)
+	}
+}
+
 func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)

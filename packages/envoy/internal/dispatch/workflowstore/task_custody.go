@@ -87,8 +87,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
 			keptTask != slot.Key ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
-			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
+			!taskAuthorityMatches(saved.Authority, authority) {
 			return report.TaskGrant{}, false, ErrTaskStale
+		}
+		if err := w.requireDependencyEcho(ctx, tx, saved.Definition.DependencyInputs, take.DependencyInputs, true); err != nil {
+			return report.TaskGrant{}, false, err
 		}
 		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
 			latest := saved.LatestLaunch()
@@ -124,8 +127,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		fix = previous.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
-	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
+	}
+	if err := w.requireDependencyEcho(ctx, tx, dependencies, take.DependencyInputs, false); err != nil {
+		return report.TaskGrant{}, false, err
 	}
 	if err := authorizeGrant(); err != nil {
 		return report.TaskGrant{}, false, err

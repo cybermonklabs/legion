@@ -50,7 +50,7 @@ func (s *server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		ctx := core.TaskDependencyContext(r.Context(), write.writer.CallerProject)
+		ctx := r.Context()
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 		if err != nil {
 			return nil, err

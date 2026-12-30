@@ -410,7 +410,11 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
-  No route lists one.
+
+- A decision about a task counts every issue that the task needs, waits for or delegates to, also one that its caller may not see: `workflowstore.ReadTaskWorkflow` reads as the tables' owner (`store.OwnerReadsTaskInputs`), and so do the search for a circle through a plan and the search for the plans that wait for a removed task (`store.OwnerReadsPlanGraph`).
+  What a caller reads is cut for that caller after the last decision on the workflow (`FilterTaskDependencyEvidence`), because an attempt whose inputs were cut no longer matches its task.
+  A take sends back the inputs that its caller was shown, and the attempt stores all of them, with the hidden ones.
+  A plan that closes a circle through an issue that its writer may not see is refused without the circle's path or length.
 
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
 

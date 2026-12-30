@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -205,10 +206,24 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	return workflowstore.TaskNeed{}, notFound
 }
 
-func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
-	if err != nil || len(cycle) == 0 {
+func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, caller string, plan *workflowstore.Plan) error {
+	var cycle []workflowstore.DependencyNode
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsPlanGraph, func(q store.Queryer) (err error) {
+		cycle, err = workflowstore.NewDependencyGraph(q).PlanCycle(ctx, plan)
 		return err
+	}); err != nil || len(cycle) == 0 {
+		return err
+	}
+	steps := make([]string, len(cycle))
+	for i, node := range cycle {
+		steps[i] = node.Issue
+	}
+	visible, err := core.IssuesVisibleTo(ctx, tx, caller, steps)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(steps, func(issue string) bool { return !visible[issue] }) {
+		return core.Errorf(apicode.PlanInput, "would create a dependency cycle")
 	}
 	named := make(map[[2]string]string)
 	for _, task := range plan.Tasks {
@@ -266,8 +281,11 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	plans, err := workflowstore.DependentTaskPlans(ctx, tx, previous.Issue)
-	if err != nil {
+	var plans []workflowstore.Plan
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsPlanGraph, func(q store.Queryer) (err error) {
+		plans, err = workflowstore.DependentTaskPlans(ctx, q, previous.Issue)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	waiting := make(removedTaskWaits)

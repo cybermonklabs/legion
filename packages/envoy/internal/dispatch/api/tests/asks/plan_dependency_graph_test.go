@@ -207,6 +207,43 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 	ref := target.Need("work")
 	apitest.AssertPlanDependencyRefusal(t, tour.Serve(consumer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", ref))), ref)
 	consumer.AssertSelected(t, consumer.Plan)
+
+	limited := testserver.OnRequestPool(t, tour)
+	testserver.RequireHiddenRow(t, limited, target.Issue.Key)
+	importing := testserver.DefaultDependencyIssue(t, tour)
+	hiddenNeed := workflowstore.TaskNeed{Reference: ref, Issue: target.Issue.Key, TaskKey: "work"}
+	missingNeed := hiddenNeed
+	missingNeed.Issue = project + "-4040"
+	missingNeed.Reference = strings.Replace(ref, target.Issue.Key, missingNeed.Issue, 1)
+	for _, write := range []struct {
+		name string
+		send func(workflowstore.TaskNeed) *httptest.ResponseRecorder
+	}{
+		{"select a plan", func(need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			return limited.Serve(consumer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", need.Reference)))
+		}},
+		{"import a plan", func(need workflowstore.TaskNeed) *httptest.ResponseRecorder {
+			return limited.Serve(importOfNeed(t, importing, need))
+		}},
+	} {
+		hidden, missing := write.send(hiddenNeed), write.send(missingNeed)
+		apitest.AssertPlanDependencyRefusal(t, hidden, ref)
+		if missing.Code != hidden.Code || strings.ReplaceAll(hidden.Body.String(), target.Issue.Key, missingNeed.Issue) != missing.Body.String() {
+			t.Errorf("%s: a need on the hidden issue answered %d %s, and one on a missing issue %d %s; want one refusal",
+				write.name, hidden.Code, hidden.Body, missing.Code, missing.Body)
+		}
+	}
+	consumer.AssertSelected(t, consumer.Plan)
+}
+
+func importOfNeed(t *testing.T, rig testserver.TaskWorkflowRig, need workflowstore.TaskNeed) *http.Request {
+	t.Helper()
+	task := apitest.GraphTask("work", need.Reference)
+	task["qualified_needs"] = []workflowstore.TaskNeed{need}
+	return rig.RequestFor(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": uuid.NewString(), "attempts": []map[string]any{},
+		"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 2, "tasks": []map[string]any{task}},
+	})
 }
 
 func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
@@ -538,6 +575,83 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestAPlanCircleThroughHiddenIssuesIsRefusedWithoutItsPath(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	limited := testserver.OnRequestPool(t, tour)
+	writer := testserver.NewDependencyPlanIssue(t, tour, "work")
+	importing := testserver.DefaultDependencyIssue(t, tour)
+	var between []string
+	behind := func(target string, steps int) testserver.DependencyPlanIssue {
+		t.Helper()
+		var last testserver.DependencyPlanIssue
+		for step := range steps + 1 {
+			last = testserver.NewDependencyPlanIssue(t, tour, "work")
+			apitest.WantStatus(t, "need the next issue", tour.Serve(last.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", target))), http.StatusOK)
+			if step < steps {
+				between = append(between, last.Issue.Key)
+			}
+			target = last.Need("work")
+		}
+		return last
+	}
+	throughOne, throughThree := behind(writer.Need("work"), 1), behind(writer.Need("work"), 3)
+	toImport := behind("dispatch://"+importing.Issue.Key, 1)
+	importedNeed := workflowstore.TaskNeed{Reference: toImport.Need("work"), Issue: toImport.Issue.Key,
+		TaskKey: apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, toImport.TaskWorkflowRig).TaskWorkflow, "work").Key}
+	plans := func() int {
+		t.Helper()
+		var stored int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_nodes where kind = $1 and attributes->>'issue' = any($2)`,
+			workflowstore.KindPlan, []string{writer.Issue.Key, importing.Issue.Key}).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	before := plans()
+	selection := func(through testserver.DependencyPlanIssue) *http.Request {
+		return writer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", through.Need("work")))
+	}
+	circles := []struct {
+		name  string
+		send  func() *http.Request
+		names string
+	}{
+		{"through one issue", func() *http.Request { return selection(throughOne) }, throughOne.Need("work")},
+		{"through three issues", func() *http.Request { return selection(throughThree) }, throughThree.Need("work")},
+		{"of an imported plan", func() *http.Request { return importOfNeed(t, importing, importedNeed) }, importedNeed.Reference},
+	}
+	refusal := func(name string, request *http.Request) string {
+		t.Helper()
+		return apitest.WantStatus(t, "close the circle "+name, limited.Serve(request), http.StatusBadRequest).Body.String()
+	}
+	for _, circle := range circles {
+		if body := refusal(circle.name, circle.send()); !strings.Contains(body, "would create a dependency cycle: ") || !strings.Contains(body, circle.names) {
+			t.Errorf("%s: a writer who sees every step got %s, want the path", circle.name, body)
+		}
+	}
+	for _, issue := range between {
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(issue))
+		testserver.RequireHiddenRow(t, limited, issue)
+	}
+	first := refusal(circles[0].name, circles[0].send())
+	var answer apitest.RefusedAnswer
+	if err := json.Unmarshal([]byte(first), &answer); err != nil || answer.Error != "would create a dependency cycle" {
+		t.Errorf("a circle through a hidden issue was refused with %s, %v; want no path and no count", first, err)
+	}
+	for _, circle := range circles[1:] {
+		if body := refusal(circle.name, circle.send()); body != first {
+			t.Errorf("%s: the refusal through hidden issues is %s, want the bytes of the first one, %s", circle.name, body, first)
+		}
+	}
+	if after := plans(); after != before {
+		t.Errorf("the refused circles left %d plans of the two writers, want the %d from before", after, before)
+	}
+	writer.AssertSelected(t, writer.Plan)
 }
 
 func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
@@ -1391,6 +1505,27 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	if len(plans) != 2 || !issues[kept.Issue.Key] || !issues[parentIssue.Key] {
 		t.Fatalf("dependent selected plans of %s = %v, want %s and %s, without retired %s",
 			source.Issue.Key, issues, kept.Issue.Key, parentIssue.Key, old.Issue.Key)
+	}
+
+	limited := testserver.OnRequestPool(t, tour)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(kept.Issue.Key))
+	testserver.RequireHiddenRow(t, limited, kept.Issue.Key)
+	previous, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, source.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testserver.SeeingPublicProjects(t, t.Context(), tour)
+	tx, err := api.ServerDepsForTest(limited.Served).Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	waiting, err := api.PlanRemovalWaitersForTest(ctx, tx, previous, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := waiting[kept.Issue.Key]; !found || len(waiting) != 1 {
+		t.Fatalf("the plans that wait for the removed task are %v, want the hidden %s alone", waiting, kept.Issue.Key)
 	}
 }
 

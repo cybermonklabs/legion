@@ -782,6 +782,67 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 	}
 }
 
+func TestAContinuedImportCountsADeliveredBlockerItsDaemonMayNotSee(t *testing.T) {
+	t.Parallel()
+	const agent = "legion-leg-leg-1-implementer"
+	run := func(t *testing.T, hide bool) (state, decision string) {
+		t.Helper()
+		rig := testserver.NewTaskWorkflowRig(t)
+		tour, issue := rig.RouteTour, rig.Issue.Key
+		blocker := tour.Issue(t).Key
+		evidence := testserver.CloseVerified(t, tour, blocker)
+		testserver.WriteRule7Issue(t, rig, issue, map[string]any{"blocked_by": []string{blocker}})
+		team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+			"import_id": imported,
+			"plan": map[string]any{"id": plan, "source": "default", "generation": 1, "tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "merges": false},
+				{"id": "default", "role": "implementer", "type": "implementation", "merges": false,
+					"dependency_inputs": []workflowstore.TaskDependencyResult{{Issue: blocker, Evidence: evidence}}},
+			}},
+			"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+		}), imported, plan, 1)
+		worker := rig.Worker(t, "session-0123456789abcdef")
+		attempt := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
+		rig.WriteStep(t, rig.Issue, attempt.String(), apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
+		binding := uuid.NewSHA1(attempt, []byte("launch/1")).String()
+
+		rig.RouteTour = testserver.OnRequestPool(t, tour)
+		if hide {
+			testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(blocker))
+			testserver.RequireHiddenRow(t, rig.RouteTour, blocker)
+		}
+		concealed := func(response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+			t.Helper()
+			if hide && strings.Contains(response.Body.String(), blocker) {
+				t.Errorf("the answer names the hidden blocker: %s", response.Body)
+			}
+			return response
+		}
+		apitest.CheckImportReceipt(t, concealed(rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
+			"import_id": imported, "plan_id": plan, "generation": 1, "start": 1,
+			"attempt": map[string]any{"id": attempt.String(), "task": "default", "team_run": team, "current": true,
+				"role": "implementer", "type": "implementation", "legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding, "agent_key": agent,
+					"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}}}},
+		})), imported, plan, 1)
+		apitest.WantStatus(t, "report the continued task", concealed(rig.Submit(t, attempt.String(), binding, worker,
+			report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"})), http.StatusOK)
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select state, coalesce(task_decision, '') from workflow_run_reports
+			where issue_key = $1 and run_id = $2::uuid`, issue, attempt.String()).Scan(&state, &decision); err != nil {
+			t.Fatal(err)
+		}
+		return state, decision
+	}
+	state, decision := run(t, false)
+	if decision != string(report.TaskPass) {
+		t.Fatalf("a reader of every project stored a report %s decided %q, want a pass", state, decision)
+	}
+	if hiddenState, hiddenDecision := run(t, true); hiddenState != state || hiddenDecision != decision {
+		t.Errorf("a daemon that may not see the blocker stored a report %s decided %q, want %s decided %q", hiddenState, hiddenDecision, state, decision)
+	}
+}
+
 func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 	for _, mode := range []string{"live", "earlier pass", "native winner", "empty plan"} {
 		t.Run(mode, func(t *testing.T) {

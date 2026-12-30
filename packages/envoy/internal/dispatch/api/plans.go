@@ -339,6 +339,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, graphWrite: graphWrite, reasons: reasons, archives: archives, pullReads: pullReads,
+			callerProject: writer.CallerProject,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -485,6 +486,7 @@ func (s *server) refusePositionalPlan(r *http.Request, issue, project string, ac
 // planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
 type planSelection struct {
 	issue, project string
+	callerProject  string
 	actor          *model.Actor
 	written        *workflowstore.Plan
 	previous       *workflowstore.Plan
@@ -510,7 +512,7 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if write.taskForm && write.graphWrite {
-		if err := assertPlanDependencyGraph(ctx, tx, write.written); err != nil {
+		if err := assertPlanDependencyGraph(ctx, tx, write.callerProject, write.written); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -806,7 +808,10 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 			waiting[wait.Attempt] = true
 		}
 	}
-	record := core.PlanRecord(selected)
+	if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
+		return model.PlanRecord{}, err
+	}
+	record := core.PlanRecord(*workflow.Plan)
 	for _, slot := range workflow.Tasks {
 		if slot.ClosedAt != nil || slot.Cancelled {
 			continue
