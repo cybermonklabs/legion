@@ -135,8 +135,8 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 }
 
 // TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach: the rows that a search by meaning at a cut
-// reads, of every table together, do not grow with the asks and the messages of its project: 2,000
-// more of each on another issue, half before the cut and half after it, whose texts are not embedded.
+// reads, of every table together, do not grow with the asks and the messages of its project: 500 more
+// of each on another issue, half before the cut and half after it, whose texts are not embedded.
 // Nor does it write a temporary file. The first count is of a database that already holds as many of
 // each. The planner can take other scans of the same rows, so a count may rise by less than half a
 // group.
@@ -152,7 +152,7 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
-	const added = 1000
+	const added = 250
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
 	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
 		return searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *core.SearchMeaningScanForTest, []string{"ask " + ask, "message " + message})

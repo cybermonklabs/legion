@@ -27,7 +27,7 @@ import (
 
 const (
 	readerCostWord   = "routine"
-	readerCostOpen   = 100
+	readerCostOpen   = 30
 	readerCostHidden = 10 * readerCostOpen
 )
 

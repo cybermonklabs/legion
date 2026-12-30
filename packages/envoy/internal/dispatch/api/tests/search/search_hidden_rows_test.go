@@ -508,6 +508,7 @@ const (
 	hiddenRowsKeywordReaders
 	hiddenRowsFullReaders
 	hiddenRowsMeaningReaders
+	hiddenRowsFilteredMeaningReaders
 )
 
 func hiddenRowsSearchFamily(shape hiddenRowsSearchShape) hiddenRowsReaderFamily {
@@ -705,7 +706,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	return answer
 }
 
-func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
+func hiddenRowsReads(families ...hiddenRowsReaderFamily) []hiddenRowsRead {
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", api.SearchMaxLimitForTest)
@@ -729,6 +730,11 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		}
 		return read
 	}
+	filteredMeaning := func(filter, value, path string) hiddenRowsRead {
+		read := search("the meaning list with "+filter+" set", "/api/v1/search/results?q="+meaning+"&"+filter+"="+value+limit, hiddenRowsMeaningList, hiddenRowsReader, path)
+		read.family = hiddenRowsFilteredMeaningReaders
+		return read
+	}
 	var reads []hiddenRowsRead
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		since := hiddenRowsSince(route)
@@ -747,10 +753,9 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	results := "/api/v1/search/results?q="
 	reads = append(reads,
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsAuthor),
-		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
-			hiddenRowsReader, hiddenRowsNarrow),
+		filteredMeaning("status", "triage", hiddenRowsNarrow),
+		filteredMeaning("author", "alice", hiddenRowsAuthor),
+		filteredMeaning("updated_since", "2000-01-01T00:00:00Z", hiddenRowsNarrow),
 		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
 			hiddenRowsReader, hiddenRowsNarrow),
 		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
@@ -789,7 +794,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		reads = append(reads, hiddenRowsRead{name: "the replay of " + write.name, reader: hiddenRowsReader,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.replayAnswer(t, write) }})
 	}
-	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return read.family != family })
+	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return !slices.Contains(families, read.family) })
 }
 
 func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
@@ -1033,9 +1038,9 @@ func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, more ...hiddenRowsReaderFamily) {
 	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture"), twin: newHiddenTwinWorld(t, "twin"),
-		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
+		reads: routes.of(hiddenRowsReads(append(more, family)...)), paths: map[string]int{}}
 	walk.read(t, "before the steps", walk.reads, true)
 	walk.beforeSteps = false
 	if !stopped {
@@ -1075,7 +1080,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 			walk.read(t, step.name+", a search at the cut taken after the first step", walk.pastReads, false)
 		}
 	}
-	if family != hiddenRowsOtherReaders {
+	if family != hiddenRowsOtherReaders && family != hiddenRowsFilteredMeaningReaders {
 		requireBothPaths(t, "the walk's compared searches", walk.paths)
 	}
 	if stopped {
@@ -1165,10 +1170,18 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopp
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers compares items, order and ranks
 // without keyword hits that could conceal a change in the meaning list, on /api/v1/search/results,
-// and at a past time.
+// and at a past time. Its searches set no filter but the project.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFilteredMeaningSearchAnswers compares through the same
+// steps the meaning lists of the searches that set a status, an author or updated_since, which the
+// server reads with another statement.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFilteredMeaningSearchAnswers(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFilteredMeaningReaders, hiddenRowsResultsRoute, false)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
@@ -1183,7 +1196,7 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRou
 // them.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true, hiddenRowsFilteredMeaningReaders)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
