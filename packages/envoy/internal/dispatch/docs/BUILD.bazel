@@ -594,6 +594,8 @@ go_test(
         "refused_peer_update_test.go",
         "refused_suffix_room_test.go",
         "refused_update_writers_test.go",
+        "refused_write_removals_hooks_test.go",
+        "refused_write_removals_test.go",
         "removed_by_lock_steps_test.go",
         "render_formatting_test.go",
         "render_reuse_hooks_test.go",
