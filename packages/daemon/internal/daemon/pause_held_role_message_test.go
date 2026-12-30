@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,6 +18,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+type laneHold struct {
+	issue  string
+	armed  atomic.Bool
+	held   atomic.Int64
+	waited atomic.Int64
+	until  func() bool
+}
+
+func (h *laneHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !h.armed.Load() || !strings.Contains(data.SQL, traceDueRowsOfIssue) || len(data.Args) != 10 {
+		return ctx
+	}
+	names, ok := data.Args[8].([]string)
+	if issue, _ := data.Args[9].(string); !ok || len(names) == 0 || issue != h.issue || record.LaneOf(record.OutboxKind(names[0])) != record.LaneOf(record.OutboxKindSupervise) {
+		return ctx
+	}
+	h.held.Add(1)
+	began := time.Now()
+	for end := began.Add(5 * time.Second); time.Now().Before(end) && !h.until(); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	h.waited.Add(int64(time.Since(began)))
+	return ctx
+}
+
+func (h *laneHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(t *testing.T) {
 	t.Parallel()
@@ -27,6 +57,10 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
 	r.envoy.gone(worker)
+	hold := &laneHold{issue: issue, until: func() bool {
+		return strings.Contains(r.logs.String(), "given its phase's task")
+	}}
+	r.o.storeTracer = hold
 	trace := r.traced()
 	r.boot()
 
@@ -61,6 +95,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
+	t.Logf("HOLD held %d passes of the queue for %v; rows at the look at %v: %v", hold.held.Load(), time.Duration(hold.waited.Load()), time.Now().UTC().Format("15:04:05.000000"), r.outboxRows(issue))
+	defer func() { t.Logf("TIMELINE\n%s", r.tail(80)) }()
 	noRowLeft(t, r, issue, "role_message/", "supervise/start")
 	r.settled(worker)
 
