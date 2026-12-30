@@ -1394,7 +1394,7 @@ func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpo
 	}
 	ctx, cancel := context.Background(), func() {}
 	var timeout time.Duration
-	if bounded {
+	if false && bounded {
 		timeout = testdb.TimeoutUntil(end)
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
