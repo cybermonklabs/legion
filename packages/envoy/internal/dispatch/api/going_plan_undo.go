@@ -390,7 +390,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer := s.ServeGoingWrite(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			answer, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			if err != nil {
+				return line, false, err
+			}
 			code := core.GoingAnswerCode(answer)
 			switch {
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:

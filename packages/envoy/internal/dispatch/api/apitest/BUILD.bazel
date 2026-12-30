@@ -339,6 +339,7 @@ go_library(
         "openapi_serve.go",
         "outside_task_grants.go",
         "own_dismiss.go",
+        "owner_turn.go",
         "page_builds.go",
         "parent_approval.go",
         "parent_status_rule.go",
