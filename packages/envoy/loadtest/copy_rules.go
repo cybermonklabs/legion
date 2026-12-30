@@ -308,7 +308,7 @@ var copyRules = map[string]copyTableRule{
 
 	"text_trees": {
 		Table: copyRuleCache,
-		Why:   "content-keyed display tree cache with no project/issue key; emptied after the multiply, then written for every text of the copy with the server's own fill (writeTrees), whose one worker the window would otherwise wait for",
+		Why:   "content-keyed display tree cache with no project/issue key; emptied after the multiply, then written with the server's own fill (writeTrees) for the texts that this fill stores, those of the last 30 days, since the window would otherwise wait for its one worker",
 	},
 	"search_term_stats": {
 		Table: copyRuleCache,
@@ -679,7 +679,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"text_tree_rebuild": {
 		Table: copyRuleOmit,
-		Why:   "the display tree fill's cursor for each parser version; emptied with text_trees, then written done by the copy once every text has its tree (writeTrees)",
+		Why:   "the display tree fill's cursor for each parser version; emptied with text_trees, then written done by the copy once each text of the server's fill has its tree (writeTrees)",
 	},
 	"user_sessions": {
 		Table: copyRuleOmit,
