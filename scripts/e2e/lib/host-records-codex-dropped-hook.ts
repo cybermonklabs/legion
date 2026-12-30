@@ -291,10 +291,34 @@ function takeNotes({ inbox, entry }: SentDuringTool): TakeNote[] {
   });
 }
 
-/** The last note of a hook, `{ at }`, which it saves after its whole output and which stays. */
+const watchedInboxes = new Set<string>();
+const seenFinished = new Map<string, Json>();
+
+/** Notes each finished note under its final name. The plugin removes the note once the message's row is found. */
+function watchFinishedNotes(inbox: string, log: string): void {
+  if (watchedInboxes.has(inbox)) return;
+  watchedInboxes.add(inbox);
+  const directory = join(inbox, "finished");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const watcher = watch(directory, (_event, filename) => {
+    const id = /^([0-9a-f-]{36})\.json$/.exec(filename?.toString() ?? "")?.[1];
+    if (id === undefined || typeof seenFinished.get(id)?.content === "string") return;
+    const at = seenFinished.get(id)?.at ?? Date.now();
+    const content = present(join(directory, `${id}.json`)) || undefined;
+    seenFinished.set(id, { at, content });
+    record(log, { at: Date.now(), phase: "finished-note-seen", id, content: content ?? null });
+  });
+  watcher.on("error", (error) => record(log, { at: Date.now(), phase: "finished-note-watch-ended", error: String(error) }));
+  watcher.unref();
+}
+
+/** The last note of a hook, `{ at }`, which it saves after its whole output: as it stands, or as the watch saw it. */
 export function finishedNote({ inbox }: SentDuringTool, { id }: TakeNote): Json | undefined {
   const raw = present(join(inbox, "finished", `${id}.json`));
-  return raw === "" ? undefined : (JSON.parse(raw) as Json);
+  if (raw !== "") return JSON.parse(raw) as Json;
+  const seen = seenFinished.get(id);
+  if (seen === undefined) return undefined;
+  return typeof seen.content === "string" ? (JSON.parse(seen.content) as Json) : { at: seen.at, onlyItsNameWasSeen: true };
 }
 
 /** Refuses notes that are not those of one take, by the hook whose process and input this run knows. */
@@ -370,6 +394,7 @@ export async function sendDuringTool(
   run.id = (await asSetup(scenarios.relay.person(host.id, words, "steer"))).id;
   const delivery = await asSetup(scenarios.relay.delivery(host.id, words, floor));
   const inbox = join(host.stateDir, "codex-inbox", encodeURIComponent(host.thread));
+  watchFinishedNotes(inbox, log);
   const waiting = await reached("the actual marked message in the waiting inbox", () => {
     const matches = files(join(inbox, "waiting")).filter(({ raw }) => raw.includes(run.id) && raw.includes(words));
     assert(matches.length <= 1, "More than one waiting inbox file holds the message");

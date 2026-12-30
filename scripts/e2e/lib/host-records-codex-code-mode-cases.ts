@@ -344,7 +344,7 @@ export async function codexCodeMode(
 
     const row = await shownOnce(scenarios, opened, sent);
     assert.equal(
-      typeof finished?.at,
+      typeof (finished ?? finishedNote(sent, taken.note))?.at,
       "number",
       'The hook gave its message and left no "finished" note'
     );
