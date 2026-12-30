@@ -19,6 +19,7 @@ import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
+import { type ControlRowScope, useControlRowKeys } from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -286,6 +287,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelOptions & { readonly label: string };
+  readonly keyScope?: ControlRowScope;
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -306,6 +308,7 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  keyScope,
   main,
   narrowClearInMore = false,
   narrowDisplayInMore = false,
@@ -317,6 +320,7 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
+  useControlRowKeys(keyScope, rowRef);
   const handOff = useLeavingWatch<HandOff>();
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
