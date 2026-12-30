@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -233,7 +233,7 @@
+ 
+ func sideBySide[T any](ctx context.Context, items []T, isOver func() bool, act func(T) error) (int, error) {
+ 	begun := 0
+-	slots := make(chan struct{}, workers)
++	slots := make(chan struct{}, 1)
+ 	var mu sync.Mutex
+ 	var failures []error
+ 	var group sync.WaitGroup

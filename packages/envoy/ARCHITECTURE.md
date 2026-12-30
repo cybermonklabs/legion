@@ -777,7 +777,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the program that runs the loop compares it with its runtime, and the loop itself never calls the runtime or an agent.
   In each pass the program goes through every agent that its runtime lists, also one without a row, and it compares again before it hands out a record that says that the agent runs or is suspending.
   It reads the record, then the runtime, and saves on the record that it has read, so a suspend by another process in between stands.
-  An agent that sleeps against its record is started, and once more where a start had no effect (`marks.Agent.FoundSuspended`), but for one that the owner deletes or keeps suspended for maintenance.
+  An agent that sleeps against its record is started, and once more where a start had no effect (`marks.Agent.FoundSuspended`), but for one that the owner deletes.
+  One that the owner keeps suspended for maintenance starts only once that is over.
+  Until then its record stays as it is, unless the owner could end a mark of the agent by it: then the agent counts as found suspended at once, so that no mark ends while it sleeps (`marks.Agent.FoundHeld`).
   A runtime that gives no answer, or lists some agents only, proves nothing: the record stays as it is, and the work on the others goes on.
   After a loss of the store of marks, an owner writes `complete` once each of its records allows it and the runtime has given the state of every agent.
 

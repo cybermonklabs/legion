@@ -904,6 +904,56 @@ func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
 	c.rests("a2")
 }
 
+// Three agents sleep under their marks and a maintenance hold, and the owner's records come back. Those of a1 and a2 say
+// "suspending": the time to wait for the answers is over for a1, and mail waits for a2. The suspend of a3 was given up, and its
+// record owes the end of the mark. No agent reports before the test lets it.
+func TestLoss19NoMarkEndsUnderAHold(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	sessions := []string{"a1", "a2", "a3"}
+	c.sleepers(sessions...)
+	c.owner.ends()
+	for _, session := range sessions {
+		slept := c.owner.book.see(session)
+		record := marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, MayHaveAnswers: true}
+		if session == "a3" {
+			record = record.Start()
+		}
+		c.owner.book.comesBack(session, &record)
+		c.owner.book.becomes(session, func(now *entry) { now.isHeld = true })
+		c.agents[session].set(func(a *agent) { a.isAway = true })
+	}
+	c.owner.book.becomes("a1", func(now *entry) { now.since = time.Now().Add(-time.Hour) })
+	c.publishes(directPrefix+"a2", "now")
+	testwait.Eventually(t, "mail waits for a2", func() bool { return c.mail(ownerA, "a2").State == native.AnswerStateWaits })
+
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.passes(5)
+	for _, session := range sessions {
+		standing, _ := c.standing(ownerA, session)
+		require.Equal(t, marks.Stands, standing, "%s sleeps under its mark", session)
+		require.True(t, c.agents[session].frozen(), "the hold on %s goes on", session)
+		require.Zero(t, c.agents[session].begun(), "nothing starts %s under its hold", session)
+	}
+	c.keepsRoles(errMarked, sessions...)
+
+	for _, session := range sessions {
+		c.owner.book.becomes(session, func(now *entry) { now.isHeld = false })
+	}
+	for _, session := range sessions {
+		testwait.Eventually(t, session+" is started once the hold is over", func() bool { return c.agents[session].begun() == 1 })
+	}
+	c.passes(3)
+	for _, session := range sessions {
+		standing, _ := c.standing(ownerA, session)
+		require.Equal(t, marks.Stands, standing, "%s has not reported back since its start", session)
+		c.agents[session].set(func(a *agent) { a.isAway = false })
+	}
+	c.hasStarted("a1", "")
+	c.hasStarted("a2", "now")
+	c.hasStarted("a3", "")
+}
+
 func (c *rigCase) hasStarted(session, text string) {
 	c.t.Helper()
 	c.started(c.owner, session)

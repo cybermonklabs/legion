@@ -318,10 +318,13 @@ func (o *owner) compares(ctx context.Context, session string) (entry, error) {
 		if err := o.reaches(ctx, fmt.Sprintf("has read the record of %s, %s", session, read.State)); err != nil {
 			return entry{}, err
 		}
-		if read.agent == nil || read.isHeld || !read.agent.frozen() {
+		if read.agent == nil || !read.agent.frozen() {
 			return read, nil
 		}
 		next := read.FoundSuspended()
+		if read.isHeld {
+			next = read.FoundHeld()
+		}
 		if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
 			return read, nil
 		}

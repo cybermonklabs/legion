@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -1090,6 +1090,8 @@
+@@ -1087,6 +1087,8 @@
  	return l.judgesMark(ctx, look, nil)
  }
  
@@ -8,8 +8,8 @@
 +
  func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
  	session := look.Key.Session
- 	ending := agent.OwnEnd(look.Found, nil, nil)
-@@ -1118,6 +1120,9 @@
+ 	ended, _ := native.DecodeMark(look.Data)
+@@ -1113,6 +1115,9 @@
  	default:
  		return nil
  	}
