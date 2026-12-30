@@ -19,6 +19,8 @@ const (
 	readerIssueListGrantVersion          = 20261228150000
 	readerReplacedTextsGrantVersion      = 20261228183200
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	searchUpkeepFirstVersion             = 20261224030000
+	searchUpkeepLastVersion              = 20261224030651
 )
 
 var readerFormerReplayGrants = []string{
@@ -77,6 +79,18 @@ var readerColumnsOfReplacedTexts = []string{
 var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
+
+var readerLegionFenceColumns = []string{
+	"issue_role_holder_revisions.issue_key",
+	"issue_role_holder_revisions.revision",
+	"issue_role_holder_revisions.xid",
+	"legion_fences.epoch",
+	"legion_fences.project_key",
+	"legion_fences.raised_at",
+	"legion_fences.raised_by",
+	"server_process_fence_protocols.fence_protocol",
+	"server_process_fence_protocols.instance",
+}
 
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
@@ -334,6 +348,19 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
+func grantReaderUnread(t *testing.T, tx pgx.Tx, names []string) {
+	t.Helper()
+	unread := unreadColumns(readColumnCensus(t, tx))
+	for _, name := range names {
+		if !slices.Contains(unread, name) {
+			t.Errorf("before its grant the census finds %v unread, want %s among them", unread, name)
+			continue
+		}
+		table, column, _ := strings.Cut(name, ".")
+		readerSQL(t, tx, "grant select ("+column+") on "+table+" to dispatch_reader")
+	}
+}
+
 func readerTx(t *testing.T, st *Store) pgx.Tx {
 	t.Helper()
 	tx, err := st.Pool.Begin(t.Context())
@@ -378,6 +405,7 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
+	grantReaderUnread(t, tx, readerLegionFenceColumns)
 	columns := readColumnCensus(t, tx)
 	want := slices.Concat(readerSearchColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
 	slices.Sort(want)
@@ -432,6 +460,18 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		name string
 		open func(*testing.T) *Store
 	}{
+		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
+				return version > searchUpkeepLastVersion && version <= readerGrantVersion
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
 		{name: "fresh version order", open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
@@ -454,6 +494,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			})
+			wantUnread = append(wantUnread, readerLegionFenceColumns...)
 			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			columns := readColumnCensus(t, tx)
