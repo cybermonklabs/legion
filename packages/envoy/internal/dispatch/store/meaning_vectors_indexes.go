@@ -25,19 +25,21 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meani
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
+		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public' and not ` + HiddenProjectSQL + `
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `))`
 
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	` + meaningVectorPartitionAwaitsGraph + `,
-	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
+	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default held
+		where not exists (select from public.projects p where p.key = held.project_key and ` + HiddenProjectSQL + `)) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
 func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
 	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
+	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
+		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
 		return false, fmt.Errorf("read meaning vector work: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
@@ -78,7 +80,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	rows, err := conn.Query(ctx, `select c.relname, coalesce(p.key, ''), coalesce(`+searchIndexReadable+`, false)
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+HiddenProjectSQL+`
 		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
 		left join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
@@ -101,7 +103,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 			continue
 		}
 		if project == "" {
-			slog.Debug("dispatch: skipping a meaning vector partition with no project", "partition", name)
+			slog.Debug("dispatch: skipping a meaning vector partition that gets no graph", "partition", name)
 			continue
 		}
 		partitions = append(partitions, name)
@@ -148,16 +150,21 @@ type meaningVectorIndexResult struct {
 func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, part, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
 	table := pgx.Identifier{"public", part}.Sanitize()
-	state, err := searchIndexStateOn(ctx, conn, table, name)
-	if err != nil || state == searchIndexValid {
-		return meaningVectorIndexResult{}, err
-	}
-	var done, paused bool
-	if err := conn.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&done, &paused); err != nil {
+	var done, paused, takesGraph bool
+	if err := conn.QueryRow(ctx, `select f.done, f.paused, exists (select from public.projects p
+			where public.meaning_vectors_partition_name(p.key) = $1 and `+meaningVectorProjectHasPartition+` and not `+HiddenProjectSQL+`)
+		from public.meaning_vectors_fill f where f.singleton`, part).Scan(&done, &paused, &takesGraph); err != nil {
 		return meaningVectorIndexResult{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
 	if !done || paused {
 		return meaningVectorIndexResult{paused: true}, nil
+	}
+	if !takesGraph {
+		return meaningVectorIndexResult{}, nil
+	}
+	state, err := searchIndexStateOn(ctx, conn, table, name)
+	if err != nil || state == searchIndexValid {
+		return meaningVectorIndexResult{}, err
 	}
 	build := pgmigrate.IndexBuild{
 		Name: "meaning vector index " + name, Schema: "public", Table: part, Index: name,

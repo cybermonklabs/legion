@@ -662,10 +662,13 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		}
 		for i := range 2 {
 			response, read := rig.Request(t, target, false)
+			unprepared := roster == "unreadable roster" && i == 1
+			if roster == "unreadable roster" && !unprepared {
+				read.Trips = withoutTheCloseAtRelease(t, read.Trips)
+			}
 			measurement := measureRead(t, names, descriptions, read)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
-			unprepared := roster == "unreadable roster" && i == 1
 			if !unprepared {
 				requireReadStages(t, measurement, stages)
 			} else if !slices.EqualFunc(measurement.stages, stagesAfterARefusal, apitest.SameReadStage) {
@@ -689,6 +692,16 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			}
 		}
 	}
+}
+
+func withoutTheCloseAtRelease(t *testing.T, trips []storetest.RoundTrip) []storetest.RoundTrip {
+	t.Helper()
+	last := len(trips) - 1
+	if last < 0 || trips[last].Closes == 0 || len(trips[last].Statements)+len(trips[last].Prepared)+len(trips[last].Refused) != 0 {
+		t.Errorf("the request's last exchange does not only close what the refused statements left prepared: %+v", trips)
+		return trips
+	}
+	return trips[:last]
 }
 
 func runDisplayTreeRow(t *testing.T, rig testserver.ReadWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
