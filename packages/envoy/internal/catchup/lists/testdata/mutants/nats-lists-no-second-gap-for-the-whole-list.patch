@@ -3,7 +3,7 @@
 # must fail: TestTheWholeListIsAskedForAfterBothStoresLostIt
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -312,7 +312,7 @@
+@@ -294,7 +294,7 @@
  	if since == nil {
  		return mark, nil
  	}
@@ -11,4 +11,4 @@
 +	return mark, nil
  }
  
- // rewrite decides what goes into the log instead of what stands there. It reports true where the log holds the right
+ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {

@@ -3,12 +3,12 @@
 # must fail: TestALostBaseIsNotedBeforeTheAnswer
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -68,7 +68,7 @@
+@@ -63,7 +63,7 @@
  		k.settings.Found(ListNumberTooHigh, r.Session)
  	}
  	if d.Gap {
 -		r.owes = r.lost(d.GapSince, d.OpenStart)
 +		r.owes = r.lost(d.GapSince, false)
  	}
- 	// The rules take an end like a list. Whether it counts as one is their answer to the program's list alone.
  	answer := mailrules.ClassifyListBase(baseFacts(facts))
+ 	r.NoList = d.Status == "no_list" || answer.Status == "no_list"

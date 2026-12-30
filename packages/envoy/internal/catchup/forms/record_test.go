@@ -19,12 +19,9 @@ const (
 
 	notice = "dddddddddddddddddddddddddddddddd"
 
-	// newReason is a word of fan-out that this build does not know.
 	newReason = "word_of_a_newer_build"
 )
 
-// fullRecord has every field of a session's record, and an unknown one in it and in each of its parts. Some of its copies
-// name a log that is gone.
 const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"records-a","fanout_id":"fanout-a",
 "place":{"seq":40,"log_seq":900,"log_id":"log-gone","future":1},
 "handled":{"log_id":"log-gone","log_seq":905,"message_id":"message","future":2},
@@ -89,7 +86,6 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, fullRecord, recordText(t, stored))
 
-	// A lost list is joined with the open loss, under a new id.
 	joined, lostList := stored, numbers
 	added := mailrules.AddListBaseGap(numbers.Gaps, mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-1", Since: 1798525400000}, gapD)
 	require.True(t, added.Write)
@@ -100,7 +96,6 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
  {"gap_id":"` + gapD + `","kind":"lost","session":"ses_a","mailbox_id":"m-1","last_lost":39,"since":1798525300000,"open_start":true,"noted":true,"reason":"` + newReason + `"}]`,
 	}), recordText(t, joined))
 
-	// A recovery of the mailboxes up to 45 comes with its gap in one write.
 	cut := mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
 		MailboxID: "m-2", Parts: []mailrules.MailboxRecoveryPart{{PreviousPart: "1", Before: "1", Through: 45}}, Newest: 45,
 		Gap: mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-2", Since: 1798525400000},
@@ -120,7 +115,6 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
 	}), recordText(t, stored))
 
-	// The same mailbox with nothing left of what can go.
 	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99)}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
@@ -160,7 +154,6 @@ func TestARecordWithoutACopyHasNoNumbers(t *testing.T) {
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, body, recordText(t, stored))
 
-	// A loss of the whole mailbox leaves the place at 0, and 0 is a number of no log.
 	numbers.Place = gone(0, 0)
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
 	require.JSONEq(t, body, recordText(t, stored))

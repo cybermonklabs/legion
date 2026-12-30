@@ -19,7 +19,10 @@ type Attendance struct {
 }
 
 // Renew writes the session's list once more if it is due, and lets its record and its replaced names live as long. It
-// reports whether it has written the list. An end is not renewed, and a handover is part 7's.
+// reports whether it has written the list. An end is not renewed, and neither is a handover.
+//
+// A mark that cannot be read counts as one that stands, since a list that is renewed for nothing harms nobody. A record
+// or names that somebody else has just written live long enough already.
 func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Attendance) (bool, error) {
 	at, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {
@@ -64,8 +67,6 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	return true, k.keep(ctx, store, state)
 }
 
-// mark says whether the session's agent is suspended, in the words of the rules. A mark that cannot be read counts
-// like one that stands: a list that is renewed for nothing harms nobody.
 func (k *Keeper) mark(ctx context.Context, store *stores.Store, session string, newest *stores.FinishedList) (string, error) {
 	list, err := listentry.DecodeList(newest.List)
 	if err != nil {
@@ -87,8 +88,6 @@ func (k *Keeper) mark(ctx context.Context, store *stores.Store, session string, 
 	return "", nil
 }
 
-// keep writes the record and the replaced names once more, each over the version that was read. A key that does not
-// stand is not made, and one that somebody else has just written lives long enough already.
 func (k *Keeper) keep(ctx context.Context, store *stores.Store, at State) error {
 	replaced, _, err := store.ReadReplaced(ctx, at.Session)
 	if err != nil {

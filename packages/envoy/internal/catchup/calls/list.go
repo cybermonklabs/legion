@@ -19,6 +19,9 @@ import (
 
 // List answers one request. writePresence stores the presence of a sign-in, and is called at most once, right before
 // the first write that this request makes for its list.
+//
+// Each record of a move counts as that of a move under way, since the form of this build names neither the log's
+// identity at the move nor the end of a move.
 func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.List)
 	if err != nil {
@@ -55,7 +58,6 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	}
 }
 
-// queue waits until it is this sign-in's turn: for a place, and until both ends of the group of its last list are read.
 func (c *Calls) queue(ctx context.Context, store *stores.Store, session string) error {
 	waiting, cancel := c.settings.Clock.WithTimeout(ctx, lists.SignInWait)
 	defer cancel()
@@ -88,7 +90,6 @@ type listCall struct {
 	present       bool
 }
 
-// settle reads the session anew, and refuses one whose move forbids the call.
 func (c *listCall) settle(ctx context.Context, ask lists.Ask) (lists.State, error) {
 	at, err := c.settings.Keeper.Settle(ctx, c.store, c.caller.Session, ask)
 	if err != nil {
@@ -97,7 +98,6 @@ func (c *listCall) settle(ctx context.Context, ask lists.Ask) (lists.State, erro
 	return at, c.admit(c.caller.Session, c.record, c.request, at.NewestList)
 }
 
-// try answers by what stands now. It returns lists.ErrChanged where another writer was first.
 func (c *listCall) try(ctx context.Context) (native.SessionListResult, error) {
 	at, err := c.settle(ctx, lists.Ask{
 		Base: c.change.Base, BaseWrite: c.change.BaseWrite, Start: c.change.Start, Whole: c.change.Whole, AllSlices: true, Move: c.record.change,
@@ -147,12 +147,10 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	}, change, verdicts), nil
 }
 
-// unknownSession goes by an open gap too: a store that was lost since the program began has left one.
 func unknownSession(at lists.State, numbers mailrules.MailboxNumbers) bool {
 	return at.Newest == nil && (!at.RowStands || at.Row.List == nil) && numbers.Place.Seq == 0 && len(numbers.Gaps) == 0
 }
 
-// take stores what the decision says: the presence, the record, and then the list.
 func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (native.SessionListResult, error) {
 	if at.Newest != nil && at.Newest.Kind == kindHandover {
 		return native.SessionListResult{}, &lists.TryAgain{Why: "another session reads the mail of this one"}
@@ -197,7 +195,6 @@ func before(at lists.State) *listentry.List {
 	return &at.NewestList
 }
 
-// note writes in one write what has to stand in the record before the list does.
 func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
@@ -233,7 +230,6 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 	return c.settings.Keeper.Note(ctx, c.store, at, edit)
 }
 
-// owedGap is the gap that this list has to bring besides those that the reading has noted.
 func (c *listCall) owedGap(at lists.State, came stay, decision mailrules.ListDecision) *mailrules.Gap {
 	gap := mailrules.Gap{Kind: native.SessionMailGapKindLost, Session: at.Session, MailboxID: at.Mailboxes.Name, Since: decision.GapSince}
 	if mailrules.GapOwed(mailrules.LossFacts{

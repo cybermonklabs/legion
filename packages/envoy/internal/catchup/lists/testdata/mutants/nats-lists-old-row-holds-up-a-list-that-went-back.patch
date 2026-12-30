@@ -3,9 +3,9 @@
 # must fail: TestARefusalAloneTellsNoLoss
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -134,7 +134,7 @@
- 		// Nothing at a number that the copy's own has passed is no loss, so it holds up nobody. A list that has gone back
- 		// into the log leaves such a row until fan-out has read it.
+@@ -124,7 +124,7 @@
+ 			return f, err
+ 		}
  		last := r.inLog()
 -		above := !r.counts || last == nil || r.row.LogSeq > last.Number
 +		above := !r.counts || last == nil || r.row.LogSeq != last.Number

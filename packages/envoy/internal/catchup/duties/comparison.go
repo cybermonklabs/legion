@@ -27,8 +27,10 @@ type comparer interface {
 }
 
 // Comparison compares the list of every session: at once for a new log or new records and where the key of the duty
-// does not say that this was ever done, and at most once an hour where a session has asked for it. It rests while
-// serving returns an error.
+// does not say that this was ever done, and at most once an hour where a session has asked for it: what the log lacks
+// of one session it can lack of others, whose agents may be suspended and ask nothing. The request is deleted only once
+// the key says that the run is over, since in the other order a stop between the two would lose it. The comparison rests
+// while serving returns an error.
 //
 // A list that cannot be compared is tried again until it can, and its session is named in the key as open. All others
 // count as compared, so that one key that nobody can read does not keep each new session out. Where more than
@@ -57,7 +59,6 @@ func comparison(c clock.Clock, k comparer, serving func(context.Context) error) 
 	}
 }
 
-// run outlives a login, since a comparison can take longer than one.
 type run struct {
 	clock   clock.Clock
 	keeper  comparer
@@ -65,8 +66,7 @@ type run struct {
 	held    *Held
 	waiting string
 
-	going bool
-	// named says that the key names the sessions in left as open.
+	going    bool
 	named    bool
 	stores   stores.Compared
 	request  stores.Record
@@ -114,8 +114,6 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 		return err
 	}
 	if len(r.left) > 0 {
-		// A session that asks while a request stands writes no other. So only a run that leaves nobody answers it: until
-		// the last one is compared, the log can have lost more than this run has seen.
 		r.request = stores.Record{}
 		return nil
 	}
@@ -133,7 +131,6 @@ func (r *run) serves(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// present does not decode the request: one that this build cannot read asks for a comparison too.
 func (r *run) present(ctx context.Context, store *stores.Store) (stores.Compared, stores.Record, error) {
 	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
 	defer cancel()
@@ -182,8 +179,6 @@ func (r *run) due(request stores.Record) bool {
 	return request.Value.Data != nil && (last == nil || r.clock.Now().UnixMilli()-*last >= compareAskedFor.Milliseconds())
 }
 
-// see notes the last number that the log had when a holder first saw these stores. A copy of older records counts
-// again only once fan-out has passed that number, so a later holder must not move it.
 func (r *run) see(ctx context.Context, before json.RawMessage, now stores.Compared) error {
 	old, err := stores.DecodeCompared(before)
 	if err != nil || sameStores(old, now) {
@@ -196,8 +191,6 @@ func (r *run) see(ctx context.Context, before json.RawMessage, now stores.Compar
 	return r.held.Note(ctx, func(d *stores.Duty) { d.FirstSeen = seen })
 }
 
-// everySliceHasAPlace comes before the first list, since none can be compared without the places and a try of all
-// lists is a load on the stores.
 func (r *run) everySliceHasAPlace(ctx context.Context, store *stores.Store, log string) error {
 	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
 	defer cancel()
@@ -282,7 +275,6 @@ func (r *run) compareOne(ctx context.Context, store *stores.Store, session strin
 	return r.keeper.Compare(ctx, store, session)
 }
 
-// note names in one write what was compared and who is left.
 func (r *run) note(ctx context.Context) error {
 	duty := r.held.Duty()
 	if len(r.left) > stores.DutyMaxOpen || r.named && len(r.left) == len(duty.Open) {
@@ -305,9 +297,6 @@ func (r *run) note(ctx context.Context) error {
 	return nil
 }
 
-// answer deletes the request in the version that was read before the run, and only after the note of the run, since a
-// stop between the two in the other order would lose the request. A newer one is from a session that this run may have
-// passed already.
 func (r *run) answer(ctx context.Context, store *stores.Store) error {
 	if r.request.Value.Data == nil {
 		return nil
@@ -329,7 +318,6 @@ func sameStores(a *stores.Compared, b stores.Compared) bool {
 	return a != nil && a.LogID == b.LogID && a.RecordsID == b.RecordsID
 }
 
-// naming keeps the fields that this build does not know.
 func naming(before json.RawMessage, now stores.Compared) (json.RawMessage, error) {
 	old, err := stores.DecodeCompared(before)
 	if err != nil {

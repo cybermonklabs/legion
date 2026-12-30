@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// end ends the list that the request names, for good. A later list, a handover or another end stays as it is. It
-// returns lists.ErrChanged where another writer was first.
 func (c *listCall) end(ctx context.Context) (native.SessionListResult, error) {
 	at, err := c.settle(ctx, lists.Ask{AllSlices: true, Move: c.record.change})
 	if err != nil {

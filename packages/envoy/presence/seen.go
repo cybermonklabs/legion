@@ -51,7 +51,6 @@ func ReadSeen(ctx context.Context, js jetstream.JetStream, sid string) (Seen, er
 		if err != nil {
 			return Seen{}, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
-		// As in readSession, a key that was stopped or left after the listing calls for a new one.
 		entries, last, again := []PresenceEntry{}, time.Time{}, false
 		unread = nil
 		for i, message := range messages {

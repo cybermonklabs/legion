@@ -30,8 +30,6 @@ func (i Identity) Previous() (name string, through uint64, known bool) {
 		if before == "" || err != nil {
 			return "", 0, false
 		}
-		// The metadata of a recovery stays in the store. Fan-out draws no value above the end of the
-		// recovery that it is for, so a higher one tells of a later loss in this same store.
 		if through <= recovered {
 			id = before
 		}
@@ -53,8 +51,6 @@ func (s *Store) ReadMailboxIdentity(ctx context.Context) (Identity, error) {
 
 func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, error) {
 	connection := s.connection()
-	// The value is read before the store. In the other order a new value could stand beside the end from
-	// before the loss, and a place set to that end would pass the messages that take those numbers next.
 	_, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
 	if err != nil {
 		return Identity{}, fmt.Errorf("stores: read fan-out's loss value for %s: %w", stream, err)

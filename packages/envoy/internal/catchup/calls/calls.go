@@ -1,4 +1,7 @@
 // Package calls answers what a session asks about its mail. It knows no subject, no login and no metric.
+//
+// A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
+// share its places.
 package calls
 
 import (
@@ -20,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The waits of an answer unavailable are drawn at random between Min and Max. The shorter ones are for a sign-in
-// that waited behind others.
 const (
 	RetryMin       = 5 * time.Second
 	RetryMax       = 30 * time.Second
@@ -32,7 +33,6 @@ const (
 // MoveUnknown is counted beside the cases of lists.
 const MoveUnknown lists.Case = "move_unknown"
 
-// The kinds of an entry on a session's list subject, in the words of the rules.
 const (
 	kindList     = "list"
 	kindOwnEnd   = "session_end"
@@ -72,7 +72,8 @@ func (e *Refused) Error() string {
 	return "calls: refused with " + e.Code
 }
 
-// Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap.
+// Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
+// drawn at random between Min and Max, and is shorter for a sign-in that waited behind others.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
 	if !errors.As(err, &again) {
@@ -84,14 +85,11 @@ func Wait(err error) (after time.Duration, gapsFull bool) {
 	return between(RetryMin, RetryMax), again.GapsFull
 }
 
-// overtaken reports whether another writer was first. A lists.TryAgain can have that for its reason, and then
-// deciding anew has been tried already.
 func overtaken(err error) bool {
 	var again *lists.TryAgain
 	return errors.Is(err, lists.ErrChanged) && !errors.As(err, &again)
 }
 
-// notCrowded is the failure of a call that is no sign-in: only a sign-in comes back after the shorter wait.
 func notCrowded(err error) error {
 	var again *lists.TryAgain
 	if !errors.As(err, &again) || !again.Crowded {
@@ -116,7 +114,6 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// lastEntry is the last entry on a settled session's list subject, or nil. rights are those that it states.
 func lastEntry(at lists.State, rights mailrules.ListRights) *mailrules.List {
 	if at.Newest == nil {
 		return nil

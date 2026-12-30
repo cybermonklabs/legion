@@ -106,7 +106,6 @@ func TestTheStorageLoginLearnsWhatTheBucketLacks(t *testing.T) {
 	until := func(t *testing.T, lacks error) {
 		t.Helper()
 		testwait.Until(t, "the storage login to learn: "+lacks.Error(), func() (error, bool) {
-			// A server that is deleting the stream can take a direct get and never answer it.
 			ctx, cancel := context.WithTimeout(within, 3*time.Second)
 			defer cancel()
 			_, err := presence.LastServiceRecord(ctx, s.conn)

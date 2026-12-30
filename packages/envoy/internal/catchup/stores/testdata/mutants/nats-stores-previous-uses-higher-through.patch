@@ -3,9 +3,9 @@
 # must fail: TestThePreviousIdentityUsesTheLowerThrough
 --- a/packages/envoy/internal/catchup/stores/identity.go
 +++ b/packages/envoy/internal/catchup/stores/identity.go
-@@ -33,7 +33,7 @@
- 		// The metadata of a recovery stays in the store. Fan-out draws no value above the end of the
- 		// recovery that it is for, so a higher one tells of a later loss in this same store.
+@@ -31,7 +31,7 @@
+ 			return "", 0, false
+ 		}
  		if through <= recovered {
 -			id = before
 +			id, through = before, recovered

@@ -12,6 +12,6 @@
 -	if r.conn != conn || r.reconnects != reconnects {
 -		return false
 -	}
- 	// The monotonic clock stands still while the machine sleeps, and the wall clock can be set back.
  	if max(now.Sub(r.began), now.Round(0).Sub(r.began.Round(0))) > PrivateFor {
  		return false
+ 	}

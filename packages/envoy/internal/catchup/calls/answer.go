@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// told is what an answer to a call says beside its decision.
 type told struct {
 	// Scope holds the rights of the list that the answer shows.
 	Scope native.CanonicalScope
@@ -19,7 +18,6 @@ type told struct {
 	Saved string
 }
 
-// resultOf is the answer to a decision. at holds the list that the answer shows: after stored the new one.
 func resultOf(d mailrules.ListDecision, at lists.State, beside told) native.SessionListResult {
 	result := native.SessionListResult{Status: d.Status}
 	switch d.Status {
@@ -57,7 +55,6 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 	return list
 }
 
-// leavesOut goes by the topics' text and the rights alone, so it tells nobody that a private project exists.
 func leavesOut(session string, scope native.CanonicalScope, list listentry.List) []native.SessionTopicGap {
 	var out []native.SessionTopicGap
 	noneIsPrivate := visible.PrivateList{State: visible.ListWhole}
@@ -86,7 +83,6 @@ func gapOf(gap *mailrules.Gap) *native.SessionMailPageGap {
 	}
 }
 
-// replacedOf gives each name the one word that needs no handover: this build writes none.
 func replacedOf(names []string) map[string]native.SessionReplaced {
 	if names == nil {
 		return nil

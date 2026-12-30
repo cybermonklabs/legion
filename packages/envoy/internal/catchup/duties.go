@@ -22,8 +22,6 @@ const (
 	dutyLists   = "lists"
 )
 
-// keepDuties does what one replica at a time does for all sessions, whenever this replica is the one. The renewal asks
-// no gate, since the lists would end after 72 hours without it.
 func (s *Service) keepDuties(ctx context.Context) {
 	holder := make([]byte, 16)
 	_, _ = rand.Read(holder)
@@ -56,9 +54,6 @@ func (s *Service) keepDuties(ctx context.Context) {
 	kept.Wait()
 }
 
-// seen tells when a session was last heard, and whether it counts as present: while its presence is live, and while the
-// service was away itself, since a missing presence says nothing then. It must not count as present for longer. The
-// store forgets a presence after an hour, and with it that the list has to be written once more after its session left.
 func (s *Service) seen(ctx context.Context, sid string) (lists.Attendance, error) {
 	p, release := s.hold()
 	defer release()

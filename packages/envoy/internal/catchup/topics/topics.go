@@ -41,20 +41,16 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed []strin
 	others := slices.DeleteFunc(projects, func(project string) bool { return slices.Contains(scope.Projects, project) })
 	parent, subagent := contracts.TaskSubagentTopicOwner(topic)
 	return mailrules.TopicFacts{
-		Session:        session,
-		OwnSubagent:    subagent && parent == session,
-		Allowed:        allowed,
-		ProjectAccess:  accessTo(others, private),
-		NoProjectTopic: namesNone && !leavesProjectOpen(topic),
-		// A limited member's session gets nothing of a public project outside its rights, and only leaves_out can
-		// tell it so.
+		Session:                session,
+		OwnSubagent:            subagent && parent == session,
+		Allowed:                allowed,
+		ProjectAccess:          accessTo(others, private),
+		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
 		ReachesNoProject:       namesNone || len(others) > 0,
 		ReachesPrivateProjects: namesNone,
 	}
 }
 
-// accessTo judges the projects of a topic that the rights do not hold. It is empty where only the unread list could
-// tell.
 func accessTo(others []string, private visible.PrivateList) string {
 	switch {
 	case len(others) == 0:
@@ -67,7 +63,6 @@ func accessTo(others []string, private visible.PrivateList) string {
 	return "open"
 }
 
-// projectPrefixes begin the subjects whose next token can be a project.
 var projectPrefixes = func() []string {
 	const project = "PRJ"
 	var prefixes []string
@@ -80,8 +75,6 @@ var projectPrefixes = func() []string {
 	return prefixes
 }()
 
-// leavesProjectOpen reports whether topic has a wildcard before or at the place of the project, so that it can match
-// messages of any project.
 func leavesProjectOpen(topic string) bool {
 	wildcard := strings.IndexAny(topic, "*>")
 	return wildcard >= 0 && slices.ContainsFunc(projectPrefixes, func(prefix string) bool {

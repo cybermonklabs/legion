@@ -17,8 +17,6 @@ const (
 
 var errNoMailPlace = fmt.Errorf("%d other mail parts were under way", mailPartsAtOnce)
 
-// takeMail puts the mail of request into its presence. A mail that no presence can hold, as one that names a session by
-// more than 200 bytes, is a fault of the mail alone.
 func takeMail(request *native.HeartbeatRequest) {
 	if request.Mail == nil {
 		return
@@ -31,7 +29,6 @@ func takeMail(request *native.HeartbeatRequest) {
 	request.Presence.Mail = &mail
 }
 
-// sendWithMail answers a heartbeat whose presence is written. Whatever is wrong with the mail, the presence stands.
 func (s *Service) sendWithMail(p *logins, reply, sid string, request native.HeartbeatRequest, answer native.HeartbeatAnswer) (outcome string) {
 	mail, counted := s.mailStands(p, sid, request)
 	answer.Mail = &mail

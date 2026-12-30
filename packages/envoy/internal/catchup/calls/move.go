@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The states of the record of a session's moves, in the words of the rules.
 const (
 	moveOpen    = "open"
 	moveClosed  = "closed"
@@ -20,7 +19,6 @@ const (
 	moveUnread  = "unread"
 )
 
-// moveRecord is what the record of a session's moves between its two paths says of the newest one.
 type moveRecord struct {
 	state      string
 	err        error
@@ -31,8 +29,6 @@ type moveRecord struct {
 	topics     []string
 }
 
-// readMove takes each record that stands for a move under way: the form of this build names neither the log's
-// identity at the move nor the end of a move.
 func readMove(ctx context.Context, store *stores.Store, session string) moveRecord {
 	at, _, err := store.ReadTransfer(ctx, session)
 	switch {
@@ -44,16 +40,10 @@ func readMove(ctx context.Context, store *stores.Store, session string) moveReco
 	return moveRecord{state: moveOpen}
 }
 
-// tellsAlone reports whether the record decides without the session's last entry.
 func (r moveRecord) tellsAlone() bool {
 	return r.state != moveMissing && r.state != moveUnread
 }
 
-// admit refuses a session that is on the move, that has moved back, or of which nobody can tell. last is the last
-// entry on its list subject.
-//
-// Only a sign-in names its move. Any other call rests on a list that a sign-in brought, so that list's move stands
-// for it.
 func (c *Calls) admit(session string, record moveRecord, request native.SessionListRequest, last listentry.List) error {
 	cameBy := valueOf(last.CameBy)
 	named := &cameBy
@@ -73,13 +63,10 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	return &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
 }
 
-// stay is how a session came to this path, and what its next list owes to that.
 type stay struct {
 	mailrules.MoveDecision
-	move uint64
-	// old holds the topics of the old path of which the answer has to speak.
-	old []string
-	// saved is the word for the host, empty where the session never moved or its move could not be read.
+	move  uint64
+	old   []string
 	saved string
 }
 
@@ -116,7 +103,6 @@ func savedWord(move uint64, logID string) string {
 	return strconv.FormatUint(move, 10) + "." + logID
 }
 
-// readSavedWord returns nil for a word that savedWord did not make.
 func readSavedWord(word string) *mailrules.MoveSaved {
 	number, logID, _ := strings.Cut(word, ".")
 	move, err := strconv.ParseUint(number, 10, 64)

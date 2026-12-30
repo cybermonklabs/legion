@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
-// PrivateFor is how long one reading of the private projects may count.
+// PrivateFor is how long one reading of the private projects may count, by each of two clocks: the monotonic one stands
+// still while the machine sleeps, and the wall clock can be set back.
 const PrivateFor = 60 * time.Second
 
-// readFor lets a reading outlive one lost answer, which stores waits two seconds for.
 const readFor = 5 * time.Second
 
 // Private holds the last reading of the private projects. It counts only on the connection that made it.
@@ -27,7 +27,6 @@ type Private struct {
 	last *reading
 }
 
-// reading is one look at the private projects. Its list stands once ended is closed.
 type reading struct {
 	conn       *nats.Conn
 	reconnects uint64
@@ -39,8 +38,9 @@ type reading struct {
 func NewPrivate(c clock.Clock) *Private { return &Private{clock: c} }
 
 // List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
-// connection. Calls that come together share one reading. An unread list has the state visible.ListUnread, and one
-// without its key synced visible.ListPartial. Neither is held for the next call.
+// connection. Calls that come together share one reading. It has 5 seconds, so that it outlives one lost answer, which
+// stores waits two seconds for. An unread list has the state visible.ListUnread, and one without its key synced
+// visible.ListPartial. Neither is held for the next call.
 //
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
@@ -79,7 +79,6 @@ func (r *reading) counts(conn *nats.Conn, reconnects uint64, now time.Time) bool
 	if r.conn != conn || r.reconnects != reconnects {
 		return false
 	}
-	// The monotonic clock stands still while the machine sleeps, and the wall clock can be set back.
 	if max(now.Sub(r.began), now.Round(0).Sub(r.began.Round(0))) > PrivateFor {
 		return false
 	}

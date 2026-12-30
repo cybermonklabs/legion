@@ -11,12 +11,9 @@ import (
 )
 
 const (
-	// settleRounds bounds the readings of one call. Each round but the last has written something, or met a writer.
-	settleRounds = 8
-	// passedOverFor is how old the list has to be before one that fan-out has passed over is written once more.
+	settleRounds  = 8
 	passedOverFor = time.Hour
-	// writerHas is how long the writer of an entry has it for itself.
-	writerHas = 5 * time.Second
+	writerHas     = 5 * time.Second
 )
 
 // Settle reads a session until its copy, the log and fan-out's row agree, and puts right what differs. Each failure
@@ -45,8 +42,6 @@ func (k *Keeper) settle(ctx context.Context, session string, c *call) (State, er
 	return State{}, &TryAgain{Why: "the list did not come to rest", Err: met}
 }
 
-// decide goes by the rules once. It reports whether the list is settled. Without an error that is false where it has
-// written something, and then the session is read again.
 func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) {
 	if written, err := k.identities(ctx, c, r); err != nil || written {
 		return false, err
@@ -70,7 +65,6 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	if d.Gap {
 		r.owes = r.lost(d.GapSince, d.OpenStart)
 	}
-	// The rules take an end like a list. Whether it counts as one is their answer to the program's list alone.
 	answer := mailrules.ClassifyListBase(baseFacts(facts))
 	r.NoList = d.Status == "no_list" || answer.Status == "no_list"
 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
@@ -88,7 +82,6 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	return false, &TryAgain{Why: "the rules know no answer: " + d.Status}
 }
 
-// facts reads what the rules can ask of the log only where the copy and the row do not say it already.
 func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.ReconcileFacts, error) {
 	previous, through, _ := r.Log.Previous()
 	f := mailrules.ReconcileFacts{
@@ -124,15 +117,12 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	named := r.row.LogID == r.Log.Name && r.row.LogSeq != 0
 	f.RowExpired = named && r.row.LogSeq < first
 	if f.RowExpired && r.counts && stands(r.CopyAt) && r.finished == nil {
-		// The copy without an entry says that the session has heard of this. Each call would tell it again else.
 		f.Row, f.RowID, f.RowExpired, named = mailrules.LogPosition{}, "", false, false
 	}
 	if named && !f.RowExpired && !(r.counts && (r.names(r.finished) || r.names(r.before))) {
 		if r.atRow, err = k.readAt(ctx, c, r, r.row.LogSeq); err != nil {
 			return f, err
 		}
-		// Nothing at a number that the copy's own has passed is no loss, so it holds up nobody. A list that has gone back
-		// into the log leaves such a row until fan-out has read it.
 		last := r.inLog()
 		above := !r.counts || last == nil || r.row.LogSeq > last.Number
 		if above && r.atRow.Entry == nil && !r.atRow.OtherSubject && !r.atRow.NothingForTenMinutes && r.row.LogSeq >= r.atRow.First {
@@ -150,8 +140,6 @@ func (k *Keeper) facts(ctx context.Context, c *call, r *reading) (mailrules.Reco
 	return f, nil
 }
 
-// backup fills the facts where no copy of the present records stands. The copy can then be an old one from a backup,
-// or missing from it, until all lists were compared or fan-out has passed all that the log held at the change.
 func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.ReconcileFacts) error {
 	duty, err := k.dutyOf(ctx, c, r)
 	if err != nil {
@@ -175,7 +163,6 @@ func (k *Keeper) backup(ctx context.Context, c *call, r *reading, f *mailrules.R
 	return nil
 }
 
-// baseFacts is what the answer to the program's list alone goes by.
 func baseFacts(f mailrules.ReconcileFacts) mailrules.ListBaseFacts {
 	return mailrules.ListBaseFacts{
 		LogID: f.LogID, PreviousLogID: f.PreviousLogID, Through: f.Through, LogLossAt: f.LogLossAt, LogLast: f.LogLast,
@@ -185,10 +172,8 @@ func baseFacts(f mailrules.ReconcileFacts) mailrules.ListBaseFacts {
 	}
 }
 
-// judge asks the rules, and reads what they still want to know into f, once each.
 func (k *Keeper) judge(ctx context.Context, c *call, r *reading, f *mailrules.ReconcileFacts) (mailrules.ReconcileDecision, error) {
 	if !r.counts && f.BackupReached && f.AllSlicesPlaced && r.byRow() == nil && r.row.LogSeq == 0 {
-		// Without a row nothing but the log itself can say which list the session has.
 		if !c.holder {
 			return mailrules.ReconcileDecision{}, &TryAgain{Why: "only the comparison of all lists can find the session's last entry"}
 		}
@@ -235,7 +220,6 @@ func (k *Keeper) askLast(ctx context.Context, c *call, r *reading, f *mailrules.
 	return err
 }
 
-// take goes by the list that the copy names, or by none. The record has the gap before the copy forgets what shows it.
 func (k *Keeper) take(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision) (bool, error) {
 	copied := stands(r.CopyAt)
 	if c.holder && !copied && d.Entry == nil {
@@ -264,8 +248,6 @@ func (k *Keeper) take(ctx context.Context, c *call, r *reading, d mailrules.Reco
 	return counted, nil
 }
 
-// takeOver makes an entry that stands in the log the newest one of the copy. The session's record first gets the gap
-// and the rights that the entry names, since a receipt under other rights moves no place.
 func (k *Keeper) takeOver(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision) error {
 	if d.Alarm {
 		k.settings.Found(ListForeign, r.Session)
@@ -277,7 +259,6 @@ func (k *Keeper) takeOver(ctx context.Context, c *call, r *reading, d mailrules.
 	return nil
 }
 
-// adopt writes the record and then the copy for an entry that the log holds.
 func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules.ListEntry, mark *mailrules.WholeWanted, gap *mailrules.Gap) error {
 	list := r.bodies[entry.WriteID]
 	rights := func(record *stores.Session) error {
@@ -306,8 +287,6 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 	return k.copy(ctx, c, r, next)
 }
 
-// repair writes the newest list into the log once more. It reports true only for a list that fan-out has passed over
-// within the last hour: it stands, so the calls go on by it, and only what answer finds lost is owed.
 func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.ReconcileDecision, answer mailrules.ListBaseDecision) (bool, error) {
 	finished := *r.finished
 	above := func(entry *mailrules.ListEntry) bool {
@@ -343,8 +322,6 @@ func (k *Keeper) repair(ctx context.Context, c *call, r *reading, d mailrules.Re
 	return false, k.finish(ctx, c, r, false)
 }
 
-// meets decides about an entry that somebody has begun. It reports whether the call goes on beside it: a renewal
-// changes nothing in the list.
 func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	w := r.Copy.Writing
 	if w.LogID != r.Log.Name {
@@ -367,8 +344,6 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	return false, k.finish(ctx, c, r, true)
 }
 
-// askComparison asks the holder of the duty to compare all lists: what the log lacks of one session it can lack of
-// others, whose agents may be suspended and ask nothing.
 func (k *Keeper) askComparison(ctx context.Context, c *call, r *reading, seq uint64) error {
 	at, _, err := c.store.ReadComparison(ctx)
 	if err == nil && stands(at) {

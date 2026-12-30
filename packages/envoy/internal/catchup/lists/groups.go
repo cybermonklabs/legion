@@ -22,8 +22,6 @@ const (
 	groupReads = 4
 )
 
-// groups are the runs of 1,000 numbers of the log whose ends this replica has read in the last minute. The server
-// then has their blocks in memory, so that the condition of a write loads none while other writes wait.
 type groups struct {
 	flights singleflight.Group
 	reads   chan struct{}
@@ -36,11 +34,12 @@ func newGroups() groups {
 	return groups{reads: make(chan struct{}, groupReads), read: make(map[uint64]time.Time)}
 }
 
-// AwaitGroup waits until both ends of the group of seq were read in the last minute. It ends after SignInWait, or
-// earlier with ctx, whose deadline can hold the wait for a place too.
+// AwaitGroup waits until both ends of the group of seq, 1,000 numbers of the log, were read in the last minute. The
+// server then has their blocks in memory, so that the condition of a write loads none while other writes wait. For that
+// a number without a message is as good. It ends after SignInWait, or earlier with ctx, whose deadline can hold the wait
+// for a place too.
 func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
 	return k.groups.await(ctx, k.settings.Clock, seq, func(ctx context.Context, seq uint64) error {
-		// The server's work is wanted and not the message, so an answer without one is as good.
 		if _, err := store.ReadLog(ctx, seq); err != nil && !stores.MissingNumber(err) {
 			return err
 		}
@@ -79,7 +78,6 @@ func (g *groups) fresh(c clock.Clock, group uint64) bool {
 	return known && c.Now().Sub(at) < groupFor
 }
 
-// load goes on when its first caller has gone, since the next try of each caller finds the group read then.
 func (g *groups) load(ctx context.Context, c clock.Clock, group uint64, load func(context.Context, uint64) error) error {
 	g.reads <- struct{}{}
 	defer func() { <-g.reads }()

@@ -13,11 +13,9 @@ import (
 
 const (
 	storeTimeout = 3 * time.Second
-	// sendRounds bounds how often one call sends. After a refusal it sends again only for what it found in the log.
-	sendRounds = 4
+	sendRounds   = 4
 )
 
-// writeTimeout leaves half of the time for the reading that a write without an answer needs.
 func writeTimeout(ctx context.Context) time.Duration {
 	deadline, bounded := ctx.Deadline()
 	if !bounded {
@@ -27,7 +25,10 @@ func writeTimeout(ctx context.Context) time.Duration {
 }
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
-// newest one. A stop between two of these leaves an entry that whoever meets it finishes.
+// newest one. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has
+// finished in between counts as stored by this call.
+//
+// Each write has at most half of the time that is left, since one without an answer needs a reading after it.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
@@ -71,7 +72,6 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	}
 	err = k.finish(ctx, c, r, false)
 	if errors.Is(err, ErrChanged) {
-		// Somebody can have taken the entry up and finished it. Then this call has stored it all the same.
 		if r, err = k.read(ctx, c, r.Session); err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
 			err = &TryAgain{Why: "somebody else finishes the list"}
 		}
@@ -97,7 +97,6 @@ func begin(attempt mailrules.ListWrite, list listentry.List, why Why, now int64)
 	}, err
 }
 
-// inLog is the finished entry if its number counts in the present log.
 func (r *reading) inLog() *mailrules.ListEntry {
 	if r.finished != nil && r.finished.LogID == r.Log.Name {
 		return r.finished
@@ -112,7 +111,6 @@ func (r *reading) markAbove() *mailrules.LogPosition {
 	return &r.Mark.Above
 }
 
-// copy writes next over the copy that was read, and goes on by it.
 func (k *Keeper) copy(ctx context.Context, c *call, r *reading, next stores.ListCopy) error {
 	next.RecordsID = r.CopyAt.StoreID
 	if next.LogID == "" {
@@ -134,8 +132,6 @@ func (k *Keeper) copy(ctx context.Context, c *call, r *reading, next stores.List
 	return k.derive(c, r)
 }
 
-// storedMark is mark in the form of a copy whose numbers count under logID. A number of another log means nothing
-// there, and then the whole list is wanted whatever number a program names.
 func storedMark(old stores.ListCopy, logID string, mark *mailrules.WholeWanted) *stores.WholeWanted {
 	if mark != nil && mark.Above.LogID != "" && mark.Above.LogID != logID {
 		mark = &mailrules.WholeWanted{Every: true, Since: mark.Since}
@@ -147,8 +143,6 @@ func sameMark(a, b *mailrules.WholeWanted) bool {
 	return a == b || a != nil && b != nil && *a == *b
 }
 
-// finish brings the entry that the copy says is being written into the log, and then its number into the copy. again
-// says that somebody else has begun it, so that an earlier sending can have landed, or can still land.
 func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) error {
 	if again {
 		if err := k.takeUp(ctx, c, r); err != nil {
@@ -166,8 +160,6 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 	return &TryAgain{Why: "the log refuses the list again and again"}
 }
 
-// takeUp says in the copy that this replica goes on with the entry, so that nobody else does. An entry that waits for
-// the log to grow back is left alone.
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
 	if err := k.noteLoss(ctx, c, r); err != nil {
 		return err
@@ -182,15 +174,12 @@ func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
 	return k.copy(ctx, c, r, next)
 }
 
-// noteLoss tells the loss of a list that goes back, and opens the mailboxes behind it again, before the log gets it.
-// The word in the copy stands for both, so a stop between the two writes tells the loss twice and never hides it.
 func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	if Why(r.Copy.Writing.Why) != Lost || r.Copy.Writing.Noted {
 		return nil
 	}
 	gap := r.owes
 	if gap == nil && (r.Copy.LogID == r.Log.Name || !stands(r.RecordAt)) {
-		// Under a new identity of the log the record got its gap in the write that gave it the new name.
 		gap = r.lost(mailrules.LostGapStart(c.now, nil))
 	}
 	names, err := behind(ctx, c.store, r.Session)
@@ -210,7 +199,6 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 	return k.copy(ctx, c, r, next)
 }
 
-// sending asks the rules whether the entry may go into the log now.
 func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {
 	w := r.Copy.Writing
 	attempt, err := forms.Unfinished(w)
@@ -238,8 +226,6 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 	return send, nil
 }
 
-// send sends the entry once. It reports false where the log holds something else and the copy now says what goes in
-// instead.
 func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (bool, error) {
 	var err error
 	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
@@ -259,7 +245,6 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 		return false, err
 	}
 	attempt := decision.Write
-	// The store's own id is the condition here. The name of the log has fan-out's loss value behind it.
 	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", err)
@@ -267,10 +252,8 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 	return k.landed(ctx, c, r, attempt, got, again)
 }
 
-// landed goes by what stands in the log after a sending. Neither a refusal nor silence proves anything by itself.
 func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailrules.ListWrite, got stores.ListWrite, again bool) (_ bool, err error) {
 	why := Why(r.Copy.Writing.Why)
-	// The log ends no lower than an entry that it has just named. The next write from this state goes by that.
 	last := &r.Log.Info.State.LastSeq
 	*last = max(*last, got.Revision, got.Current.Value.Seq)
 	if got.Operation == stores.Stored {
@@ -302,7 +285,6 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 	return k.rewrite(ctx, c, r, nil, nil, r.Mark)
 }
 
-// after is what stays of the mark once entry is the newest one, and the gap that has to be noted before the mark goes.
 func (r *reading) after(entry mailrules.ListEntry, program bool) (*mailrules.WholeWanted, *mailrules.Gap) {
 	var finished mailrules.ListEntry
 	if r.finished != nil {
@@ -315,8 +297,6 @@ func (r *reading) after(entry mailrules.ListEntry, program bool) (*mailrules.Who
 	return mark, r.lost(*since, false)
 }
 
-// rewrite decides what goes into the log instead of what stands there. It reports true where the log holds the right
-// entry already, and then the copy has it. Else the copy says that its list is being written again.
 func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
 	var finished mailrules.ListEntry
 	if r.finished != nil {
@@ -342,7 +322,6 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	}
 	landing := r.highest()
 	if finished.WriteID == "" && recovered == nil && landing == nil {
-		// Nothing was finished yet, so there is nothing to put back. The program sends its list again.
 		next := r.Copy
 		next.LogID, next.Writing, next.WholeWanted = r.Log.Name, nil, storedMark(r.Copy, r.Log.Name, mark)
 		return true, k.copy(ctx, c, r, next)
@@ -377,7 +356,6 @@ func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *ma
 	return false, k.copy(ctx, c, r, stored)
 }
 
-// settleOn takes an entry that the log holds instead of the one that was being written.
 func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {
 	ours := begun != nil && begun.Entry.WriteID == taken.WriteID
 	if !ours && (r.finished == nil || r.finished.WriteID != taken.WriteID) {
@@ -394,8 +372,6 @@ func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailru
 	return k.adopt(ctx, c, r, taken, mark, gap)
 }
 
-// highest is the last entry on the session's subject as far as this reading knows it. The log refuses a write on any
-// other, and then it names the right one.
 func (r *reading) highest() *mailrules.ListEntry {
 	if r.met {
 		return r.landing
@@ -409,7 +385,6 @@ func (r *reading) highest() *mailrules.ListEntry {
 	return out
 }
 
-// recordLog is the log that the record names. A session without a record has noted no loss.
 func (r *reading) recordLog() string {
 	if !stands(r.RecordAt) {
 		return ""

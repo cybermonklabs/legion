@@ -3,8 +3,8 @@
 # must fail: TestANewMailboxCutsTheRecordWithItsGap
 --- a/packages/envoy/internal/catchup/lists/record.go
 +++ b/packages/envoy/internal/catchup/lists/record.go
-@@ -183,7 +183,7 @@
- // start is when a loss of a store began. Only the loss right after the identity that the record names has a sure one.
+@@ -174,7 +174,7 @@
+ 
  func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
  	if known {
 -		return int64(now.Loss.At), false

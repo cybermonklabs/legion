@@ -5,11 +5,10 @@
 # must fail: TestWhereAndHowLongAReadingCounts/after_the_machine_slept
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -79,10 +79,6 @@
+@@ -79,9 +79,6 @@
  	if r.conn != conn || r.reconnects != reconnects {
  		return false
  	}
--	// The monotonic clock stands still while the machine sleeps, and the wall clock can be set back.
 -	if max(now.Sub(r.began), now.Round(0).Sub(r.began.Round(0))) > PrivateFor {
 -		return false
 -	}

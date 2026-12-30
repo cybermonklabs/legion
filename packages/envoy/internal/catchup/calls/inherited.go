@@ -17,7 +17,6 @@ import (
 // readsAtOnce bounds one heartbeat's share of the replica's places: it can have to read a thousand names.
 const readsAtOnce = 16
 
-// inheritance is what waits in the mailboxes of the replaced sessions that lead to one session.
 type inheritance struct {
 	newest     map[string]uint64
 	gaps       bool
@@ -32,7 +31,6 @@ type link struct {
 	lost bool
 }
 
-// inherited reads each unfinished mailbox whose session leads to that of at.
 func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.State) (inheritance, error) {
 	out := inheritance{newest: map[string]uint64{}}
 	links := map[string]link{at.Session: linkOf(at.Session, at.Newest, at.NewestList)}

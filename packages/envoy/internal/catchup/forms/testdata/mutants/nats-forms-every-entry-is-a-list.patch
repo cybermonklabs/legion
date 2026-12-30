@@ -3,9 +3,9 @@
 # must fail: TestAnEntryGoesBackAsWhatItWas
 --- a/packages/envoy/internal/catchup/forms/list.go
 +++ b/packages/envoy/internal/catchup/forms/list.go
-@@ -267,11 +267,7 @@
+@@ -264,11 +264,7 @@
+ 		list.FirstSeq = &entry.FirstNumber
  	}
- 	// A repeat is no sign-in, and only a repeat names its first writing.
  	list.SignIn = stored.SignIn && entry.FirstWrite == ""
 -	if stored.Handover != nil {
 -		handover := *stored.Handover

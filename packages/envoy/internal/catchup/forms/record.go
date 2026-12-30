@@ -187,7 +187,6 @@ func positionIn(raw json.RawMessage, logID string) (*mailrules.Position, error) 
 	return &at, nil
 }
 
-// placed is at written on stored. 0 is a number of no log.
 func placed(stored stores.CopyPosition, at mailrules.Position, logID string) stores.CopyPosition {
 	stored.Seq, stored.LogSeq, stored.LogID = at.Seq, at.LogSeq, ""
 	if at.LogSeq != 0 && at.LogID != logID {
@@ -220,7 +219,6 @@ func putObject(raw json.RawMessage, value any) (json.RawMessage, error) {
 	return jsonobject.EncodeFrom(stored, value)
 }
 
-// putGaps says noted of each new gap: a gap that stands in the record has been noted there.
 func putGaps(raw json.RawMessage, gaps []mailrules.Gap) (json.RawMessage, error) {
 	stored, err := stores.DecodeGaps(raw)
 	if err != nil {

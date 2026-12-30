@@ -42,8 +42,6 @@ func (s *Service) take(p *logins, msg *nats.Msg) {
 	})
 }
 
-// serve writes the presence of a heartbeat and answers it. It leaves the answer to withMail where the heartbeat brings
-// mail, so that a mail part that takes long holds no place of the presences.
 func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, withMail func() string) {
 	sid, contextID, _ := strings.Cut(strings.TrimPrefix(msg.Subject, heartbeatPrefix), ".")
 	var request native.HeartbeatRequest

@@ -94,8 +94,6 @@ func (p *logins) subscribed(ctx context.Context) error {
 	return nil
 }
 
-// serving asks whether the NATS servers of both connections have a build on which the service may give out mail. The
-// wait for a connection's server heeds no context, so all who ask at a time wait for one question beside them.
 func (p *logins) serving(ctx context.Context) error {
 	answer := p.askedGate.DoChan("", func() (any, error) { return nil, p.gate.Serving(context.Background()) })
 	select {
@@ -106,8 +104,6 @@ func (p *logins) serving(ctx context.Context) error {
 	}
 }
 
-// unlessEnded gives what call returns, or ctx's error once ctx has ended. late, where it is not nil, gets what a call
-// that was left behind returns without an error.
 func unlessEnded[T any](ctx context.Context, call func() (T, error), late func(T)) (T, error) {
 	type returned struct {
 		value T
