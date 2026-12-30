@@ -14,14 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func listenerClients(t *testing.T, listener http.Handler) (*listenerwire.Client, *dispatchenvoy.Client) {
+func listenerClients(t *testing.T, listener http.Handler) (*listenerclient.Client, *dispatchenvoy.Client) {
 	t.Helper()
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	return &listenerwire.Client{URL: server.URL, HTTP: server.Client()},
+	return &listenerclient.Client{URL: server.URL, HTTP: server.Client()},
 		dispatchenvoy.New(server.URL, dispatchenvoy.WithHTTPClient(server.Client()), dispatchenvoy.WithClock(clocktest.Held()))
 }
 
@@ -30,7 +31,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	d, now := stalledSessionsRig(t)
 	wire, dispatch := listenerClients(t, v1Routes(t, d))
 
-	if rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true}); err != nil || len(rows) != 0 {
+	if rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err != nil || len(rows) != 0 {
 		t.Fatalf("listenerwire's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 	if rows, err := dispatch.Sessions(t.Context()); err != nil || rows == nil || len(rows) != 0 {
@@ -61,7 +62,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer, err := wire.Role(t.Context(), row.role)
-			var refusal *listenerwire.Refusal
+			var refusal *listenerclient.Refusal
 			switch {
 			case row.refused == nil:
 				if err != nil || answer.Holder != row.holder || answer.HolderState != row.state {
@@ -100,15 +101,15 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 			want []string
 		}{
 			{"listenerwire, asked for the live ones", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{})
+				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{})
 				return sessionStates(rows), err
 			}, both[:1]},
 			{"listenerwire, asked for both", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true})
+				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
 				return sessionStates(rows), err
 			}, both},
 			{"listenerwire, asked by id", func() ([]string, error) {
-				rows, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: ids[2:], Unresponsive: true})
+				rows, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: ids[2:], Unresponsive: true})
 				return sessionStates(rows), err
 			}, both[1:]},
 			{"Dispatch", func() ([]string, error) {
@@ -156,8 +157,8 @@ func TestTheListenersClientsReadItsRefillingLists(t *testing.T) {
 	})
 	wire, dispatch := listenerClients(t, rig.handler)
 
-	_, err := wire.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true})
-	var refusal *listenerwire.Refusal
+	_, err := wire.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+	var refusal *listenerclient.Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refusal.Header.Get("Retry-After") != "5" {
 		t.Errorf("listenerwire's Sessions = %v, want a *Refusal of status 503 with Retry-After 5", err)
 	}

@@ -1,4 +1,6 @@
-package listenerwire
+// Package listenerclient calls the listener's HTTP API. The bodies that it sends and reads are
+// listenerwire's.
+package listenerclient
 
 import (
 	"bytes"
@@ -10,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Doer sends one request, as *http.Client does. A caller that finds its token anew for each call,
@@ -152,37 +156,37 @@ func list[Row any](ctx context.Context, c *Client, path string) ([]Row, error) {
 }
 
 // Subscribe registers a session, or renews it, and its topics.
-func (c *Client) Subscribe(ctx context.Context, r SubscribeRequest) (SubscribeResponse, error) {
-	var answer SubscribeResponse
+func (c *Client) Subscribe(ctx context.Context, r listenerwire.SubscribeRequest) (listenerwire.SubscribeResponse, error) {
+	var answer listenerwire.SubscribeResponse
 	_, err := c.Call(ctx, http.MethodPost, "/v1/interests/subscribe", r, &answer)
 	return answer, err
 }
 
 // Unsubscribe removes topics from a session's interests and returns the topics the listener says
 // it removed.
-func (c *Client) Unsubscribe(ctx context.Context, r UnsubscribeRequest) ([]string, error) {
-	var answer UnsubscribeResponse
+func (c *Client) Unsubscribe(ctx context.Context, r listenerwire.UnsubscribeRequest) ([]string, error) {
+	var answer listenerwire.UnsubscribeResponse
 	_, err := c.Call(ctx, http.MethodPost, "/v1/interests/unsubscribe", r, &answer)
 	return answer.Removed, err
 }
 
-// Publish publishes a message on a topic. A caller that needs the listener's PublishResponse asks
-// by Call.
-func (c *Client) Publish(ctx context.Context, r PublishRequest) error {
+// Publish publishes a message on a topic. A caller that needs the listener's answer, a
+// listenerwire.PublishResponse, asks by Call.
+func (c *Client) Publish(ctx context.Context, r listenerwire.PublishRequest) error {
 	_, err := c.Call(ctx, http.MethodPost, "/v1/messages/publish", r, nil)
 	return err
 }
 
 // SessionsQuery narrows a read of the sessions. No IDs asks for every session, and one read takes
-// at most MaxSessionQueryIDs of them. Unresponsive asks for the sessions that are past the live
-// window but not gone beside the live ones.
+// at most listenerwire.MaxSessionQueryIDs of them. Unresponsive asks for the sessions that are past
+// the live window but not gone beside the live ones.
 type SessionsQuery struct {
 	IDs          []string
 	Unresponsive bool
 }
 
 // Sessions reads the sessions the listener holds a registration for.
-func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]SessionInfo, error) {
+func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]listenerwire.SessionInfo, error) {
 	query := url.Values{}
 	if len(q.IDs) > 0 {
 		query.Set("ids", strings.Join(q.IDs, ","))
@@ -194,25 +198,26 @@ func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]SessionInfo, 
 	if len(query) > 0 {
 		path += "?" + query.Encode()
 	}
-	return list[SessionInfo](ctx, c, path)
+	return list[listenerwire.SessionInfo](ctx, c, path)
 }
 
 // Role reads who holds a role. A role with no live holder is a *Refusal with status 404, whose body,
-// a RoleRefusal, names an unresponsive holder and its state.
-func (c *Client) Role(ctx context.Context, role string) (RoleHolder, error) {
-	var answer RoleHolder
+// a listenerwire.RoleRefusal, names the holder and its state where the role has one that is
+// unresponsive or gone.
+func (c *Client) Role(ctx context.Context, role string) (listenerwire.RoleHolder, error) {
+	var answer listenerwire.RoleHolder
 	_, err := c.Call(ctx, http.MethodGet, "/v1/roles/"+url.PathEscape(role)+"?include=unresponsive", nil, &answer)
 	return answer, err
 }
 
 // Interests reads the stored topic subscriptions, or with a subject only the rows with a topic
 // that delivers a message published on it, each narrowed to those topics.
-func (c *Client) Interests(ctx context.Context, subject string) ([]InterestRow, error) {
+func (c *Client) Interests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
 	path := "/v1/interests/"
 	if subject != "" {
 		path += "?subject=" + url.QueryEscape(subject)
 	}
-	return list[InterestRow](ctx, c, path)
+	return list[listenerwire.InterestRow](ctx, c, path)
 }
 
 // EndSession removes a session's registration.

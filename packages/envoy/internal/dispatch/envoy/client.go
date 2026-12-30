@@ -1,5 +1,5 @@
 // Package envoy is Dispatch's client for the Envoy listener's HTTP control API
-// (cmd/listener/api.go). It calls the listener through listenerwire.Client, so every body it sends
+// (cmd/listener/api.go). It calls the listener through listenerclient.Client, so every body it sends
 // and every answer it reads is the listener's own type, and adds what is Dispatch's: its identity at
 // the listener, the window of a call, and the errors below.
 package envoy
@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -548,22 +549,22 @@ func (c *Client) newCall(method, path string) *listenerCall {
 	}
 }
 
-func (call *listenerCall) listener() *listenerwire.Client {
-	return &listenerwire.Client{URL: call.client.baseURL, HTTP: call}
+func (call *listenerCall) listener() *listenerclient.Client {
+	return &listenerclient.Client{URL: call.client.baseURL, HTTP: call}
 }
 
-func (call *listenerCall) ask(ctx context.Context, query string, body, answer any) (int, *listenerwire.Refusal, error) {
+func (call *listenerCall) ask(ctx context.Context, query string, body, answer any) (int, *listenerclient.Refusal, error) {
 	status, err := call.listener().Call(ctx, call.method, call.path+query, body, answer)
 	refusal, err := call.outcome(err)
 	return status, refusal, err
 }
 
-func (call *listenerCall) outcome(err error) (*listenerwire.Refusal, error) {
-	var refusal *listenerwire.Refusal
+func (call *listenerCall) outcome(err error) (*listenerclient.Refusal, error) {
+	var refusal *listenerclient.Refusal
 	if errors.As(err, &refusal) {
 		return refusal, nil
 	}
-	var unread *listenerwire.UnreadError
+	var unread *listenerclient.UnreadError
 	if errors.As(err, &unread) {
 		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnavailable, call.answers, unread.Err)
 	}
@@ -751,7 +752,7 @@ func (c *Client) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 
 func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire.SessionInfo, error) {
 	call := c.newCall(http.MethodGet, "/v1/sessions")
-	rows, err := call.listener().Sessions(ctx, listenerwire.SessionsQuery{IDs: ids, Unresponsive: true})
+	rows, err := call.listener().Sessions(ctx, listenerclient.SessionsQuery{IDs: ids, Unresponsive: true})
 	refusal, err := call.outcome(err)
 	switch {
 	case err != nil:
@@ -876,7 +877,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	return holder, nil
 }
 
-func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerwire.Refusal) (Session, error) {
+func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Refusal) (Session, error) {
 	var refusal listenerwire.RoleRefusal
 	if err := decodeRefusal(answer, &refusal); err != nil {
 		return Session{}, listenerRefusal(answer, "")
@@ -1007,7 +1008,7 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
-func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerwire.Refusal, error) {
+func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {
 	call := c.newCall(http.MethodGet, "/v1/registry/"+url.PathEscape(sessionID))
 	call.answers = named
 	_, refusal, err := call.ask(ctx, "?view="+view, nil, answer)
@@ -1050,16 +1051,16 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 	return info, nil
 }
 
-func (c *Client) get(ctx context.Context, path, query string, answer any) (*listenerwire.Refusal, error) {
+func (c *Client) get(ctx context.Context, path, query string, answer any) (*listenerclient.Refusal, error) {
 	_, refusal, err := c.newCall(http.MethodGet, path).ask(ctx, query, nil, answer)
 	return refusal, err
 }
 
-func decodeRefusal(refusal *listenerwire.Refusal, body any) error {
+func decodeRefusal(refusal *listenerclient.Refusal, body any) error {
 	return json.NewDecoder(bytes.NewReader(refusal.Body)).Decode(body)
 }
 
-func unavailableGetStatus(refusal *listenerwire.Refusal) error {
+func unavailableGetStatus(refusal *listenerclient.Refusal) error {
 	err := fmt.Errorf("%w: %s returned %d", ErrUnavailable, refusal.Route, refusal.Status)
 	var failure listenerwire.APIError
 	if decodeRefusal(refusal, &failure) == nil && failure.Error != "" {
@@ -1289,7 +1290,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	return result, nil
 }
 
-func (c *Client) post(ctx context.Context, path string, limitPassed func() bool, body, answer any) (int, *listenerwire.Refusal, error) {
+func (c *Client) post(ctx context.Context, path string, limitPassed func() bool, body, answer any) (int, *listenerclient.Refusal, error) {
 	var written atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
@@ -1330,7 +1331,7 @@ func sendTransportError(route string, err error, requestWritten bool) error {
 	return unreachable(fmt.Errorf("%w: POST %s: %w", ErrUnavailable, route, err))
 }
 
-func listenerResponseError(refusal *listenerwire.Refusal) error {
+func listenerResponseError(refusal *listenerclient.Refusal) error {
 	var body listenerwire.APIError
 	if err := decodeRefusal(refusal, &body); err != nil {
 		return listenerRefusal(refusal, "")
@@ -1351,7 +1352,7 @@ func listenerResponseError(refusal *listenerwire.Refusal) error {
 // the listener did answer; it is ErrUnavailable and ErrUnreachable too, as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
 
-func listenerRefusal(refusal *listenerwire.Refusal, reason string) error {
+func listenerRefusal(refusal *listenerclient.Refusal, reason string) error {
 	code := refusal.Status
 	if reason != "" {
 		if listenerwire.Outage(code) {
@@ -1362,7 +1363,7 @@ func listenerRefusal(refusal *listenerwire.Refusal, reason string) error {
 	return unavailableStatus(code, fmt.Errorf("%w: listener returned %d", ErrUnavailable, code))
 }
 
-func listFailure(refusal *listenerwire.Refusal) error {
+func listFailure(refusal *listenerclient.Refusal) error {
 	var body listenerwire.APIError
 	if refusal.Status == http.StatusServiceUnavailable && decodeRefusal(refusal, &body) == nil && body.Code == listenerRefillingCode {
 		return &RefillingError{RetryAfter: refusal.Header.Get("Retry-After"), route: refusal.Route, reason: body.Error}

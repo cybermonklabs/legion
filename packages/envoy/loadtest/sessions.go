@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/relaywire"
@@ -129,12 +130,12 @@ const listenerSessionsRoute = "/v1/sessions"
 
 const listenerAnswerLimit = 16 << 20
 
-func newListenerClient(url, token string, sender listenerwire.Doer) *listenerwire.Client {
-	return &listenerwire.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
+func newListenerClient(url, token string, sender listenerclient.Doer) *listenerclient.Client {
+	return &listenerclient.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
 }
 
 type registrar struct {
-	listener      *listenerwire.Client
+	listener      *listenerclient.Client
 	bodies        []listenerwire.SubscribeRequest
 	registered    []bool
 	ok, errs      atomic.Int64
@@ -146,7 +147,7 @@ func (r *registrar) register(ctx context.Context, i int) error {
 	body := r.bodies[i]
 	body.Delivery = r.relay.delivery(i)
 	ans, err := r.listener.Subscribe(ctx, body)
-	var refusal *listenerwire.Refusal
+	var refusal *listenerclient.Refusal
 	if errors.As(err, &refusal) {
 		return fmt.Errorf("%d %s", refusal.Status, trunc(refusal.Body))
 	}
@@ -409,7 +410,7 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 
 type censusRegistrar struct {
 	plan     *listenerPopulation
-	listener *listenerwire.Client
+	listener *listenerclient.Client
 	log      *log.Logger
 	mu       sync.Mutex
 	err      error

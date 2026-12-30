@@ -23,7 +23,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerclient"
 )
 
 type stackFile struct {
@@ -557,7 +557,7 @@ func checkStack(ctx context.Context, e endpoints) error {
 	}
 	listener := newListenerClient(e.listener, e.listenerToken, client)
 	_, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)
-	var refusal *listenerwire.Refusal
+	var refusal *listenerclient.Refusal
 	if errors.As(err, &refusal) {
 		return fmt.Errorf("guard: listener check failed: GET %s%s with the stack's listener token answered %d %s", redactURL(e.listener), listenerSessionsRoute, refusal.Status, trunc(refusal.Body))
 	}

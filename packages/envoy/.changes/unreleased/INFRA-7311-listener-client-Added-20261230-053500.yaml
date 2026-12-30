@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  `listenerwire.Client` calls the listener's `/v1` API with the package's own request and answer
-  types. A status outside 2xx is a `*Refusal` with the status, header and body, and a 2xx answer
+  `listenerclient.Client` calls the listener's `/v1` API with the request and answer types of
+  `listenerwire`. A status outside 2xx is a `*Refusal` with the status, header and body, and a 2xx answer
   that breaks off, does not decode or passes the client's `AnswerLimit` is an `*UnreadError`.
   Dispatch and its load test call the listener through it, in place of a client each.
 

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -57,8 +58,8 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 	return sample, nil
 }
 
-func readListenerCensus(ctx context.Context, client *listenerwire.Client) (listenerCensusSample, error) {
-	sessions, err := client.Sessions(ctx, listenerwire.SessionsQuery{Unresponsive: true})
+func readListenerCensus(ctx context.Context, client *listenerclient.Client) (listenerCensusSample, error) {
+	sessions, err := client.Sessions(ctx, listenerclient.SessionsQuery{Unresponsive: true})
 	if err != nil {
 		return listenerCensusSample{}, err
 	}

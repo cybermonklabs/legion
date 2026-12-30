@@ -1,4 +1,4 @@
-package listenerwire_test
+package listenerclient_test
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,11 +21,11 @@ type doerFunc func(*http.Request) (*http.Response, error)
 
 func (do doerFunc) Do(request *http.Request) (*http.Response, error) { return do(request) }
 
-func answering(t *testing.T, answer http.HandlerFunc) *listenerwire.Client {
+func answering(t *testing.T, answer http.HandlerFunc) *listenerclient.Client {
 	t.Helper()
 	server := httptest.NewServer(answer)
 	t.Cleanup(server.Close)
-	return &listenerwire.Client{URL: server.URL, HTTP: server.Client()}
+	return &listenerclient.Client{URL: server.URL, HTTP: server.Client()}
 }
 
 func cutShort(w http.ResponseWriter, status int, body string) {
@@ -66,7 +67,7 @@ func TestARefusalCarriesTheListenersStatusHeaderAndBody(t *testing.T) {
 				row.answer(w, r)
 			})
 			_, err := client.Role(t.Context(), "a/b")
-			var refusal *listenerwire.Refusal
+			var refusal *listenerclient.Refusal
 			if !errors.As(err, &refusal) {
 				t.Fatalf("Role = %v, want a *Refusal", err)
 			}
@@ -115,11 +116,11 @@ func TestEveryClientCallAsksItsRouteWithTheBearerOnlyWhenThereIsOne(t *testing.T
 				return client.Publish(t.Context(), listenerwire.PublishRequest{Topic: "notifications.team.a"})
 			}, `POST /v1/messages/publish %s ["application/json"] {"topic":"notifications.team.a"}`},
 			{func() error {
-				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{})
+				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
 				return err
 			}, `GET /v1/sessions %s [] `},
 			{func() error {
-				_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{IDs: []string{"a", "b"}, Unresponsive: true})
+				_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{IDs: []string{"a", "b"}, Unresponsive: true})
 				return err
 			}, `GET /v1/sessions?ids=a%%2Cb&include=unresponsive %s [] `},
 			{func() error {
@@ -156,21 +157,21 @@ func TestATakenCallWhoseAnswerCannotBeReadIsAnUnreadError(t *testing.T) {
 	whole := func(body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
 	}
-	sessions := func(client *listenerwire.Client) error {
-		rows, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{})
+	sessions := func(client *listenerclient.Client) error {
+		rows, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{})
 		if err == nil && (len(rows) != 1 || rows[0].SessionID != "ses_a") {
 			return fmt.Errorf("Sessions = %+v, want the one session ses_a", rows)
 		}
 		return err
 	}
-	publish := func(client *listenerwire.Client) error {
+	publish := func(client *listenerclient.Client) error {
 		return client.Publish(t.Context(), listenerwire.PublishRequest{})
 	}
 	for _, row := range []struct {
 		name   string
 		answer http.HandlerFunc
 		limit  int64
-		call   func(*listenerwire.Client) error
+		call   func(*listenerclient.Client) error
 		want   string
 	}{
 		{"a list of the limit's size", whole(list), int64(len(list)), sessions, ""},
@@ -200,7 +201,7 @@ func TestATakenCallWhoseAnswerCannotBeReadIsAnUnreadError(t *testing.T) {
 				}
 				return
 			}
-			var unread *listenerwire.UnreadError
+			var unread *listenerclient.UnreadError
 			if !errors.As(err, &unread) || err.Error() != row.want {
 				t.Fatalf("the call = %v, want an *UnreadError reading %q", err, row.want)
 			}
@@ -214,7 +215,7 @@ func TestATakenCallWhoseAnswerCannotBeReadIsAnUnreadError(t *testing.T) {
 func TestADoersErrorPassesThroughUnchanged(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the call window ended")
-	client := &listenerwire.Client{URL: "http://listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
+	client := &listenerclient.Client{URL: "http://listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
 		return nil, failure
 	})}
 	status, err := client.Call(t.Context(), http.MethodGet, "/v1/sessions", nil, nil)
@@ -225,11 +226,11 @@ func TestADoersErrorPassesThroughUnchanged(t *testing.T) {
 
 func TestAURLThatDoesNotParseIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	client := &listenerwire.Client{URL: "http://listener:hunter%zzotter@listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
+	client := &listenerclient.Client{URL: "http://listener:hunter%zzotter@listener.example", HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("a request was sent to a URL that does not parse")
 		return nil, errors.New("sent")
 	})}
-	_, err := client.Sessions(t.Context(), listenerwire.SessionsQuery{Unresponsive: true})
+	_, err := client.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
 	if err == nil || !strings.Contains(err.Error(), "GET /v1/sessions") {
 		t.Fatalf("Sessions = %v, want an error naming the route", err)
 	}

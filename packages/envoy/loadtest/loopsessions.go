@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/relaywire"
 )
@@ -256,7 +257,7 @@ type natsSub struct{ sub *nats.Subscription }
 
 func (s natsSub) unsubscribe() error { return s.sub.Unsubscribe() }
 
-func newLoopListener(url, token string) *listenerwire.Client {
+func newLoopListener(url, token string) *listenerclient.Client {
 	return newListenerClient(url, token, &http.Client{Timeout: loopCallTimeout})
 }
 
@@ -318,7 +319,7 @@ func (r *loopRelay) wrote(stream string, seq uint64) {
 type loopSession struct {
 	class    string
 	id       string
-	listener *listenerwire.Client
+	listener *listenerclient.Client
 	conn     int
 	issues   []string
 	topics   []string
@@ -337,7 +338,7 @@ type loopSessions struct {
 	nonce     int64
 	bus       sessionBus
 	receipts  *collector[receipt]
-	listeners []*listenerwire.Client
+	listeners []*listenerclient.Client
 	placer    *unitPlacer
 	exit      string
 
