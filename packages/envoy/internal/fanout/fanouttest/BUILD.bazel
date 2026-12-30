@@ -6,13 +6,21 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "fanouttest",
     srcs = [
+        "arrangement.go",
+        "clocks.go",
+        "disks.go",
         "doc.go",
+        "entries.go",
         "fixtures.go",
         "harness.go",
+        "lines.go",
         "load.go",
         "measure.go",
+        "member.go",
+        "members.go",
         "rig.go",
         "stage.go",
+        "stored.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -38,25 +46,35 @@ go_test(
     name = "fanouttest_test",
     size = "small",
     srcs = [
+        "arrangement_test.go",
+        "disks_test.go",
+        "entries_test.go",
         "load_test.go",
         "measure_test.go",
+        "member_test.go",
+        "members_test.go",
         "pace_live_test.go",
         "renewal_test.go",
         "row_test.go",
         "stage_test.go",
+        "standing_live_test.go",
     ],
     embed = [":fanouttest"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/copywrite",
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -90,6 +108,8 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "arrangement_test.go",
+        "disks_test.go",
         "pace_live_test.go",
         "stage_test.go",
     ],
@@ -100,11 +120,13 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/logread",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
@@ -117,7 +139,7 @@ go_control_run_test(
     deadline = 60,
     filter = "TestTheDayKeepsItsOrderInALogThatTakesTheListsLate",
     library = ":fanouttest",
-    message = "Load: publish notifications.envoy.list.",
+    message = "Load: the log failed the load: it refused notifications.envoy.list.",
     patch = "faults/day-before-the-lists-are-taken.patch",
     services = [],
     test = ":fanouttest_control_test",
@@ -144,6 +166,54 @@ go_control_run_test(
 ]
 
 # keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = "TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies",
+        library = ":fanouttest",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        test = ":fanouttest_control_test",
+    )
+    for fault, message in {
+        "marked-session-loses-a-copy": "copies after the held one is let go:",
+        "slice-waits-for-one-session": "a session that holds its first copy keeps its slice from reading on:",
+    }.items()
+]
+
+# keep
+go_control_run_test(
+    name = "control_server_without_sync",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestRigGivesEachMemberTheHubsSync",
+    library = ":fanouttest",
+    message = "the member does not sync each write, as the hub's servers do:",
+    patch = "faults/server-without-sync.patch",
+    services = [],
+    test = ":fanouttest_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_server_without_wait",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestRigRefusesServersWhoseLeadersDoNotWait",
+    library = ":fanouttest",
+    message = "servers that do not sync each write, and so do not wait:",
+    patch = "faults/server-without-wait.patch",
+    services = [],
+    test = ":fanouttest_control_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
@@ -153,7 +223,11 @@ control_run_inventory_test(
     runs = [
         ":control_day_before_the_lists_are_taken",
         ":control_gap_result_as_copy",
+        ":control_marked_session_loses_a_copy",
         ":control_renewal_first_number",
         ":control_renewal_writer_id",
+        ":control_server_without_sync",
+        ":control_server_without_wait",
+        ":control_slice_waits_for_one_session",
     ],
 )

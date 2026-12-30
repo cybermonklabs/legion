@@ -8,6 +8,7 @@ The bucket must allow per-message TTL; places and owner claims carry none.
 A new owner therefore fences a former owner's late place write at the server.
 Place and owner writes within one handle share the owner key's turn.
 Before writing, `WritePlace` reads the stored place under that same turn, so `began` stays where the slice's first place began across later places and owner changes.
+`WriteBehind` and `EndBehind` condition on the same owner claim; an ended mark leaves a delete marker that lives one hour.
 A stored place whose `began` is absent or malformed gets number 0 of the current log and one log line: every list entry then counts as passed, and a session whose row is lost is told.
 
 `ReadRow`, `ReadPlace` and `ReadOwner` read the bucket's stream leader, never a direct-get replica.

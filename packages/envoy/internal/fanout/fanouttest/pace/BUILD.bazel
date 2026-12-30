@@ -10,6 +10,8 @@ go_library(
     srcs = [
         "day.go",
         "limits.go",
+        "neighbour.go",
+        "record.go",
         "result.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
@@ -17,7 +19,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -28,10 +29,16 @@ go_test(
     size = "small",
     srcs = [
         "limits_test.go",
+        "neighbour_test.go",
+        "record_test.go",
         "result_test.go",
     ],
     embed = [":pace"],
-    deps = ["//packages/envoy/internal/fanout/fanouttest"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_klauspost_compress//zstd",
+    ],
 )
 
 # keep
