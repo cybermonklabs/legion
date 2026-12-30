@@ -1,6 +1,5 @@
 /** @stack real Times the painted answer on a model-backed test stack, never against production. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { withAnswerCard } from "./answer-card-option";
 import { createIssue, createProject } from "./api";
 import { setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
@@ -70,7 +69,6 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
     },
   ]);
   const session = await asUser(browser, "alice");
-  await withAnswerCard(session, "alice");
   try {
     const page = await session.newPage();
     let holdStream = false;
@@ -100,7 +98,6 @@ test("the card's first word with the real model, twenty questions", async ({ bro
   test.skip(process.env.DISPATCH_E2E_MODELS !== "real", "uses the real command bar model");
   test.setTimeout(840_000);
   const session = await asUser(browser, "alice");
-  await withAnswerCard(session, "alice");
   try {
     const page = await session.newPage();
     const presses: Press[] = [];
@@ -150,7 +147,6 @@ test("the card's first word with the real model, twenty questions", async ({ bro
 
 test("a key press with the bar open, twenty presses", async ({ browser }) => {
   const session = await asUser(browser, "alice");
-  await withAnswerCard(session, "alice");
   try {
     const page = await session.newPage();
     const bar = await openCardBar(page);
@@ -193,7 +189,6 @@ test("a burst of three questions in ten seconds, four times", async ({ browser }
   const sessions = await Promise.all(
     ["alice", "bob", "carol"].map(async (login) => {
       const session = await asUser(browser, login);
-      await withAnswerCard(session, login);
       return session;
     })
   );

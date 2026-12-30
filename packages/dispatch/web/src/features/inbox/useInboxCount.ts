@@ -14,6 +14,7 @@ import {
   credentialPendingQuery,
   credentialRequestsOf,
 } from "../credentials/pending";
+import { type WaitingPlan, waitingPlansQuery } from "./waiting-plans";
 
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
@@ -24,20 +25,27 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
 export function inboxNumber(
   waiting: number,
   credentialRequests: readonly Pick<CredentialPendingRow, "state">[],
-  unread: number
+  unread: number,
+  plans: readonly unknown[]
 ): number {
-  return waiting + credentialRequests.filter(awaitsDecision).length + unread;
+  return waiting + credentialRequests.filter(awaitsDecision).length + unread + plans.length;
 }
 
 function inboxCountOf(
   waiting: number | undefined,
   credentials: CredentialRequests,
-  unread: number | undefined
+  unread: number | undefined,
+  plans: readonly WaitingPlan[] | undefined
 ): number | undefined {
-  if (waiting === undefined || credentials.status !== "listed" || unread === undefined) {
+  if (
+    waiting === undefined ||
+    credentials.status !== "listed" ||
+    unread === undefined ||
+    plans === undefined
+  ) {
     return undefined;
   }
-  return inboxNumber(waiting, credentials.requests, unread);
+  return inboxNumber(waiting, credentials.requests, unread, plans);
 }
 
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
@@ -46,7 +54,8 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
   const unread = useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
-  return { viewer, waiting, credentials, unread };
+  const plans = useQuery({ ...waitingPlansQuery(), enabled: human, ...reader });
+  return { viewer, waiting, credentials, unread, plans };
 }
 
 export function useInboxCountReads(): void {
@@ -54,14 +63,23 @@ export function useInboxCountReads(): void {
 }
 
 export function useInboxCount(): number | undefined {
-  const { waiting, credentials, unread } = useInboxReads(READER_ONLY);
-  return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
+  const { waiting, credentials, unread, plans } = useInboxReads(READER_ONLY);
+  return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data, plans.data);
 }
 
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const { viewer, waiting, credentials, unread } = useInboxReads(READER_ONLY);
-  const count = inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
+  const { viewer, waiting, credentials, unread, plans } = useInboxReads(READER_ONLY);
+  const count = inboxCountOf(
+    waiting.data,
+    credentialRequestsOf(credentials),
+    unread.data,
+    plans.data
+  );
   const pending =
-    viewer.isFetching || waiting.isFetching || credentials.isFetching || unread.isFetching;
+    viewer.isFetching ||
+    waiting.isFetching ||
+    credentials.isFetching ||
+    unread.isFetching ||
+    plans.isFetching;
   return { count, pending };
 }

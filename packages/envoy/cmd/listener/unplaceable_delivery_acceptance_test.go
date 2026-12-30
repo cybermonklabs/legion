@@ -263,7 +263,7 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 	control := item
 	control.Topic = subject
-	if err := publishDeliveryException(harness.client, control, "delivery_failed", ""); err != nil {
+	if err := publishDeliveryException(harness.config.clk(), harness.client, control, "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", subject, err)
 	}
 	if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err != nil {

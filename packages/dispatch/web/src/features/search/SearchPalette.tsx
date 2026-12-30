@@ -50,8 +50,10 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { HISTORY_PATH } from "../going/history/history-route";
+import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
-import { KeptRunLine, RunHead } from "../going/plan-card/PlanCard";
+import { KeptRunLine, RunHead, RunView } from "../going/plan-card/PlanCard";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
@@ -73,7 +75,6 @@ import {
   useMediaQuery,
 } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
-import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { BarBox } from "./BarBox";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
@@ -82,11 +83,6 @@ import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import {
-  SEND_TO_AGENT_GROUP_ID,
-  SEND_TO_AGENT_OPTION_ID,
-  useSendToAgentOffer,
-} from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -104,6 +100,7 @@ import {
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
+import { type FirstLine, useFirstLine } from "./useFirstLine";
 import { useTieredSearch } from "./useTieredSearch";
 
 const GoingCard = lazy(() => import("./GoingCard"));
@@ -163,7 +160,6 @@ const STEP_DOING: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "to ask",
   [DO_OPTION_ID]: "to plan the change",
   [NEW_ISSUE_OPTION_ID]: "to file it",
-  [SEND_TO_AGENT_OPTION_ID]: "to send it",
 };
 
 function doingOf(row: PaletteRow): string {
@@ -300,14 +296,12 @@ function HitOption({
   head,
   muted,
   onSelect,
-  preview,
   result,
 }: {
   active: boolean;
   head: HitHead | undefined;
   muted: boolean;
   onSelect: () => void;
-  preview: boolean;
   result: SearchResult;
 }): ReactNode {
   const source = snippetSegments(result.snippet)
@@ -359,14 +353,14 @@ function HitOption({
           <MarkdownPreview
             className={`min-w-0 flex-1 text-xs ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
             highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
-            lead={preview && cut.start ? "…" : undefined}
+            lead={cut.start ? "…" : undefined}
             lines={1}
-            linkLook={preview ? "text" : undefined}
+            linkLook="text"
             markdown={source}
             source={record}
             surface="search-result"
             taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
-            trail={preview && cut.end ? "…" : undefined}
+            trail={cut.end ? "…" : undefined}
             tree={result.snippet_tree}
             wholeText
           />
@@ -376,12 +370,7 @@ function HitOption({
       </div>
       {result.ask === undefined ? null : (
         <div className="pl-6">
-          <AskHitStatus
-            ask={result.ask}
-            linkLook={preview ? "text" : undefined}
-            muted={muted}
-            source={record}
-          />
+          <AskHitStatus ask={result.ask} linkLook="text" muted={muted} source={record} />
         </div>
       )}
     </PaletteOption>
@@ -642,6 +631,7 @@ function PaletteDialog({
     readonly id: string | null;
     readonly picked: boolean;
   }>({ hits: "", id: null, picked: false });
+  const [kept, setKept] = useState<{ readonly line: FirstLine; readonly words: string }>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -663,6 +653,16 @@ function PaletteDialog({
       keys: "$mod+k",
       label: "Close search",
       run: onClose,
+    },
+    {
+      effect: "moves nothing",
+      id: "search-keep-at-side",
+      inEditable: true,
+      keys: "$mod+Shift+k",
+      label: "Keep the conversation at the side",
+      run: () => {
+        keepAtTheSide();
+      },
     },
   ]);
   const searchText = query.trim();
@@ -690,12 +690,8 @@ function PaletteDialog({
     titled === undefined ? results : [titled, ...results.filter((result) => result !== titled)]
   );
   const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || titled !== undefined;
-  const [answerCard] = useAnswerCardPreview();
   const login = whoAmI.data?.login;
-  const capability = useQuery({
-    ...goingCapabilityQuery(),
-    enabled: answerCard || login !== undefined,
-  }).data;
+  const capability = useQuery(goingCapabilityQuery()).data;
   const configured = capability?.answer.configured;
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
@@ -714,25 +710,54 @@ function PaletteDialog({
     });
   const actionNamed = actionOptions.some((option) => option.leads);
   const canAnswer = answersQuestions(capability);
-  const asks =
-    canAnswer && capability?.can_change === true && configured === true && login !== undefined;
-  const question = nextStep(searchText, keyOrTitle) === "ask";
+  const named = keyOrTitle || actionNamed;
+  const canChange = capability?.can_change === true;
+  const asks = canAnswer && canChange && configured === true && login !== undefined;
+  const answered = useFirstLine({
+    asks: canChange && login !== undefined && !named,
+    context: scope.context,
+    paused: pausedAt !== undefined,
+    words: searchText,
+  });
+  const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
+  const fixedLine = nextStep(searchText, named);
+  const question = (answered ?? fixedLine) === "ask";
+  const newIssue = useNewIssueOffer({
+    offered: ((showHits && results.length === 0) || answered === "file") && !question,
+    onOpen: (key) => {
+      navigate(buildIssuePath({ key, kind: "issue" }));
+      onClose();
+    },
+    project: scope.targets.project,
+    words: searchText,
+  });
+  const drawnLine: FirstLine =
+    answered === "file" && newIssue === undefined
+      ? scope.targets.project === undefined
+        ? "do"
+        : fixedLine
+      : (answered ?? fixedLine);
+  const line = !named && kept?.words === searchText ? kept.line : drawnLine;
+  const fileLeads = line === "file" && newIssue !== undefined;
   const changeBar = usePlanBar({
     asks,
-    canChange: capability?.can_change === true,
+    canChange,
     context: scope.context,
     inputRef,
-    keyOrTitle: keyOrTitle || actionNamed,
+    keyOrTitle: named,
+    line,
     login,
     onReturn: setQuery,
     typed: query,
     words: searchText,
   });
   const listed = changeBar.view === undefined;
-  const lead = changeBar.lead;
+  const lead: OfferRow | undefined = fileLeads ? newIssue?.row : changeBar.lead;
+  const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
   const leadRows = lead === undefined ? [] : [lead];
   const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
-  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed && lead?.line !== "do";
+  const answerAllowed =
+    queryEnabled && !keyOrTitle && listed && !fileLeads && changeBar.lead?.line !== "do";
   const project = filters.project ?? "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
   cardInput.current.context = scope.context;
@@ -752,7 +777,6 @@ function PaletteDialog({
     searchText === ""
       ? recents.map((item) => ({ id: `search-option-recent-${item.path}`, item, kind: "recent" }))
       : [];
-  const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const shown = showHits ? search.data : undefined;
   const placeOf = new Map<SearchResult, number>();
   for (const [place, result] of results.entries()) {
@@ -794,22 +818,6 @@ function PaletteDialog({
       : groups.find((group) => group.results.length > 1)?.results[1];
   const allHitsRows: AllHitsRow[] =
     firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
-  const newIssue = useNewIssueOffer({
-    firstMessage: !answerCard,
-    offered: showHits && results.length === 0 && !question,
-    onOpen: (key) => {
-      navigate(buildIssuePath({ key, kind: "issue" }));
-      onClose();
-    },
-    project: scope.targets.project,
-    words: searchText,
-  });
-  const sendToAgent = useSendToAgentOffer({
-    block: scope.targets.block,
-    issue: scope.targets.issue,
-    offered: !answerCard,
-    words: searchText,
-  });
   const commandSections: readonly CommandSection[] = [
     {
       id: RECENT_GROUP_ID,
@@ -839,22 +847,17 @@ function PaletteDialog({
       })),
     },
   ];
-  const newIssueSection = offerSection(NEW_ISSUE_GROUP_ID, "New issue", newIssue);
-  const sendToAgentSection = offerSection(
-    SEND_TO_AGENT_GROUP_ID,
-    "This issue's agent",
-    sendToAgent
+  const newIssueSection = offerSection(
+    NEW_ISSUE_GROUP_ID,
+    "New issue",
+    fileLeads ? undefined : newIssue
   );
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,
     label: "More actions",
     options: actionOptions.filter((option) => !option.leads),
   };
-  const footSections: readonly CommandSection[] = [
-    moreActions,
-    sendToAgentSection,
-    newIssueSection,
-  ];
+  const footSections: readonly CommandSection[] = [moreActions, newIssueSection];
   const footRows =
     footSections.reduce((count, section) => count + section.options.length, 0) + footDoRows.length;
   const rows: PaletteRow[] = [
@@ -875,7 +878,7 @@ function PaletteDialog({
   const firstPick =
     exact !== -1
       ? exact
-      : lead === undefined || changeBar.marked
+      : lead === undefined || leadMarked
         ? 0
         : rows.length - footRows > 1
           ? 1
@@ -889,7 +892,7 @@ function PaletteDialog({
     (chosen === -1 && !reranked) || outranked ? (rows.length > footRows ? firstPick : -1) : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
+  const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
     setActive({
       hits: highlightedQuery,
@@ -917,8 +920,23 @@ function PaletteDialog({
 
   useCloseOnNavigation(true, onClose);
 
+  const toPanel = (words: string) => {
+    askInPanel({ context: scope.context, line: "ask", words });
+    onClose();
+  };
+  const keepAtTheSide = () => {
+    const given = changeBar.handOff?.();
+    if (given === undefined) return false;
+    keepAtSide(given);
+    onClose();
+    return true;
+  };
   const selectRow = (row: PaletteRow) => {
     if (row.kind === "offer") {
+      if (row.id === ASK_OPTION_ID) {
+        toPanel(searchText);
+        return;
+      }
       row.select();
       return;
     }
@@ -987,12 +1005,13 @@ function PaletteDialog({
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
+      if (kept?.words !== searchText) setKept({ line, words: searchText });
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (activeRow !== undefined) selectRow(activeRow);
     }
   };
-  const stepOption = (row: (typeof leadRows)[number], marked: boolean) => (
+  const stepOption = (row: OfferRow, marked: boolean) => (
     <PaletteOption
       active={activeRow?.id === row.id}
       id={row.id}
@@ -1000,11 +1019,11 @@ function PaletteDialog({
       marked={marked}
       onSelect={() => selectRow(row)}
     >
-      <StepWords
-        active={activeRow?.id === row.id}
-        verb={row.line === "ask" ? "Ask" : "Do"}
-        words={row.words}
-      />
+      {row.step === undefined ? (
+        <CommandLabel label={row.label} />
+      ) : (
+        <StepWords active={activeRow?.id === row.id} verb={row.step.verb} words={row.step.words} />
+      )}
     </PaletteOption>
   );
   const leadActive = lead !== undefined && activeRow?.id === lead.id;
@@ -1025,6 +1044,7 @@ function PaletteDialog({
       <GoingCard
         input={cardInput}
         inputRef={inputRef}
+        onOpenInPanel={() => toPanel(searchText)}
         key={`${project}\0${login}\0${searchText}`}
         login={login}
         project={project}
@@ -1037,7 +1057,6 @@ function PaletteDialog({
   const restRows = rows.length - leadRows.length;
   const runOpen = changeBar.box !== undefined;
   const listShown = listed && (rows.length > 0 || answer !== null);
-  const leadMarked = lead !== undefined && changeBar.marked;
   const showOperators =
     listed && !leadMarked && (operators.length > 0 || OPERATOR_WORDS.test(searchText));
   const hitsHead = hitGroups.every((group) => group.head.status !== undefined)
@@ -1108,10 +1127,19 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <RunHead issue={changeBar.head.issue} onClose={onClose} title={changeBar.head.title} />
+            <RunHead
+              issue={changeBar.head.issue}
+              onClose={onClose}
+              onHistory={() => {
+                onClose();
+                void navigate(HISTORY_PATH);
+              }}
+              onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
+              title={changeBar.head.title}
+            />
           )}
           {runOpen ? null : boxBlock}
-          {changeBar.view}
+          {changeBar.view === undefined ? null : <RunView {...changeBar.view} />}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
           {showOperators ? (
@@ -1181,7 +1209,6 @@ function PaletteDialog({
                             key={row.id}
                             muted={muted}
                             onSelect={() => selectRow(row)}
-                            preview={answerCard}
                             result={row.result}
                           />
                         ))}
@@ -1228,7 +1255,6 @@ function PaletteDialog({
             </div>
           ) : null}
           <div className={`shrink-0 border-t empty:hidden ${borderDefault}`}>
-            {listed ? sendToAgent?.said : null}
             {listed ? newIssue?.said : null}
             {!listed || searchText === "" ? null : tooShort ? (
               <p className={barNoteClassName}>Type at least 2 characters</p>

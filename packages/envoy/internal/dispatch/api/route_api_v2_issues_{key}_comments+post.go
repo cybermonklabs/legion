@@ -1,15 +1,17 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, TargetsPathIssue: true,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
+		Sight: core.SightPathForAPI,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
-			limitedCommentMentionDescription +
+			core.LimitedCommentMentionDescription +
 			"A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +
 			"reply_to, reply_to_block names one part of that ask. mentions target (role:<name> or session:<id>; at " +
 			"most 10 parties that get the comment delivered, those the body names outside code included) deliver the " +
@@ -20,13 +22,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the " +
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
-			"the write, 404 ISSUE_NOT_FOUND. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-		Handler:  s.createIssueCommentV2,
-		Resource: "comments", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
+			"the write, 404 ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+		Handler:  (&server{Server: s}).createIssueCommentV2,
+		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay:   core.ReplayRecovered(s, s.ReplayComment),
+		Refusals: core.CommentWriteRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal),
 	}
 })

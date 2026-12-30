@@ -23,6 +23,27 @@ function localDate(key: string): Date {
   return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
 }
 
+function calendarDate(key: string): Date {
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year ?? 1970, (month ?? 1) - 1, day ?? 1);
+  return date;
+}
+
+const day = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "long",
+  weekday: "long",
+  timeZone: "UTC",
+});
+const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "long",
+  weekday: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 export function dayLabel(date: string, today: string): string {
   if (date === today) return "Today";
 
@@ -31,12 +52,7 @@ export function dayLabel(date: string, today: string): string {
   if (date === dateKey(yesterday.toISOString())) return "Yesterday";
 
   const sameYear = date.slice(0, 4) === today.slice(0, 4);
-  return new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    month: "long",
-    weekday: "long",
-    ...(sameYear ? {} : { year: "numeric" }),
-  }).format(localDate(date));
+  return (sameYear ? day : dayOfAnotherYear).format(calendarDate(date));
 }
 
 function sameActor(left: Actor, right: Actor): boolean {
