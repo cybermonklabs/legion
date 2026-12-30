@@ -19,6 +19,8 @@ type commitHooks struct {
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
+	beforeWriteSchemaCheck     atomic.Pointer[func()]
+	beforeWriteStep            atomic.Pointer[func(*Ledger)]
 }
 
 type commitNotes [][]byte
@@ -79,6 +81,18 @@ func (h *commitHooks) residentBuildPublish(room string) {
 func (h *commitHooks) storedTextCounts(room string) {
 	if hook := h.beforeStoredTextCounts.Load(); hook != nil {
 		(*hook)(room)
+	}
+}
+
+func (h *commitHooks) writeSchemaCheck() {
+	if hook := h.beforeWriteSchemaCheck.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+func (h *commitHooks) writeStep(ledger *Ledger) {
+	if hook := h.beforeWriteStep.Load(); hook != nil {
+		(*hook)(ledger)
 	}
 }
 

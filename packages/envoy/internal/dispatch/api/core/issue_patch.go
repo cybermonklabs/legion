@@ -41,7 +41,7 @@ const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
 	Title          *string               `json:"title"`
-	Status         *string               `json:"status"`
+	Status         *string               `json:"status" closedset:"issue_status"`
 	FoldedInto     *string               `json:"folded_into,omitempty"`
 	FoldReason     *string               `json:"fold_reason,omitempty"`
 	Rank           *RankInput            `json:"rank"`
