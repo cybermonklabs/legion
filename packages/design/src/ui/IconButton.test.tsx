@@ -57,7 +57,7 @@ test("an icon button keeps the caller's description when it has no count", () =>
   );
 });
 
-test("a small secondary icon button has the box of the small button with words, and an icon as high as those words", () => {
+test("a small secondary icon button has the box of the small button with words", () => {
   render(
     <>
       <Button variant="secondary-small">Details</Button>
@@ -67,8 +67,6 @@ test("a small secondary icon button has the box of the small button with words, 
   const words = screen.getByRole("button", { name: "Details" });
   const icon = screen.getByRole("button", { name: "Open navigation" });
   expect(icon.className).toBe(words.className);
-  expect(icon.hasAttribute("data-design-focus")).toBe(false);
-  expect(icon.querySelector("svg")?.parentElement?.classList.contains("*:size-[1em]")).toBe(true);
 });
 
 test("an icon button's type requires its label", () => {

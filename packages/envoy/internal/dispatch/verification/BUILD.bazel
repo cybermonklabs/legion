@@ -17,6 +17,8 @@ go_library(
 
 go_test(
     name = "verification_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "decide_test.go",
         "repos_test.go",
