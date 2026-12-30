@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type postHistoryEntry struct {
@@ -70,7 +71,7 @@ const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
 
 const deleteContendedRetryAfter = 1
 
-var errDeleteContended error = &core.ApiError{
+var errDeleteContended error = &apicode.Refused{
 	Code: apicode.DeleteContended, RetryAfter: deleteContendedRetryAfter,
 	Message: "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again",
 }
@@ -272,7 +273,7 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range read.Entries {
 		reader.Body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}

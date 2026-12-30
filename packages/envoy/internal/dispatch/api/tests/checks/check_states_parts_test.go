@@ -700,7 +700,7 @@ func TestTheRowsOfWhatLeftAnIssueGoInOneStatementOfEachTable(t *testing.T) {
 	if events := settleBy(t, rig, settler); len(events) != 0 {
 		t.Fatalf("three heads that left published %v, want nothing", apitest.EventLines(events))
 	}
-	if heads := publishedHeads(t, rig.Database, rig.Issue); !slices.Equal(heads, []string{apitest.CiJobRepository + "@" + partsHead(1)}) {
+	if heads := apitest.PublishedHeads(t, rig.Database, rig.Issue); !slices.Equal(heads, []string{apitest.CiJobRepository + "@" + partsHead(1)}) {
 		t.Errorf("the published heads are %v, want the one that stayed", heads)
 	}
 	for n := 2; n <= 4; n++ {

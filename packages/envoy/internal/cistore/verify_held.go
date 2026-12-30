@@ -39,7 +39,7 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 	return marked, err
 }
 
-// VerifyPlace is where a verify request stands in the verify loop's queue (Writer.VerifyPlaces).
+// VerifyPlace is a verify request's queue position and whether its exact revision was answered.
 type VerifyPlace struct {
 	// Request is the request the place is of: the request asked about where the process's watch of
 	// the verify requests holds it or no longer holds its key, and the one the watch holds at the
@@ -53,7 +53,8 @@ type VerifyPlace struct {
 	// record's verify_held_at where its verify_held_rev and verify_held_stream are the request's
 	// revision and stream, and the zero time where no hold of the request is known or the watch
 	// holds another request at the key.
-	Held time.Time
+	Held     time.Time
+	Answered bool
 }
 
 // At is when the request last waited on a look: its last held answer where one is known, and
@@ -112,18 +113,22 @@ func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerify
 			failed = cmp.Or(failed, err)
 			return places, failed
 		default:
-			var held struct {
-				Rev    uint64 `json:"verify_held_rev"`
-				Stream int64  `json:"verify_held_stream"`
-				At     int64  `json:"verify_held_at"`
+			var stamp struct {
+				HeldRev        uint64 `json:"verify_held_rev"`
+				HeldStream     int64  `json:"verify_held_stream"`
+				HeldAt         int64  `json:"verify_held_at"`
+				VerifiedRev    uint64 `json:"verified_rev"`
+				VerifiedStream int64  `json:"verified_stream"`
 			}
-			if err := json.Unmarshal(entry.Value(), &held); err != nil {
+			if err := json.Unmarshal(entry.Value(), &stamp); err != nil {
 				failed = cmp.Or(failed, fmt.Errorf("cistore: the record of %s does not decode: %w", record, err))
 				continue
 			}
-			if held.Rev == request.Revision && held.Stream == request.Stream && held.At != 0 {
-				learned.at = time.UnixMilli(held.At)
+			if stamp.HeldRev == request.Revision && stamp.HeldStream == request.Stream && stamp.HeldAt != 0 {
+				learned.at = time.UnixMilli(stamp.HeldAt)
 			}
+			places[next.index].Answered = request.Revision != 0 && stamp.VerifiedRev == request.Revision &&
+				stamp.VerifiedStream == request.Stream && stamp.VerifiedRev < entry.Revision()
 		}
 		w.requests.learnHold(next.key, learned)
 		_, _, _, hold, _ := w.requests.place(next.key, request)

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -84,6 +85,12 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
+	// ErrAccountTokenLive means the account already has a live token. The error includes its expiry.
+	ErrAccountTokenLive = errors.New("a token for this Google service account is live")
+	// ErrAccountTokenPending means another release reserved the account and has not committed a token.
+	ErrAccountTokenPending = errors.New("a token mint for this Google service account is reserved")
+	// ErrDuplicateGoogleAccount means a request names more than one secret of a protected account.
+	ErrDuplicateGoogleAccount = errors.New("multiple names use one protected Google service account")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
 	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
@@ -97,22 +104,25 @@ var (
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
-	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
-	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
-	// cut to repositories once it is minted, so a target of such a profile names its account
-	// alone (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
+	// served from a github-installations secret (policy.TypeGitHubInstallations) other than exactly
+	// the profile's repositories of its account: that profile's tokens were minted ahead of any
+	// request, and a token cannot be cut to repositories once it is minted, so a target of such a
+	// profile names its account alone, or the very repositories its token was cut to
+	// (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
 	// page, the judge, the proxy, IsRefusal) reads it as one, and the API answers it a code of its
 	// own, TARGET_REPOSITORIES_REFUSED. Its returned error names the profile and the account to
-	// name instead.
+	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
-	// than 128 characters or is a name the token exchange refuses (exchange.ValidSession: not
-	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), refused before it is
-	// ever stored or forwarded to Envoy's wake. An unprintable character, such as the format
-	// character U+202E or U+200B, writes nothing visible and can change how a log viewer shows the
-	// name the refusal line records.
-	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix)
+	// than 128 characters, is a name the token exchange refuses (exchange.ValidSession: not
+	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), or is a name Envoy's
+	// listener refuses as the target of the broker's receipt (contracts.ServiceSendTarget: a '.',
+	// takeover, or a task subagent address), refused before it is ever stored or forwarded to
+	// Envoy's wake. An unprintable character, such as the format character U+202E or U+200B,
+	// writes nothing visible and can change how a log viewer shows the name the refusal line
+	// records.
+	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + contracts.ServiceSendTargetRule)
 	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
@@ -168,6 +178,7 @@ var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrAccountTokenLive, ErrAccountTokenPending, ErrDuplicateGoogleAccount,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -189,10 +200,11 @@ func IsRefusal(err error) bool {
 const maxSessionIDLength = 128
 
 // ValidSessionID reports whether sessionID is acceptable to store: empty (unset), or at most
-// maxSessionIDLength runes and a name the token exchange takes (exchange.ValidSession), so every
-// writer of a session name refuses the same names.
+// maxSessionIDLength runes, a name the token exchange takes (exchange.ValidSession), and a name
+// Envoy's listener takes as the target of the broker's receipt (contracts.ServiceSendTarget), the
+// rule an enrollment's session is held to too.
 func ValidSessionID(sessionID string) bool {
-	return sessionID == "" || (exchange.ValidSession(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
+	return sessionID == "" || (exchange.ValidSession(sessionID) && contracts.ServiceSendTarget(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
 }
 
 // DisplaySessionID is a stored session name as an answer or a log line shows it: as it is where
@@ -445,6 +457,15 @@ type Machine struct {
 	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
 	// Empty holds no secret to it.
 	AzureLoginSecret string
+	// GoogleMintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES
+	// (policy.Configuration.GoogleMintSources), the map the Google minter reads too
+	// (secrets.GoogleServiceAccount.MintSources): each name to the account the minter impersonates
+	// before it mints the name's target token. A release of a google-service-account name with an
+	// entry reads that account's live token record before it mints, as it reads its target's
+	// (reserveGoogleToken): a live token of the source account refuses the release
+	// ErrAccountTokenLive, and a mint of it in progress ErrAccountTokenPending, tagged or not, as an
+	// untagged alias of a held account is refused. Nil names no minting source.
+	GoogleMintSources map[string]string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -524,8 +545,8 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
-	// the issuer the pod's enrollment recorded) or a machine's account to
+	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
+	// enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
@@ -568,7 +589,9 @@ type Machine struct {
 	// airlock connection read catches it up to the store's committed revision first (CatchUp),
 	// and the airlock proxy's held values rest on its Version (PolicyVersion). Nil admits nobody
 	// to a group.
-	Groups GroupMembers
+	Groups            GroupMembers
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -1138,10 +1161,15 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
+	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
+		return m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
+	}); err != nil {
+		return Request{}, err
+	}
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1213,7 +1241,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			return Request{}, err
 		}
 	}
-	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
+	requester, err := m.requesterForNames(ctx, tx, principal, enr, facts, set, names)
 	if err != nil {
 		return Request{}, err
 	}
@@ -2230,14 +2258,16 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,
 // its audit row, its record's expired event and the wake its session is owed together. It answers
-// how many it expired. An expiry is no decision of the policy's, so its transaction, of the pool's
-// default, takes no fence.
+// how many it expired. An expiry is no decision of the policy's, so its transaction takes no fence.
+// The transaction asks for READ COMMITTED by name, since endPending reads each wake's session in a
+// statement after the expiry's, which must see an adoption the expiry waited on
+// (endedRequestWakesQuery).
 func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error) {
-	tx, err := m.Store.Pool.Begin(ctx)
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, err
 	}
-	return m.endPending(ctx, tx, requestsPastDeadline, now, now, requestEnd{
+	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2323,7 +2353,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
 		return err
 	}
 	actor := SignInOffActor
-	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, now, requestEnd{
+	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 		PolicyRevision: set.Head.Revision,
 	})
@@ -2336,23 +2366,27 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
-// transaction its caller has just begun for this alone and hands over: it records in tx the wake
-// that each ended request's session is owed, commits tx, or rolls it back where one of these
-// failed, and logs one grant-log line per request once tx has committed, since one audit row was
-// written per request. It answers how many requests it ended. Its callers are ExpirePending, whose
+// READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
+// in tx the wake that each ended request's session is owed (endedRequestWakes), as of
+// end.DecidedAt, which each caller sets, commits tx, or rolls it back where one of these failed,
+// and logs one grant-log line per request once tx has committed, since one audit row was written
+// per request. It answers how many requests it ended. Its callers are ExpirePending, whose
 // transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
-func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return 0, err
 	}
-	for _, r := range ended {
-		if m.Wakes == nil || r.SessionID == "" {
-			continue
-		}
-		if err := m.Wakes.Record(ctx, tx, r.SessionID, r.ID, end.State, now); err != nil {
+	if m.Wakes != nil {
+		owed, err := endedRequestWakes(ctx, tx, ended)
+		if err != nil {
 			return 0, err
+		}
+		for _, w := range owed {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -3155,7 +3189,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
-		requester, err := m.requester(ctx, tx, enr, facts)
+		names := make([]string, len(requested))
+		for i, secret := range requested {
+			names[i] = secret.name
+		}
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}
@@ -3164,6 +3202,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
 			return Decision{}, false, err
+		}
+		if approve && mayGrant && denied == nil {
+			duplicate, err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
+			if errors.Is(err, ErrDuplicateGoogleAccount) {
+				denied = &policyDenial{name: duplicate, reason: err.Error()}
+			} else if err != nil {
+				return Decision{}, false, err
+			}
 		}
 	}
 	switch {
@@ -3433,7 +3479,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 				return fmt.Errorf("%w: %s is withheld from this session, and the judge settles no withheld name", record.ErrNotApprover, g.name)
 			}
 			if set.Secrets[g.name].PersonApprovesEveryRelease() {
-				return fmt.Errorf("%w: a person approves every release of %s, an administrator's or an Anthropic federation secret", record.ErrNotApprover, g.name)
+				return fmt.Errorf("%w: %s requires a person's approval", record.ErrNotApprover, g.name)
 			}
 		}
 	}

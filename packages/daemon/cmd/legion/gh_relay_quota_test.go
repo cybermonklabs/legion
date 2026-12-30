@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -122,6 +123,7 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 			if row.requestID != "" {
 				want["request_id"] = row.requestID
 			}
+			want["caller"], want["method"] = "legion_gh:api", http.MethodGet
 			wantQuotaReceipt(t, receipts[0], want)
 		})
 	}
@@ -215,6 +217,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				}
 				want := ghQuotaFixtureSample("101", status, 86, 14, reset)
 				want["resource"] = "graphql"
+				want["method"] = http.MethodPost
 				if row.noBudget {
 					for _, key := range []string{"used", "remaining", "limit", "reset_timestamp_seconds"} {
 						delete(want, key)
@@ -232,6 +235,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				}
 				wantQuotaReceipt(t, receipts[0], map[string]any{
 					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"caller": "legion_gh:api", "method": http.MethodPost,
 					"resource": "graphql", "status": float64(status), "uninspected": float64(1),
 				})
 			} else if len(receipts) != 0 {
@@ -290,6 +294,7 @@ func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
 	}
 	want := ghQuotaFixtureSample("101", http.StatusOK, 99, 1, reset)
 	want["msg"], want["class"], want["resource"] = "github_quota_refusal", "primary", "graphql"
+	want["method"] = http.MethodPost
 	wantQuotaReceipt(t, receipts[0], want)
 }
 
@@ -423,6 +428,7 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 				}
 				wantQuotaReceipt(t, receipts[1], map[string]any{
 					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"caller": "legion_gh:api", "method": http.MethodGet,
 					"resource": "core", "status": float64(403), "uninspected": float64(1),
 				})
 			}
@@ -520,7 +526,62 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 			if len(receipts) != 1 {
 				t.Fatalf("got %d quota receipts, want one unattributed sample", len(receipts))
 			}
-			wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("", 200, 82, 18, reset))
+			want := ghQuotaFixtureSample("", 200, 82, 18, reset)
+			if row.callerToken {
+				want["caller"] = "legion_gh:guard_read"
+			}
+			wantQuotaReceipt(t, receipts[0], want)
+		})
+	}
+}
+
+func TestLegionGhQuotaSeparatesBrokerAndDirectProxyUsers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, user string
+		wantDirect bool
+	}{
+		{name: "decorated broker", user: "agent-secrets+fixture-session+fixture-machine+fixture-run"},
+		{name: "ordinary proxy with matching prefix", user: "agent-secrets+ordinary-proxy", wantDirect: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			const path = "/repos/acme/widgets/commits/main"
+			const proxyPassword = "fixture-proxy-password"
+			routed := filepath.Join(env["LEGION_GH_OWNERS_DIR"], "acme")
+			writeQuotaFixtureHosts(t, routed, "101", airlockPlaceholder, airlockPlaceholder)
+			env["HTTPS_PROXY"] = strings.Replace(proxy.url, "://", "://"+row.user+":"+proxyPassword+"@", 1)
+			reset := time.Now().Add(time.Hour).Unix()
+			proxy.relayReplies("api.github.com", http.MethodGet, path, ghRelayReply{
+				Headers: quotaFixtureHeaders(82, 18, reset), Body: ghRelayBody,
+			})
+			ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+			run := ghRelayRun(t, env, "api", "--include", path[1:])
+			requests, connects := proxy.relayTake(), proxy.takeConnects()
+			if run.code != 0 || !strings.HasSuffix(run.stdout, ghRelayBody) || len(requests) != 1 || len(connects) != 1 {
+				t.Fatalf("fixture sent %d upstream requests via %d proxy connections, exit %d, want one successful request through the proxy",
+					len(requests), len(connects), run.code)
+			}
+			wantProxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(row.user+":"+proxyPassword))
+			if connects[0].auth != wantProxyAuth || requests[0].uri != path ||
+				requests[0].headers.Get("Authorization") != "token "+airlockPlaceholder {
+				t.Fatal("fixture did not send the selected proxy username and routed token")
+			}
+			if requests[0].headers.Get("Proxy-Authorization") != "" ||
+				strings.Contains(run.log.String()+run.stdout+run.stderr, proxyPassword) {
+				t.Fatal("fixture leaked the proxy credential")
+			}
+			receipts := ghQuotaFixtureLines(t, run)
+			if !row.wantDirect {
+				if len(receipts) != 0 {
+					t.Fatalf("broker-proxied request produced %d direct quota receipts, want none", len(receipts))
+				}
+				return
+			}
+			if len(receipts) != 1 {
+				t.Fatalf("direct GitHub request produced %d direct quota receipts, want one", len(receipts))
+			}
+			wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("101", 200, 82, 18, reset))
 		})
 	}
 }
@@ -592,7 +653,7 @@ func TestLegionGhQuotaReportsAFullPipe(t *testing.T) {
 		t.Fatalf("fixture pipe still takes a byte: control=%v write=%v", err, full)
 	}
 	now := time.Now()
-	record.writeObservedQuota(githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
+	record.writeObservedQuota("legion_gh:api", http.MethodGet, githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
 		At: now, Status: 200, Used: 82, Remaining: 18, Limit: 100, Reset: now.Add(time.Hour)}, true)
 	if _, err := io.CopyN(io.Discard, read, int64(filled)); err != nil {
 		t.Fatal(err)
@@ -650,6 +711,7 @@ func ghQuotaFixtureLines(t *testing.T, run ghShimRun) []map[string]any {
 
 func ghQuotaFixtureSample(installation string, status, used, remaining int, reset int64) map[string]any {
 	want := map[string]any{"msg": "legion_gh_quota_response", "source": "response", "resource": "core", "status": float64(status),
+		"caller": "legion_gh:api", "method": http.MethodGet,
 		"used": float64(used), "remaining": float64(remaining), "limit": float64(100), "reset_timestamp_seconds": float64(reset)}
 	if installation != "" {
 		want["installation"] = installation

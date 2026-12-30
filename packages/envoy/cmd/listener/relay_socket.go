@@ -459,13 +459,14 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
+	verdict = lastFrameStep(verdict, msg.Data, true, socket.session, socket.sockets.logger)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
 	for key := range msg.Header {
-		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) || strings.EqualFold(key, bus.RelayHeaderProjects) {
 			delete(msg.Header, key)
 		}
 	}

@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
@@ -306,6 +306,9 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if login != "alice" || thread != root.ID || project != "TEST" || notify {
 		t.Fatalf("event = %s %s %s notify=%v, want alice's mark on %s owned by TEST, not notifying", login, thread, project, notify, root.ID)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": root.ID,
+	})
 	if response := apitest.MarkThreadRead(t, handler, "alice", root.ID, first.CreatedAt); response.Code != http.StatusNoContent {
 		t.Fatalf("repeat mark: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -426,7 +429,6 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockAskHandler(t)
-	apitest.RegisterTwoBuilds(t, database)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block race", "decision", apitest.TransportAsk, "Which transport?")
 	anchored := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Say which.", "anchor": map[string]any{"artifact": "spec", "quote": "Which transport"},
@@ -450,7 +452,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 			func() *httptest.ResponseRecorder { return apitest.MarkThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-					"selected": []string{selected}, "expected_answer_at": core.TimestampValueForTest(answerAt),
+					"selected": []string{selected}, "expected_answer_at": apiform.Timestamp(answerAt),
 				}, "alice")
 			})
 		if marked.Code != http.StatusNoContent || answered.Code != http.StatusOK {

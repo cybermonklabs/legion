@@ -114,7 +114,7 @@ func TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk(t *testing.T) 
 		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.ActorSessionMismatch.V1Name() {
 			t.Fatalf("the close naming another session = %d %s; want 403 %s", refused.Code, refused.Body.String(), apicode.ActorSessionMismatch.V1Name())
 		}
-		requireAskState(t, rig.Database, "after the refused close", ask, "open")
+		apitest.RequireAskState(t, rig.Database, "after the refused close", ask, "open")
 	})
 	t.Run("the person's token closes a question the person opened at their browser", func(t *testing.T) {
 		browser := rig.Credential(t, apitest.LegionBrowserSignIn)

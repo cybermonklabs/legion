@@ -53,6 +53,7 @@ type Requester struct {
 	// so Evaluate stays pure and is safe to call while a lock is held. A secret tagged with a
 	// project it holds no state for is ErrNoProjectState.
 	ProjectStates map[string]ProjectState
+	PlacementRole string
 }
 
 // Decision is how the policy answers one requester's ask for one name.
@@ -164,6 +165,23 @@ func CallerReason(reason string) string {
 // policy's to see.
 const ReasonSignInOff = "a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)"
 
+// RequesterRestriction returns the refusal from a name's placement and requesters rules.
+func (s *Set) RequesterRestriction(name string, r Requester) string {
+	secret := s.Secrets[name]
+	if secret.RequesterRole != "" && (r.Operator == "" || r.PlacementRole != secret.RequesterRole) {
+		return ReasonRequesterNotListed
+	}
+	if secret.Requesters != "" {
+		if listed, unread := secret.lists(r, s.Groups()); !listed {
+			if unread {
+				return ReasonRequesterGroupUnread
+			}
+			return ReasonRequesterNotListed
+		}
+	}
+	return ""
+}
+
 // Evaluate answers r's ask for name. A name the set does not serve is ErrUnknownSecret, or, where
 // the profiles file says why, ErrProfileRefused for a profile that failed or a github-app secret
 // no profile names, and ErrServedOnlyAsProfiles for a source profiles of other names use, each
@@ -197,14 +215,8 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	if r.Restricted {
 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
 	}
-	if secret.Requesters != "" {
-		if listed, unread := secret.lists(r, s.Groups()); !listed {
-			reason := ReasonRequesterNotListed
-			if unread {
-				reason = ReasonRequesterGroupUnread
-			}
-			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
-		}
+	if reason := s.RequesterRestriction(name, r); reason != "" {
+		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 	}
 	switch reason, err := ProjectRule(secret.Project, r); {
 	case err != nil:

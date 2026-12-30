@@ -316,7 +316,7 @@ func TestGoogleMintSourceConfiguration(t *testing.T) {
 			}
 			continue
 		}
-		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+		if got := cfg.PolicyConfiguration.GoogleMintSources["READER"]; err != nil || got != tc.want {
 			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
 		}
 	}
@@ -3246,7 +3246,8 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		e := exchangeTaking("first,second")()
 		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=ACME " +
 			workerSubject + "=public,PRIVA==second,first " +
-			daemonSubject + "=ACME=example-job:ACME=1=second"
+			daemonSubject + "=ACME=example-job:ACME=1=second " +
+			viewerSubject + "=public=example-probe>example-probe:sender=1=second"
 		cfg, err := Load(env(e))
 		if err != nil {
 			t.Fatal(err)
@@ -3255,6 +3256,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 			{Account: jobAccount, Job: jobList(t, "ACME"), Issuers: []string{"first"}},
 			{Account: workerSubject, Job: jobList(t, "public,PRIVA"), Issuers: []string{"second", "first"}},
 			{Account: daemonSubject, Job: jobList(t, "ACME"), Session: "example-job:ACME=1", Issuers: []string{"second"}},
+			{Account: viewerSubject, Job: jobList(t, "public"), Session: "example-probe>example-probe:sender=1", Issuers: []string{"second"}},
 		}
 		if got := podsOf(cfg).Accounts; !reflect.DeepEqual(got, want) {
 			t.Errorf("the exchange's job entries = %+v, want %+v", got, want)
@@ -4281,4 +4283,37 @@ func TestTheDirectorySettingsAreIgnored(t *testing.T) {
 
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
+}
+
+func TestLoadRequesterPlacements(t *testing.T) {
+	const setting = "BROKER_REQUESTER_PLACEMENTS"
+	const box = "team-box@sample-project.iam.gserviceaccount.com"
+	const subject = "system:serviceaccount:role-space:agent-session"
+	const issuer = "https://cluster.example.com/oidc"
+	for _, value := range []string{
+		"Engineering=box=" + box,
+		"engineering=box=" + subject,
+		"engineering=pod=cluster.example.com=" + subject,
+		"engineering=pod=" + issuer + "=" + box,
+		"engineering=box=" + box + " research=box=" + box,
+		"engineering=pod=" + issuer + "=" + subject + " research=pod=" + issuer + "=" + subject,
+	} {
+		e := validEnv()
+		e[setting] = value
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("Load(%q) = %v; want a refusal naming %s", value, err, setting)
+		}
+	}
+	e := validEnv()
+	e[setting] = "engineering=box=" + box + " research=pod=" + issuer + "=" + subject
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role := cfg.BoxRequesterRoles[identity.Account{Kind: google.Kind, Address: box}]; role != "engineering" {
+		t.Errorf("box placement = %q; want engineering", role)
+	}
+	if role := cfg.PodRequesterRoles[[2]string{issuer, subject}]; role != "research" {
+		t.Errorf("Pod placement = %q; want research", role)
+	}
 }

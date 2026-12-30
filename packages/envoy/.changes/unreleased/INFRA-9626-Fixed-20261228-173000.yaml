@@ -1,17 +1,11 @@
 kind: Fixed
 body: |-
-  Dispatch's reader of CI events, the listener's CI repairs and the merge bot's reader of run events
-  ignore a message that another consumer delivered. Where a reader and its stream are in two NATS
-  accounts, the hub can very rarely hand one reader's message to another, which applied and confirmed
-  it, so the right reader never got it. Such a message stays unconfirmed now and comes to its right
-  reader after the acknowledgement wait. Each reader logs `nats reader ignored a message that its own
-  consumer did not deliver`, at most once a minute. The listener's session reader, which already did
-  this, logs that line too, in place of `session consumer pull dropped a message its consumer did not
-  deliver`.
-
-  An empty stored message with a `Status` header no longer passes for an answer of the NATS server in
-  the readers of CI events and of the merge bot. One with `Status: 503` failed the pull with `no
-  responders`, and in the merge bot one with `Nats-Consumer-Stalled` could confirm another message.
+  Dispatch's reader of CI events, the listener's CI repairs, the merge bot's reader of run events and
+  the listener's session reader handle and confirm only the messages that their own consumer
+  delivered, whatever headers those have. Any other message stays unconfirmed for its right reader.
+  Each reader logs `nats reader ignored a message that its own consumer did not deliver` for one, at
+  most once a minute. In the session reader that line replaces `session consumer pull dropped a
+  message its consumer did not deliver`.
 time: 2026-12-28T17:30:00Z
 custom:
   Issue: INFRA-9626

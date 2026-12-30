@@ -50,20 +50,35 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 }
 
 type countedEvidence struct {
-	inner cievents.Reader
+	inner cievents.HeadsReader
 	err   error
 	mu    sync.Mutex
 	reads map[string]int
+	calls int
 }
 
 func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.mu.Lock()
+	c.calls++
 	c.reads[repo+"@"+sha]++
 	c.mu.Unlock()
 	if c.err != nil {
 		return cievents.Head{}, c.err
 	}
 	return c.inner.Read(ctx, repo, sha)
+}
+
+func (c *countedEvidence) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.mu.Lock()
+	c.calls++
+	for _, ref := range refs {
+		c.reads[ref.Repo+"@"+ref.SHA]++
+	}
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.inner.ReadHeads(ctx, refs)
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
@@ -317,8 +332,8 @@ func TestTheGateReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
 		"Each part's server builds at its head.\n:::\n")
-	r.head(t, 70, first, apitest.HeadCommit, nil)
-	r.head(t, 72, second, ciEachHeadH3, nil)
+	r.Head(t, 70, first, apitest.HeadCommit, nil)
+	r.Head(t, 72, second, ciEachHeadH3, nil)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(70, "go-checks", "success"))
 	r, records, logs := r.counted(nil)
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
@@ -498,9 +513,9 @@ func newLegacyPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	r := newLegacyGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
 		"The part's server builds at its head.\n:::\n")
-	r.head(t, 70, partBranch, gatePartHeads[70], nil)
-	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
-	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
+	r.Head(t, 70, partBranch, gatePartHeads[70], nil)
+	r.Head(t, 71, wholeBranch, gatePartHeads[71], nil)
+	r.Head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
 		run := apitest.CompletedRun(int64(number), "go-checks", "success")
 		r.legacy.Set(r.repo, head, run)
@@ -773,8 +788,8 @@ func TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newLegacyGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
 		"Each part's server builds at its head.\n:::\n")
-	r.head(t, 70, first, apitest.HeadCommit, nil)
-	r.head(t, 72, second, ciEachHeadH3, nil)
+	r.Head(t, 70, first, apitest.HeadCommit, nil)
+	r.Head(t, 72, second, ciEachHeadH3, nil)
 	r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(70, "go-checks", "success"))
 	r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
 	r, records, logs := r.countedListener(nil)

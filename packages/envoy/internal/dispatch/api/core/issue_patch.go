@@ -14,24 +14,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-const IssuePatchApplicationName = "dispatch-issue-patch"
 
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
@@ -95,13 +98,14 @@ type IssueWriteCall struct {
 	Close          *issueCloseRequest `json:"-" dispatch:"private"`
 	WriteID        string             `json:"-" dispatch:"private"`
 	rankVisibility []byte
+	firstRead      *firstIssueRead
 }
 
 type IssueWriteCallStep struct {
 	Named       string                                                                 `json:"-" dispatch:"private"`
 	Fence       *IssueWriteFence                                                       `json:"-" dispatch:"private"`
 	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
-	Leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
+	Leaves      func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
 	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
 }
@@ -112,8 +116,8 @@ type IssueWriteFence struct {
 }
 
 // refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
-func (fence *IssueWriteFence) RefuseForeignEvents(ctx context.Context, tx pgx.Tx, named string) error {
-	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
+func (fence *IssueWriteFence) RefuseForeignEvents(ctx context.Context, q Queryer, named string) error {
+	rows, err := q.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
 	if err != nil {
 		return err
 	}
@@ -133,19 +137,117 @@ func ErrIssueChanged() error {
 	return Errorf(apicode.IssueChanged, "issue changed since the hand-over read")
 }
 
+func issueSequenceRefusal(expected *int64, before model.Issue, step bool) error {
+	if expected == nil || *expected == int64(before.LastSeq) {
+		return nil
+	}
+	if !step {
+		return Errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
+	}
+	return ErrIssueChanged()
+}
+
+func closedIssueWriteRefusal(call IssueWriteCall, read issueWriteRead, before model.Issue) (closedIssueFields, error) {
+	if before.ClosedAt == nil {
+		return 0, nil
+	}
+	fields := fieldsOnClosedIssue(call, before, read.componentsProvided,
+		read.priorityProvided || read.assigneeProvided || read.parentProvided || read.waits.Provided || read.changesBlockers ||
+			read.repoProvided || read.dueDateProvided)
+	if !fields.permits(call.Fields.Status != nil && !read.closes) {
+		return fields, Errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return fields, nil
+}
+
+func (s *Server) patchStatusRights(
+	ctx context.Context, q Queryer, call IssueWriteCall, before model.Issue, plan IssueWritePlan, provenSessions bool,
+	labels []string, labelsAfter *[]string, reopen patchReopenDecision, read issueWriteRead,
+) (statusAuthorization, bool, error) {
+	var authority statusAuthorization
+	if call.Close.needsManagingParent() {
+		authority.marked = true
+	} else {
+		var err error
+		if authority, err = s.AuthorizeManagementWrite(ctx, q, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true); err != nil {
+			return statusAuthorization{}, false, err
+		}
+	}
+	if read.fold != nil {
+		if err := read.fold.verifyTarget(ctx, q, call.Writer); err != nil {
+			return statusAuthorization{}, false, err
+		}
+	}
+	if reopen == reopenAsController {
+		authority.controller = true
+	}
+	if call.Fields.Status != nil && !read.closes && before.ClosedAt != nil && before.Parent != nil && before.CancelledCloseSeq > 0 {
+		authority.marked = true
+		if call.Writer.Actor.Kind != "user" && call.Writer.Credential.IsPerson() {
+			authority.parkRole = personParkRole
+		}
+	}
+	if call.Fields.Labels == nil {
+		return authority, false, nil
+	}
+	labelController, err := checkLegionLabelRemoval(ctx, q, call.Writer, before.Key, before.Project, before.Labels, labels, authority.controller)
+	if err != nil {
+		return statusAuthorization{}, false, err
+	}
+	return authority, labelController, nil
+}
+
 type IssueWriteResult struct {
-	Issue           model.Issue  `json:"-" dispatch:"private"`
-	Advice          *WriteAdvice `json:"-" dispatch:"private"`
-	PreviousLastSeq int          `json:"-" dispatch:"private"`
-	Wrote           bool         `json:"-" dispatch:"private"`
-	appended        []*model.Event
-	NamedEvents     []int64           `json:"-" dispatch:"private"`
-	Closed          bool              `json:"-" dispatch:"private"`
-	Withdrawn       []model.Ask       `json:"-" dispatch:"private"`
-	Moved           *StatusChangeMove `json:"-" dispatch:"private"`
-	NeedsChange     *issueNeedsChange `json:"-" dispatch:"private"`
-	ReopenedAbove   reopenedIssues    `json:"-" dispatch:"private"`
-	AdmissionReply  json.RawMessage   `json:"-" dispatch:"private"`
+	Issue           model.Issue               `json:"-" dispatch:"private"`
+	Advice          *displaymodel.WriteAdvice `json:"-" dispatch:"private"`
+	PreviousLastSeq int                       `json:"-" dispatch:"private"`
+	Wrote           bool                      `json:"-" dispatch:"private"`
+	Appended        []*model.Event            `json:"-" dispatch:"private"`
+	NamedEvents     []int64                   `json:"-" dispatch:"private"`
+	Closed          bool                      `json:"-" dispatch:"private"`
+	Withdrawn       []model.Ask               `json:"-" dispatch:"private"`
+	Moved           *StatusChangeMove         `json:"-" dispatch:"private"`
+	NeedsChange     *issueNeedsChange         `json:"-" dispatch:"private"`
+	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
+	Displays        map[string]string         `json:"-" dispatch:"private"`
+	AdmissionReply  json.RawMessage           `json:"-" dispatch:"private"`
+}
+
+type PreparedIssueWrite func() (IssueWriteResult, error)
+
+type OpenedIssueWrite struct {
+	Tx           pgx.Tx          `json:"-" dispatch:"private"`
+	Ledger       *docs.Ledger    `json:"-" dispatch:"private"`
+	DocumentCtx  context.Context `json:"-" dispatch:"private"`
+	verified     *verifiedCloseCheckRead
+	ownersLocked func() error
+}
+
+type IssueWriteTransaction struct {
+	Plan           IssueWritePlan      `json:"-" dispatch:"private"`
+	Named          string              `json:"-" dispatch:"private"`
+	Reason         *string             `json:"-" dispatch:"private"`
+	Chains         map[string][]string `json:"-" dispatch:"private"`
+	Dependencies   []string            `json:"-" dispatch:"private"`
+	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
+	Owners         []string            `json:"-" dispatch:"private"`
+	RankSeeds      []string            `json:"-" dispatch:"private"`
+	Unblocked      []string            `json:"-" dispatch:"private"`
+}
+
+func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
+	_, held := slices.BinarySearch(joined.Owners, key)
+	return held
+}
+
+func (joined *IssueWriteTransaction) explain(payload *model.IssueEventPayload) {
+	if joined == nil || joined.Reason == nil {
+		return
+	}
+	payload.Reason = joined.Reason
+	if payload.Key != joined.Named {
+		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: joined.Named}
+	}
 }
 
 // parkPlansStop answers whether a status write to status, from the status prior its issue stood in
@@ -154,8 +256,24 @@ type IssueWriteResult struct {
 // nothing, so it plans no stop and takes no lock for one. A park this read misses, of an issue that
 // left the parked statuses before the write locked it, is refused 409 PARENT_CONTENDED under the
 // locks. A status the write could not read ("") is not parked, so a park from it plans a stop.
-func parkPlansStop(prior, status string) bool {
+func ParkPlansStop(prior, status string) bool {
 	return isBacklogStatus(status) && !isBacklogStatus(prior)
+}
+
+func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
+	return status == "done" || !open || ParkPlansStop(prior, status)
+}
+
+func IssuesWaitingOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]string, error) {
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
+	if err != nil {
+		return nil, err
+	}
+	waiting := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		waiting = append(waiting, *notice.IssueKey)
+	}
+	return waiting, nil
 }
 
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
@@ -181,12 +299,26 @@ type issueWriteRead struct {
 	repo, dueDate                 *string
 	repoProvided, dueDateProvided bool
 	parentKey                     string
+	parentAbsent                  bool
 	targets                       IssueWaitsInput
 	closes                        bool
-	p0                            p0Write
+	fold                          *issueFold
 }
 
-func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issueWriteRead, error) {
+func (read issueWriteRead) p0() p0Write {
+	write := p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	if read.parentAbsent {
+		write.parent = nil
+	}
+	return write
+}
+
+func (read issueWriteRead) ordinaryClose() bool {
+	return read.closes && read.fold == nil
+}
+
+// ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
+func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueWriteRead, error) {
 	input := call.Fields
 	var read issueWriteRead
 	read.changesBlockers = input.NeedsAdd != nil || input.NeedsRemove != nil
@@ -211,7 +343,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 			return issueWriteRead{}, Errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := text.Units16(*input.Title); length > contracts.IssueTitleMax {
-			return issueWriteRead{}, CapExceededError("title", length, contracts.IssueTitleMax)
+			return issueWriteRead{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 		}
 	}
 	if input.Status != nil {
@@ -239,7 +371,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			if own, err = heldOwnRepoLabel(ctx, s.Deps.Store.Pool, call.Key); err != nil {
+			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return issueWriteRead{}, err
 			}
 		}
@@ -255,7 +387,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.assignee, read.assigneeProvided, err = s.ParseIssueAssignee(ctx, input.Assignee, call.Key); err != nil {
+	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
@@ -285,12 +417,14 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 	}
 	callerProject := call.Writer.CallerProject
 	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.Deps.Store.Pool, callerProject, callerProject, read.targets, read.parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
 	}
 	read.closes = input.Status != nil && read.status == "done"
-	read.p0 = p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	if read.fold, err = parseIssueFold(input, call.Key, read.status); err != nil {
+		return issueWriteRead{}, err
+	}
 	return read, nil
 }
 
@@ -306,69 +440,18 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			attemptErr = errCloseLocksContended
 		}
 	}()
-	input, actor := call.Fields, call.Writer.Actor
-	mutation := GoingMutation(ctx)
-	restoreRank := mutation != nil && mutation.Rank != nil
-	read, err := s.readIssueWrite(ctx, call)
+	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
-	}
-	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
-	labels, labelsAdd := read.labels, read.labelsAdd
-	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
-	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
-	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
-	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
-	closes, p0 := read.closes, read.p0
-	fold, err := parseIssueFold(input, key, status)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	var verifiedRead *verifiedCloseCheckRead
-	if closes && fold == nil {
-		if err := s.probeEqualMove(ctx, call); err != nil {
-			return IssueWriteResult{}, err
-		}
-		if err := s.refuseP0BeforeSettlement(ctx, call.Writer, key, p0); err != nil {
-			return IssueWriteResult{}, err
-		}
-		var replacement *[]string
-		if input.Labels != nil {
-			replacement = &labels
-		}
-		if !call.Close.needsManagingParent() {
-			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
-				return IssueWriteResult{}, err
-			}
-		}
-		if call.Close != nil {
-			settleCtx := call.Outliving
-			if call.closeRetry.ctx != nil {
-				settleCtx = ctx
-			}
-			s.SettleIssueBeforeClose(settleCtx, key)
-			read, err := s.ReadVerifiedCloseChecks(ctx, key)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			verifiedRead = read
-		} else if call.CloseRead == nil {
-			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			read, err := s.ReadCloseChecks(ctx, key, edit, false)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			call.CloseRead = read
-			if read != nil && read.Refusal == nil {
-				s.SettleIssueBeforeClose(call.Outliving, key)
-			}
-		}
 	}
 	pool, err := s.ReadyPool()
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
+	if err := call.firstRead.once(ctx, pool, call.Writer, &read); err != nil {
+		return IssueWriteResult{}, err
+	}
+	verifiedRead, err := s.readCloseBeforeWrite(ctx, pool, &call, read)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -405,26 +488,104 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, fmt.Errorf("bound locks for verified close: %w", err)
 		}
 		defer func() {
-			var lock *pgconn.PgError
 			var rank *boardrank.Contended
-			if takingCloseLocks && (errors.As(attemptErr, &lock) && lock.Code == "55P03" || errors.As(attemptErr, &rank)) {
+			if takingCloseLocks && (store.ReadSQLState(attemptErr).Is(pgerrcode.LockNotAvailable) || errors.As(attemptErr, &rank)) {
 				attemptErr = errCloseLocksContended
 			}
 		}()
 	}
-	if err := verifiedRead.lockDeployInputs(ctx, tx); err != nil {
+	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
+	if verifiedRead != nil {
+		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+	} else {
+		err = LockCloseReads(ctx, tx, call.CloseRead)
 	}
-	if s.Deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return IssueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
-		}
+	if err != nil {
+		return IssueWriteResult{}, err
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
+	opened := OpenedIssueWrite{
+		Tx: tx, Ledger: ledger, DocumentCtx: documentCtx, verified: verifiedRead,
+		ownersLocked: func() error {
+			if !exact {
+				return nil
+			}
+			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, oldLockTimeout); err != nil {
+				return fmt.Errorf("restore the lock timeout for verified close writes: %w", err)
+			}
+			takingCloseLocks = false
+			return nil
+		},
+	}
+	return s.PrepareIssueWrite(ctx, call, read, opened, nil, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
+		return apply()
+	})
+}
+
+func (s *Server) readCloseBeforeWrite(ctx context.Context, q Queryer, call *IssueWriteCall, read issueWriteRead) (*verifiedCloseCheckRead, error) {
+	if !read.ordinaryClose() {
+		return nil, nil
+	}
+	if err := probeEqualMove(ctx, q, *call); err != nil {
+		return nil, err
+	}
+	if err := refuseP0BeforeSettlement(ctx, q, call.Writer, call.Key, read.p0()); err != nil {
+		return nil, err
+	}
+	if !call.Close.needsManagingParent() {
+		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, *call, read); err != nil {
+			return nil, err
+		}
+	}
+	if call.Close != nil {
+		settleCtx := call.Outliving
+		if call.closeRetry.ctx != nil {
+			settleCtx = ctx
+		}
+		s.SettleIssueBeforeClose(settleCtx, call.Key)
+		return s.ReadVerifiedCloseChecks(ctx, call.Key)
+	}
+	if call.CloseRead != nil {
+		return nil, nil
+	}
+	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentProvided)
+	if err != nil {
+		return nil, err
+	}
+	if call.CloseRead, err = s.ReadCloseChecks(ctx, call.Key, edit, false); err != nil {
+		return nil, err
+	}
+	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
+		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if s.AfterCloseSettlement != nil {
+			s.AfterCloseSettlement(ctx, call.Key)
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) PrepareIssueWrite(
+	ctx context.Context, call IssueWriteCall, read issueWriteRead, opened OpenedIssueWrite, joined *IssueWriteTransaction,
+	prepared func(PreparedIssueWrite) (IssueWriteResult, error),
+) (IssueWriteResult, error) {
+	input, actor := call.Fields, call.Writer.Actor
+	mutation := GoingMutation(ctx)
+	restoreRank := mutation != nil && mutation.Rank != nil
+	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
+	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
+	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
+	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
+	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
+	closes, p0 := read.closes, read.p0()
+	fold, verifiedRead := read.fold, opened.verified
+	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
+	}
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -452,9 +613,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, err
 		}
 	}
-	mayPark := input.Status != nil && parkPlansStop(prior, status)
+	mayPark := input.Status != nil && ParkPlansStop(prior, status)
 	mayRemoveLegion := false
-	if input.Labels != nil && !carriesLegion(labels) {
+	if input.Labels != nil && !carriesLegion(read.labels) {
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
@@ -470,7 +631,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop
+		input.RefuseOpenForeignChildren || input.CheckAdmission || fold != nil || mayStop ||
+		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
@@ -480,9 +642,15 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, err
 		}
 		if input.Status != nil || parentProvided {
-			var err error
-			if provenSessions, err = readProvenSessionsShared(ctx, tx, project); err != nil {
-				return IssueWriteResult{}, err
+			if joined == nil {
+				provenSessions, err = ReadProvenSessionsShared(ctx, tx, project)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+			} else if on, read := joined.ProvenSessions[project]; read {
+				provenSessions = on
+			} else {
+				return IssueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the proven-sessions setting of %s", joined.Named, key, project)
 			}
 		}
 	}
@@ -501,10 +669,13 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	if readsProject {
 		checkStatusRights = ruleStatus && s.Deps.ParentStatusRule.Holds(project)
-		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
-			if err := LockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
-				return IssueWriteResult{}, err
+			if joined == nil {
+				if err := LockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
+					return IssueWriteResult{}, err
+				}
+			} else if _, locked := slices.BinarySearch(joined.Dependencies, project); !locked {
+				return IssueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the dependency lock of %s", joined.Named, key, project)
 			}
 		}
 		if input.CheckAdmission {
@@ -520,23 +691,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return IssueWriteResult{}, err
-			}
-			return IssueWriteResult{}, nil
-		}
-	}
-
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	parentAbsent = parentAbsent || read.parentAbsent
 	moveWrite := p0
 	if parentAbsent {
 		moveWrite.parent = nil
@@ -555,7 +714,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if fold != nil {
+	unseenFold := fold != nil && fold.unseen
+	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
 	}
 	if parent != nil && !parentAbsent {
@@ -587,14 +747,29 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
 	// sorted set of owners this write locks rather than being locked one at a time after it.
 	var stopOwners []string
-	if mayStop {
-		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
+	if mayStop && joined == nil && !unseenFold {
+		stopOwners, err = StopFanoutRecipients(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
 		named = append(named, stopOwners...)
 	}
-	if input.CheckAdmission {
+	if joined == nil && !unseenFold && (closes || mayReopen) {
+		blockers := []string{key}
+		if mayReopen {
+			above, err := refs.IssueAncestors(ctx, tx, key)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			blockers = append(blockers, above...)
+		}
+		waiting, err := IssuesWaitingOn(ctx, tx, blockers)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		named = append(named, waiting...)
+	}
+	if input.CheckAdmission && !unseenFold {
 		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 		// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 		// every status write takes its issue's owner lock - either commit before that read, which
@@ -607,13 +782,27 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		named = append(named, blockers...)
 	}
 	var chain []string
-	if input.Status != nil || parentProvided {
+	if joined != nil {
+		chain = joined.Chains[key]
+	} else if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.Close.needsManagingParent(), named...)
 	} else {
 		err = LockPatchOwners(ctx, tx, key, named...)
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return IssueWriteResult{}, err
+			}
+			return IssueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
@@ -642,11 +831,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
 	}
 	if call.Close != nil {
-		if exact {
-			if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, oldLockTimeout); err != nil {
-				return IssueWriteResult{}, fmt.Errorf("restore the lock timeout for verified close writes: %w", err)
-			}
-			takingCloseLocks = false
+		if err := opened.ownersLocked(); err != nil {
+			return IssueWriteResult{}, err
 		}
 		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.Close, verifiedRead, call.Writer)
 		if err != nil {
@@ -660,19 +846,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
-		if call.Step == nil {
-			return IssueWriteResult{}, Errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
-		}
-		return IssueWriteResult{}, ErrIssueChanged()
+	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
+		return IssueWriteResult{}, err
 	}
-	if input.CheckAdmission {
-		if input.ExpectedSeq == nil {
-			return IssueWriteResult{}, Errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
-		}
-		if err := checkIssueAdmission(ctx, tx, before, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
+	if err := checkIssueAdmission(ctx, tx, call, before); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if step != nil && step.Leaves != nil {
 		leaves, err := step.Leaves(ctx, tx, before)
@@ -722,25 +900,22 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
 	}
+	fields, err := closedIssueWriteRefusal(call, read, before)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var reopen patchReopenDecision
-	if before.ClosedAt != nil {
-		fields := fieldsOnClosedIssue(call, before, componentsProvided,
-			priorityProvided || assigneeProvided || parentProvided || waitsProvided || changesBlockers || repoProvided || dueDateProvided)
-		if !fields.permits(reopening) {
-			return IssueWriteResult{}, Errorf(apicode.IssueClosed, "issue is closed")
+	if reopening {
+		reopen, err = s.Deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
+		if err != nil {
+			return IssueWriteResult{}, err
 		}
-		if reopening {
-			reopen, err = s.Deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			if reopen == reopenUndoKept {
-				return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
-			}
+		if reopen == reopenUndoKept {
+			return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
 		}
 	}
 	var recheckCloseBasis bool
-	if closing && call.Close == nil && fold == nil {
+	if closing && call.Close == nil && read.ordinaryClose() {
 		recheckCloseBasis, err = s.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -754,15 +929,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 		needsChange = &change
 	}
-	var labelsMerged error
-	if input.LabelsAdd != nil {
-		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
-	}
-	if input.Labels != nil {
-		labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
+	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
+	if err != nil {
+		return IssueWriteResult{}, err
 	}
 	afterParent := before.Parent
 	if parentProvided {
@@ -770,48 +939,17 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !StringPointersEqual(before.Parent, afterParent)
-	var labelsAfter *[]string
-	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
-		labelsAfter = &labels
-	}
-	var statusAfter *string
-	if input.Status != nil {
-		statusAfter = &status
-	}
-	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	plan.Steps[0].fold = fold != nil
-	var statusAuthority statusAuthorization
-	if call.Close.needsManagingParent() {
-		statusAuthority.marked = true
-	} else {
-		statusAuthority, err = s.AuthorizeManagementWrite(ctx, tx, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if fold != nil {
-		if err := fold.verifyTarget(ctx, tx, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if reopen == reopenAsController {
-		statusAuthority.controller = true
-	}
-	if reopening && before.Parent != nil && before.CancelledCloseSeq > 0 {
-		statusAuthority.marked = true
-		if call.Writer.Actor.Kind != "user" && call.Writer.Credential.IsPerson() {
-			statusAuthority.parkRole = personParkRole
-		}
-	}
-	var labelController bool
-	if input.Labels != nil {
-		labelController, err = checkLegionLabelRemoval(ctx, tx, call.Writer, before.Key, before.Project, before.Labels, labels, statusAuthority.controller)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
+	plan := issueWritePlanOfPatch(call, read, before)
+	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
+	if err != nil {
+		return IssueWriteResult{}, err
 	}
 	if s.Deps.ParentStatusRule.On() {
-		conflict, err := ParentStatusConflictOf(ctx, tx, plan, s.Deps.ParentStatusRule.Holds, callerProject)
+		judged := plan
+		if joined != nil {
+			judged = joined.Plan
+		}
+		conflict, err := ParentStatusConflictOf(ctx, tx, judged, s.Deps.ParentStatusRule.Holds, callerProject)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -909,24 +1047,27 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
-	var closingAsks withdrawal
-	var restore restoration
-	var restoredEvents []*model.Event
+	var closingAsks *asking.Withdrawal
+	var restored asking.Restoration
 	switch {
 	case closing:
-		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
+		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, ledger, key, actor)
 	case reopening:
-		if restore, err = s.PrepareRestoration(documentCtx, tx, key, actor); err == nil {
-			restoredEvents, err = s.RecordRestoredAsksTx(documentCtx, tx, ledger, key, restore, actor)
-		}
+		restored, err = s.restoreAsks(documentCtx, tx, ledger, key, actor)
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
 			return IssueWriteResult{}, err
+		}
+		if joined != nil {
+			if err := s.prepareReopenAboveComments(documentCtx, tx, &above); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 		restoredEvents = append(restoredEvents, above.restoredEvents()...)
 	}
@@ -939,11 +1080,18 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.AdviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: ScopedAskIDs(closingAsks.asks),
-		opened:   ScopedAskIDs(restore.Restored),
+		excluded: closingAsks.AskIDs(),
+		opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
 		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	var preparedComment *PreparedIssueComment
+	if call.Comment != nil {
+		preparedComment, err = s.PrepareIssueComment(documentCtx, tx, IssueOwner(key), call.Comment.Author, commentBody)
+		if err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -956,111 +1104,445 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		projects, err := rankOrderProjects(ctx, tx, seeds)
+		if joined != nil {
+			joined.RankSeeds = append(joined.RankSeeds, seeds...)
+		} else if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, seeds, actor); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	return prepared(func() (IssueWriteResult, error) {
+		p0Role, err := recheckPatchP0(ctx, tx, LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		if statusAuthority, err = recheckStatusController(ctx, tx, lockProjectStatusControllerMatch, call.Writer, before, reopen, statusAuthority, labelController); err != nil {
 			return IssueWriteResult{}, err
 		}
-		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
+		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 			return IssueWriteResult{}, err
 		}
-	}
-	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	if err := reopen.recheck(ctx, tx, call.Writer, before.Project); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if reopen != reopenAsController && (statusAuthority.controller || labelController) {
-		matched, err := lockProjectStatusControllerMatch(ctx, tx, call.Writer, before.Project)
-		if err != nil {
+		if changed {
+			sets = append(sets, "updated_at = "+issueUpdatedNow)
+			if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if closing || reopening {
+			ledger.IssueOpenChanged(key)
+		}
+		if err := writeReopenedAbove(ctx, tx, above); err != nil {
 			return IssueWriteResult{}, err
 		}
-		switch {
-		case matched:
-		case labelController:
-			return IssueWriteResult{}, legionLabelRefusal(key)
-		case statusAuthority.controllerGranted:
-			return IssueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
-		default:
-			statusAuthority.controller = false
+		ledger.IssueOpenChanged(above.keys()...)
+		if previousClaim != nil {
+			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if changed {
-		sets = append(sets, "updated_at = "+issueUpdatedNow)
-		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
-			return IssueWriteResult{}, err
+		if componentsProvided {
+			if err := writeIssueComponents(ctx, tx, key, before.Project, *components); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if err := writeReopenedAbove(ctx, tx, above); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if previousClaim != nil {
-		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
-			return IssueWriteResult{}, err
+		if waitsProvided {
+			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if componentsProvided {
-		if err := writeIssueComponents(ctx, tx, key, before.Project, *components); err != nil {
-			return IssueWriteResult{}, err
+		if needsChange != nil {
+			if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, targets, *needsChange); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if waitsProvided {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
-			return IssueWriteResult{}, err
+		if statusAuthority.managingResume {
+			if err := requireRunnableChild(ctx, tx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, blockerAdds, *needsChange); err != nil {
-			return IssueWriteResult{}, err
+		if input.Advances != nil {
+			if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if statusAuthority.managingResume {
-		if err := requireRunnableChild(ctx, tx, key); err != nil {
-			return IssueWriteResult{}, err
+		if parentProvided && parent != nil {
+			if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
-	}
-	if input.Advances != nil {
-		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if parentProvided && parent != nil {
-		if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
 
-	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if input.ExternalLinks != nil {
+			if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+				return IssueWriteResult{}, err
+			}
+			changed = true
+		}
+		if recheckCloseBasis {
+			after, err := s.readCloseCheckInputs(ctx, tx, key)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if after.artifact != "" && !call.CloseRead.inputs.basis.equal(after.basis) {
+				return IssueWriteResult{}, closeBasisChanged(key)
+			}
+			if after.artifact != "" && !call.CloseRead.inputs.equal(after) {
+				return IssueWriteResult{}, ErrStaleCloseChecks
+			}
+		}
+		if call.Gates != nil {
+			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, DesignGatePublication{By: actor}); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if !changed {
+			if call.outageEnd != nil {
+				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+					return call.outageEnd.queue(ctx, b)
+				}); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+			if joined == nil {
+				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
+		}
+		owners := []model.Event{IssueOwner(key).Event("", actor, nil)}
+		ownerKeys := map[string]bool{key: true}
+		addOwner := func(parentKey *string) {
+			if parentKey == nil || ownerKeys[*parentKey] {
+				return
+			}
+			ownerKeys[*parentKey] = true
+			owners = append(owners, IssueOwner(*parentKey).Event("", actor, nil))
+		}
+		if statusChanged {
+			addOwner(afterParent)
+		}
+		if parentChanged {
+			addOwner(before.Parent)
+			addOwner(afterParent)
+		}
+		for _, below := range inheriting {
+			addOwner(&below.Key)
+		}
+		for _, owner := range above.owners() {
+			addOwner(owner)
+		}
+		var blockers []string
+		if statusChanged && (before.Status == "done") != (status == "done") {
+			blockers = append(blockers, before.Key)
+		}
+		for _, move := range above.moves {
+			if move.before.Status == "done" {
+				blockers = append(blockers, move.before.Key)
+			}
+		}
+		var eligibility []model.Event
+		if joined != nil {
+			joined.Unblocked = append(joined.Unblocked, blockers...)
+		} else if eligibility, err = events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor); err != nil {
 			return IssueWriteResult{}, err
 		}
-		changed = true
-	}
-	if recheckCloseBasis {
-		after, err := s.readCloseCheckInputs(ctx, tx, key)
+		for _, notice := range eligibility {
+			if !slices.Contains(named, *notice.IssueKey) {
+				return IssueWriteResult{}, Errorf(apicode.ParentContended,
+					"the issues that wait for %s changed while this request took its locks. Read the issue and retry.", key)
+			}
+			addOwner(notice.IssueKey)
+		}
+		if len(owners) > 1 && joined == nil {
+			if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		var withdrawn []model.Ask
+		appended := append([]*model.Event{}, restoredEvents...)
+		if closing {
+			if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		if after.artifact != "" && !call.CloseRead.inputs.basis.equal(after.basis) {
-			return IssueWriteResult{}, closeBasisChanged(key)
+		eventType := "issue.updated"
+		if statusChanged && after.Status == "done" {
+			eventType = "issue.closed"
 		}
-		if after.artifact != "" && !call.CloseRead.inputs.equal(after) {
-			return IssueWriteResult{}, ErrStaleCloseChecks
-		}
-	}
-	if call.Gates != nil {
-		if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, DesignGatePublication{By: actor}); err != nil {
+		changedFields := IssueChangedFields(before, after)
+		payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
+		if err != nil {
 			return IssueWriteResult{}, err
 		}
-	}
-	if !changed {
+		payload.P0Role = p0Role
+		switch {
+		case statusAuthority.marked:
+			payload.StatusRights = new(true)
+		case input.Status == nil || statusAuthority.repeatParkNoop:
+			markParkUnchanged(&payload)
+		}
+		payload.StatusRole = statusAuthority.parkRole
+		if statusAuthority.controller && statusChanged || labelController {
+			payload.StatusRole = controllerStatusRole
+		}
+		payload.WriteID = call.WriteID
+		payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
+		payload.ClosedByPerson = closing && call.Writer.Credential.IsPerson()
+		if eventType == "issue.closed" {
+			if fold != nil {
+				if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
+					return IssueWriteResult{}, err
+				}
+				payload.Close = fold.mark(actor)
+			} else {
+				payload.Close = call.Close.mark(actor)
+			}
+		}
+		if statusChanged {
+			joined.explain(&payload)
+		}
+		var movedAssignees []string
+		if slices.Contains(changedFields, "assignee") {
+			reached := func(side *string) string {
+				if side == nil {
+					return projectDefault
+				}
+				return *side
+			}
+			movedAssignees = []string{reached(before.Assignee), reached(after.Assignee)}
+		}
+		var logins *events.Logins
+		if statusChanged || movedAssignees != nil {
+			if statusChanged && slices.Contains(changedFields, "closed_at") {
+				logins = events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key, events.MovedLogins(nil, movedAssignees...)...)
+			} else {
+				payload.ThreadLogins = events.MovedLogins(nil, movedAssignees...)
+			}
+		}
+		var issueNode graphstore.Uncaused
+		if len(changedFields) > 0 {
+			issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
+				var creator model.Actor
+				if before.CreatedBy != nil {
+					creator = *before.CreatedBy
+				}
+				return graphstore.IssueNode(key, before.Project, creator, before.CreatedAt), nil
+			})
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				graphstore.QueueNodes(b, issueNode)
+				return nil
+			}); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if parentChanged {
+			if err := s.Deps.SpecForm.lockSpecTermsOfMove(ctx, tx, before.Parent, after.Parent); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if closing {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				b.Queue("", `
+				update issues set closed_at = clock_timestamp() where key = $1 and closed_at is not null returning closed_at
+			`, key).QueryRow(func(row pgx.Row) error { return row.Scan(&after.ClosedAt) })
+				return nil
+			}); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		event, err := s.queueIssueChangeEvent(ledger, eventType, actor, payload, logins)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if call.WriteID != "" {
+			if err := queueWriteID(ledger, call.WriteID, key); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+			return nil
+		}); err != nil {
+			return IssueWriteResult{}, err
+		}
+		appended = append(appended, event)
+		if joined != nil && eventType == "issue.closed" && joined.Reason != nil {
+			supplement := payload
+			supplement.Changed = []string{}
+			supplement.WriteID = ""
+			supplement.Close = nil
+			supplement.FinalClosedAt = true
+			updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", actor, supplement, nil)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, updated)
+		}
+		// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
+		// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
+		// back together, so no daemon is told of a stop that did not happen. It sits **after** the
+		// stopping event is queued (appended above) because the notification's `by_seq` is that
+		// event's own sequence, read from the stopped issue's row when the notification inserts.
+		//
+		// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
+		// write, and the close disposition this same write records on its `issue.closed` event, and
+		// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
+		// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
+		// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
+		// was refused never reaches here, and a write that was permitted is not judged a second time.
+		//
+		// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
+		// because two writers cancel a close here and only one of them sets that flag: a fold carries
+		// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
+		// descendants of a reasoned cancellation and leave a folded child's running.
+		//
+		// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
+		// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
+		// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
+		// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
+		// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
+		// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
+		// writer that skipped them would change the set here, and the stop is then refused the same way
+		// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
+		cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
+		if cause, stops := stopCauseOf(before, after, cancelled); stops {
+			if !mayStop {
+				return IssueWriteResult{}, Errorf(apicode.ParentContended,
+					"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
+			}
+			recipients, err := StopFanoutRecipients(ctx, tx, key)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if joined != nil {
+				if slices.ContainsFunc(recipients, func(recipient string) bool { return !joined.HoldsOwner(recipient) }) {
+					return IssueWriteResult{}, ErrIssueStatePlanMoved
+				}
+			} else if !slices.Equal(stopOwners, recipients) {
+				return IssueWriteResult{}, Errorf(apicode.ParentContended,
+					"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
+			}
+			stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, stopEvents...)
+		}
+		if previousClaim != nil {
+			released, err := s.QueueEvent(ledger, ClaimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, released)
+		}
+		if statusChanged && after.Parent != nil {
+			childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, childEvent)
+		}
+		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, joined)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		appended = append(appended, aboveEvents...)
+		for _, notice := range eligibility {
+			event, err := s.QueueEvent(ledger, notice)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, event)
+		}
+		if err := s.QueueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore, &appended); err != nil {
+			return IssueWriteResult{}, err
+		}
+		if parentChanged {
+			if before.Parent != nil {
+				removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
+					contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				))
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				appended = append(appended, removedEvent)
+			}
+			if after.Parent != nil {
+				addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
+					contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+				))
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				appended = append(appended, addedEvent)
+			}
+		}
+		if len(inheriting) > 0 {
+			inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, inherited...)
+		}
+		if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
+			return IssueWriteResult{}, err
+		}
+		if preparedComment != nil {
+			commented, stored, err := s.QueuePreparedIssueComment(ctx, tx, ledger, preparedComment)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			appended = append(appended, commented)
+			commentBody = stored
+		}
+		var namedEvents []int64
+		if step != nil {
+			switch {
+			case step.Claim != nil:
+				var closedAsks []string
+				if closing && key == step.Named {
+					closedAsks = AskIDs(withdrawn)
+				}
+				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+					answered := after
+					answered.LastSeq = appendedIssueLastSeq(key, appended)
+					entries := []StatusChangeEntry{AnsweredStatusChangeEntry(answered, before.LastSeq)}
+					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
+						return appendedIssueLastSeq(key, appended)
+					})
+					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+				}); err != nil {
+					return IssueWriteResult{}, err
+				}
+			case holdsNamed:
+				if err := ledger.Queue(func(b *store.WriteBatch) error {
+					b.Queue("read back the events of the named issue", `
+					select coalesce(array_agg(id order by id), '{}') from events where issue_key = $1 and seq > $2
+				`, step.Named, namedLastSeq).QueryRow(func(row pgx.Row) error { return row.Scan(&namedEvents) })
+					return nil
+				}); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
+		var changedLinks []string
+		if input.ExternalLinks != nil {
+			changedLinks = changedLinkURLs(before.ExternalLinks, after.ExternalLinks)
+			if len(changedLinks) > 0 {
+				if err := ledger.Queue(func(b *store.WriteBatch) error {
+					s.Deps.Attributor.QueueLinkedReads(b, changedLinks)
+					return nil
+				}); err != nil {
+					return IssueWriteResult{}, err
+				}
+			}
+		}
 		if call.outageEnd != nil {
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 				return call.outageEnd.queue(ctx, b)
@@ -1068,393 +1550,82 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 				return IssueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
-			return IssueWriteResult{}, err
-		}
-		return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
-	}
-	owners := []model.Event{IssueOwner(key).Event("", actor, nil)}
-	ownerKeys := map[string]bool{key: true}
-	addOwner := func(parentKey *string) {
-		if parentKey == nil || ownerKeys[*parentKey] {
-			return
-		}
-		ownerKeys[*parentKey] = true
-		owners = append(owners, IssueOwner(*parentKey).Event("", actor, nil))
-	}
-	if statusChanged {
-		addOwner(afterParent)
-	}
-	if parentChanged {
-		addOwner(before.Parent)
-		addOwner(afterParent)
-	}
-	for _, below := range inheriting {
-		addOwner(&below.Key)
-	}
-	for _, owner := range above.owners() {
-		addOwner(owner)
-	}
-	var blockers []string
-	if statusChanged && (before.Status == "done") != (status == "done") {
-		blockers = append(blockers, before.Key)
-	}
-	for _, move := range above.moves {
-		if move.before.Status == "done" {
-			blockers = append(blockers, move.before.Key)
-		}
-	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	for _, notice := range eligibility {
-		addOwner(notice.IssueKey)
-	}
-	if len(owners) > 1 {
-		if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	var withdrawn []model.Ask
-	appended := append([]*model.Event{}, restoredEvents...)
-	if closing {
-		if withdrawn, appended, err = s.RecordWithdrawnAsksTx(ledger, key, closingAsks, actor); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	after, err := s.LoadIssue(ctx, tx, key)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	eventType := "issue.updated"
-	if statusChanged && after.Status == "done" {
-		eventType = "issue.closed"
-	}
-	changedFields := IssueChangedFields(before, after)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	payload.P0Role = p0Role
-	switch {
-	case statusAuthority.marked:
-		payload.StatusRights = new(true)
-	case input.Status == nil || statusAuthority.repeatParkNoop:
-		markParkUnchanged(&payload)
-	}
-	payload.StatusRole = statusAuthority.parkRole
-	if statusAuthority.controller && statusChanged || labelController {
-		payload.StatusRole = controllerStatusRole
-	}
-	payload.WriteID = call.WriteID
-	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
-	payload.ClosedByPerson = closing && call.Writer.Credential.IsPerson()
-	if eventType == "issue.closed" {
-		if fold != nil {
-			if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
-				return IssueWriteResult{}, err
+		if joined != nil {
+			displays := aboveComments
+			if call.Comment != nil {
+				displays[key] = commentBody
 			}
-			payload.Close = fold.mark(actor)
-		} else {
-			payload.Close = call.Close.mark(actor)
+			return IssueWriteResult{
+				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
+				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+				ReopenedAbove: movedAbove, Displays: displays,
+			}, nil
 		}
-	}
-	var movedAssignees []string
-	if slices.Contains(changedFields, "assignee") {
-		reached := func(side *string) string {
-			if side == nil {
-				return projectDefault
-			}
-			return *side
-		}
-		movedAssignees = []string{reached(before.Assignee), reached(after.Assignee)}
-	}
-	var logins *events.Logins
-	if statusChanged || movedAssignees != nil {
-		if statusChanged && slices.Contains(changedFields, "closed_at") {
-			logins = events.IssueLoginsOf(key, MovedLogins(nil, movedAssignees...)...)
-		} else {
-			payload.ThreadLogins = MovedLogins(nil, movedAssignees...)
-		}
-	}
-	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
-	var issueNode graphstore.Uncaused
-	if len(changedFields) > 0 {
-		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
-			var creator model.Actor
-			if before.CreatedBy != nil {
-				creator = *before.CreatedBy
-			}
-			return graphstore.IssueNode(key, before.Project, creator, before.CreatedAt), nil
-		})
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, issueNode)
-			return nil
-		}); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if parentChanged {
-		if err := s.Deps.SpecForm.lockSpecTermsOfMove(ctx, tx, before.Parent, after.Parent); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if closing {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			b.Queue("", `
-				update issues set closed_at = clock_timestamp() where key = $1 and closed_at is not null returning closed_at
-			`, key).QueryRow(func(row pgx.Row) error { return row.Scan(&after.ClosedAt) })
-			return nil
-		}); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	event, err := s.queueIssueChangeEvent(ledger, eventType, actor, payload, logins)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	if call.WriteID != "" {
-		if err := queueWriteID(ledger, call.WriteID, key); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		return IssueWriteResult{}, err
-	}
-	appended = append(appended, event)
-	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
-	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
-	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
-	// stopping event is queued (appended above) because the notification's `by_seq` is that
-	// event's own sequence, read from the stopped issue's row when the notification inserts.
-	//
-	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
-	// write, and the close disposition this same write records on its `issue.closed` event, and
-	// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
-	// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
-	// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
-	// was refused never reaches here, and a write that was permitted is not judged a second time.
-	//
-	// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
-	// because two writers cancel a close here and only one of them sets that flag: a fold carries
-	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
-	// descendants of a reasoned cancellation and leave a folded child's running.
-	//
-	// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
-	// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
-	// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
-	// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
-	// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
-	// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
-	// writer that skipped them would change the set here, and the stop is then refused the same way
-	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
-	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
-	if cause, stops := stopCauseOf(before, after, cancelled); stops {
-		if !mayStop {
-			return IssueWriteResult{}, Errorf(apicode.ParentContended,
-				"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)
-		}
-		recipients, err := stopFanoutRecipients(ctx, tx, key)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if !slices.Equal(stopOwners, recipients) {
-			return IssueWriteResult{}, Errorf(apicode.ParentContended,
-				"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
-		}
-		stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, stopEvents...)
-	}
-	if previousClaim != nil {
-		released, err := s.QueueEvent(ledger, ClaimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, released)
-	}
-	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, childEvent)
-	}
-	movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above)
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	appended = append(appended, aboveEvents...)
-	for _, notice := range eligibility {
-		event, err := s.QueueEvent(ledger, notice)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, event)
-	}
-	if err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore, &appended); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if parentChanged {
-		if before.Parent != nil {
-			removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
-				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
-			))
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			appended = append(appended, removedEvent)
-		}
-		if after.Parent != nil {
-			addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
-				contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
-			))
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			appended = append(appended, addedEvent)
-		}
-	}
-	if len(inheriting) > 0 {
-		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, inherited...)
-	}
-	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
-		return IssueWriteResult{}, err
-	}
-	if call.Comment != nil {
-		commented, stored, err := s.QueueIssueComment(ctx, tx, ledger, IssueOwner(key), call.Comment.Author, commentBody)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		appended = append(appended, commented)
-		commentBody = stored
-	}
-	var namedEvents []int64
-	if step != nil {
-		switch {
-		case step.Claim != nil:
-			var closedAsks []string
-			if closing && key == step.Named {
-				closedAsks = askIDs(withdrawn)
-			}
+		if call.Close != nil {
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-				answered := after
-				answered.LastSeq = appendedIssueLastSeq(key, appended)
-				entries := []StatusChangeEntry{AnsweredStatusChangeEntry(answered, before.LastSeq)}
-				entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
-					return appendedIssueLastSeq(key, appended)
-				})
-				return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
-			}); err != nil {
-				return IssueWriteResult{}, err
-			}
-		case holdsNamed:
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				b.Queue("read back the events of the named issue", `
-					select coalesce(array_agg(id order by id), '{}') from events where issue_key = $1 and seq > $2
-				`, step.Named, namedLastSeq).QueryRow(func(row pgx.Row) error { return row.Scan(&namedEvents) })
+				call.Close.queueClosed(b, key)
 				return nil
 			}); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
-	}
-	var changedLinks []string
-	if input.ExternalLinks != nil {
-		changedLinks = changedLinkURLs(before.ExternalLinks, after.ExternalLinks)
-		if len(changedLinks) > 0 {
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				s.Deps.Attributor.QueueLinkedReads(b, changedLinks)
-				return nil
-			}); err != nil {
-				return IssueWriteResult{}, err
-			}
-		}
-	}
-	if call.outageEnd != nil {
-		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-			return call.outageEnd.queue(ctx, b)
-		}); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	if call.Close != nil {
-		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-			call.Close.queueClosed(b, key)
-			return nil
-		}); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-	goingCommit := s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)
-	var admissionReply json.RawMessage
-	if _, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed && input.CheckAdmission && statusChanged {
-		priorCommit := goingCommit
-		goingCommit = func(ctx context.Context, tx pgx.Tx) error {
-			if priorCommit != nil {
-				if err := priorCommit(ctx, tx); err != nil {
+		goingCommit := s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)
+		var admissionReply json.RawMessage
+		if _, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed && input.CheckAdmission && statusChanged {
+			priorCommit := goingCommit
+			goingCommit = func(ctx context.Context, tx pgx.Tx) error {
+				if priorCommit != nil {
+					if err := priorCommit(ctx, tx); err != nil {
+						return err
+					}
+				}
+				issue := after
+				issue.LastSeq = appendedIssueLastSeq(key, appended)
+				ProjectWrittenIssue(ctx, tx, &issue)
+				reply, err := json.Marshal(displaymodel.WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+				if err != nil {
+					return fmt.Errorf("encode the checked admission reply: %w", err)
+				}
+				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
+				if err != nil {
 					return err
 				}
-			}
-			issue := after
-			issue.LastSeq = appendedIssueLastSeq(key, appended)
-			ProjectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(WithAdvice(IssuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
-			if err != nil {
-				return fmt.Errorf("encode the checked admission reply: %w", err)
-			}
-			reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-			if err != nil {
-				return err
-			}
-			admissionReply = reply
-			point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
-			for _, event := range appended {
-				if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
-					point.EventIDs = append(point.EventIDs, event.ID)
+				admissionReply = reply
+				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
+				for _, event := range appended {
+					if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
+						point.EventIDs = append(point.EventIDs, event.ID)
+					}
 				}
+				return BindRequestKeyRecovery(ctx, tx, point)
 			}
-			return BindRequestKeyRecovery(ctx, tx, point)
 		}
-	}
-	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
-		return IssueWriteResult{}, writeIDTaken(err, call.WriteID)
-	}
-	after.LastSeq = appendedIssueLastSeq(key, appended)
-	for index, moved := range movedAbove {
-		movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
-	}
-	s.Publish(ctx, AppendedEvents(appended...)...)
-	if input.ExternalLinks != nil {
-		s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
-	}
-	if call.Comment != nil {
-		s.StoreBodyDisplayTrees(ctx, key, commentBody)
-	}
-	for _, moved := range above.keys() {
-		s.StoreBodyDisplayTrees(ctx, moved, aboveComments[moved])
-	}
-	if closing && (step == nil || !step.SweepsLater) {
-		s.SweepClosedIssueAsks(call.Outliving, key, withdrawn, actor)
-	}
-	return IssueWriteResult{
-		Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, appended: appended,
-		NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
-		ReopenedAbove: movedAbove, AdmissionReply: admissionReply,
-	}, nil
+		if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+			return IssueWriteResult{}, writeIDTaken(err, call.WriteID)
+		}
+		after.LastSeq = appendedIssueLastSeq(key, appended)
+		for index, moved := range movedAbove {
+			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
+		}
+		s.Publish(ctx, AppendedEvents(appended...)...)
+		if input.ExternalLinks != nil {
+			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
+		}
+		if call.Comment != nil {
+			s.StoreBodyDisplayTrees(ctx, key, commentBody)
+		}
+		for _, moved := range above.keys() {
+			s.StoreBodyDisplayTrees(ctx, moved, aboveComments[moved])
+		}
+		if closing && (step == nil || !step.SweepsLater) {
+			s.SweepClosedIssueAsks(call.Outliving, key, withdrawn, actor)
+		}
+		return IssueWriteResult{
+			Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
+			NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+			ReopenedAbove: movedAbove, AdmissionReply: admissionReply,
+		}, nil
+	})
 }
 
 func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error {
@@ -1518,13 +1689,31 @@ func replacementLabelLimit(own string) labelLimit {
 	}
 }
 
+func patchLabelsOf(call IssueWriteCall, read issueWriteRead, before model.Issue) (labels []string, after *[]string, merged, err error) {
+	input := call.Fields
+	own := ownRepoLabel(before.Labels, before.ExternalLinks)
+	labels = read.labels
+	if input.LabelsAdd != nil {
+		labels, merged = mergeIssueLabels(before.Labels, read.labelsAdd, own)
+	}
+	if input.Labels != nil {
+		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if input.Labels != nil || (input.LabelsAdd != nil && merged == nil) {
+		after = &labels
+	}
+	return labels, after, merged, nil
+}
+
 func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	counted := len(existing) + len(added)
 	if own != "" {
 		counted--
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, CountExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
@@ -1592,7 +1781,7 @@ func (s *Server) queueInheritedPriorityEvents(
 	return queued, nil
 }
 
-func askIDs(asks []model.Ask) []string {
+func AskIDs(asks []model.Ask) []string {
 	ids := make([]string, 0, len(asks))
 	for _, ask := range asks {
 		ids = append(ids, ask.ID)
@@ -1663,9 +1852,9 @@ func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return nil
 }
 
-// refuseTakenExternalLinks checks committed owners in request order. The caller holds the GitHub
+// refuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
 // link reservations, and an issue may retain any exact spelling it already holds.
-func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existing, links []model.ExternalLink) error {
+func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1677,7 +1866,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 			exactURLs = append(exactURLs, link.URL)
 		}
 	}
-	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+	rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
 		where (l.url = any($1) or lower(l.url) = any(array(select lower(url) from unnest($2::text[]) as input(url))))
 			and l.issue_key <> $3
 		order by l.issue_key`, exactURLs, foldedURLs, key)

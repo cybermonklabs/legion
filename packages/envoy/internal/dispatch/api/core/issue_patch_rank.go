@@ -19,6 +19,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 const closeLockRetryWindow = 2 * time.Second
+
 const closeLockRetryDelay = 100 * time.Millisecond
 
 var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
@@ -28,7 +29,53 @@ type closeLockRetry struct {
 	stop context.CancelFunc
 }
 
+type firstIssueRead struct {
+	done, foldUnseen bool
+	absent           map[string]bool
+}
+
+func (first *firstIssueRead) once(ctx context.Context, q Queryer, writer IssueWriter, read *issueWriteRead) error {
+	if !first.done {
+		if err := first.look(ctx, q, writer, *read); err != nil {
+			return err
+		}
+	}
+	read.waits.absent, read.targets.absent = first.absent, first.absent
+	read.parentAbsent = first.absent[read.parentKey]
+	if read.fold != nil {
+		read.fold.unseen = first.foldUnseen
+	}
+	return nil
+}
+
+func (first *firstIssueRead) look(ctx context.Context, q Queryer, writer IssueWriter, read issueWriteRead) error {
+	if read.fold != nil {
+		sees, err := read.fold.seesTarget(ctx, q, writer)
+		if err != nil {
+			return err
+		}
+		first.foldUnseen = !sees
+	}
+	keys := read.targets.targets
+	if read.parentKey != "" {
+		keys = append([]string{read.parentKey}, keys...)
+	}
+	named, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	first.absent = map[string]bool{}
+	for _, issue := range named {
+		if issue.project == "" {
+			first.absent[issue.key] = true
+		}
+	}
+	first.done = true
+	return nil
+}
+
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -66,11 +113,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
-		}
-	}
+	trimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
 		if err != nil {
@@ -101,30 +144,34 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	}
 }
 
-func (s *Server) probeEqualMove(ctx context.Context, call IssueWriteCall) error {
+func trimRankNeighbours(move *RankInput) {
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil {
+			*neighbour = strings.TrimSpace(*neighbour)
+		}
+	}
+}
+
+func probeEqualMove(ctx context.Context, q Queryer, call IssueWriteCall) error {
 	move := call.Fields.Rank
 	if move == nil {
 		return nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-func planBoardMove(ctx context.Context, tx pgx.Tx, call IssueWriteCall) (boardrank.Plan, error) {
+func planBoardMove(ctx context.Context, q Queryer, call IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
-	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, tx)
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }

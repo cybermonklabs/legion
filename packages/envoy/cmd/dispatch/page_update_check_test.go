@@ -12,6 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -344,36 +345,41 @@ func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 	return answer.status, p.documentText(t, id)
 }
 
-func checkedPageRefusalLines(p *dispatchProcess, id string) []string {
-	return append(p.logLines(checkedPageImmediateLog, "room="+id), p.logLines(checkedPageParkedLog, "room="+id)...)
+func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
+	return append(p.linesMatching(logLine(checkedPageImmediateLog, "room", id)), p.linesMatching(logLine(checkedPageParkedLog, "room", id))...)
 }
 
 func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatchProcess) {
 	t.Helper()
 	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
 		if lines := checkedPageRefusalLines(p, id); len(lines) > 0 {
-			t.Fatalf("a process logged a refusal for document %s: %q", id, lines)
+			t.Fatalf("a process logged a refusal for document %s:\n%s", id, rawLines(lines))
 		}
 	}
 }
 
 func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*dispatchProcess) map[string]string {
 	t.Helper()
-	lines := testwait.Until(t, "a process to log the refusal", func() ([]string, bool) {
-		var lines []string
+	lines := testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+		var lines []dispatchlog.Line
 		for _, p := range processes {
-			lines = append(lines, p.logLines(message, "room="+id)...)
+			lines = append(lines, p.linesMatching(logLine(message, "room", id))...)
 		}
 		return lines, len(lines) > 0
 	})
 	if len(lines) != 1 {
-		t.Fatalf("the processes logged the refusal %d times, want once: %q", len(lines), lines)
+		t.Fatalf("the processes logged the refusal %d times, want once:\n%s", len(lines), rawLines(lines))
 	}
-	fields := logAttributes(lines[0])
-	if fields["room"] != id || fields["client"] != strconv.FormatUint(uint64(checkedPageInvalidClient), 10) || fields["error"] == "" || !strings.Contains(lines[0], cause) {
+	line := lines[0]
+	fields := map[string]string{}
+	for name := range line.Attrs {
+		fields[name], _ = line.Field(name)
+	}
+	if fields["room"] != id || fields["client"] != strconv.FormatUint(uint64(checkedPageInvalidClient), 10) || fields["error"] == "" || !strings.Contains(line.Raw, cause) {
 		t.Fatalf("the refusal line names room %q, client %q and error %q, want room %s, the invalid part's client %d, an error and a cause naming %q: %s",
-			fields["room"], fields["client"], fields["error"], id, checkedPageInvalidClient, cause, lines[0])
+			fields["room"], fields["client"], fields["error"], id, checkedPageInvalidClient, cause, line.Raw)
 	}
-	t.Logf("the refusal line: %s", lines[0])
+	t.Logf("the refusal line: %s", line.Raw)
 	return fields
 }

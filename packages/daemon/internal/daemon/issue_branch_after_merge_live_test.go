@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -44,6 +45,24 @@ type issueBranchAfterMergeLive struct {
 
 type priorMerge struct {
 	head, mergeSHA, base string
+}
+
+type clientOutcome struct {
+	OK      bool              `json:"ok"`
+	Answer  json.RawMessage   `json:"answer"`
+	Error   string            `json:"error"`
+	Status  int               `json:"status"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Methods []string          `json:"methods"`
+	Told    []json.RawMessage `json:"told"`
+}
+
+func (o clientOutcome) String() string {
+	if o.OK {
+		return "answered " + string(o.Answer)
+	}
+	return fmt.Sprintf("threw %s %d %s: %s", o.Error, o.Status, o.Code, o.Message)
 }
 
 type afterMergeOutcome struct {
@@ -383,10 +402,10 @@ func reportsAt(outcome afterMergeOutcome, head, report string) error {
 
 func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
-	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		stands = l.d.state().Issues[key].Phase
+	testwait.Holds(stepRecordsWait, 100*time.Millisecond, l.d.stateMeets(func(s api.State) bool {
+		stands = s.Issues[key].Phase
 		return stands == want
-	})
+	}))
 	return stands
 }
 

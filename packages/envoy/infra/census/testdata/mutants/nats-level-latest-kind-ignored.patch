@@ -1,0 +1,14 @@
+# nats-level-latest-kind-ignored: latest-ended clients of different kinds share one total.
+# package: ./infra/census/
+# must fail: TestLoginLevelKeepsTheLastEndOfEachKindAndTag
+--- a/packages/envoy/infra/census/login.go
++++ b/packages/envoy/infra/census/login.go
+@@ -190,7 +190,7 @@
+ 				continue
+ 			}
+ 		}
+-		at := key{kind, untagged}
++		at := key{"session", untagged}
+ 		if connection.LoginLevel != nil {
+ 			at.level = *connection.LoginLevel
+ 		}

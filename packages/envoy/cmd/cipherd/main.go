@@ -75,7 +75,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -262,7 +261,7 @@ func main() {
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
-	defer login.close()
+	defer login.Close()
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -446,7 +445,7 @@ func main() {
 	fatal(err)
 	pathPool := login.Pool
 	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
 		defer pathPool.Close()
 	}
@@ -492,10 +491,6 @@ func main() {
 		fatal(err)
 	}
 
-	wakes, err := openWakes(cfg, st)
-	fatal(err)
-	defer wakes.Close()
-	reqMachine.Wakes = wakes
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
@@ -608,6 +603,8 @@ func main() {
 			stopNotify()
 		}
 	}()
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
@@ -615,9 +612,10 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
@@ -647,6 +645,16 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	closeCallout := func() {
+		if service := callout.Load(); service != nil {
+			service.Close()
+		}
+	}
+	if wakes.Lane != nil {
+		fatal(wakes.Lane.Dial())
+	}
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
 		replica.held = hubHolds(&callout)
@@ -662,6 +670,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
+		closeCallout()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -710,9 +719,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	if service := callout.Load(); service != nil {
-		service.Close()
-	}
+	closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -913,9 +920,9 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
-// testTimeUnitAllowed is false in every ordinary build of the broker. Only a build with the tag
-// cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
-var testTimeUnitAllowed = false
+var testTimeUnitFlag string
+
+var testTimeUnitAllowed = testTimeUnitFlag == "enabled"
 
 type testSetting struct {
 	name string
@@ -983,10 +990,10 @@ func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *reques
 func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
 	if cfg.EnvoyURL != "" {
-		wakes.Listener = &wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: wake.NewHTTPClient()}
+		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
-		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		lane, err := wake.NewLane(cfg.EnvoyWakeURLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 		if err != nil {
 			return nil, err
 		}
@@ -1461,7 +1468,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.PolicyConfiguration.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
@@ -1477,6 +1484,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount:        cfg.ServicesByAccount,
 		ServiceEnrollers:         cfg.ServiceEnrollers,
 		AzureLoginSecret:         cfg.PolicyConfiguration.AzureLoginSecret,
+		GoogleMintSources:        cfg.PolicyConfiguration.GoogleMintSources,
 		Minters:                  minters,
 		GiveBacks:                map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack, policy.TypeGitHubAppKMS: githubApp.GiveBackKMS},
 		ScopeTokenCheck:          githubApp.TokenLive,
@@ -1487,6 +1495,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   members,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = members
@@ -1632,7 +1642,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
 // runs with and which its digest certifies (policy.Loader.Configuration): the namespace
 // secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
-// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
+// bindings and their minting sources (BROKER_SERVICE_ACCOUNT_MINT_SOURCES, so every load refuses a
+// name whose minting source is a one-live-token account, policy.ReasonOneLiveTokenMintSource), the
+// project check and whether the uppercase names are off; beside it, revisions, the
 // policy head every load commits to, the profiles file, the store-read counter on registry,
 // members, the broker's group members, which the loader's Current stamps on every set it makes
 // live, and githubApp, the broker's GitHub App minter, whose check of each github-app-kms binding
@@ -2113,7 +2125,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	defer login.close()
+	defer login.Close()
 	loginCheck, err := login.CheckVersions(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)

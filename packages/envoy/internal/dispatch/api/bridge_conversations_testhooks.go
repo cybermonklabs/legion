@@ -86,7 +86,7 @@ var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
 var IntentMayRetryForTest = intentMayRetry
 
-var IssueSubscriberBasesForTest = issueSubscriberBases
+var IssueSubjectsForTest = issueSubjects
 
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
@@ -215,8 +215,6 @@ var ServerKeyedRunLimitForTest = (*server).keyedRunLimit
 var ServerLiveSocketAgeForTest = (*server).liveSocketAge
 
 var ServerLoadOwnerCommentsForTest = (*server).LoadOwnerComments
-
-var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
 
 var ServerRecordCommentIntentResolutionForTest = (*server).recordCommentIntentResolution
 

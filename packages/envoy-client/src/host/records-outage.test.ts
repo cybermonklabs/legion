@@ -1,0 +1,161 @@
+import { expect, jest, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { recordsOutage } from "./records-outage";
+
+const PLACE = "/state/records.jsonl";
+const DOWN = { kind: "unavailable", reason: "the disk is full" } as const;
+const MINUTE = 60_000;
+
+function tellerOnClock() {
+  let clock = 0;
+  let isStopping = false;
+  const told: string[] = [];
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => isStopping,
+    now: () => clock,
+  });
+  return {
+    outage,
+    told,
+    refusedAt(ms: number, askedAt?: number): number {
+      clock = ms;
+      outage.refused(DOWN, PLACE, askedAt);
+      return told.length;
+    },
+    openRefusedAt(ms: number): number {
+      clock = ms;
+      outage.openRefused(DOWN, PLACE);
+      return told.length;
+    },
+    messageAt(ms: number) {
+      clock = ms;
+      const message = Promise.withResolvers<void>();
+      outage.waits(message.promise);
+      return message;
+    },
+    stop() {
+      isStopping = true;
+    },
+  };
+}
+
+test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
+  const teller = tellerOnClock();
+  expect(teller.refusedAt(0)).toBe(0);
+  expect(teller.refusedAt(10 * MINUTE)).toBe(0);
+  teller.messageAt(11 * MINUTE);
+  expect(teller.refusedAt(12 * MINUTE)).toBe(0);
+  expect(teller.refusedAt(12 * MINUTE + 1)).toBe(1);
+  expect(teller.refusedAt(30 * MINUTE)).toBe(1);
+});
+
+test("a message that was open before the outage waits from the outage on, and one that ended waits no more", async () => {
+  const teller = tellerOnClock();
+  const message = teller.messageAt(0);
+  expect(teller.refusedAt(5 * MINUTE)).toBe(0);
+  expect(teller.refusedAt(6 * MINUTE)).toBe(0);
+  message.reject(new Error("the relay closed"));
+  await turn();
+  expect(teller.refusedAt(7 * MINUTE)).toBe(0);
+});
+
+test("each outage that is told is told as over once, and the next one has a minute of its own", () => {
+  const teller = tellerOnClock();
+  teller.messageAt(0);
+  teller.refusedAt(0);
+  teller.outage.answered();
+  expect(teller.refusedAt(MINUTE + 1)).toBe(0);
+  expect(teller.refusedAt(2 * MINUTE + 2)).toBe(1);
+  teller.outage.answered();
+  teller.outage.answered();
+  expect(teller.told).toHaveLength(2);
+  expect(teller.refusedAt(3 * MINUTE)).toBe(2);
+  expect(teller.refusedAt(4 * MINUTE + 1)).toBe(3);
+});
+
+test("a start that fails for more than a minute is told without a message", () => {
+  const teller = tellerOnClock();
+  expect(teller.openRefusedAt(0)).toBe(0);
+  expect(teller.openRefusedAt(MINUTE)).toBe(0);
+  expect(teller.openRefusedAt(MINUTE + 1)).toBe(1);
+  expect(teller.openRefusedAt(9 * MINUTE)).toBe(1);
+});
+
+test("a session that stops is told neither of an outage nor of its end", () => {
+  const early = tellerOnClock();
+  early.openRefusedAt(0);
+  early.stop();
+  expect(early.openRefusedAt(2 * MINUTE)).toBe(0);
+  const late = tellerOnClock();
+  late.openRefusedAt(0);
+  expect(late.openRefusedAt(2 * MINUTE)).toBe(1);
+  late.stop();
+  late.outage.answered();
+  expect(late.told).toHaveLength(1);
+});
+
+test.each([4_000, 5_000])(
+  "a first refusal after %d ms counts from the unanswered question",
+  (delay) => {
+    const teller = tellerOnClock();
+    teller.messageAt(0);
+    expect(teller.refusedAt(delay, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE + 1, 0)).toBe(1);
+  }
+);
+
+test("a successful open restores an outage after its failed opening runtime closed", () => {
+  const told: string[] = [];
+  let now = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => now,
+  });
+  outage.openRefused(DOWN, PLACE, 0);
+  now = MINUTE + 1;
+  outage.openRefused(DOWN, PLACE, 0);
+  expect(told).toHaveLength(1);
+  outage.close();
+  outage.answered();
+  expect(told).toHaveLength(2);
+  expect(told[1]).toContain("Envoy inbound restored");
+  outage.answered();
+  expect(told).toHaveLength(2);
+  outage.close();
+});
+
+test("one unanswered save tells the held conversation after a minute without another refusal", async () => {
+  jest.useFakeTimers();
+  const told: string[] = [];
+  const waiting = Promise.withResolvers<void>();
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    now: () => clock,
+  });
+  try {
+    outage.waits(waiting.promise);
+    outage.refused(DOWN, PLACE);
+    clock = MINUTE;
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toEqual([]);
+    clock += 1;
+    jest.advanceTimersByTime(1);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("Envoy inbound unavailable");
+    jest.advanceTimersByTime(MINUTE);
+    expect(told).toHaveLength(1);
+    outage.answered();
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("Envoy inbound restored");
+    waiting.resolve();
+    await turn();
+  } finally {
+    outage.close();
+    jest.useRealTimers();
+  }
+});

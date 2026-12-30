@@ -275,6 +275,20 @@ func PublishedRow(t *testing.T, database *store.Store, issue, repo, head, check 
 	return row, true
 }
 
+func PublishedHeads(t *testing.T, database *store.Store, issue string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select repo || '@' || head_sha from check_state_sets where issue_key = $1 order by 1`, issue)
+	if err != nil {
+		t.Fatalf("read the published heads of %s: %v", issue, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the published heads of %s: %v", issue, err)
+	}
+	return heads
+}
+
 func RunCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan struct{}), wake <-chan struct{}) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

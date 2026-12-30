@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -196,7 +197,9 @@ const (
 	// ReasonRequestersMalformed: the requesters tag holds a comma, names nobody, names a person
 	// by anything but their lowercase sign-in email, or names a service the deployment does not
 	// register (ParseRequesters).
-	ReasonRequestersMalformed = "requesters-malformed"
+	ReasonRequestersMalformed    = "requesters-malformed"
+	ReasonRequesterRoleMalformed = "requester-role-malformed"
+	ReasonRequesterRoleSource    = "requester-role-source"
 	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
 	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
 	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
@@ -240,6 +243,23 @@ const (
 	// nor a google-login one a person owns (TagRules). No minter reads the tag there, so it would
 	// narrow nothing while saying it had.
 	ReasonScopesType = "scopes-type"
+	// ReasonOneLiveTokenMalformed is a one-live-token tag with a value other than "true".
+	ReasonOneLiveTokenMalformed = "one-live-token-malformed"
+	// ReasonOneLiveTokenType is a one-live-token tag on a type other than google-service-account.
+	ReasonOneLiveTokenType = "one-live-token-type"
+	// ReasonOneLiveTokenTier is a one-live-token secret without human approval.
+	ReasonOneLiveTokenTier = "one-live-token-tier"
+	// ReasonOneLiveTokenBinding is a one-live-token secret with no configured account.
+	ReasonOneLiveTokenBinding = "one-live-token-binding"
+	// ReasonOneLiveTokenProxy is a one-live-token secret or profile served behind the proxy.
+	ReasonOneLiveTokenProxy = "one-live-token-proxy"
+	// ReasonOneLiveTokenAccount is an untagged secret bound to an account with a one-live-token secret.
+	ReasonOneLiveTokenAccount = "one-live-token-account"
+	// ReasonOneLiveTokenMintSource is a name whose BROKER_SERVICE_ACCOUNT_MINT_SOURCES entry names,
+	// as its minting source, an account a one-live-token secret is bound to: each release of the
+	// name would mint a token of that account outside the one-token limit
+	// (OneLiveTokenMintSourceFaults).
+	ReasonOneLiveTokenMintSource = "one-live-token-mint-source"
 	// ReasonProjectMalformed: the dispatch-project tag is not one Dispatch project key
 	// (ParseProject): another case, white space, an empty value or the word none. A tag the
 	// broker cannot read names no project it could check, so the secret goes to nobody rather
@@ -459,7 +479,163 @@ func (l Loader) clock() time.Time {
 // A failed store call fails the whole load.
 func (l Loader) Load(ctx context.Context) (*Set, error) {
 	set, _, err := l.load(ctx)
-	return set, err
+	if err != nil {
+		return nil, err
+	}
+	return l.refuseOneLiveTokenMintSources(l.refuseUntaggedAccountAliases(set)), nil
+}
+
+func (l Loader) effective(set *Set) *Set {
+	applied := l.Profiles.apply(l.refuseUntaggedAccountAliases(set), l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+	return l.refuseOneLiveTokenMintSources(applied)
+}
+
+// observedTags reads a policy name's raw tags from set's source observations, refused and pending
+// sources included, and nil for a name the set observed no source of. For a name more than one
+// secret holds, they are the tags of one that protects its account (TagsProtectAccount), where any
+// does, since refusing that name (ReasonNameDuplicated) refuses no other name of the account.
+func (l Loader) observedTags(set *Set) func(string) map[string]string {
+	return func(name string) map[string]string {
+		observation := set.observed[l.Configuration.Prefix+slugOf(name)]
+		if observation == nil {
+			return nil
+		}
+		for _, tags := range observation.DuplicateTags {
+			if TagsProtectAccount(tags) {
+				return tags
+			}
+		}
+		return observation.Tags
+	}
+}
+
+func (l Loader) refuseUntaggedAccountAliases(set *Set) *Set {
+	faults := oneLiveTokenAliasFaults(l.Configuration.ServiceAccounts, l.observedTags(set), set.Secrets)
+	if len(faults) == 0 {
+		return set
+	}
+	next := *set
+	next.Secrets, next.Refused, next.versions = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.versions)
+	for name, fault := range faults {
+		secret := set.Secrets[name]
+		delete(next.Secrets, name)
+		delete(next.versions, name)
+		next.Refused[l.Configuration.Prefix+slugOf(name)] = Refusal{
+			Reason: fault.Reason, Owner: secret.Owner, SupersededBy: secret.SupersededBy, Detail: fault.Detail,
+		}
+	}
+	return setOf(l.Profiles, &next)
+}
+
+// refuseOneLiveTokenMintSources refuses each name set serves whose minting source is a protected
+// account (OneLiveTokenMintSourceFaults): a profile under its profile key and in profileRefused,
+// as the profiles' apply refuses one, and a stored secret by its own id. Load calls it on the set
+// before any profile is applied, so it refuses stored names alone there, and effective calls it on
+// the set after the profiles are applied, since a minting source is keyed by the name a session
+// asks for, which can be a profile's. A refused profile leaves the set's redundant-proxy list
+// (redundantProxy), which holds only profiles the set serves.
+func (l Loader) refuseOneLiveTokenMintSources(set *Set) *Set {
+	faults := OneLiveTokenMintSourceFaults(l.Configuration, l.observedTags(set))
+	var refuse []string
+	for name := range faults {
+		if _, served := set.Secrets[name]; served {
+			refuse = append(refuse, name)
+		}
+	}
+	if len(refuse) == 0 {
+		return set
+	}
+	next := *set
+	next.Secrets, next.Refused, next.versions = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.versions)
+	profileRefused := maps.Clone(set.profileRefused)
+	for _, name := range refuse {
+		secret, fault := set.Secrets[name], faults[name]
+		refusal := Refusal{Reason: fault.Reason, Owner: secret.Owner, SupersededBy: secret.SupersededBy, Detail: fault.Detail}
+		delete(next.Secrets, name)
+		delete(next.versions, name)
+		if secret.Profile == nil {
+			next.Refused[l.Configuration.Prefix+slugOf(name)] = refusal
+			continue
+		}
+		next.Refused[profileKey(name)] = refusal
+		if profileRefused == nil {
+			profileRefused = make(map[string]Refusal)
+		}
+		profileRefused[name] = refusal
+	}
+	refused := setOf(l.Profiles, &next)
+	refused.profiles, refused.profileRefused = set.profiles, profileRefused
+	refused.redundantProxy = slices.DeleteFunc(slices.Clone(set.redundantProxy), func(name string) bool {
+		_, served := next.Secrets[name]
+		return !served
+	})
+	return refused
+}
+
+// OneLiveTokenMintSourceFaults is the fault of each name whose minting source, its entry in
+// c.GoogleMintSources (BROKER_SERVICE_ACCOUNT_MINT_SOURCES), is an account c.ServiceAccounts binds
+// a one-live-token google-service-account secret to, read from tagsOf's raw tags as the alias rule
+// reads them: a release of that name would mint a token of the protected account to call IAM
+// with, outside the account's one-token limit. Each fault's detail names the name, the account
+// and the tagged secret. The load refuses each such name it serves
+// (Loader.refuseOneLiveTokenMintSources), and `envoy-broker profiles check --config` refuses the
+// same names from the descriptor's minting sources.
+func OneLiveTokenMintSourceFaults(c Configuration, tagsOf func(string) map[string]string) map[string]ProfileFault {
+	if len(c.GoogleMintSources) == 0 {
+		return nil
+	}
+	protected := protectedAccounts(c.ServiceAccounts, tagsOf)
+	faults := make(map[string]ProfileFault)
+	for name, source := range c.GoogleMintSources {
+		if tagged := protected[source]; tagged != "" {
+			faults[name] = ProfileFault{
+				Reason: ReasonOneLiveTokenMintSource,
+				Detail: fmt.Sprintf("BROKER_SERVICE_ACCOUNT_MINT_SOURCES names %s as the minting source of %s, and %s, which carries one-live-token, is bound to that account", source, name, tagged),
+			}
+		}
+	}
+	return faults
+}
+
+// OneLiveTokenAccountFaults is, for the offline profile checker, the fault of each source in
+// sources that the load refuses under c's account rules: an untagged secret bound to a protected
+// account (ReasonOneLiveTokenAccount), and a tagged secret c.ServiceAccounts binds to no account
+// (ReasonOneLiveTokenBinding). tagsOf reads a name's raw tags.
+func OneLiveTokenAccountFaults(c Configuration, tagsOf func(string) map[string]string, sources map[string]Secret) map[string]ProfileFault {
+	faults := oneLiveTokenAliasFaults(c.ServiceAccounts, tagsOf, sources)
+	for name, source := range sources {
+		if reason := oneLiveTokenBinding(source, c.ServiceAccounts[name]); reason != "" {
+			faults[name] = ProfileFault{Reason: reason}
+		}
+	}
+	return faults
+}
+
+// protectedAccounts is each account accounts binds a google-service-account secret carrying
+// one-live-token to, read from tagsOf's raw tags (TagsProtectAccount) so a tagged secret refused
+// for another reason still protects its account, with the first such secret's name in name order.
+func protectedAccounts(accounts map[string]string, tagsOf func(string) map[string]string) map[string]string {
+	protected := make(map[string]string)
+	for _, name := range slices.Sorted(maps.Keys(accounts)) {
+		if _, held := protected[accounts[name]]; !held && TagsProtectAccount(tagsOf(name)) {
+			protected[accounts[name]] = name
+		}
+	}
+	return protected
+}
+
+func oneLiveTokenAliasFaults(accounts map[string]string, tagsOf func(string) map[string]string, sources map[string]Secret) map[string]ProfileFault {
+	protected := protectedAccounts(accounts, tagsOf)
+	faults := make(map[string]ProfileFault)
+	for name, account := range accounts {
+		if source, found := sources[name]; found && protected[account] != "" && !source.OneLiveToken {
+			faults[name] = ProfileFault{
+				Reason: ReasonOneLiveTokenAccount,
+				Detail: "another secret bound to this Google service account carries one-live-token",
+			}
+		}
+	}
+	return faults
 }
 
 // listAnswer is how one List answered: whether the store gave its last result rather than what it
@@ -604,10 +780,10 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 	return slug, id, nil
 }
 
-// LoadOne reads the one secret a session asks for as name, by the rules Load applies to each
-// secret it lists, answering the refusal Load would hand to the Set when it refuses it; like Load,
-// it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
-// ErrNameInvalid, with no call made; a failed store call is an error.
+// LoadOne describes one stored secret and applies the rules its metadata establishes.
+// Current.RefreshOne also applies the account-alias and minting-source rules against the published
+// namespace.
+// It returns ErrNameInvalid for a name that cannot be described.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	return l.loadOne(ctx, name, secretstore.ReadOptions{})
 }
@@ -696,6 +872,7 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
+	s.ProfileDigest = oneLiveTokenDigest(s)
 	if !ls.HasCurrentValue {
 		// A secret `agent-secrets secret create` made before its value (Unfilled: the create label,
 		// no version) is a create waiting for that value for PendingValueWindow (pendingAt), whose
@@ -735,7 +912,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 	}
 	raw, tagged := tags[TagProxy]
 	if !tagged {
-		s.ProfileDigest = scopesDigest(s.Scopes)
+		s.ProfileDigest = requesterRoleDigest(scopesDigest(s.Scopes), s.RequesterRole)
 		return "", ""
 	}
 	kind := proxyrules.Rules{Kinds: file.Kinds()}.Kind(raw)
@@ -750,7 +927,7 @@ func proxyTags(file Profiles, s *Secret, tags map[string]string) (reason, detail
 		return ReasonProxyMaxGrant, why
 	}
 	s.Proxy, s.Way = kind.Name, way
-	s.ProfileDigest = proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes)
+	s.ProfileDigest = requesterRoleDigest(proxyDigest(kind.Name, s.ProxyNarrowed, file.kindAllowForm(kind.Name), s.Scopes), s.RequesterRole)
 	return nameKindFault(*s)
 }
 
@@ -776,17 +953,24 @@ func nameKindFault(s Secret) (reason, detail string) {
 // owner tag as the load reads it (ownerTag), so a secret with no owner tag is refused
 // ReasonOwnerTagMissing as the load refuses it, and an owner is held to its name's namespace under
 // p's (namespaceFault); its max-grant, default-grant and type tags, the type with
-// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
+// the old kind tag beside it, frozen into its Source (grantAndType); its one-live-token tag
+// against its type, tier and proxy tags (oneLiveTokenTag); its requester-role tag against
+// its type, tier and ownership (requesterRoleTag); and its proxy-narrowed and
 // proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
 // and hold its name to that kind (nameKindFault). It answers the reason and detail the load
-// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
-// answers no reason for may still be refused for its tier or the rest; and it writes no line where
-// the load writes LegacyTypeTagMessage. The check lists no registered service, so an owner of no
-// other form is read as a service, which is no person, and is refused for none. storeSource is not
-// "": a typed secret's Source holds it after its type, and Secret.Type reads none from a Source
-// with no store source. `envoy-broker profiles check` reads a store's names and tags through it,
-// so a source it holds a profile to (ProxyFaults, NamespaceFault) is the Secret the load would hold
-// it to.
+// refuses the secret for by one of those, and "" for none. The load reads the tier tag right
+// after the owner tag and refuses a missing or malformed tier before these rules. This check
+// reads the tier only for one-live-token and requester-role, so it can report a tag-specific
+// refusal or no fault where the load would refuse the tier. It reads no other tag and writes
+// no line where the load writes LegacyTypeTagMessage.
+// The one-live-token account rules read the configured bindings, so
+// the check holds a source to them apart (OneLiveTokenAccountFaults), and the minting-source rule
+// reads BROKER_SERVICE_ACCOUNT_MINT_SOURCES (OneLiveTokenMintSourceFaults). The check lists
+// no registered service, so an owner of no other form is read as a service, which is no person,
+// and is refused for none. storeSource is not "": a typed secret's Source holds it after its type,
+// and Secret.Type reads none from a Source with no store source. `envoy-broker profiles check`
+// reads a store's names and tags through it, so a source it holds a profile to (ProxyFaults,
+// NamespaceFault) is the Secret the load would hold it to.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
@@ -799,10 +983,54 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 	if _, reason = grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
+	if reason = oneLiveTokenTag(&s, tags); reason != "" {
+		return Secret{}, reason, ""
+	}
+	if reason, detail = requesterRoleTag(&s, tags); reason != "" {
+		return Secret{}, reason, detail
+	}
 	if reason, detail = proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
+}
+
+func oneLiveTokenTag(s *Secret, tags map[string]string) string {
+	if raw, tagged := tags[TagOneLiveToken]; tagged {
+		_, proxied := tags[TagProxy]
+		_, narrowed := tags[TagProxyNarrowed]
+		switch {
+		case raw != oneLiveTokenValue:
+			return ReasonOneLiveTokenMalformed
+		case s.Type() != TypeGoogleServiceAccount:
+			return ReasonOneLiveTokenType
+		case tags[TagTier] != TierHuman:
+			return ReasonOneLiveTokenTier
+		case proxied || narrowed:
+			return ReasonOneLiveTokenProxy
+		}
+		s.OneLiveToken = true
+	}
+	return ""
+}
+
+func oneLiveTokenBinding(secret Secret, account string) string {
+	if secret.OneLiveToken && account == "" {
+		return ReasonOneLiveTokenBinding
+	}
+	return ""
+}
+
+// oneLiveTokenValue is the one value of the one-live-token tag the load accepts.
+const oneLiveTokenValue = "true"
+
+// TagsProtectAccount reports whether a secret's raw store tags protect the account it is bound to:
+// a google-service-account secret whose one-live-token tag holds the one value the load accepts.
+// It reads the tags alone, so a tagged secret the load refuses for another reason still answers
+// true. It is the one reader of the tag's value beside oneLiveTokenTag: the account rules
+// (observedTags, protectedAccounts) and `envoy-broker profiles check` ask it.
+func TagsProtectAccount(tags map[string]string) bool {
+	return tags[TagOneLiveToken] == oneLiveTokenValue && TypeFromTags(tags) == TypeGoogleServiceAccount
 }
 
 // ownerTag reads the owner tag of the secret name from tags, in the order the policy load refuses
@@ -902,8 +1130,24 @@ func ownershipOf(owner string) ownerKind {
 	return ownerService
 }
 
+func requesterRoleTag(s *Secret, tags map[string]string) (reason, detail string) {
+	role, tagged := tags[TagRequesterRole]
+	if !tagged {
+		return "", ""
+	}
+	if !ValidRequesterRole(role) {
+		return ReasonRequesterRoleMalformed, "requester-role must be one lowercase role label"
+	}
+	if s.Type() != TypeGoogleServiceAccount || tags[TagTier] != TierAgent || s.ownership != ownerGroup {
+		return ReasonRequesterRoleSource, "requester-role requires a group-owned agent-tier google-service-account source"
+	}
+	s.RequesterRole = role
+	return "", ""
+}
+
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
-// proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
+// proxy and proxy-narrowed, whose presence alone it reads, for the one-live-token rule
+// (oneLiveTokenTag), answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
 // (SlugToName), of either form; a slug that gives back none, and an uppercase name in a deployment
 // whose uppercase names are off (Configuration.UppercaseNamesOff), is ReasonNameMalformed; a
@@ -952,6 +1196,9 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
 		}
 	}
+	if reason, detail := requesterRoleTag(&s, ls.Tags); reason != "" {
+		return Secret{}, reason, detail, nil
+	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
 	// back off the Source grantAndType froze it into. The admin and scopes tags are
 	// read here too, since the rules weigh them against the type, the tier and the requesters
@@ -973,6 +1220,16 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 			return Secret{}, ReasonAdminMalformed, "", nil
 		}
 		s.Admin = true
+	}
+	switch secretType {
+	case TypeGoogleServiceAccount, TypeAnthropicFederation, TypeUserData:
+		s.GoogleAccount = l.Configuration.ServiceAccounts[s.Name]
+	}
+	if reason := oneLiveTokenTag(&s, ls.Tags); reason != "" {
+		return Secret{}, reason, "", nil
+	}
+	if reason := oneLiveTokenBinding(s, s.GoogleAccount); reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {
