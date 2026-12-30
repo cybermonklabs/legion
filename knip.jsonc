@@ -24,6 +24,7 @@
       "entry": [
         "**/*.test.ts",
         "conflicts/measure.ts",
+        "conflicts/overlap-map.ts",
         "dispatch/comment-delivery/report.ts",
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
