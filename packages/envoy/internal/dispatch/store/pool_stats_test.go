@@ -3,11 +3,10 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all fourteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -17,6 +16,10 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
 	}
+	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	requests, _ := SharedPartsFor(roles.All, PoolSizes{})
 
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
@@ -72,7 +75,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", workerSharedPoolSize},
+		{"requests", int32(requests)},
+		{"system", workerSharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},

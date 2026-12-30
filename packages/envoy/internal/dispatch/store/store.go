@@ -36,6 +36,7 @@ type Store struct {
 	ranking              atomic.Pointer[SearchRanking]
 	searchItemsQueueRows atomic.Int64
 	recipientsCatchUp    recipientsCatchUp
+	system               *Store
 	owable               struct {
 		once    sync.Once
 		indexes []OwableIndex
@@ -64,6 +65,26 @@ type storeSettings struct {
 	owedIndexBuildTimeout          time.Duration
 	owedIndexDropTimeout           time.Duration
 	afterOwedBuildFailure          func(ctx context.Context, index IndexName)
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool: pool,
+		storeSettings: storeSettings{
+			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			locking:                 s.locking,
+		},
+		system: s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -226,7 +247,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -270,6 +291,11 @@ func applySessionSettings(config *pgx.ConnConfig) {
 	}
 }
 
+// PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
+// starts with jit off. Where the client of a request ends it while one of the request's statements
+// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
+// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
+// The health, room-appends, listen and lease pools keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -278,6 +304,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
+	cancelOnRequestAbort(config)
 	return config, nil
 }
 
@@ -813,6 +840,14 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
+		}
+		if migration.Name == ownerLockGateContractMigration {
+			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
+				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)

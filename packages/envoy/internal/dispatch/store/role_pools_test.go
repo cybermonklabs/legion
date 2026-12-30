@@ -97,11 +97,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 81, 3},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 135, 45},
+		{roles.Of(roles.Worker), 139, 49},
 		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 140, 48},
-		{roles.Of(roles.Rooms, roles.Worker), 135, 45},
-		{roles.All, 140, 48},
+		{roles.Of(roles.API, roles.Worker), 144, 52},
+		{roles.Of(roles.Rooms, roles.Worker), 139, 49},
+		{roles.All, 144, 52},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -162,9 +162,9 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process opens what it
-// opened before the builds had a pool of their own, 100 connections for a worker process that sets
+// opened before the builds had a pool of their own, 104 connections for a worker process that sets
 // 16. The control is a rule that keeps a set size as set, under which that process opens the six
-// beside it, 106.
+// beside it, 110.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -191,8 +191,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 100 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 100", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 104 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 104", got)
 	}
 }
 
@@ -261,6 +261,57 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
+	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
+	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
+		byDefault, smallest := int32(51), 2
+		if set.Has(roles.Worker) {
+			byDefault, smallest = 45, 8
+		}
+		for _, tc := range []struct {
+			name  string
+			sizes PoolSizes
+			want  int32
+		}{
+			{"default", PoolSizes{}, byDefault},
+			{"smallest", PoolSizes{Shared: new(smallest)}, 2},
+		} {
+			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
+				pool := openRolePoolStore(t, dsn, WithRoles(set), WithPoolSizes(tc.sizes)).Pool
+				stats := pool.Stats()
+				if len(stats) != 1 || stats[0].Name != "requests" || stats[0].Stat.MaxConns() != tc.want {
+					t.Errorf("Stats = %+v, want the pool %q alone, of %d connections", stats, "requests", tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		set                     roles.Set
+		shared, request, system int
+	}{
+		{roles.All, 51, 34, 11},
+		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.API, roles.Rooms), 4, 2, 2},
+		{roles.Of(roles.API, roles.Worker), 108, 76, 26},
+		{roles.All, 10, 2, 2},
+		{roles.All, 22, 12, 4},
+		{roles.Of(roles.Worker), 51, 2, 43},
+		{roles.Of(roles.Worker), 10, 2, 2},
+	} {
+		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
+			t.Errorf("%s with a shared pool of %d: %d for requests and %d for the server's own work, want %d and %d",
+				tc.set, tc.shared, request, system, tc.request, tc.system)
+		}
 	}
 }
 
