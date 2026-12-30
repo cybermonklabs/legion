@@ -258,7 +258,8 @@ func roleDaemon(project string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the role service's replies to project %q: %w", project, err)
 	}
-	return Permissions{Publish: []string{send, question}, Subscribe: []string{replies + ".>"}}, nil
+	_ = send
+	return Permissions{Publish: []string{question}, Subscribe: []string{replies + ".>"}}, nil
 }
 
 func keepsSourceDenies(source, scoped Permissions) error {
