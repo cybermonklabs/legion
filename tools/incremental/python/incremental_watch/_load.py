@@ -179,6 +179,9 @@ class _Load:
         self._looks_at = path, (below := self._from_root(path))
         return below is None
 
+    def makes_inside(self, path: str) -> bool:
+        return False
+
     def remove(self, path: str) -> None:
         at = there(path, follow=False)
         if at is not None and stat.S_ISDIR(at.st_mode):  # it goes only where nothing is in it
