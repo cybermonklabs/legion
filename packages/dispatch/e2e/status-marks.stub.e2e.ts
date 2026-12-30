@@ -620,6 +620,13 @@ test('every status mark, colour and surface this pull request draws holds its lo
   scene,
 }) => {
   test.setTimeout(480_000);
+  await page.route(
+    (url) => url.pathname.endsWith("/asks") && url.searchParams.has("thread"),
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await route.fallback();
+    }
+  );
   await auditControlsWithMouse(page);
   await popoverWithMouse(page, scene.popover);
   await ringsWithMouse(page, scene);
@@ -642,6 +649,13 @@ test('every status mark, colour and surface this pull request draws holds its lo
   scene,
 }) => {
   test.setTimeout(480_000);
+  await page.route(
+    (url) => url.pathname.endsWith("/asks") && url.searchParams.has("thread"),
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await route.fallback();
+    }
+  );
   await auditControlsWithFinger(page);
   await popoverWithFinger(page, scene.popover);
   await ringsWithFinger(page, scene);
