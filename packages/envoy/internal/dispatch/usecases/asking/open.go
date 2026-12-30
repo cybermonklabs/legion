@@ -18,6 +18,7 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
+	Compared                Compared
 }
 
 // Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent
@@ -56,6 +57,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
+		written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
 		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
 		opening.Options, opening.Multiple, opening.Urgency = ask.Options, ask.Multiple, ask.Urgency
 		opening.AskedOf, opening.Anchor = ask.AskedOf, quoted.Anchor
@@ -83,6 +85,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	}); err != nil {
 		return Written{}, err
 	}
+	a.Server.Comparisons(ask.Compared.ID).LogTied(ctx, written.Comparison)
 	written.Events = stored(appended)
 	written.Ask.OpenedEventID = &written.Events[len(written.Events)-1].ID
 	written.Ask.WaitingOnPerson = waitsOn

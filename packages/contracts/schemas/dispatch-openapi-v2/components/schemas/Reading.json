@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "matches": {
+      "items": {
+        "$ref": "#/components/schemas/Match"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "would_go_to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "state"
+  ],
+  "type": "object"
+}

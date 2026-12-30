@@ -41,6 +41,15 @@ func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string
 	k.server.recordRewriteRequest(person, requested.Project, route)
 }
 
+func (k askKit) MayOpen(r *http.Request, input askroutes.AskInput) error {
+	caller, err := k.server.callerOf(r)
+	if err != nil {
+		return err
+	}
+	_, err = k.JudgeNewAsk(r.Context(), k.Deps.Store.Pool, caller, r, input, true)
+	return err
+}
+
 func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
 	s.askRoutes().Create(w, r, s.askIssue(r))
 }
@@ -76,6 +85,18 @@ func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
 	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+	}
+}
+
+func (s *server) compareIssueAsk(w http.ResponseWriter, r *http.Request) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		s.askRoutes().StartComparison(w, r, s.askIssue(r), core.V2Body[askroutes.CompareAskInput](r))
+	}
+}
+
+func (s *server) compareDocumentAsk(w http.ResponseWriter, r *http.Request) {
+	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+		s.askRoutes().StartComparison(w, r, s.AskOwner(owner), core.V2Body[askroutes.CompareAskInput](r))
 	}
 }
 

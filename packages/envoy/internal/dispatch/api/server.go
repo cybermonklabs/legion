@@ -156,7 +156,9 @@ type DepsInput struct {
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
-	RewriteDefine            *core.RewriteDefine
+	RewriteDefine *core.RewriteDefine
+	// AskCompare is the model that compares a new question; nil is none. See Deps.AskCompare.
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -304,6 +306,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               newSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
+		AskCompare:               input.AskCompare,
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,

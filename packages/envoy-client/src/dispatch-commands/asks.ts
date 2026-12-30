@@ -2,7 +2,6 @@ import type {
   AskRead,
   AskUrgency,
   AskWithTrees,
-  ComparedAskInput,
   CreateAskInput,
   EditAskInput,
   OpenAsk,
@@ -353,7 +352,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolved?.owner.kind === "project"
       ? { kind: "document", id: resolved.artifact.id }
       : { kind: "issue", issue: issue() };
-  let compared: ComparedAskInput;
+  let compared: Pick<CreateAskInput, "comparison" | "force" | "unread">;
   if (optionalBoolean(args, "force") === true) {
     compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
   } else {

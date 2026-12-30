@@ -33,7 +33,6 @@ import type {
   CommentThreadFollowers,
   CommentWriteResponse,
   ComparedAsk,
-  ComparedAskInput,
   ConstraintInput,
   ConstraintRead,
   CreateAgentMessageInput,
@@ -2007,7 +2006,7 @@ export class DispatchClient {
 
   async ask(
     issue: string,
-    input: CreateAskInput & ComparedAskInput
+    input: CreateAskInput
   ): Promise<WithWriteRecipients<Advised<AskWithTrees & ComparedAsk>>> {
     return this.#write(
       "POST",
@@ -2377,7 +2376,7 @@ export class DispatchClient {
 
   async artifactAsk(
     id: string,
-    input: CreateAskInput & ComparedAskInput
+    input: CreateAskInput
   ): Promise<WithWriteRecipients<Advised<AskWithTrees & ComparedAsk>>> {
     return this.#write(
       "POST",

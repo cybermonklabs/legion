@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "refusal_unknown": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "outcome"
+  ],
+  "type": "object"
+}

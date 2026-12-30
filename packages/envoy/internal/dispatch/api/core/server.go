@@ -139,7 +139,10 @@ type Deps struct {
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
-	RewriteDefine            *RewriteDefine
+	RewriteDefine *RewriteDefine
+	// AskCompare is the model that says which earlier answers settle a new question, nil where no
+	// model group is set for it.
+	AskCompare               *AskCompare
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver

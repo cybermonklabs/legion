@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -31,8 +32,8 @@ type Owner struct {
 	Held asking.Held
 }
 
-// CreateAskInput is a new ask.
-type CreateAskInput struct {
+// AskInput is the ask that a create opens and that a comparison compares first.
+type AskInput struct {
 	Question string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	Kind     string             `json:"kind"`
 	Options  []model.AskOption  `json:"options"`
@@ -41,6 +42,27 @@ type CreateAskInput struct {
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Actor    *model.Actor       `json:"actor"`
+}
+
+// CreateAskInput is a new ask, and what its writer says of the comparison before it.
+type CreateAskInput struct {
+	AskInput
+	Comparison string `json:"comparison" description:"The id of the comparison that the session started for this question (POST /api/v2/issues/{key}/ask-comparisons), or with force the refusal that it was told of: the id, or its first eight hex digits. No value refuses the ask."`
+	Force      bool   `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
+	Unread     bool   `json:"unread" description:"The session could not read the result of comparison, so the ask counts as not compared."`
+}
+
+// CreatedAsk is the answer to a create on /api/v1. Comparison is how the create left the comparison
+// of the question, and nil where it wrote none.
+type CreatedAsk struct {
+	displaymodel.AskMentionResponse
+	Comparison *compare.Tied `json:"comparison,omitempty"`
+}
+
+// CreatedAskV2 is CreatedAsk on /api/v2.
+type CreatedAskV2 struct {
+	displaymodel.AskWriteV2
+	Comparison *compare.Tied `json:"comparison,omitempty"`
 }
 
 // Create opens an ask on /api/v1.
@@ -53,8 +75,9 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 	if !ok {
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
-		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People,
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAsk{
+		AskMentionResponse: displaymodel.AskMentionResponse{ShapedAsk: h.shaped(r, opened.Ask), People: opened.People},
+		Comparison:         opened.Comparison,
 	}, opened.Advice, suggestions))
 }
 
@@ -71,7 +94,7 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(row, opened.Advice, suggestions))
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(CreatedAskV2{AskWriteV2: row, Comparison: opened.Comparison}, opened.Advice, suggestions))
 }
 
 func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
@@ -79,27 +102,15 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	actor, session, err := h.Kit.Writer(r, input.Actor)
+	ask, actor, err := h.newAsk(r, owner, input.AskInput)
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.ChargeWriter(r, session, input.Actor)
-	ask, err := NewAskOf(input, true)
-	if err != nil {
+	if ask.Compared, err = h.compared(r, input); err != nil {
 		return refused(err)
 	}
-	ask.Owner, ask.Quote = owner.Owner, input.Anchor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	if input.AskedOf != nil {
-		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
-		})
-		if err != nil {
-			return refused(err)
-		}
-		ask.AskedOf = &login
-	}
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
 			return refused(err)
@@ -114,9 +125,30 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
+func (h *Routes) newAsk(r *http.Request, owner Owner, input AskInput) (asking.NewAsk, model.Actor, error) {
+	actor, session, err := h.Kit.Writer(r, input.Actor)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	h.Kit.ChargeWriter(r, session, input.Actor)
+	ask, err := NewAskOf(input, true)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	if input.AskedOf == nil {
+		return ask, actor, nil
+	}
+	login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
+		return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
+	})
+	ask.AskedOf = &login
+	return ask, actor, err
+}
+
 // NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
 // check of a request that is still to say its question: an empty one is not refused then.
-func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+func NewAskOf(input AskInput, questionSent bool) (asking.NewAsk, error) {
 	ask := asking.NewAsk{
 		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
 	}

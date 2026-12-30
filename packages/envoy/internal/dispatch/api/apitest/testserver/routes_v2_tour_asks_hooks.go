@@ -36,7 +36,38 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, body), Missing: askMissing,
 		}
 	}
+	compared := func(id string) map[string]any {
+		return map[string]any{
+			"id": id, "question": "Does the tour compare questions?", "actor": map[string]any{"kind": "session", "id": apitest.TourSession},
+		}
+	}
 	return []TourStep{
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/ask-comparisons", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, Body: compared(uuid.NewString()), As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/ask-comparisons", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.Document(t)}, Body: compared(uuid.NewString()), As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/ask-comparisons/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				id := uuid.NewString()
+				started := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/ask-comparisons", compared(id), "alice")
+				if started.Code != http.StatusCreated {
+					t.Fatalf("start a comparison for the tour: %d %s", started.Code, started.Body.String())
+				}
+				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"session": {apitest.TourSession}}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskComparisonNotFound}},
+		},
 		{
 			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {

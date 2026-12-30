@@ -52,6 +52,14 @@ type Kit interface {
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
+	// MayOpen refuses a new ask on what the path names, as its create would.
+	MayOpen(r *http.Request, input AskInput) error
+	// ReadingSession is the session that the caller reads as: its credential's own, or else the one
+	// that the request names. It refuses a request that names none, and the session of another person.
+	ReadingSession(r *http.Request) (string, error)
+	// InBackground runs run after the answer, until lifetime ends with the server.
+	InBackground(run func(lifetime context.Context))
+
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.
 	RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool

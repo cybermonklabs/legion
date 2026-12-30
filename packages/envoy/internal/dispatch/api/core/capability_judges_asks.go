@@ -13,10 +13,18 @@ var (
 )
 
 func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
-	input := step.Decoded.Body.(askroutes.CreateAskInput)
-	own := IssueOwner(step.Path.PathValue("key"))
-	if step.Path.PathValue("key") == "" {
-		_, document, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), ApiV2, RefusesDeleted)
+	return s.JudgeNewAsk(ctx, q, caller, step.Path, step.Decoded.Body.(askroutes.CreateAskInput).AskInput, step.MemberSent("question"))
+}
+
+// JudgeNewAsk refuses a new ask on the issue or the document that path names, as its create would. It
+// writes nothing. A rule that only the create itself can decide is the answer, and refuses nothing.
+// questionSent is false for a check of a request that is still to say its question.
+func (s *Server) JudgeNewAsk(
+	ctx context.Context, q Queryer, caller RuleCaller, path PathValues, input askroutes.AskInput, questionSent bool,
+) (*RuleAtCall, error) {
+	own := IssueOwner(path.PathValue("key"))
+	if path.PathValue("key") == "" {
+		_, document, err := s.DocumentOwnerOf(ctx, q, path.PathValue("id"), ApiV2, RefusesDeleted)
 		if err != nil {
 			return nil, err
 		}
@@ -25,7 +33,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if _, err := IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	ask, err := askroutes.NewAskOf(input, step.MemberSent("question"))
+	ask, err := askroutes.NewAskOf(input, questionSent)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
@@ -81,6 +82,12 @@ func Settle(ctx context.Context, m Model, q SettleQuestion, earlier []SettleEarl
 		}
 	}
 	return settled, nil
+}
+
+// LeastSettleRunes is the length of the shortest message that Settle sends, for a check that a
+// quota serves one.
+func LeastSettleRunes() int {
+	return utf8.RuneCountInString(settleMessage(settlePrompt, SettleQuestion{}, nil))
 }
 
 func settleMessage(prompt string, q SettleQuestion, earlier []SettleEarlier) string {

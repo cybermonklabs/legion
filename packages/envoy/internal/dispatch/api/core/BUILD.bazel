@@ -38,6 +38,7 @@ go_library(
         "artifacts.go",
         "as_of_answer.go",
         "ask_as_of.go",
+        "ask_compare_judge.go",
         "ask_compare_nearest.go",
         "ask_historical_people.go",
         "ask_kit.go",

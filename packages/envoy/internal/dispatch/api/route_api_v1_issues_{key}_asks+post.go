@@ -31,7 +31,7 @@ var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: askroutes.CreatedAsk{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 	DecisionBlockExempt: core.AskExemption,
 })

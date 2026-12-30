@@ -245,7 +245,9 @@ export type AskComparisonReason =
   | "private"
   | "off";
 
-export type AskComparisonStart = CreateAskInput & { readonly id: string };
+export type AskComparisonStart = Omit<CreateAskInput, "comparison" | "force" | "unread"> & {
+  readonly id: string;
+};
 
 const notMadeAskComparison = /* @__PURE__ */ lazySchema("notMadeAskComparison", () =>
   z.object({ id: z.string(), state: z.literal("not_made"), reason: z.string() })
@@ -302,12 +304,6 @@ export const AskComparisonReadSchema = /* @__PURE__ */ lazySchema("AskComparison
 );
 
 export type AskComparisonRead = z.output<typeof AskComparisonReadSchema>;
-
-export interface ComparedAskInput {
-  readonly comparison?: string;
-  readonly force?: boolean;
-  readonly unread?: boolean;
-}
 
 export interface ComparedAsk {
   readonly comparison?:

@@ -83,6 +83,9 @@
         "string"
       ]
     },
+    "comparison": {
+      "$ref": "#/components/schemas/Tied"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"

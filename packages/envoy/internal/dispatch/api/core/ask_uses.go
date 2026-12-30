@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -54,6 +55,8 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
 	return lock, err
 }
+
+func (s askServer) Comparisons(id string) *compare.Comparisons { return s.askComparisons(id) }
 
 func (s askServer) RefuseDeleted(document *asks.Document) error {
 	switch {

@@ -27,6 +27,14 @@
         "string"
       ]
     },
+    "comparison": {
+      "description": "The id of the comparison that the session started for this question (POST /api/v2/issues/{key}/ask-comparisons), or with force the refusal that it was told of: the id, or its first eight hex digits. No value refuses the ask.",
+      "type": "string"
+    },
+    "force": {
+      "description": "Open the ask past the refusal that comparison names, or past none. It is recorded and counted.",
+      "type": "boolean"
+    },
     "kind": {
       "type": "string"
     },
@@ -48,6 +56,10 @@
     "question": {
       "description": "The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
       "type": "string"
+    },
+    "unread": {
+      "description": "The session could not read the result of comparison, so the ask counts as not compared.",
+      "type": "boolean"
     },
     "urgency": {
       "type": "string"

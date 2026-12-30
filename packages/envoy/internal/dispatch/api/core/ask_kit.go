@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -71,6 +72,25 @@ func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session 
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return k.ViewerAt(ctx, caller)
+}
+
+func (k AskKit) ReadingSession(r *http.Request) (string, error) {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return "", ErrNoAdmittedCaller
+	}
+	if CredentialProvesSession(caller) {
+		return caller.ID, nil
+	}
+	session := RequestSession(r)
+	if session == "" {
+		return "", Errorf(apicode.SessionRequired, "a comparison is read as the session that started it: name yours in ?session=")
+	}
+	return session, k.RefuseNamedConversationSession(r.Context(), k.Deps.Store.Pool, caller, session)
+}
+
+func (k AskKit) InBackground(run func(lifetime context.Context)) {
+	k.Detached.Go(func() { run(k.PostContext()) })
 }
 
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {

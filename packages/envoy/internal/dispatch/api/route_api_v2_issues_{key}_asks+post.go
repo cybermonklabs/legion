@@ -16,6 +16,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's " +
 			"email; otherwise the issue assignee or project default receives the ask. " +
 			core.LimitedAssigneeDescription + core.LimitedLinkMentionDescription +
+			"comparison names the comparison that the session started for this question " +
+			"(POST /api/v2/issues/{key}/ask-comparisons), or with force the refusal that the ask goes past, and unread says that its result " +
+			"could not be read; none of the three refuses the ask, and the answer's comparison {id, outcome, reason?, refusal_unknown?} is " +
+			"how the ask left the record of it. " +
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a " +
 			"related-item check searches the project for the question and waits at most 5 seconds; the advice's " +
 			"suggestions say whether it found related items (outcome, with the reason in missing when not made), how it " +
@@ -27,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},
+			Status: http.StatusCreated, Response: askroutes.CreatedAskV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
