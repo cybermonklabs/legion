@@ -64,7 +64,6 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if !record.ValidService(read.service) {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must be a valid broker service name")
 	}
-	// BROKER_SERVICE_LOGINS reserves the shared secret owner and the personal pod login.
 	if read.service == policy.OwnerShared || read.service == "person" {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must name an unreserved broker service")
 	}
