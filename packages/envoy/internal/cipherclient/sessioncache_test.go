@@ -1,0 +1,384 @@
+package cipherclient
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func requireSessionCacheOS(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "linux", "darwin", "dragonfly", "freebsd", "netbsd", "openbsd":
+	default:
+		t.Skip("session cache requires flock")
+	}
+}
+
+func TestSessionCredentialUsesOneTradeAcrossProcesses(t *testing.T) {
+	requireSessionCacheOS(t)
+	var observed = make(chan [2]string, 10)
+	service := func(w http.ResponseWriter, r *http.Request) {
+		observed <- [2]string{r.Header.Get("Authorization"), r.Header.Get("DPoP")}
+		w.WriteHeader(http.StatusOK)
+	}
+	origin := newRawServer(t, service)
+	otherOrigin := newRawServer(t, service)
+	broker := newStubBroker(t, credentialAnswer)
+	otherBroker := newStubBroker(t, credentialAnswer)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmdFor := func(target, brokerURL, session, scope, cut, principal string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestSessionCredentialCacheChild$")
+		cmd.Env = append(os.Environ(), "SESSION_CACHE_CHILD=1", "SESSION_CACHE_ORIGIN="+target, "AGENT_SECRETS_URL="+brokerURL,
+			"SESSION_CACHE_SESSION="+session, "SESSION_CACHE_SCOPE="+scope, "SESSION_CACHE_CUT="+cut,
+			"TEST_PRINCIPAL="+principal, "XDG_RUNTIME_DIR="+dir)
+		return cmd
+	}
+	first := cmdFor(origin, broker.URL(), "agent-one", "read", "", "principal-one")
+	second := cmdFor(origin, broker.URL(), " agent-one ", "read", "", "principal-one")
+	if err := first.Start(); err != nil {
+		t.Fatal("could not start first credential process")
+	}
+	if err := second.Start(); err != nil {
+		_ = first.Wait()
+		t.Fatal("could not start second credential process")
+	}
+	firstErr, secondErr := first.Wait(), second.Wait()
+	if firstErr != nil || secondErr != nil {
+		t.Fatal("a credential process could not complete its request")
+	}
+	if len(broker.Requests()) != 1 || len(observed) != 2 {
+		t.Fatalf("two processes made %d broker trades and %d service requests, want 1 and 2", len(broker.Requests()), len(observed))
+	}
+	one, two := <-observed, <-observed
+	traded := broker.Requests()[0]
+	assertCredentialProof(t, one[0], one[1], "GET", origin+"/service", nil)
+	assertCredentialProof(t, two[0], two[1], "GET", origin+"/service", nil)
+	firstHeader, _, firstProofErr := decodeProof(one[1])
+	secondHeader, _, secondProofErr := decodeProof(two[1])
+	if one[0] != "DPoP fixture-0" || two[0] != one[0] || firstProofErr != nil || secondProofErr != nil ||
+		!reflect.DeepEqual(firstHeader["jwk"], traded.ProofHeader["jwk"]) || !reflect.DeepEqual(secondHeader["jwk"], traded.ProofHeader["jwk"]) || one[1] == two[1] {
+		t.Error("the two processes did not present the traded token with distinct proofs signed by its key")
+	}
+	if traded.Form.Get("session") != "agent-one" || traded.Form.Get("scope") != "read" {
+		t.Error("the first exchange did not name its session and scope")
+	}
+	for _, row := range []struct{ name, target, brokerURL, session, scope, cut, principal string }{
+		{"session", origin, broker.URL(), "agent-two", "read", "", "principal-one"},
+		{"scope", origin, broker.URL(), "agent-one", "", "", "principal-one"},
+		{"cut", origin, broker.URL(), "agent-one", "read", "1999-12-31T23:59:59Z", "principal-one"},
+		{"origin", otherOrigin, broker.URL(), "agent-one", "read", "", "principal-one"},
+		{"broker", origin, otherBroker.URL(), "agent-one", "read", "", "principal-one"},
+		{"principal", origin, broker.URL(), "agent-one", "read", "", "principal-two"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(broker.Requests()) + len(otherBroker.Requests())
+			if err := cmdFor(row.target, row.brokerURL, row.session, row.scope, row.cut, row.principal).Run(); err != nil {
+				t.Fatal("credential process for different cache key failed")
+			}
+			if after := len(broker.Requests()) + len(otherBroker.Requests()); after != before+1 {
+				t.Errorf("changed %s caused %d fresh trades, want one", row.name, after-before)
+			}
+		})
+	}
+}
+
+func TestSessionCredentialCacheChild(t *testing.T) {
+	if os.Getenv("SESSION_CACHE_CHILD") != "1" {
+		return
+	}
+	origin := os.Getenv("SESSION_CACHE_ORIGIN")
+	cfg := SessionCredentialConfig{Getenv: os.Getenv, Origin: origin, Session: os.Getenv("SESSION_CACHE_SESSION"), Read: os.Getenv("SESSION_CACHE_SCOPE") == "read", AsOf: os.Getenv("SESSION_CACHE_CUT")}
+	rt := credentialFixture(t, cfg).Transport(ownTransport(t))
+	if status, err := credentialCall(t.Context(), rt, origin+"/service"); err != nil || status != 200 {
+		t.Fatal("credential request failed")
+	}
+}
+
+func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
+	requireSessionCacheOS(t)
+	broker := newStubBroker(t, credentialAnswer)
+	dir := t.TempDir()
+	cfg := sessionCacheFixtureConfig(broker.URL(), dir)
+	first := cacheFixtureRequest(t, cfg)
+	path := onlySessionEntry(t, dir)
+	for name, mode := range map[string]os.FileMode{filepath.Join(dir, "legion"): 0700, filepath.Dir(path): 0700, path: 0600} {
+		info, err := os.Lstat(name)
+		if err != nil || info.Mode().Perm() != mode {
+			t.Error("cache directory or entry did not have the required mode")
+		}
+	}
+	data := readCredentialFixture(t, path)
+	var entry struct {
+		Session string `json:"trade_session"`
+		Key     []byte `json:"key"`
+		Token   struct {
+			AccessToken      string          `json:"access_token"`
+			CredentialID     string          `json:"credential_id"`
+			CredentialExpiry time.Time       `json:"credential_expires_at"`
+			Expiry           time.Time       `json:"expiry"`
+			RenewsAt         time.Time       `json:"renews_at"`
+			Authority        json.RawMessage `json:"authority"`
+			PathPlace        *int64          `json:"envoy_path_place"`
+		} `json:"token"`
+	}
+	if err := json.Unmarshal(data, &entry); err != nil {
+		t.Fatal("entry did not hold valid JSON")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok {
+		t.Fatal("cache entry lacked the PKCS#8 key")
+	}
+	const target = "https://example.test/service"
+	assertCredentialProof(t, first[0], first[1], "GET", target, key)
+	var authority map[string]string
+	if json.Unmarshal(entry.Token.Authority, &authority) != nil || authority["fixture"] != "present" ||
+		entry.Token.AccessToken != "fixture-0" || entry.Token.CredentialID != "example" || entry.Token.CredentialExpiry.Year() != 2050 ||
+		entry.Token.RenewsAt.IsZero() || entry.Token.Expiry.Sub(entry.Token.RenewsAt) != 30*time.Minute ||
+		entry.Session != "from-env" || entry.Token.PathPlace == nil || *entry.Token.PathPlace != 3 {
+		t.Error("entry did not preserve the traded token fields")
+	}
+	second := cacheFixtureRequest(t, cfg)
+	assertCredentialProof(t, second[0], second[1], "GET", target, key)
+	if first[0] != second[0] || len(broker.Requests()) != 1 {
+		t.Error("fresh credential did not restore the saved token")
+	}
+}
+
+func TestSessionCredentialCacheRejectsUnsafeDirectories(t *testing.T) {
+	requireSessionCacheOS(t)
+	for _, row := range []string{"symlink", "group-readable", "foreign-owner", "relative runtime", "open runtime", "unset runtime"} {
+		t.Run(row, func(t *testing.T) {
+			broker := newStubBroker(t, credentialAnswer)
+			runtimeDir := t.TempDir()
+			legion := filepath.Join(runtimeDir, "legion")
+			if err := os.Mkdir(legion, 0700); err != nil {
+				t.Fatal(err)
+			}
+			tokens := filepath.Join(legion, "tokens")
+			probe := tokens
+			switch row {
+			case "symlink":
+				probe = t.TempDir()
+				if err := os.Symlink(probe, tokens); err != nil {
+					t.Fatal(err)
+				}
+			case "group-readable":
+				if err := os.Mkdir(tokens, 0750); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign-owner":
+				if err := os.Mkdir(tokens, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chown(tokens, 1, -1); err != nil || os.Geteuid() == 1 {
+					t.Skip("test cannot make a directory owned by another uid")
+				}
+			case "relative runtime", "open runtime", "unset runtime":
+				probe = legion
+				if row == "relative runtime" {
+					runtimeDir = filepath.Base(runtimeDir)
+				}
+				if row == "open runtime" {
+					if err := os.Chmod(runtimeDir, 0750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if row == "unset runtime" {
+					runtimeDir = ""
+				}
+			}
+			home, scratch := t.TempDir(), t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			t.Setenv("TMPDIR", scratch)
+			t.Setenv("HOME", home)
+			before := directoryNames(t, "/tmp")
+			cfg := sessionCacheFixtureConfig(broker.URL(), runtimeDir)
+			cfg.Getenv = func(name string) string {
+				switch name {
+				case "AGENT_SECRETS_URL":
+					return broker.URL()
+				case "AGENT_SECRETS_SESSION":
+					return "from-env"
+				default:
+					return os.Getenv(name)
+				}
+			}
+			for range 2 {
+				cacheFixtureRequest(t, cfg)
+			}
+			if trades := len(broker.Requests()); trades != 2 {
+				t.Errorf("got %d trades in unsafe runtime, want 2", trades)
+			}
+			for _, path := range []string{probe, home, scratch} {
+				if names := directoryNames(t, path); len(names) != 0 {
+					t.Error("credential was written outside a valid runtime cache")
+				}
+			}
+			if after := directoryNames(t, "/tmp"); !reflect.DeepEqual(before, after) {
+				t.Error("the /tmp directory listing changed during the request")
+			}
+		})
+	}
+}
+
+func TestSessionCredentialCacheDiscardsMalformedForeignOrDeadEntry(t *testing.T) {
+	requireSessionCacheOS(t)
+	for _, name := range []string{"malformed JSON", "different principal", "renewal passed", "read lifetime too short", "foreign file mode"} {
+		t.Run(name, func(t *testing.T) {
+			broker := newStubBroker(t, credentialAnswer)
+			dir := t.TempDir()
+			cfg := sessionCacheFixtureConfig(broker.URL(), dir)
+			cfg.Read = true
+			cacheFixtureRequest(t, cfg)
+			path := onlySessionEntry(t, dir)
+			original := readCredentialFixture(t, path)
+			var entry map[string]any
+			if json.Unmarshal(original, &entry) != nil {
+				t.Fatal("expected a valid fixture entry")
+			}
+			token, ok := entry["token"].(map[string]any)
+			if !ok {
+				t.Fatal("expected a cached token object")
+			}
+			switch name {
+			case "malformed JSON":
+				credentialFileWrite(t, path, []byte(`{"v":1`))
+			case "different principal":
+				entry["principal"] = "other principal"
+			case "renewal passed":
+				token["renews_at"] = time.Now().Add(-time.Minute)
+			case "read lifetime too short":
+				token["renews_at"] = time.Now().Add(time.Minute)
+				token["expiry"] = time.Now().Add(2 * time.Minute)
+			case "foreign file mode":
+				if err := os.Chmod(path, 0640); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name != "malformed JSON" && name != "foreign file mode" {
+				data, err := json.Marshal(entry)
+				if err != nil {
+					t.Fatal("could not alter entry fixture")
+				}
+				credentialFileWrite(t, path, data)
+			}
+			if got := cacheFixtureRequest(t, cfg); got[0] != "DPoP fixture-1" || len(broker.Requests()) != 2 {
+				t.Error("unusable entry did not cause a new trade")
+			}
+		})
+	}
+}
+
+func TestSessionCredentialTokenFileIsReadOnEveryRequestAndNeverCached(t *testing.T) {
+	dir, runDir := t.TempDir(), t.TempDir()
+	key := testKey(t)
+	credentialFileWrite(t, filepath.Join(dir, "key.pem"), credentialPEM(t, key))
+	path := filepath.Join(dir, "credential.json")
+	env := map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "token-file", "AGENT_SECRETS_SESSION": "token-file-session", "AGENT_SECRETS_KEY_DIR": dir, "CIPHER_TOKEN_FILE": path, "XDG_RUNTIME_DIR": runDir}
+	const origin = "https://example.test"
+	c := credentialFixture(t, SessionCredentialConfig{Getenv: func(name string) string { return env[name] }, Origin: origin})
+	c.newClient = func(_ context.Context, getenv func(string) string, _ string, _ *ReadTrade, _ SessionClientOptions) (*SessionClient, error) {
+		client, err := NewTokenFileClient(getenv, false, "")
+		return &SessionClient{Client: client, TokenFile: true}, err
+	}
+	seen := ""
+	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = r.Header.Get("Authorization")
+		assertCredentialProof(t, seen, r.Header.Get("DPoP"), "GET", origin+"/service", key)
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}))
+	for _, access := range []string{"file-example-one", "file-example-two"} {
+		data, err := json.Marshal(map[string]any{"access_token": access, "token_type": "DPoP", "expires_at": time.Now().Add(time.Hour), "session": "token-file-session"})
+		if err != nil {
+			t.Fatal("could not marshal token-file fixture")
+		}
+		credentialFileWrite(t, path, data)
+		if _, err := credentialCall(t.Context(), rt, origin+"/service"); err != nil || seen != "DPoP "+access {
+			t.Error("request did not present the file's current token")
+		}
+	}
+	if len(directoryNames(t, runDir)) != 0 {
+		t.Error("the runtime cache was used for a token file")
+	}
+}
+
+func sessionCacheFixtureConfig(broker, runtimeDir string) SessionCredentialConfig {
+	env := map[string]string{"AGENT_SECRETS_URL": broker, "XDG_RUNTIME_DIR": runtimeDir, "AGENT_SECRETS_SESSION": "from-env"}
+	return SessionCredentialConfig{Origin: "https://example.test", Getenv: func(name string) string { return env[name] }}
+}
+
+func cacheFixtureRequest(t *testing.T, cfg SessionCredentialConfig) [2]string {
+	t.Helper()
+	var seen [2]string
+	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		seen = [2]string{r.Header.Get("Authorization"), r.Header.Get("DPoP")}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	if status, err := credentialCall(t.Context(), credentialFixture(t, cfg).Transport(base), cfg.Origin+"/service"); err != nil || status != 200 {
+		t.Fatal("cache fixture request failed")
+	}
+	return seen
+}
+
+func readCredentialFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal("could not read credential fixture")
+	}
+	return data
+}
+
+func directoryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal("could not list the test directory")
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func onlySessionEntry(t *testing.T, dir string) string {
+	t.Helper()
+	tokens := filepath.Join(dir, "legion", "tokens")
+	entries, err := os.ReadDir(tokens)
+	if err != nil {
+		t.Fatal("the session credential cache directory was not created")
+	}
+	var entry string
+	for _, file := range entries {
+		if strings.HasSuffix(file.Name(), ".lock") {
+			continue
+		}
+		if entry != "" {
+			t.Fatal("expected only one session cache entry")
+		}
+		entry = file.Name()
+	}
+	if len(entry) != 64 {
+		t.Fatal("the session cache entry did not have a SHA-256 hex name")
+	}
+	return filepath.Join(tokens, entry)
+}
