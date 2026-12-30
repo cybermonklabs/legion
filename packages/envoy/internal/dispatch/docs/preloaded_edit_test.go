@@ -691,6 +691,47 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	}
 }
 
+func TestAHistoryNoEditCanOwnIsNotTriedAgainUnderTheLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		unfit func(t *testing.T, service *Service, persist *PgVersioned, artifactID string)
+	}{
+		{name: "a parked item", unfit: func(t *testing.T, _ *Service, persist *PgVersioned, artifactID string) {
+			peer := crdt.New()
+			array := peer.GetArray("gap")
+			peer.Transact(func(txn *crdt.Transaction) { array.Insert(txn, 0, []any{1}) })
+			missing := peer.StateVector()
+			peer.Transact(func(txn *crdt.Transaction) { array.Insert(txn, 1, []any{2}) })
+			appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(peer, missing))
+		}},
+		{name: "past the item limit", unfit: func(t *testing.T, service *Service, persist *PgVersioned, artifactID string) {
+			base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
+			if err != nil || base.Doc == nil {
+				t.Fatalf("load the limit fixture: %v", err)
+			}
+			limit := base.Doc.StructCount() - 1
+			persist.maxPendingItems, service.maxPendingItems = limit, limit
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			persist := loads.VersionedStore.(*PgVersioned)
+			row.unfit(t, service, persist, artifactID)
+			if unfit, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID()); err != nil || unfit.Doc != nil {
+				t.Fatalf("the fixture's history loads as a document an edit can own (%v), so nothing here is tested", err)
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+			if underLock != 0 {
+				t.Errorf("the edit tried its own load %d times under the lock, want none: the load before the lock found no document it can own", underLock)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+		})
+	}
+}
+
 func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.T) {
 	t.Parallel()
 	for _, invalidated := range []bool{false, true} {

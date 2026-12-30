@@ -11,17 +11,19 @@ import (
 type preloadedEdit struct {
 	artifactID string
 	loaded     LoadedDocument
+	foldFirst  bool
 }
 
 type preloadedEditKey struct{}
 
 // LoadBeforeLock takes artifactID's edit turn, asks other servers to store what their rooms hold,
 // and loads the stored document before the request opens its transaction. Conditional edits count
-// toward the shared queue; unconditional edits wait without a queue place. A resident room needs
-// no preload, and a nil document falls back to the locked load. On success the caller owns the
-// turn: it calls the returned release immediately after CommitReading succeeds, which has already
-// published the edit and judged its loss, and on each path that ends without that commit. Release
-// is idempotent. A question or load that fails or panics releases the turn before returning.
+// toward the shared queue; unconditional edits wait without a queue place. A resident room needs no
+// preload. Where the stored history leaves no document an edit can own, the locked load folds that
+// history without trying the edit's load again. On success the caller owns the turn: it calls the
+// returned release immediately after CommitReading succeeds, which has already published the edit and
+// judged its loss, and on each path that ends without that commit. Release is idempotent. A question
+// or load that fails or panics releases the turn before returning.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
 	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
 	if err != nil {
@@ -42,9 +44,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		if err != nil {
 			return nil, nil, editLoadError(err)
 		}
-		if loaded.Doc != nil {
-			ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
-		}
+		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
 	}
 	callerOwns = true
 	return ctx, release, nil
@@ -67,6 +67,11 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 	}
 	edit.loaded.Stamp, edit.loaded.Generation = DocumentStamp{Version: bounds.high}, bounds.generation
 	return &edit.loaded, nil
+}
+
+func foldsFirst(ctx context.Context, artifactID string) bool {
+	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
+	return ok && edit.artifactID == artifactID && edit.foldFirst
 }
 
 func editLoadError(err error) error {
