@@ -251,6 +251,14 @@ impl Shared {
             let reading = Instant::now();
             let end = incremental::plugin::watched(&mut record, &self.project.root, &places, &mut events, ran);
             incremental::profile::note("native_record_ms", u64::try_from(reading.elapsed().as_millis()).unwrap_or(0));
+            // A test hears which files the recorder of the step had to read itself, each with its size.
+            crate::hold::tell(&format!("read by {}", step_of.name), || {
+                let stamps = events
+                    .iter()
+                    .filter_map(|event| if let Event::Stamps(stamps) = event { Some(stamps) } else { None });
+                let read = stamps.flat_map(|stamps| &stamps.files).filter(|(_, known)| known.content.is_some());
+                read.map(|(path, known)| format!("{} {}\n", known.stamp.size, path.display())).collect()
+            });
             if let Some(why) = &record.bound {
                 eprintln!("leanplug: {}: its result holds in this checkout alone: {why}", step_of.name);
             }

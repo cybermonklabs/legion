@@ -207,6 +207,7 @@ impl Project {
     fn run_with(&self, more: &[(&str, &str)]) -> (BTreeMap<String, String>, Cost, String) {
         let (is_good, ran, cost, [_, said]) = self.try_with(more);
         assert!(is_good, "{said}");
+        assert!(!self.0.join("store/runs").exists(), "a module or a native step rests on what its last runs asked");
         (ran, cost, said)
     }
 
@@ -916,21 +917,37 @@ fn a_run_reads_the_c_compiler_once() {
         fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
         project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
         settle();
-        let (ran, first) = project.run();
+        // Where the program tells what the recorder of each step had to read itself. It writes there and reads nothing.
+        let holds = project.0.join("holds");
+        fs::create_dir(&holds).unwrap();
+        let (ran, first, _) = project.run_with(&[("LEANPLUG_HOLDS", holds.to_str().unwrap())]);
         assert!(ran.len() > steps, "each module compiles, so each of the {steps} steps runs: {ran:?}");
+        let by_step = read_by_step(&holds);
         project.write_fast(&format!("{imports}-- two\n"));
         settle();
         let (_, again) = project.run();
-        [first.read, again.read]
+        ([first.read, again.read], by_step)
     });
-    let ([first, again], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
+    let ([first, again], size) = ([0, 1].map(|at| large.0[at] - small.0[at]), size as u64);
     println!(
         "for an assembler of {size} bytes {first} more are read where {steps} steps run, and {again} where one does"
     );
+    let by_step = &large.1;
+    let said = format!("what the recorder of each step read itself, where {steps} steps ran: {by_step:?}");
     // Each of the four jobs of the run can begin a step before the first record comes; without the digests of the earlier
     // steps, the run reads the assembler once for each of the steps.
-    assert!((size * 9 / 10..size * 8).contains(&first), "{first} bytes more are read for {steps} steps");
+    assert!((size * 9 / 10..size * 8).contains(&first), "{first} bytes more are read for {steps} steps; {said}");
     assert!((size * 9 / 10..size * 3 / 2).contains(&again), "{again} bytes more are read for an assembler of {size}");
+}
+
+/// What the recorder of each native step had to read itself, in bytes, by step, as the program told it in `holds`.
+fn read_by_step(holds: &Path) -> BTreeMap<String, u64> {
+    let told = fs::read_dir(holds).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let steps = told.filter_map(|name| Some(name.strip_prefix("read by ")?.strip_suffix(".told")?.to_owned()));
+    let bytes = |text: String| text.lines().filter_map(|line| line.split_once(' ')?.0.parse::<u64>().ok()).sum();
+    steps
+        .map(|step| (step.clone(), bytes(fs::read_to_string(holds.join(format!("read by {step}.told"))).unwrap())))
+        .collect()
 }
 
 /// What else Lake makes is said once, also where the run fails.
