@@ -475,14 +475,7 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 }
 
 func (s *Service) awaitStoreDelay(ctx context.Context) {
-	delay := s.safeDeleteHooks.StoreDelay()
-	if delay <= 0 {
-		return
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+	if delay := s.safeDeleteHooks.StoreDelay(); delay > 0 {
+		_ = s.clock.Sleep(ctx, delay)
 	}
 }
