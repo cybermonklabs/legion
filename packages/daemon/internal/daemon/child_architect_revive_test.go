@@ -63,6 +63,40 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testi
 	wantChildArchitectFailureNotice(rig)
 }
 
+func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	machine := admitChildForArchitectRetry(rig)
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	due := clock.Now().Add(time.Hour)
+	starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 {
+		t.Fatalf("the child's failure left %d architect starts, want one queued retry", len(starts))
+	}
+	retry := starts[0].row.ID
+	generation := readIssue(t, rig.pool, doorChild).Generation
+
+	closeRigRoot(rig, doorRoot, "root", "U")
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Minute))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+	if got := machine.Claim(); got.State != supervise.StateFailed {
+		t.Fatalf("the child's architect during the root's linger is %s, want its saved failure", got.State)
+	}
+	starts = roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].row.ID != retry {
+		t.Errorf("the linger left architect starts %+v, want the original retry row %d still queued", starts, retry)
+	}
+
+	reopenTheRoot(rig)
+	if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
+		t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
+	}
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	wantChildArchitectResume(rig, before, calls)
+}
+
 func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	t.Parallel()
 	rig := newTaskNativeChildArchitectRig(t)
