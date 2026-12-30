@@ -78,7 +78,7 @@ func redactNamedReferences(payload map[string]json.RawMessage, sees func(string)
 			Ref      string `json:"ref"`
 		}
 		if json.Unmarshal(value, &reference) != nil {
-			return false
+			return true
 		}
 		if (reference.Kind == "issue" && hidden(reference.ID)) || hidden(reference.IssueKey) {
 			return true
