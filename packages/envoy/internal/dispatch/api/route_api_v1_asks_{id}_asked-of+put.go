@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -18,13 +20,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"handler runs. An agent credential without the person scope cannot hand an existing ask on. " +
 		"A token with the person scope acts as its person, but for a token the secrets broker minted for a person's " +
 		"pod, which acts for its person and is not the person: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).putAskAskedOf(arg0, arg1)
-	},
+	Handler:     askRoute((*askroutes.Routes).PutAskedOf),
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:    core.MissingRowV1,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: askAskedOfInput{}},
+	Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.AskAskedOfInput{}},
 })
