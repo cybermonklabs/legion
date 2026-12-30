@@ -672,6 +672,7 @@ type rig struct {
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	frozen                map[claim.Token]uint64
 }
 
 type rigOption func(*rig, *Options)
@@ -1779,7 +1780,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		CredentialWait: !g.legacyCredentialHello, Freezes: true,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1832,6 +1833,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				for _, answer := range answers {
 					_ = writer.WriteFrame(answer)
 				}
+			case shimwire.LauncherFreeze, shimwire.LauncherThaw:
+				_ = writer.WriteFrame(g.answerFreeze(token, frame, running))
 			case shimwire.LauncherLeakCheck:
 				switch {
 				case g.silentLeakCheck:
@@ -1865,6 +1868,34 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	case <-timer.C:
 		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 	}
+}
+
+func (g *rig) answerFreeze(token claim.Token, frame shimwire.Frame, running uint64) shimwire.LauncherFreezeResult {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	if g.frozen == nil {
+		g.frozen = map[claim.Token]uint64{}
+	}
+	switch command := frame.(type) {
+	case shimwire.LauncherFreeze:
+		if running != command.Generation {
+			return shimwire.LauncherFreezeResult{ID: command.ID, Error: fmt.Sprintf("generation %d is not running", command.Generation)}
+		}
+		g.frozen[token] = command.Generation
+		return shimwire.LauncherFreezeResult{ID: command.ID, OK: true}
+	case shimwire.LauncherThaw:
+		if g.frozen[token] == command.Generation {
+			delete(g.frozen, token)
+		}
+		return shimwire.LauncherFreezeResult{ID: command.ID, OK: true}
+	}
+	return shimwire.LauncherFreezeResult{Error: fmt.Sprintf("not a freeze: %T", frame)}
+}
+
+func (g *rig) frozenGeneration(token claim.Token) uint64 {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	return g.frozen[token]
 }
 
 func (g *rig) keptSince(token claim.Token) time.Time {
