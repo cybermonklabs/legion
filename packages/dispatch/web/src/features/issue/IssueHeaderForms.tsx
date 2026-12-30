@@ -2,7 +2,7 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { closedField } from "../../components/held-press";
+import { closedField, refusedFor } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -117,7 +117,7 @@ export function IssueRouteForm({
       </div>
       {}
       <span className="inline-flex shrink-0 items-center gap-2">
-        <Button pending={saving} refused={refusal} type="submit">
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save route
         </Button>
         <Button onClick={onCancel} variant="ghost">
@@ -167,7 +167,7 @@ export function IssueParentForm({
         </Field>
       </div>
       <span className="inline-flex shrink-0 items-center gap-2">
-        <Button pending={saving} refused={refusal} type="submit">
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save parent
         </Button>
         <Button onClick={onCancel} variant="ghost">
@@ -277,7 +277,7 @@ export function IssueParentDetails({
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}
-        refused={refusal}
+        {...refusedFor(refusal)}
       >
         {parent === null ? "None" : "Edit"}
       </Button>

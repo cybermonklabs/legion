@@ -58,6 +58,13 @@ export function heldOrDisabled(
   };
 }
 
+export function refusedFor<Reason>(reason: Reason | undefined): {
+  refused: Reason | undefined;
+  tabIndex: -1 | undefined;
+} {
+  return { refused: reason, tabIndex: reason === undefined ? undefined : -1 };
+}
+
 export function heldChoice(
   held: boolean,
   change: (event: ChangeEvent<HTMLInputElement>) => void
