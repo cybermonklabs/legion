@@ -119,6 +119,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/conversation-tree",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -1226,14 +1227,10 @@ filegroup(
     for project, specs in _STUB_ENGINE_SPECS.items()
 ]
 
-_SEALED_BROWSER_SCRIPTS = [
-    "e2e/name-files.hosts",
-    "e2e/name-files.resolv.conf",
-    "e2e/name-files.sh",
+_SEALED_BROWSER_DATA = _BUILT_DATA + [
+    ":e2e_harness_data",
     "e2e/sealed-browser-run.sh",
 ]
-
-_SEALED_BROWSER_DATA = _BUILT_DATA + [":e2e_harness_data"] + _SEALED_BROWSER_SCRIPTS
 
 _WORKSPACE_COPIED = "date +'startup phase %s.%N workspace copied' >&2\n"
 
@@ -1260,7 +1257,6 @@ bun_script_test(
     tags = [
         "cpu:4",
         "e2e-project:chromium-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1290,7 +1286,6 @@ bun_script_test(
     tags = [
         "cpu:2",
         "e2e-project:chromium-bus",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1321,7 +1316,6 @@ bun_script_test(
         "browser",
         "cpu:3",
         "e2e-project:firefox-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1354,7 +1348,6 @@ bun_script_test(
         "browser",
         "cpu:4",
         "e2e-project:webkit-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1414,7 +1407,8 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
-    data = _BUILT_DATA + _REAL_BROWSER_DATA + _SEALED_BROWSER_SCRIPTS + [
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
+        "e2e/sealed-browser-run.sh",
         ":e2e_group_command",
         ":layout_postgres_template",
     ],
@@ -1423,7 +1417,6 @@ bun_script_test(
     overlay = ":e2e_embedder_closure",
     tags = [
         "cpu:2",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
