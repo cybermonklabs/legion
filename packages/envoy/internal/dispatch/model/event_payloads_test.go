@@ -91,7 +91,7 @@ var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload](): {"suppressed_authors"},
 }
 
-var readOnlyPayloadMembers = []string{"anchor_block", "anchor_block_error"}
+var readOnlyPayloadMembers = []string{"anchor_block", "anchor_block_error", "event_projects"}
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	t.Parallel()
