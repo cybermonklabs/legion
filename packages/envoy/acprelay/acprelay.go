@@ -1,5 +1,5 @@
 // Package acprelay carries ACP between Dispatch and the program beside an agent, over NATS. Dispatch
-// dials an agent's session with Dial, and the program answers with Serve. It carries bytes, and neither
+// dials an agent's session with a Dialer, and the program answers with Serve. It carries bytes, and neither
 // side reads them. A fault closes the connection of one viewer; nothing is sent again.
 package acprelay
 
@@ -37,11 +37,11 @@ const (
 	pieceMost   = 32 << 10
 	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
-	// roomEach is what a side may send before the other one took it. All viewers of all agents share
-	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait. It counts what it is just
-	// writing until all of it is written, and the readers give new room meanwhile: so twice the room of
-	// all viewers, and 100 viewers fit. A round trip between Dispatch and an agent can take 50 ms, so with
-	// less room a long answer would be slow.
+	// roomEach is what a side may send before the other one took it. The viewers of many
+	// agents share a connection of Dispatch, and NATS cuts a client for which 64 MiB wait. It counts what it
+	// is just writing until all of it is written, and the readers give new room meanwhile: so twice the room
+	// of all viewers, and 100 viewers fit (viewersEach). A round trip between Dispatch and an agent can take
+	// 50 ms, so with less room a long answer would be slow.
 	roomEach = 256 << 10
 
 	answerWait = 10 * time.Second
@@ -62,8 +62,16 @@ var (
 // "down.*", and the session's own login sends "up.*".
 func Subject(session, part string) string { return "envoy.acp." + session + "." + part }
 
-// Dial opens a connection to the agent of a session.
+// Dial opens a connection to the agent of a session. At most a hundred fit on nc; a Dialer counts them.
 func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteCloser, error) {
+	viewer, err := dial(ctx, nc, session)
+	if err != nil {
+		return nil, err
+	}
+	return viewer, nil
+}
+
+func dial(ctx context.Context, nc *nats.Conn, session string) (*conn, error) {
 	up := Subject(session, "up."+id.New())
 	in, err := nc.SubscribeSync(up)
 	if err != nil {
