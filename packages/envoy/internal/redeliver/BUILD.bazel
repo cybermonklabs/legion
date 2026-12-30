@@ -60,6 +60,7 @@ go_test(
         "main_test.go",
         "row_test.go",
         "settle_test.go",
+        "sol_listing_controls_test.go",
         "sweep_backoff_test.go",
         "sweep_test.go",
         "sweep_wait_test.go",

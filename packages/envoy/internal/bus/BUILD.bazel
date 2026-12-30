@@ -36,6 +36,7 @@ go_library(
         "denials.go",
         "direct_send_receipt.go",
         "dispatch_ci_durable.go",
+        "dispatch_redelivery.go",
         "dispatch_requests.go",
         "dispatch_session_access.go",
         "expiry.go",
