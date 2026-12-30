@@ -19,7 +19,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, useMutedInDone } from "./DismissControl";
+import { DismissControl, RowDismissContext, useMutedInDone } from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -385,7 +385,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
-  const { assign, dismiss, more, mute, snooze } = actions;
+  const { assign, more, mute, snooze } = actions;
+  const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
   const headActs = useContext(HeadActsContext);
   const muted = useMutedInDone(dismiss);
   const muteInMenu = dismiss !== undefined && mute?.inMenu === true;
@@ -467,7 +468,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             />
           </RefusalHost.Provider>
         )}
-        {dismiss === undefined ? null : headActs(dismiss.thread_id)}
+        {actions.dismiss === undefined ? null : headActs(actions.dismiss.thread_id)}
         <AskMoreMenu
           {...more}
           assign={assign?.inMenu === true ? assign.facts : undefined}

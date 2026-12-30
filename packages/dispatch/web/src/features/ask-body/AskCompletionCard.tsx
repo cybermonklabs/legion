@@ -53,6 +53,7 @@ import {
   ownWords,
   type TextMarks,
 } from "./ask-text";
+import { useQuestionHeading } from "./question-heading";
 
 export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
 
@@ -348,6 +349,7 @@ function AnsweredAsk({
   const { answer } = ask;
   const chosen = answer?.selected ?? [];
   const inBlock = frame === "block";
+  const heading = useQuestionHeading(ask.id);
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
   const source = askTextSource(ask);
@@ -400,7 +402,7 @@ function AnsweredAsk({
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
           {inBlock ? null : (
-            <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}>
+            <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`} {...heading}>
               {renderText({
                 markdown: ask.question,
                 pictures: framed ? "framed" : undefined,
@@ -501,6 +503,7 @@ function ResolvedAsk({
 }): ReactNode {
   const { resolution } = ask;
   const inBlock = frame === "block";
+  const heading = useQuestionHeading(ask.id);
   const notchRoom = useNotchRoom(ask, inBlock);
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
@@ -556,7 +559,7 @@ function ResolvedAsk({
           }
         >
           {inBlock ? null : (
-            <div className={`font-medium ${tones.ink}`}>
+            <div className={`font-medium ${tones.ink}`} {...heading}>
               {renderText({
                 markdown: ask.question,
                 pictures: framed ? "framed" : undefined,
