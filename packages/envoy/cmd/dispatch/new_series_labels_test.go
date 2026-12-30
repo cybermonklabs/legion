@@ -40,7 +40,6 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
-	"envoy_dispatch_ci_unread_undated_heads":       false,
 	"envoy_dispatch_ci_receipts_set_aside":         false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_access_lines_total":            false,
@@ -89,7 +88,6 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 }
 
 var undrivenSeries = map[string]string{
-	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 }
 

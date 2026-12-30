@@ -554,7 +554,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				continue
 			}
 			var settlement []byte
-			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
+			if err := tx.QueryRow(ctx, `select (select settlement from `+servingWindowChecks+` c
 				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
 				return err
 			}

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -69,8 +68,6 @@ const (
 	jobIssueAskRepair
 	jobGitHubReadsCopy
 	jobWebhookRedelivery
-	jobCIReconcile
-	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
 	jobMergeStateReads
@@ -157,8 +154,6 @@ var jobs = [...]struct {
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
-	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
-	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},

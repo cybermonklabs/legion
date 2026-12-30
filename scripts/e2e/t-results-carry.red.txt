@@ -7,7 +7,6 @@ go packages/envoy/internal/dispatch/api ^TestACarryAfterTheMergeIsTaken$ package
 go packages/envoy/internal/dispatch/api ^TestALookalikeObservedTextIsNoCarry$ packages/envoy/internal/dispatch/api/results_carry_test.go
 go packages/envoy/internal/dispatch/api ^TestAMergedPullRequestKeepsItsFormerHeads$ packages/envoy/internal/dispatch/api/check_states_former_heads_test.go
 go packages/envoy/internal/dispatch/api ^TestAPullRequestsFormerHeadsEndWithItsOpenLifetime$ packages/envoy/internal/dispatch/api/check_states_former_heads_test.go
-go packages/envoy/internal/dispatch/cireconcile ^TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen$ packages/envoy/internal/dispatch/cireconcile/pass_test.go
 go packages/envoy/internal/dispatch/api ^TestAGoingCarryUsesOnlyTheDedicatedRoute$ packages/envoy/internal/dispatch/api/going_catalogue_test.go packages/envoy/internal/dispatch/api/going_catalogue_hooks_test.go
 go packages/envoy/internal/dispatch/delivery ^TestARekeyKeepsFormerHeadsOfTheMergedLifetime$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
 go packages/envoy/internal/dispatch/delivery ^TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go

@@ -293,12 +293,42 @@ func payloadKind(payload string) string {
 // poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
 // back to the savepoint and hands the message back later; Held keeps the message's writes and leaves
 // its acknowledgement to the holder. A parked repair answer that names its object records its read
-// (RecordParkedRead). Any other error, a lock conflict among them, is the whole batch's, which the
-// caller hands back: its transaction has to be rolled back.
+// (RecordParkedRead). A backfill's answer (contracts.RepairColdStart) that names the CI lane
+// activation it was read under is acknowledged and applies nothing where that activation is no
+// longer the lane's latest control (CheckLane), since a suspension or a later activation followed
+// it. Any other error, a lock conflict among them, is the whole batch's, which the caller hands
+// back: its transaction has to be rolled back.
+//
+// Before any row it takes two sets of transaction advisory locks (lockHeads), each in one statement
+// that takes its distinct keys in the order of the keys themselves, so two items that share a key
+// take it once and in its place. First the lock of every object its messages write, keyed by the
+// object's kind and GitHub's id (Target.Object, and a repair answer's object id), taken whether or
+// not the record holds a row of it, so every writer of an object waits for the others whatever
+// name the repository has and before either inserts the row. Then the hold locks of every head its
+// messages or their objects can come to name. For each object, every repository name, every GitHub
+// repository id and every commit that its stored row or any message of the batch gives it, the
+// stored row read after the object locks so no writer can move it before the apply: each name at
+// each commit, and each id at each commit, since an apply keeps the row's name, commit and id where
+// it holds them and fills those it lacks from the message, and an earlier message of the batch can
+// store the row that a later one fills. Besides those, the head its kind's handler parses
+// (Handler.Head), the commit a repair answer's envelope names, whose parked read is recorded though
+// its body does not parse (RecordParkedRead), and a receipt's head. A name's lock is keyed by a hash
+// of the name and the commit, an id's by a hash of the id and the commit; a name with no id at a
+// commit also takes the lock of the id the record holds for the name (ci_evidence_repository_id),
+// so a repository's rename does not split them. Only then come each kind's Lock and each message's
+// apply. Every transaction that writes the record's objects or a head's CI rows or holds, a batch,
+// a retry (ApplyAlone), a replay (Replayer.Batch) and HoldHead (heads alone), takes its object
+// locks before its head locks and both before any row lock, so no transaction that holds a head
+// lock waits for an object lock, and no two wait for each other's advisory locks.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
+	msgs := make([]Message, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
+		msgs[i] = messages[i].msg
+	}
+	if err := lockHeads(ctx, tx, registry, msgs); err != nil {
+		return nil, err
 	}
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
 		return nil, err
@@ -335,9 +365,16 @@ func decodeRaw(raw Raw) decoded {
 // Held, and behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone
 // rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
 // the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
-// with the error text, and the replayer applies it later.
+// with the error text, and the replayer applies it later. Before any row it takes the locks of the
+// objects and heads the message names (lockHeads), so it waits for a batch that holds them rather
+// than lock a row the batch waits for. A lock conflict of that wait is returned whatever
+// ParkLockConflict says.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
+	d := decodeRaw(raw)
+	if err := lockHeads(ctx, tx, registry, []Message{d.msg}); err != nil {
+		return Result{Kind: d.msg.Kind}, err
+	}
+	return applyOne(ctx, tx, registry, d, true)
 }
 
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
@@ -366,6 +403,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if duplicate {
 		result.Refused, result.Err = RefusedDuplicate, &Refusal{Reason: RefusedDuplicate, Err: errApplied}
 		return result, nil
+	}
+	if r := msg.Repair; r != nil && r.Reason == contracts.RepairColdStart && r.Activation > 0 {
+		switch err := CheckLane(ctx, tx, r.Activation); {
+		case errors.Is(err, ErrLaneChanged):
+			return result, nil
+		case err != nil:
+			return result, err
+		}
 	}
 	if len(handlers) == 0 {
 		result.Parked, result.Err = ParkedNoHandler, ErrNoHandler

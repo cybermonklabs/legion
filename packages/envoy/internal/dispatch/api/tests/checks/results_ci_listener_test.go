@@ -1304,9 +1304,6 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			if listings != 1 {
 				t.Errorf("both checks listed their shared head %d times, want one", listings)
 			}
-			if asked := apitest.CiReadWholeSHA(t, database, repo, 70); asked != "" {
-				t.Errorf("a run in an already-known suite asked for a whole read of %s", asked)
-			}
 		})
 	}
 }

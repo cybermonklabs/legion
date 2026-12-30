@@ -23,12 +23,13 @@ func rawOf(t *testing.T, msg Message) Raw {
 }
 
 // Two batches that apply the same two check runs in opposite orders, in two transactions at once,
-// never deadlock: the check_run handler's Lock takes both runs' rows in check_run_id order before
-// either batch's first savepoint (plan W2-E1 Step 3). Each batch's handler waits after its first
-// message until the other batch has applied its own first message, or three seconds, so without
-// the lock each transaction holds one run and waits for the other's: the control, with the lock
-// left out, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: no Lock (the
-// first case deadlocks; fails).
+// never deadlock: ApplyBatch takes the runs' heads' hold locks in one order, and the check_run
+// handler's Lock takes both runs' rows in check_run_id order, before either batch's first savepoint
+// (plan W2-E1 Step 3). Each batch's handler waits after its first message until the other batch has
+// applied its own first message, or three seconds, so without those locks each transaction holds
+// one run and waits for the other's: the control, each message applied without the batch's head
+// locks and Lock step, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: neither
+// the head locks nor the Lock (the first case deadlocks; fails).
 func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -48,9 +49,6 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 			var arrivals atomic.Int32
 			both := make(chan struct{})
 			handler := CheckRunHandler()
-			if !tc.lock {
-				handler.Lock = nil
-			}
 			applyRun := handler.Apply
 			handler.Apply = func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 				applied, err := applyRun(ctx, tx, msg)
@@ -66,6 +64,18 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 				return applied, err
 			}
 			registry := NewRegistry(handler)
+			applyBatch := func(tx pgx.Tx, batch []Raw) error {
+				if tc.lock {
+					_, err := ApplyBatch(ctx, tx, registry, batch)
+					return err
+				}
+				for _, raw := range batch {
+					if _, err := applyOne(ctx, tx, registry, decodeRaw(raw), false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 
 			errs := make(chan error, 2)
 			run := func(batch []Raw) {
@@ -74,7 +84,7 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 					errs <- err
 					return
 				}
-				if _, err = ApplyBatch(ctx, tx, registry, batch); err == nil {
+				if err = applyBatch(tx, batch); err == nil {
 					err = tx.Commit(ctx)
 				}
 				_ = tx.Rollback(ctx)

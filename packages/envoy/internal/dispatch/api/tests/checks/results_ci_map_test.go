@@ -414,12 +414,11 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 // read lists each head's check runs from GitHub, a read of c1 at two heads, of two repositories,
 // reads the CI checks maps of both in one statement, and lists one page of each head's check runs
 // with the maps stored as with none, though the map then gives the check's name two others, whose
-// runs decide it. While the listener's record holds a run of each suite GitHub lists, the read
-// sends no statement that asks the CI reconcile for a whole read; once GitHub lists a run of a
-// suite the record never got, it sends one, and at two such heads that one statement asks for both,
-// still with no GitHub request more. An issue whose check is no check CI proves, and one whose
-// check CI proves has no head, send no statement that reads the maps, and the head of the first is
-// never listed. Each count is of the statements the read's request sent (requestStatements).
+// runs decide it. A run GitHub lists of a suite the record never got, at one head or at both, adds
+// no statement that reads the maps and no GitHub request. An issue whose check is no check CI
+// proves, and one whose check CI proves has no head, send no statement that reads the maps, and the
+// head of the first is never listed. Each count is of the statements the read's request sent
+// (requestStatements).
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t *testing.T) {
 	t.Parallel()
 	github := newLegacyEachHeadGitHub()
@@ -445,7 +444,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	headless := apitest.IssueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
 	apitest.ReadResults(t, handler, issue.Key)
 
-	type readCost struct{ mapReads, asks, requests, widgetsPages, infraPages int }
+	type readCost struct{ mapReads, requests, widgetsPages, infraPages int }
 	read := func(key string) (apitest.IssueResults, readCost) {
 		t.Helper()
 		sent := &statements.StatementCounter
@@ -453,14 +452,13 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 		widgets, infra := github.Requests("acme/widgets", ciEachHeadH1), github.Requests("acme/infra", ciEachHeadH3)
 		answer := apitest.ReadResults(t, handler, key)
 		return answer, readCost{
-			mapReads: ciMapReads(sent, since), asks: ciWholeReadAsks(sent, since), requests: len(requests.Requests()) - before,
+			mapReads: ciMapReads(sent, since), requests: len(requests.Requests()) - before,
 			widgetsPages: github.Requests("acme/widgets", ciEachHeadH1) - widgets, infraPages: github.Requests("acme/infra", ciEachHeadH3) - infra,
 		}
 	}
 	unmapped, unmappedCost := read(issue.Key)
-	if unmappedCost.mapReads != 1 || unmappedCost.asks != 0 {
-		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
-			unmappedCost.mapReads, unmappedCost.asks)
+	if unmappedCost.mapReads != 1 {
+		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps, want 1 for both repositories", unmappedCost.mapReads)
 	}
 	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != core.CiCaseAbsentForTest {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
@@ -469,9 +467,8 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
 	apitest.StoreCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
 	mapped, mappedCost := read(issue.Key)
-	if mappedCost.mapReads != 1 || mappedCost.asks != 0 {
-		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
-			mappedCost.mapReads, mappedCost.asks)
+	if mappedCost.mapReads != 1 {
+		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps, want 1 for both repositories", mappedCost.mapReads)
 	}
 	if mappedCost.requests != unmappedCost.requests || mappedCost.requests != 2 {
 		t.Errorf("the read with both maps stored sent GitHub %d requests and the same read with none %d, want 2 for both: one page of each head's check runs",
@@ -485,29 +482,14 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 	}
 
 	github.Set("acme/widgets", ciEachHeadH1, append(widgetsRuns, apitest.CompletedRun(95, ciMapRace, "success"))...)
-	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.asks != 1 || cost.requests != 2 {
-		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
-			cost.mapReads, cost.asks, cost.requests)
-	}
-	if asked, other := apitest.CiReadWholeSHA(t, database, "acme/widgets", 70), apitest.CiReadWholeSHA(t, database, "acme/infra", 9); asked != ciEachHeadH1 || other != "" {
-		t.Errorf("after the read of one head whose record lacks a suite, #70 asks a whole read of %q and #9 of %q, want #70's head %s and none", asked, other, ciEachHeadH1)
-	}
-	if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, "acme/widgets", 70, ciEachHeadH1, 1); err != nil {
-		t.Fatalf("clear #70's whole-read request: %v", err)
+	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.requests != 2 {
+		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps and %d GitHub requests, want 1 and 2",
+			cost.mapReads, cost.requests)
 	}
 	github.Set("acme/infra", ciEachHeadH3, apitest.CompletedRun(93, "go-checks", "success"), apitest.CompletedRun(96, "go-checks", "success"))
-	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.asks != 1 || cost.requests != 2 {
-		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
-			cost.mapReads, cost.asks, cost.requests)
-	}
-	for _, head := range []struct {
-		repo   string
-		number int
-		sha    string
-	}{{"acme/widgets", 70, ciEachHeadH1}, {"acme/infra", 9, ciEachHeadH3}} {
-		if asked := apitest.CiReadWholeSHA(t, database, head.repo, head.number); asked != head.sha {
-			t.Errorf("after the read of both heads, %s#%d asks a whole read of %q, want its head %s", head.repo, head.number, asked, head.sha)
-		}
+	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.requests != 2 {
+		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps and %d GitHub requests, want 1 and 2",
+			cost.mapReads, cost.requests)
 	}
 
 	for _, key := range []string{plain, headless} {

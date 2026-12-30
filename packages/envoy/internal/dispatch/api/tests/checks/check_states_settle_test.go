@@ -740,67 +740,39 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 	}
 }
 
-func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
+func TestASettleThatLosesItsLeaseLeavesWhenAHeadsCIRecordExpires(t *testing.T) {
 	t.Parallel()
-	const headAsked = `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`
-	for _, row := range []struct {
-		name, column     string
-		suiteFacts       bool
-		asked            bool
-		lostAfterCompute bool
-	}{
-		{"when its CI record expires", "ci_record_expires_at", true, false, true},
-		{"a request for a whole read", "ci_read_whole_sha", false, false, false},
-		{"the clear of a request", "ci_read_whole_sha", true, true, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-			owner, name := apitest.CiSettlementOwner, apitest.CiSettlementName
-			rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
-			if row.suiteFacts {
-				rig.Listener.WorkflowRun(owner, name, 70, apitest.EachHeadH1, 501, apitest.CiWorkflowPath, "pull_request", 7501, 1, apitest.CiAttemptStartedAt)
-			}
-			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			if row.asked {
-				rig.Exec(t, headAsked, apitest.CiJobRepository)
-			}
-			held := func() string {
-				t.Helper()
-				var value string
-				if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(`+row.column+`::text, '') from pull_request_heads
-					where repo = $1 and number = 70`, apitest.CiJobRepository).Scan(&value); err != nil {
-					t.Fatal(err)
-				}
-				return value
-			}
-			before, lease := held(), api.CheckStatesLeasePrefixForTest+rig.Issue
-			if row.lostAfterCompute {
-				(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
-					if _, err := duty.AdvanceGeneration(t.Context(), rig.Database.Pool, lease); err != nil {
-						t.Error(err)
-					}
-				}
-			} else {
-				rig.Exec(t, `create function lose_lease() returns trigger language plpgsql as $$ begin
-					update duty_lease_generations set generation = generation + 1 where name = tg_argv[0]; return null; end $$`)
-				rig.Exec(t, `create trigger lose_lease after update of ci_record_expires_at on pull_request_heads
-					for each row execute function lose_lease('`+lease+`')`)
-			}
-			if _, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
-				t.Fatal("the settle that lost its lease did not fail")
-			}
-			if after := held(); after != before {
-				t.Fatalf("the settle that lost its lease moved %s from %q to %q", row.column, before, after)
-			}
+	rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
+	owner, name := apitest.CiSettlementOwner, apitest.CiSettlementName
+	rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.Listener.WorkflowRun(owner, name, 70, apitest.EachHeadH1, 501, apitest.CiWorkflowPath, "pull_request", 7501, 1, apitest.CiAttemptStartedAt)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	held := func() string {
+		t.Helper()
+		var value string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(ci_record_expires_at::text, '') from pull_request_heads
+			where repo = $1 and number = 70`, apitest.CiJobRepository).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := held()
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+		if _, err := duty.AdvanceGeneration(t.Context(), rig.Database.Pool, api.CheckStatesLeasePrefixForTest+rig.Issue); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
+		t.Fatal("the settle that lost its lease did not fail")
+	}
+	if after := held(); after != before {
+		t.Fatalf("the settle that lost its lease moved ci_record_expires_at from %q to %q", before, after)
+	}
 
-			rig.Exec(t, `drop trigger if exists lose_lease on pull_request_heads`)
-			rig.Owe(t, rig.Issue)
-			settleBy(t, rig, rig.NewSettler(t, "check states of a second process"))
-			if after := held(); after == before {
-				t.Fatalf("the next holder's settle left %s at %q, want it moved", row.column, before)
-			}
-		})
+	rig.Owe(t, rig.Issue)
+	settleBy(t, rig, rig.NewSettler(t, "check states of a second process"))
+	if after := held(); after == before {
+		t.Fatalf("the next holder's settle left ci_record_expires_at at %q, want it moved", before)
 	}
 }
 

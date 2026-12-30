@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -46,19 +46,22 @@ func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T)
 	}
 }
 
-func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
+func TestOnlyAFullBackfillOfTheCurrentActivationRecordsItsCompletion(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
 	rig.suspend(2, "cutover-prepare")
 	rig.activate(3, "cutover-tested")
 	activation := rig.moveLaneControl(3, time.Hour)
 	full := []string{"--steady-hour", "acme=5400"}
-	serve := func(generation int, want int) {
+	completed := func(generation int, want bool) {
 		t.Helper()
-		var out bytes.Buffer
-		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, nil)
-		if code != want || (code != 0 && !strings.Contains(out.String(), "backfill") && !strings.Contains(out.String(), "activation")) {
-			t.Errorf("ci-lane serve generation %d exited %d, want %d with a reason for refusal:\n%s", generation, code, want, out.String())
+		var done bool
+		if err := rig.db.Pool.QueryRow(t.Context(), `select backfill_completed_at is not null from ci_lane_controls where generation = $1`,
+			generation).Scan(&done); err != nil {
+			t.Fatalf("read the backfill completion of activation %d: %v", generation, err)
+		}
+		if done != want {
+			t.Errorf("activation %d records a completed full backfill %t, want %t", generation, done, want)
 		}
 	}
 	run := func(args ...string) {
@@ -68,7 +71,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 		}
 	}
 	run(full...)
-	serve(3, 2)
+	completed(3, false)
 
 	rig.github.installation("acme", 7, 15000)
 	head := backfillSHA(1)
@@ -77,13 +80,21 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	if !rig.whole(head) {
 		t.Fatal("fixture must contain one whole open head, not empty backfill scope")
 	}
+	if !rig.laneNotBackfilled(head) {
+		t.Errorf("before a full run of activation 3 the head reads gaps %+v, want the lane's %s", rig.record(head).Missing, cievents.GapLaneNotBackfilled)
+	}
 	run("--steady-hour", "acme=5400", "--statuses-only")
-	serve(3, 2)
+	completed(3, false)
 	run(full...)
-	serve(3, 0)
+	completed(3, true)
+	if got := rig.record(head); !got.Whole() {
+		t.Errorf("after the full run of activation 3 the head reads gaps %+v, want whole", got.Missing)
+	}
 
 	rig.suspend(4, "cutover-suspended")
 	rig.activate(5, "cutover-new-generation")
-	serve(3, 2)
-	serve(5, 2)
+	completed(5, false)
+	if !rig.laneNotBackfilled(head) {
+		t.Errorf("after activation 5 the head reads gaps %+v, want the lane's %s", rig.record(head).Missing, cievents.GapLaneNotBackfilled)
+	}
 }

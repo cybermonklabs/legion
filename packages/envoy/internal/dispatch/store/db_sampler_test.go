@@ -17,7 +17,7 @@ import (
 
 var (
 	databaseSeries = []string{DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric, DBSampledAtMetric}
-	samplerSeries  = append(slices.Clone(databaseSeries), CIOldestUnreadHeadMetric, CIUnreadUndatedHeadsMetric)
+	samplerSeries  = append(slices.Clone(databaseSeries), CIOldestUnreadHeadMetric)
 )
 
 func sampledSeries(t *testing.T, registry *metrics.Registry, names ...string) map[string]int64 {
@@ -191,75 +191,12 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 	}
 }
 
-// The two CI series serve the newest ci_reconcile_passes row whose pass read its heads, read in the
-// 15 minutes before the sampler's read: the read's time less the oldest dated head owed, 0 where
-// none was owed, and no age where only undated heads were owed, beside the count of those undated
-// heads; a newer pass that ended before it read is passed over, and where the newest that read is
-// older than 15 minutes, or none read, neither series is served.
-func TestTheCIReconcileSeriesFollowTheNewestPassThatReadItsHeads(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openTestStore(t)
-	registry := metrics.New()
-	sampler := NewDBSampler(db.Pool, registry, DBSampleInterval, nil)
-	const instance = "00000000-0000-4000-8000-000000000001"
-	type served struct {
-		ageFrom, ageTo int64
-		aged, counted  bool
-		undated        int64
-	}
-	for _, row := range []struct {
-		name   string
-		passes string
-		want   served
-	}{
-		{"no pass read its heads", `(null, null, null)`, served{}},
-		{"an owed head 40 minutes old", `(1, 40, 0)`, served{ageFrom: 2400, ageTo: 2460, aged: true, counted: true}},
-		{"none owed", `(1, null, 0)`, served{aged: true, counted: true}},
-		{"only undated heads owed", `(1, null, 2)`, served{counted: true, undated: 2}},
-		{"an undated head owed beside a dated one", `(1, 40, 1)`, served{ageFrom: 2400, ageTo: 2460, aged: true, counted: true, undated: 1}},
-		{"the newest pass ended before it read", `(2, 30, 0), (null, null, null)`, served{ageFrom: 1800, ageTo: 1860, aged: true, counted: true}},
-		{"the newest pass that read did so 14 minutes before", `(14, 30, 0)`, served{ageFrom: 1800, ageTo: 1860, aged: true, counted: true}},
-		{"the newest pass that read did so 16 minutes before", `(16, 30, 0), (null, null, null)`, served{}},
-	} {
-		if _, err := db.Pool.Exec(ctx, `delete from ci_reconcile_passes`); err != nil {
-			t.Fatalf("%s: empty the pass rows: %v", row.name, err)
-		}
-		if _, err := db.Pool.Exec(ctx, `
-			insert into ci_reconcile_passes (instance, started_at, ended_at, outcome, owed_read_at, oldest_owed_event_at, owed_undated)
-			select $1, now() - make_interval(mins => coalesce(read_ago::int, 0)), now() - make_interval(mins => coalesce(read_ago::int, 0)), 'complete',
-			       now() - make_interval(mins => read_ago::int), now() - make_interval(mins => event_ago::int), undated::int
-			from (values `+row.passes+`) as p(read_ago, event_ago, undated)`, instance); err != nil {
-			t.Fatalf("%s: store the pass rows: %v", row.name, err)
-		}
-		if err := sampler.sample(ctx); err != nil {
-			t.Fatalf("%s: sample: %v", row.name, err)
-		}
-		got := sampledSeries(t, registry)
-		age, aged := got[CIOldestUnreadHeadMetric]
-		undated, counted := got[CIUnreadUndatedHeadsMetric]
-		if aged != row.want.aged || (aged && (age < row.want.ageFrom || age > row.want.ageTo)) {
-			t.Errorf("%s: %s is %d (served %v), want served %v within [%d, %d]", row.name, CIOldestUnreadHeadMetric, age, aged, row.want.aged, row.want.ageFrom, row.want.ageTo)
-		}
-		if counted != row.want.counted || undated != row.want.undated {
-			t.Errorf("%s: %s is %d (served %v), want %d served %v", row.name, CIUnreadUndatedHeadsMetric, undated, counted, row.want.undated, row.want.counted)
-		}
-	}
-}
-
-// Once event-fed CI serves, the oldest unread head comes from the read of the CI receipts, and the
-// passes' own reading, which the same series served before, no longer counts. While that read fails,
-// the database series go on, and the oldest unread head keeps its last value until it is older than
-// three minutes and is then served no more, never as 0 and never from the passes, also where the last
-// good read, or none, says that event-fed CI does not serve: it can serve since.
+// The oldest unread head comes from the read of the CI receipts, and is not served while event-fed CI
+// does not serve. While that read fails, the database series go on, and the oldest unread head keeps
+// its last value until it is older than three minutes and is then served no more, never as 0.
 func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
-	if _, err := db.Pool.Exec(t.Context(), `
-		insert into ci_reconcile_passes (instance, started_at, ended_at, outcome, owed_read_at, oldest_owed_event_at, owed_undated)
-		values (gen_random_uuid(), now(), now(), 'complete', now(), now() - interval '40 minutes', 0)`); err != nil {
-		t.Fatal(err)
-	}
 	registry := metrics.New()
 	var answer CIReceipts
 	var failure error
@@ -302,12 +239,7 @@ func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	readFails()
 	serves("while no read of the receipts was good", 0, false)
 	read(CIReceipts{})
-	serves("while the reconcile passes serve", 2400, true)
-	samplerClock.Advance(dbSampleStale)
-	readFails()
-	serves("three minutes after the last good read found that the passes serve", 2400, true)
-	samplerClock.Advance(time.Second)
-	serves("past three minutes after the last good read found that the passes serve", 0, false)
+	serves("while event-fed CI does not serve", 0, false)
 	read(CIReceipts{Serving: true, ReadAt: readAt, Oldest: receivedAgo(time.Hour), SetAside: 5})
 	serves("once event-fed CI serves", 3600, true)
 	if aside := sampledSeries(t, registry, CIReceiptsSetAsideMetric)[CIReceiptsSetAsideMetric]; aside != 5 {

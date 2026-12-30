@@ -530,7 +530,7 @@ func TestARefusedOptionalWriteDoesNotReportAnUnstoredTrim(t *testing.T) {
 	recordTrimSuite(t, s, h, 1)
 
 	before := recordLen(t, s, h)
-	changed, err := s.recordStatus(t.Context(), contracts.StatusObservation{
+	changed, err := writeStatusRead(t.Context(), s, contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		Context: "deploy", State: "success", Description: strings.Repeat("x", maxRecordBytes),
 	})
@@ -648,11 +648,6 @@ func TestAWholeReadCanRepairRunsThatTheTrimRejectsAsWebhookRedeliveries(t *testi
 		t.Fatal("a delayed in-progress observation restored a trimmed run")
 	}
 	old.Status, old.Conclusion = "completed", "success"
-	missing := old
-	missing.CheckName, missing.CheckRunID = "conditional", 90
-	if !s.wholeListing([]contracts.CIObservation{old, missing})(&st) || st.Checks["conditional"].CheckRunID != 90 {
-		t.Fatal("a whole listing failed to add a previously unseen run below the trim watermark")
-	}
 	newRun := old
 	newRun.CheckRunID, newRun.RunAttempt = 300, 2
 	if applied, _ := s.applyCheckRun(&st, newRun); !applied || st.Checks["test"].CheckRunID != 300 {

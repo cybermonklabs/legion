@@ -307,7 +307,6 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	env := map[string]string{
 		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: handler}),
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
 		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
 		"DISPATCH_PPROF_PORT":                       "0",
 	}

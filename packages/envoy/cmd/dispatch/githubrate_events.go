@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,11 +31,9 @@ var dispatchGitHubCallers = []string{
 	core.ResultsCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
-	string(githubreads.CIReconcile),
 	cievents.RepairCaller,
 	delivery.CIResultsRepairCaller,
 	string(githubreads.WebhookRedelivery),
-	cireconcile.VerifyCaller,
 	delivery.ParentPullRequestsCaller,
 	delivery.IntakeCaller,
 	mergewindow.GitHubCaller,

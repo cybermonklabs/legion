@@ -35,29 +35,45 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 		seen[key] = true
 		repos, shas = append(repos, key.repo), append(shas, key.sha)
 	}
-	if len(evidenceRepos) > 0 {
-		if _, err := tx.Exec(ctx, `with heads as materialized (
-				select distinct repo, sha from unnest($1::text[], $2::text[]) as h(repo, sha)
-			), keys as (
-				select repo, sha from heads
-				union
-				select 'id:' || ci_evidence_repository_id(repo), sha from heads
-			)
-			insert into ci_head_evidence (repo, head_sha, generation)
-			select repo, sha, 1 from keys where repo is not null order by repo, sha
-			on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`,
-			evidenceRepos, evidenceSHAs); err != nil {
-			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
-		}
+	if err := advanceEvidence(ctx, tx, evidenceRepos, evidenceSHAs); err != nil {
+		return err
 	}
-	if len(repos) > 0 {
-		if _, err := tx.Exec(ctx, `select check_states_owe_commit(h.repo, h.sha) from unnest($1::text[], $2::text[]) as h (repo, sha)`,
-			repos, shas); err != nil {
-			return fmt.Errorf("cievents: mark the check states owed at the heads the batch changed: %w", err)
-		}
+	if err := oweHeads(ctx, tx, repos, shas); err != nil {
+		return err
 	}
 	if lane {
 		return MarkOpenHeadsOwed(ctx, tx)
+	}
+	return nil
+}
+
+func advanceEvidence(ctx context.Context, tx pgx.Tx, repos, shas []string) error {
+	if len(repos) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `with heads as materialized (
+			select distinct repo, sha from unnest($1::text[], $2::text[]) as h(repo, sha)
+		), keys as (
+			select repo, sha from heads
+			union
+			select 'id:' || ci_evidence_repository_id(repo), sha from heads
+		)
+		insert into ci_head_evidence (repo, head_sha, generation)
+		select repo, sha, 1 from keys where repo is not null order by repo, sha
+		on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1`,
+		repos, shas); err != nil {
+		return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
+	}
+	return nil
+}
+
+func oweHeads(ctx context.Context, tx pgx.Tx, repos, shas []string) error {
+	if len(repos) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `select check_states_owe_commit(h.repo, h.sha) from unnest($1::text[], $2::text[]) as h (repo, sha)`,
+		repos, shas); err != nil {
+		return fmt.Errorf("cievents: mark the check states owed at the heads the batch changed: %w", err)
 	}
 	return nil
 }

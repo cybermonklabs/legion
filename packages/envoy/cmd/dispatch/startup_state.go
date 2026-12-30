@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -129,11 +128,6 @@ type startupState struct {
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
-	ciReconcileInterval    time.Duration
-	ciRecordClock          clock.Clock
-	ciInstance             *registeredInstance
-	ciPollingAvailable     bool
-	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
@@ -157,7 +151,6 @@ type startupState struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	blockIndexTest                                    <-chan struct{}

@@ -85,9 +85,6 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
 	}
-	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
-		t.Errorf("%s, which is disabled in event serving, is not off: %s", githubreads.CIReconcile, failed.body)
-	}
 
 	failure.Store(nil)
 	succeeded := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
@@ -142,12 +139,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
 		for _, read := range githubreads.Reads() {
-			if read == githubreads.CIReconcile {
-				if entry := answer.reads[string(read)]; entry.State != "off" {
-					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
-				}
-				continue
-			}
 			if lack := failedOn503(answer, read); lack != "" {
 				missing = append(missing, lack)
 			}

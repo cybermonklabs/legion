@@ -4,7 +4,6 @@ package checks_test
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -238,133 +237,6 @@ func TestALegacyHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 	})
 }
 
-// TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot: at an open pull request's current
-// head where GitHub lists a GitHub Actions run of the check's name whose suite holds no run in the
-// listener's record, as for a pull request opened after its head's push runs ran, a writer's read
-// asks the CI reconcile for a whole read of that head (pull_request_heads.ci_read_whole_sha), and
-// the check reads unread meanwhile; so does a head with no record. The merge gate's read at a head
-// lists no check run, so it asks none. A read-only caller's read asks none, while a writer's read
-// of the same head does. A head whose record holds a run of every listed suite asks none, though
-// one suite's facts are missing (the settler asks for those), and neither does a merged pull
-// request's final head nor a head whose record overflowed. A head of a SHA-256 repository, 64
-// hex digits, is asked for as a 40-digit one is. A parent's pull request learned through the fork
-// (pull_request_heads.read_via) is asked for on the parent's own row, the one the CI reconcile
-// reads.
-func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
-	t.Parallel()
-	fake := apitest.NewCheckRunsFake()
-	fake.Record = apitest.NewListenerCIRig(t)
-	serving := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRunsRoute(fake.Serve))
-	serving.StagedCI, serving.CiRecords = true, fake.Record.Reader
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
-	testserver.IssueInRepository(t, rig.Handler, "RESWR", "acme/widgets", "A run the record never got")
-	caller := testserver.NewBrokerCaller(t)
-	const readOnly = "a-token-that-only-reads"
-	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(caller.Jkt))
-	held := func() map[string]any { return apitest.CompletedRun(31, apitest.CiCheckRun, "success") }
-	unheld := func() map[string]any { return apitest.CompletedRun(32, apitest.CiCheckRun, "success") }
-	for index, row := range []struct {
-		name     string
-		state    string
-		head     string
-		recorded func(t *testing.T, head string, number int)
-		read     func(t *testing.T, key, head string, number int)
-		asks     bool
-		parent   string
-	}{
-		{name: "a writer's read beside a suite the record never got", state: "open",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, _ string, _ int) {
-				assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, key), "c1"), apitest.CiCheckRun, "32")
-			}, asks: true},
-		{name: "a writer's read at a SHA-256 head beside a suite the record never got", state: "open", head: sha256Head,
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, _ string, _ int) {
-				assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, key), "c1"), apitest.CiCheckRun, "32")
-			}, asks: true},
-		{name: "a writer's read of a head with no record", state: "open", asks: true},
-		{name: "a writer's read of a parent's pull request learned through the fork", state: "open", parent: "acme/upstream",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			}, asks: true},
-		{name: "the merge gate's read at a head", state: "open",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, head string, number int) {
-				if _, err := api.NewGateReader((*api.ServerDepsForTest(rig.Served)), nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
-					t.Fatalf("the gate's answer of %s at %s: %v", key, head, err)
-				}
-			}},
-		{name: "a read-only caller's read", state: "open",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, head string, number int) {
-				response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+key+"/results", readOnly, nil))
-				if response.Code != http.StatusOK {
-					t.Fatalf("the read-only read of %s: status=%d body=%s", key, response.Code, response.Body.String())
-				}
-				assertReadFailed(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), apitest.CiCheckRun, "32")
-				if asked := apitest.CiReadWholeSHA(t, rig.Database, "acme/widgets", number); asked != "" {
-					t.Fatalf("the read-only read asked a whole read of %s, want none", asked)
-				}
-				apitest.ReadResults(t, rig.Handler, key)
-			}, asks: true},
-		{name: "a record that holds a run of each suite", state: "open",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-				apitest.RecordListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{unheld()})
-			},
-			read: func(t *testing.T, key, _ string, _ int) {
-				assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, key), "c1"), apitest.CiCheckRun, "32")
-			}},
-		{name: "a merged pull request's final head", state: "merged",
-			recorded: func(t *testing.T, head string, number int) {
-				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
-			}},
-		{name: "an overflowed record", state: "open",
-			recorded: func(t *testing.T, head string, number int) { fake.Record.Overflow("acme", "widgets", number, head) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			key := apitest.IssueOfProject(t, rig.Handler, "RESWR", row.name, apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-			head, number := fmt.Sprintf("%040x", index+1), 100+index
-			if row.head != "" {
-				head = row.head
-			}
-			repo := cmp.Or(row.parent, "acme/widgets")
-			apitest.WriteHead(t, rig.Database, repo, number, head, row.state, key)
-			if row.parent != "" {
-				if _, err := rig.Database.Pool.Exec(t.Context(), `update pull_request_heads set read_via = 'acme/widgets' where repo = $1 and number = $2`, repo, number); err != nil {
-					t.Fatal(err)
-				}
-			}
-			fake.Set(head, held(), unheld())
-			if row.recorded != nil {
-				row.recorded(t, head, number)
-			}
-			if row.read != nil {
-				row.read(t, key, head, number)
-			} else {
-				apitest.ReadResults(t, rig.Handler, key)
-			}
-			want := ""
-			if row.asks {
-				want = head
-			}
-			if asked := apitest.CiReadWholeSHA(t, rig.Database, repo, number); asked != want {
-				t.Fatalf("%s#%d asks a whole read of %q, want %q", repo, number, asked, want)
-			}
-		})
-	}
-}
-
 type ciOneAnswerRow struct {
 	name          string
 	repo          string
@@ -528,7 +400,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
 			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
-			answers, _, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
+			answers, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
 				Checks: []displaymodel.CheckBlock{block}, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
 		})
@@ -568,7 +440,7 @@ func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
 // The issue's pull requests at a head keep each open row, one for each row repository and number,
 // whichever order the rows come in: a parent's pull request that the read learned through a fork
 // (PullRepo) and the fork's own pull request of the same number at one commit are two rows, so the
-// open one stays open at the head, with the row repository a whole-read request names.
+// open one stays open at the head, with its own row repository.
 func TestThePullRequestsAtAHeadKeepTheOpenRowOfANumberTwoRepositoriesShare(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("c", 40)

@@ -207,6 +207,17 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 	return p.PublishInputs(ctx, subject, inputs)
 }
 
+// PublishWhole is PublishIDs for answers that mean nothing without their bodies, the backfill's
+// lane_start_cover: an answer past the hub's max payload is refused with bus.ErrTooLarge, never
+// published with no body, and no answer after it is published.
+func (p *Publisher) PublishWhole(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
+	inputs, err := p.Prepare(r, f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.publishInputs(ctx, subject, inputs, true)
+}
+
 // Prepare answers the messages PublishIDs publishes for r with f, without publishing them: each
 // check run without output.text (withoutCheckRunText), and each answer's message id fixed by r's
 // read time (contracts.RepairMessageID), so a later PublishInputs of the same inputs stores no
@@ -224,6 +235,10 @@ func (p *Publisher) Prepare(r Read, f Fields) ([]contracts.RepairInput, error) {
 // where a publish fails, the answers not yet acknowledged are published again in order, up to three
 // more times, 1, 2 and 4 s apart (publishWaits). inputs itself is left as it was.
 func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []contracts.RepairInput) ([]bus.StoredAck, []string, error) {
+	return p.publishInputs(ctx, subject, inputs, false)
+}
+
+func (p *Publisher) publishInputs(ctx context.Context, subject string, inputs []contracts.RepairInput, whole bool) ([]bus.StoredAck, []string, error) {
 	inputs = slices.Clone(inputs)
 	acks := make([]bus.StoredAck, len(inputs))
 	ids := make([]string, len(inputs))
@@ -231,13 +246,16 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 	for again := 0; ; again++ {
 		var err error
 		for ; next < len(inputs); next++ {
-			if acks[next], err = p.publishOne(ctx, subject, &inputs[next]); err != nil {
+			if acks[next], err = p.publishOne(ctx, subject, &inputs[next], whole); err != nil {
 				break
 			}
 			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
 			return acks, ids, nil
+		}
+		if whole && errors.Is(err, bus.ErrTooLarge) {
+			return acks[:next], ids[:next], err
 		}
 		in := inputs[next]
 		if again == len(publishWaits) {
@@ -254,11 +272,11 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 	}
 }
 
-func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
+func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput, whole bool) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
-	if !errors.Is(err, bus.ErrTooLarge) {
+	if whole || !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err
 	}
 	slog.Error("dispatch ci repair: an answer past the hub's payload is published with no body",

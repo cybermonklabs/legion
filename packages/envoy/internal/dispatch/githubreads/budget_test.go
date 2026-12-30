@@ -96,7 +96,7 @@ func TestAReservationKeepsItsRequestsForTheWorkThatMadeIt(t *testing.T) {
 	if Spend(ctx) != nil || !errors.Is(Spend(ctx), ErrBudgetSpent) {
 		t.Errorf("requests without the reservation must spend the 1 left and be refused after it")
 	}
-	read, _ := Begin(reserved, CIReconcile)
+	read, _ := Begin(reserved, DeliveryReconcile)
 	if Spend(read) != nil || Spend(read) != nil {
 		t.Errorf("the read attempt's first two requests under a reservation of 2 must go")
 	}

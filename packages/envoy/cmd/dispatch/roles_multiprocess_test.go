@@ -34,9 +34,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -44,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -200,7 +197,7 @@ func rolesBootJobs(set roles.Set) []string {
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamPresence, jobGitHubRatePublisher, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
-			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
+			jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
 			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm:
 			continue
@@ -1145,8 +1142,6 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: cireconcile.Lease, fenced: true},
-	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -1223,7 +1218,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	push := webpushtest.New(t)
 	rig := workerTakeoverRig{
-		t: t, database: database, js: js, ci: ciStateBucket(t, natsURL),
+		t: t, database: database, js: js,
 		bindingRig: &dispatchPair{database: database, natsServer: natsServer},
 		bindings:   make(map[string]durableBinding),
 		pulls:      make(map[string]durableHold),
@@ -1245,13 +1240,12 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	maps.Copy(options.Env, listener.processEnv())
 	maps.Copy(options.Env, pushSenderEnv(t, push))
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL",
 		"DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_PROCESS_HEARTBEAT", "DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	} {
 		options.Env[name] = "2s"
 	}
-	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
@@ -1260,7 +1254,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	roleProcessID(t, c)
 	rig.outboxC = roleLogFields(t, c, "dispatch outbox: took the publisher hold")["instance"]
 
-	firstRevision := rig.requestVerify()
 	for _, row := range workerTakeovers {
 		t.Run("C/"+row.name, func(t *testing.T) {
 			rig := rig
@@ -1293,12 +1286,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return countLease(c, leaseRan, row.name) > 0
 				})
-				switch row.name {
-				case cireconcile.Lease:
-					awaitCIReconcileHeadRecord(t, rig.ci, cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
-				case cireconcile.VerifyLease:
-					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
-				}
 			}
 		})
 	}
@@ -1320,13 +1307,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
-	ciKey := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	if err := rig.ci.Purge(ciKey); err != nil {
-		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
-	}
 	fail := webhook.Record(githubtest.Attempt{GUID: "takeover-redelivery", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	revision := rig.requestVerify()
 	rig.publishIntakes()
 	for _, row := range workerTakeovers {
 		switch {
@@ -1364,11 +1346,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
 		}
 	}
-	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("ci-reconcile record %s was not absent before SIGKILL: %v", ciKey, err)
-	}
-	if rig.verified(revision) || len(webhook.Requests()) != 0 {
-		t.Fatal("the verify or redelivery work was already done before SIGKILL")
+	if len(webhook.Requests()) != 0 {
+		t.Fatal("the redelivery work was already done before SIGKILL")
 	}
 
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
@@ -1377,7 +1356,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	rig.requireHoldsAfterKill(d, killed)
 	d.waitHealthy(t)
 	roleProcessID(t, d)
-	dInstance := roleRegistryInstance(t, database, d)
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
@@ -1409,22 +1387,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
 				}
 				return
-			case row.name == cireconcile.Lease:
-				awaitCIReconcileHeadRecord(t, rig.ci, ciKey)
-				testwait.Eventually(t, "D to record a completed CI reconcile pass", func() bool {
-					return rig.sqlBool(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete' and heads >= 1)`, dInstance)
-				})
 			case row.name == "webhook-redelivery":
 				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
 					return slices.Equal(webhook.Requests(), []int64{fail.ID})
-				})
-			case row.name == cireconcile.VerifyLease:
-				testwait.Eventually(t, "D to answer the waiting verify request", func() bool {
-					return rig.verified(revision)
-				})
-				next := rig.requestVerify()
-				testwait.Eventually(t, "D to answer the next verify request", func() bool {
-					return rig.verified(next)
 				})
 			case row.durable != "" || row.pull != "":
 				testwait.Eventually(t, "D to acknowledge the durable's pending message", func() bool {
@@ -1447,7 +1412,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			}
 			if row.durable == "" && row.pull == "" && row.name != outboxPublisherHold {
 				want := 1
-				if row.fill == "" && row.wake == "" && row.name != cireconcile.VerifyLease && !strings.HasPrefix(row.name, "delivery-consumer-") {
+				if row.fill == "" && row.wake == "" && !strings.HasPrefix(row.name, "delivery-consumer-") {
 					want = 2
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
@@ -1485,7 +1450,6 @@ type workerTakeoverRig struct {
 	t              *testing.T
 	database       *store.Store
 	js             natsgo.JetStreamContext
-	ci             natsgo.KeyValue
 	bindingRig     *dispatchPair
 	bindings       map[string]durableBinding
 	pulls          map[string]durableHold
@@ -1676,7 +1640,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	a.call(t, http.MethodPost, "/api/v1/issues/TAKE-3/asks",
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
-	seedCIReconcileHead(t, r.database)
 	now := time.Now().UTC()
 	if err := delivery.UpsertRun(testwait.Context(t), r.database.Pool, delivery.DeliveryRun{
 		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
@@ -1898,35 +1861,6 @@ func (r *workerTakeoverRig) appendClose() {
 	}
 }
 
-func (r *workerTakeoverRig) requestVerify() uint64 {
-	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
-	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
-		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
-	revision, err := r.ci.Put("verify."+key, []byte(value))
-	if err != nil {
-		r.t.Fatalf("request CI verification: %v", err)
-	}
-	return revision
-}
-
-func (r *workerTakeoverRig) verified(revision uint64) bool {
-	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
-	entry, err := r.ci.Get(key)
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return false
-	}
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		r.t.Fatal(err)
-	}
-	return state.VerifiedRev >= revision
-}
-
 func (r *workerTakeoverRig) publishIntakes() {
 	r.t.Helper()
 	publishMergedPullRequests(r.t, r.js, "takeover", 9, 1, 0)
@@ -1977,7 +1911,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	key, pem := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
 	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	ci := startCIReconcileGitHub(t)
 	proxy := func(address string) *httputil.ReverseProxy {
 		target, err := url.Parse(address)
 		if err != nil {
@@ -1985,7 +1918,7 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		}
 		return httputil.NewSingleHostReverseProxy(target)
 	}
-	hookProxy, architectureProxy, ciProxy := proxy(webhook.URL()), proxy(architectureURL), proxy(ci.URL)
+	hookProxy, architectureProxy := proxy(webhook.URL()), proxy(architectureURL)
 	pullProxy := proxy(pulls.serve(t, "worker"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
@@ -1997,8 +1930,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 		case rate != nil && (path == "/app" || path == "/app/installations" ||
 			path == "/installation/repositories" || path == serverCoreReadPath || path == "/rate_limit"):
 			rate.serve(w, req)
-		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
-			ciProxy.ServeHTTP(w, req)
 		case path == "/repos/acme/deploy/actions/runs/500/jobs":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9001,"name":"production","status":"completed","conclusion":"success",
@@ -2023,7 +1954,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	t.Cleanup(server.Close)
 	env := githubAppEnv(t, server.URL)
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pem))
-	env["DISPATCH_VERDICT_APP_ID"] = ciReconcileVerdictApp
 	return env, webhook
 }
 
@@ -2090,11 +2020,6 @@ var workerAloneWork = []workerAloneRow{
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
 	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
-	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
-	{job: jobCIVerify, unitTests: []string{
-		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
-		"TestTheVerifyLoopTakesItsLeaseAtEveryPassToListTheReadRequests",
-	}},
 	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
@@ -2198,7 +2123,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
-		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
+		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js,
 		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
 	}
 	r.seedIssues()
@@ -2211,14 +2136,13 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, listener.quickSweepEnv())
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
-		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
+		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
-	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
-	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
+	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
@@ -2226,7 +2150,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
 	}
-	r.instance = roleRegistryInstance(t, db, r.p)
+	roleRegistryInstance(t, db, r.p)
 	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
 		r := r.forRow(t, 0)
 		defer r.cancel()
@@ -2290,12 +2214,10 @@ type workerAloneRig struct {
 	cancel     context.CancelFunc
 	db         *store.Store
 	p          *dispatchProcess
-	instance   string
 	listener   *fakeListener
 	conn       *natsgo.Conn
 	natsServer *testnats.Server
 	js         natsgo.JetStreamContext
-	ci         natsgo.KeyValue
 	webhook    *githubtest.Webhook
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
@@ -3108,35 +3030,6 @@ func (r *workerAloneRig) checkRedelivery() {
 	})
 	if got := r.webhook.Requests(); !slices.Equal(got, []int64{r.redelivery}) {
 		r.t.Errorf("webhook redelivery requests = %v, want only %d", got, r.redelivery)
-	}
-}
-
-func (r *workerAloneRig) seedCI() {
-	seedCIReconcileHead(r.t, r.db)
-}
-
-func (r *workerAloneRig) checkCI() {
-	r.waitFor("a CI reconcile pass with one unread head and two requests", func() bool {
-		return slices.ContainsFunc(ciReconcilePasses(r.p.Output.String()), func(pass map[string]string) bool {
-			return pass["heads_unread"] == "1" && pass["heads"] == "1" && pass["requests"] == "2" && pass["heads_failed"] == "0"
-		})
-	})
-	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	entry, err := r.ci.Get(key)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		r.t.Fatal(err)
-	}
-	suite := false
-	for _, s := range state.Suites {
-		suite = suite || (s.ID == "21" && s.Conclusion == "success")
-	}
-	if state.Checks["build"].Conclusion != "success" || state.Checks["tester"].Conclusion != "success" || !suite {
-		r.t.Errorf("CI state lacks the two checks and the successful suite: %s", entry.Value())
 	}
 }
 

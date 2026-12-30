@@ -27,6 +27,8 @@ func RevisionKey(owner, repo, number, sha string) string {
 	return strings.ToLower(Key(owner, repo, number, sha))
 }
 
+const recordKeys = "*.*.*.*"
+
 const (
 	revisionsFirstRetry  = time.Second
 	revisionsLastRetry   = 30 * time.Second

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -435,8 +436,16 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
-		return err
+	laneJudges := false
+	if source.p["kind"] == "checks" {
+		if laneJudges, err = cievents.Serving(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if !laneJudges {
+		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+			return err
+		}
 	}
 	var journal []windowEvent
 	if !created {

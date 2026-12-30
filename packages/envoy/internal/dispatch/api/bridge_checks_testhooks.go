@@ -84,8 +84,6 @@ func CiExpiryByPRForTest(v *ciExpiry) map[checkStatePRRow]prExpiry { return v.by
 
 var CiReadSettlesForTest = ciReadSettles
 
-type CiWholeReadsForTest = ciWholeReads
-
 var CompatibilityCurrencyForTest = compatibilityCurrency
 
 const DeployFingerprintMaxForTest = deployFingerprintMax

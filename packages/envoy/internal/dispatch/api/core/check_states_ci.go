@@ -33,12 +33,10 @@ type CheckStateHead struct {
 }
 
 type checkStatePullRequest struct {
-	Number    int    `json:"-" dispatch:"private"`
-	Branch    string `json:"-" dispatch:"private"`
-	IsFormer  bool   `json:"-" dispatch:"private"`
-	RowRepo   string `json:"-" dispatch:"private"`
-	WholeRead string `json:"-" dispatch:"private"`
-	WholeAsks int64  `json:"-" dispatch:"private"`
+	Number   int    `json:"-" dispatch:"private"`
+	Branch   string `json:"-" dispatch:"private"`
+	IsFormer bool   `json:"-" dispatch:"private"`
+	RowRepo  string `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {
@@ -91,7 +89,6 @@ type ciRecordedHead struct {
 	RunsWhole  bool
 	Runs       []cichecks.Run
 	Suites     map[int64]cichecks.Suite
-	HeldSuites map[int64]bool
 }
 
 func (g *CiGate) noteRecords(owner, repo string, numbers []int, sha string) {
@@ -146,13 +143,9 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		return ciRecordedHead{}
 	}
 	record := cistore.MergeStates(states...)
-	head := ciRecordedHead{Found: true, RunsWhole: record.RunsWhole, Suites: map[int64]cichecks.Suite{}, HeldSuites: map[int64]bool{}}
+	head := ciRecordedHead{Found: true, RunsWhole: record.RunsWhole, Suites: map[int64]cichecks.Suite{}}
 	add := func(key string, check cistore.Check) {
-		run := ciRecordedRun(key, check)
-		head.Runs = append(head.Runs, run)
-		if run.SuiteID != 0 {
-			head.HeldSuites[run.SuiteID] = true
-		}
+		head.Runs = append(head.Runs, ciRecordedRun(key, check))
 	}
 	for key, check := range record.Checks {
 		add(key, check)
@@ -163,11 +156,6 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
-	for key := range record.TrimmedSuites() {
-		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
-			head.HeldSuites[id] = true
-		}
-	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {

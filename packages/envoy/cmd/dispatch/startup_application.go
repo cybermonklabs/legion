@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -18,22 +17,17 @@ import (
 func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
-	appCfg, natsClient := startup.appCfg, startup.natsClient
+	natsClient := startup.natsClient
 	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
-	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
-		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
+		built.CheckStatesCurrentHeadExpiry = true
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
@@ -75,9 +69,6 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.ciReconcileInterval = ciReconcileInterval
-	startup.ciInstance = &registeredInstance{}
-	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true

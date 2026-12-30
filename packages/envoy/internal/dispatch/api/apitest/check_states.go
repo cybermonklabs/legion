@@ -76,7 +76,6 @@ type SettlerServerOptions struct {
 type CheckStatesRigOptions struct {
 	DeferBlockIndexBlocks int
 	CurrentHeadExpiry     bool
-	CiVerify              bool
 	NoSummaryLoop         bool
 }
 

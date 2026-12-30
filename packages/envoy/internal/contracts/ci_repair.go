@@ -91,6 +91,7 @@ type RepairInput struct {
 	Cut               []Cut
 	ReplayOf          *ReplayOf
 	BackfillStartedAt time.Time
+	Activation        int64
 	Body              json.RawMessage
 	EventID           string
 	TraceID           string
@@ -118,6 +119,7 @@ type CIRepair struct {
 	Cut           []Cut           `json:"cut"`
 	ReplayOf      *ReplayOf       `json:"replay_of"`
 	Body          json.RawMessage `json:"body"`
+	Activation    int64           `json:"activation"`
 }
 
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
@@ -143,6 +145,7 @@ type repairRead struct {
 	Delivery      string          `json:"delivery,omitempty"`
 	Cut           []Cut           `json:"cut,omitempty"`
 	Body          json.RawMessage `json:"body,omitempty"`
+	Activation    int64           `json:"activation,omitempty"`
 }
 
 type repairReplay struct {
@@ -176,7 +179,7 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			Repair: true, Kind: in.Kind, Repo: in.Repo, ObjectID: in.ObjectID, ObjectName: in.ObjectName,
 			Attempt: in.Attempt, Need: in.Need, HeadSHA: in.HeadSHA, Reason: in.Reason, Boundary: in.Boundary,
 			BoundaryEpoch: in.BoundaryEpoch, ReadAt: in.ReadAt.UTC(), Status: in.Status, Phase: in.Phase,
-			TooLarge: in.TooLarge, ListingLast: in.ListingLast,
+			TooLarge: in.TooLarge, ListingLast: in.ListingLast, Activation: in.Activation,
 		}
 		if in.ListingLast {
 			read.ListingResult = in.ListingResult

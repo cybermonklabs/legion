@@ -40,7 +40,7 @@ const bootReadsWait = 90 * time.Second
 
 const bootReadsBaseAhead = 20 * time.Minute
 
-var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
+var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended, cievents.GapLaneNotBackfilled}
 
 const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"

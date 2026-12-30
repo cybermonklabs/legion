@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -304,25 +306,48 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
+// servingWindowChecks is each head's view that GitHub's readiness is held to: the serving side's, as
+// in pull_request_serving_window_checks, with the version that the view leaves out. Both tables take
+// their versions from one sequence, so a version also tells the two sides apart.
+const servingWindowChecks = `(
+	select c.repo, c.number, c.head_sha, c.settlement, c.version
+	from pull_request_window_checks c cross join ci_lane_serving mode where not mode.serving and not c.unread
+	union all
+	select c.repo, c.number, c.head_sha, c.settlement, c.version
+	from pull_request_event_window_checks c cross join ci_lane_serving mode
+	where mode.serving and not c.unread and ci_window_evidence_current(c.repo, c.head_sha, c.settlement))`
+
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {
 	if checks == nil || rules == nil || len(settlement) == 0 {
 		return true
 	}
-	runs, err := windowSettlementAppRuns(settlement)
-	if err != nil {
+	var view struct {
+		Runs    []cievents.RunRef `json:"check_runs"`
+		AppRuns []cievents.RunRef `json:"check_runs_by_app"`
+	}
+	if err := json.Unmarshal(settlement, &view); err != nil {
 		return false
+	}
+	runs := view.AppRuns
+	if len(runs) == 0 {
+		runs = view.Runs
 	}
 	for _, run := range runs {
 		if !slices.Contains(rules.Required, run.Name) {
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && !slices.Contains(apps, run.AppID) {
 			continue
 		}
+		conclusion := run.Conclusion
+		// A listener's settlement states no status, and a conclusion only once the run concluded.
+		if run.Status != "" && run.Status != string(cievidence.RunCompleted) {
+			conclusion = ""
+		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
-			return g.Name == run.Name && g.App == int64(run.AppID) && g.Run > 0 && (uint64(g.Run) > run.ID ||
-				uint64(g.Run) == run.ID && (run.Conclusion == "" || strings.EqualFold(run.Conclusion, g.Conclusion)))
+			return g.Name == run.Name && g.App == run.AppID && g.Run > 0 && (g.Run > run.ID ||
+				g.Run == run.ID && (conclusion == "" || strings.EqualFold(conclusion, g.Conclusion)))
 		}) {
 			return false
 		}

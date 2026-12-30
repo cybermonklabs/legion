@@ -25,8 +25,8 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
 
 - Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
-  It keeps both legacy polling loops where NATS and a GitHub App key are configured.
   This remains the default until `ci-lane serve`.
+  In either serving, no Dispatch process answers a listener's verify request, so a listener with `ENVOY_CI_VERIFY` on announces no head's checks: run every listener with it off.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
@@ -36,7 +36,8 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 An activation is the moment from which every listener replica that takes GitHub's webhooks publishes the copies, and the CI intake reads them.
 You record it with `ci-lane activate` once that holds.
 Until the first activation is recorded, the CI record reads no head whole (gap `lane_not_active`).
-After each activation, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
+After each activation, no head reads whole either until a full [CI backfill](/legion/dispatch/server/ci-backfill/) run of that activation records its completion (gap `lane_not_backfilled`, which touches every name): the record may lack a delivery the lane did not carry before the activation.
+After each activation, too, a stored fact that the record cannot prove was made after the activation reads `before_activation`, and its head is held as a whole (`head_before_activation`) until a full backfill run made after the activation covers it ([CI backfill](/legion/dispatch/server/ci-backfill/) says which times prove it).
 
 Record an activation when the copies are first turned on, and again at the end of each interval in which the lane did not carry every delivery:
 
@@ -165,46 +166,65 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
+1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers.
    This changes serving only; copies still arrive and the intake still stores them.
-   Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
 
-2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+2. Only then turn the copies off, or roll the listener back.
 
-3. Only then turn the copies off, or roll the listener back.
+While the lane is suspended, no head reads whole, so every check CI proves reads unread: the results routes answer it `read_failed`, and neither the merge window nor the merge bot's gate counts it as passed.
 
 ## Recovery
 
 When the copies are to carry every delivery again:
 
 1. Where `ci-lane status` still shows the lane active, run `ci-lane suspend --generation <N> --id <id>` first, because an activation follows a suspension.
-   If the lane was serving, set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
 2. Check that every replica of every receiver path publishes the copies, as steps 1 to 4 of [The evidence record](#the-evidence-record) say.
 
 3. Write your evidence record from those reads, then run `ci-lane activate --generation <N> --id <id> --evidence <file>`, with the next generation, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
-   Heads with older facts stay held (`head_before_activation`) until a full run covers them.
-   Run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
+   Run none while a Dispatch release rolls: start it only once every replica of Dispatch runs the same build, and run it again after a rollback of Dispatch.
+   Until a full run records its completion, every check CI proves reads unread from the record (`lane_not_backfilled`), as while the lane was suspended.
+   Run it again until a run records the completion: its last line ends `full backfill of activation <N> recorded`, or `full backfill of activation <N> recorded; <x> heads of <y> repositories it could not read held` ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+   A full run records it though some heads stay not whole, and though it could not read some repositories, for which it exits 1; a failure of no one repository, such as the database's or a rate limit, records nothing, and so does a run that a suspension overtakes: it stops before its next hold and answer, with `not recorded: the CI lane changed under the run`.
+   Each such head stays not whole on its own: a head with older facts stays held (`head_before_activation`) until a full run covers it, and so does a head whose status list a run stopped at 10 pages, a head of a repository a run could not read, and a head whose read a run began and stopped before it covered the head.
+   Before `ci-lane serve`, run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
    A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
 5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
    Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
-   Keep verification on until the guarded listener is deployed:
-   the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
+   An unguarded listener can announce an incomplete head, and one with `ENVOY_CI_VERIFY` on waits for an answer no Dispatch process gives.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
-   This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence without deploying a release.
    A new activation does not inherit the switch.
-   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
+   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
+
+## Rolling Dispatch back or forward
+
+Before you roll Dispatch back to the release before this one:
+
+1. Let any running `envoy-dispatch ci-backfill` Job end, then wait until the CI intake has applied every answer it published: the intake's `dispatch-ci-notifications` consumer of the `ENVOY_NOTIFICATIONS` stream holds no message it has not delivered (`num_pending` 0) and none it has delivered and not acknowledged (`num_ack_pending` 0), since a cover the intake has fetched and not yet applied counts too.
+   Read both with the NATS CLI, as Dispatch's NATS user: `nats consumer info ENVOY_NOTIFICATIONS dispatch-ci-notifications --json | jq '{num_pending, num_ack_pending}'`; its text form names them `Unprocessed Messages` and `Outstanding Acks`.
+   A cover still queued could otherwise be applied by the other build, which records covers its own way.
+
+2. Suspend the CI lane (`ci-lane suspend --generation <N> --id <id>`).
+   The release before ignores a hold written after a cover, so it must serve no CI from a record this release's holds and covers describe.
+
+After the rollback, record a fresh activation (`ci-lane activate`), run the release before's full backfill for it, and only then run its `ci-lane serve`.
+
+Before you roll forward to this release, do the same first step: let any running backfill end and wait until the consumer's `num_pending` and `num_ack_pending` are both 0, since a queued cover could be applied by the other build.
+
+During a roll, the old and the new build's CI writers can deadlock each other, since the build before takes none of this build's locks, and Postgres then aborts one of their transactions.
+Roll this release only from a release whose CI intake redelivers a message a lock conflict aborted (a deadlock, a serialization failure, a lock timeout or a statement timeout: SQLSTATE 40P01, 40001, 55P03 or 57014) rather than park it; then Postgres aborting either build's transaction loses nothing, since this release hands such a message back too.
 
 ## Before the first serve
 
-A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the legacy polling loops.
-So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
+A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and after `ci-lane serve` Dispatch's CI record is the one source of each check CI proves.
+So before the first serve in a deployment, and before the first deploy there of a release whose Dispatch has no CI polling loop, as this one, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
 The checks below on an applied copy, a repair and a whole head do not count a `merge_group` delivery, or a pull request's `enqueued` or `dequeued`: Dispatch refuses the copy (reason `subject`), and the repair never reads it.
 
 1. Peak load fits the CI streams as they are deployed.
@@ -237,20 +257,15 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    The measured `envoy-dispatch` uses a database of its own, never production's, so production's first `serve` still waits for both proofs.
    It also uses a NATS broker of its own, with production's streams, accounts and grants: Recovery's `ci-lane activate` publishes to the notification stream its NATS configuration names, so the test activation and the backfill must never reach production's broker.
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
-   Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
+   Then show that the checks below can fail, with NATS and the App key set: the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
-   From then on, `deriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
+   From then on, `deriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/core/results_ci.go`).
    Check in the measured process, at least a minute after each of its starts and at the end of each run, that:
 
    - `select serving from ci_lane_serving` on its `DATABASE_URL` reads `t`;
 
-   - `GET /healthz` reads `off` in `github.ci_reconcile.state`, the entry that covers both loops, and the log since that start holds no `dispatch: read CI serving mode` or `dispatch: open legacy CI polling` line: at a start, either error leaves that state `off` before any loop runs, but a later `dispatch: read CI serving mode` error only retries, and a loop already running stays on; any other state, or a `github` of `null`, fails;
-
    - one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, writes a `dispatch: request` log line that holds `ci_heads_whole`, `ci_heads_not_whole`, `ci_heads_unknown` and `ci_heads_failed`, the counts that only the event-backed reader writes (`accesslog.NoteCIHeads`), never the legacy results reader, which lists the head's check runs on GitHub instead.
      The `envoy_dispatch_github_requests_total` sample with `caller="results"` on `GET /metrics` cannot show which reader served: it also counts the results routes' reads of a repository and of its default branch, which both readers make, and it leaves out each `304` answer;
-
-   - `GET /metrics` shows no `envoy_dispatch_github_requests_total` sample above 0 with `caller="ci_reconcile"` or `caller="ci_verify"`.
-     That counter counts each request of the caller, a transport error included, but not a `304` answer or a `GET /rate_limit` read, so the count of each request as it leaves Dispatch (below) still covers those;
 
    Also check, without stopping production's CI reader, that the live path works with the deployed identities: a production delivery's receipt reaches production Dispatch through `dispatch-ci-receipts`, and each GitHub App installation the drain test (below) replays can read an object; read both streams' `MaxAge` from the live hub.
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
@@ -331,4 +346,4 @@ After that test passes, ask the deployment's owner whether it meets proof 2.
 No existing alert detects copies that are off.
 A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
-When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).
+When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, and then follow [Recovery](#recovery).

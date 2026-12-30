@@ -9,20 +9,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -727,173 +722,27 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
 			t.Fatalf("k3 at H1 after the run at H2 passed is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
 		}
-
-		h1 := rig.Listener.Revision(owner, name, 70, apitest.EachHeadH1)
-		standIn, client := newReconcileStandIn(t)
-		rig.Reconciler(t, client, nil).Pass(t.Context())
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the CI reconcile asked GitHub %d times about H1, which no open pull request is at", asked)
-		}
-		if after := rig.Listener.Revision(owner, name, 70, apitest.EachHeadH1); after != h1 {
-			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), which no open pull request is at", h1, after)
-		}
-		rig.Owe(t, rig.Issue)
-		if at := eventsAt(testserver.SettleOwed(t, rig), apitest.CiJobRepository, apitest.EachHeadH1); len(at) != 0 {
-			t.Fatalf("after the CI reconcile's pass, H1 published %v, want nothing", apitest.EventLines(at))
-		}
 	})
-	t.Run("3 a run at the tested head that never ends after a move, with verification on and a read request", func(t *testing.T) {
+	t.Run("4 job A's late success at a former head, beside job B's run the record never got", func(t *testing.T) {
 		t.Parallel()
-		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CiVerify: true})
-		standIn, client := newReconcileStandIn(t)
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "")
+		rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, apitest.CheckStatesRigOptions{})
+		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		rig.ageHead(t, 70)
 		rig.startIntake(t, rig.Issue)
 		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
 		testserver.SettleOwed(t, rig.CheckStatesRig)
-		h1 := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
-		read := rig.readRequest(t, 70, apitest.EachHeadH1)
-		standIn.concluded(eachHeadH2, 702, "success")
-		rig.Record(70, eachHeadH2, apitest.CheckStatesJob, 702, "completed", "success")
-		reconciler := rig.Reconciler(t, client, nil)
-		reconciler.Pass(t.Context())
-		verifyRead(t, reconciler, standIn, eachHeadH2, 0)
-		testwait.Until(t, "the read request of H1 deleted", func() (bool, bool) {
-			reconciler.Verify(t.Context())
-			gone := !rig.Listener.Holds(read)
-			return gone, gone
-		})
+		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
-		wantCISuccess(t, "the verified run at H2", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", eachHeadH2), eachHeadH2)
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the reconcile's stand-in was asked %d times about H1, which no open pull request is at", asked)
+		events := testserver.SettleOwed(t, rig.CheckStatesRig)
+		wantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
+		if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
+			t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
 		}
-		if after := rig.Listener.Revision(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); after != h1 {
-			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), want it as it was", h1, after)
-		}
-		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != "no" || row.CiCase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 is %s/%s (held %v), want no for %s", row.State, row.CiCase, held, core.CiCaseNotCompletedForTest)
+		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k4"); !held || row.State != "no" || row.CiCase != "absent" {
+			t.Fatalf("k4 at H1 is published %+v (held %v), want no with CI case absent", row, held)
 		}
 	})
-	t.Run("3b(i) a move while the pass reads a head it listed before H1", func(t *testing.T) {
-		t.Parallel()
-		rig, standIn, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{})
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 69, settledH7, "open", "")
-		rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number in (69, 70)`, apitest.CiJobRepository)
-		arrived, release := standIn.Hold(settledH7)
-		done := goPass(t, rig.Reconciler(t, client, nil))
-		awaitClosed(t, "the pass's read of #69", arrived)
-		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
-		release()
-		awaitClosed(t, "the pass to end", done)
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the pass asked GitHub %d times about H1 after the move, want none", asked)
-		}
-		wantNoRecord(t, rig, 70, apitest.EachHeadH1)
-	})
-	for _, read := range []string{"the pass's", "a read request's", "a verify request's"} {
-		t.Run("3b(ii) a move while "+read+" read of H1 waits on GitHub", func(t *testing.T) {
-			t.Parallel()
-			verify := read == "a verify request's"
-			rig, standIn, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{CiVerify: verify})
-			reconciler := rig.Reconciler(t, client, nil)
-			arrived, release := standIn.Hold(apitest.EachHeadH1)
-			var done <-chan struct{}
-			switch read {
-			case "the pass's":
-				done = goPass(t, reconciler)
-			case "a read request's":
-				rig.readRequest(t, 70, apitest.EachHeadH1)
-				done = goVerify(t, reconciler, arrived)
-			default:
-				rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success")
-				done = goVerify(t, reconciler, arrived)
-			}
-			awaitClosed(t, read+" read of H1", arrived)
-			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
-			release()
-			awaitClosed(t, "the read to end", done)
-			if !verify {
-				wantNoRecord(t, rig, 70, apitest.EachHeadH1)
-				return
-			}
-			if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); st.VerifiedRev != 0 || st.SettledEmitted {
-				t.Fatalf("the verify read of H1 the move overtook left it verified at %d, settled %v; want neither", st.VerifiedRev, st.SettledEmitted)
-			}
-		})
-	}
-	t.Run("3b(iii) a move while the pass writes what it read of H1", func(t *testing.T) {
-		t.Parallel()
-		rig, _, client := formerHeadsRig(t, apitest.CheckStatesRigOptions{})
-		gate := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
-		gate.letGo = sync.OnceFunc(func() { close(gate.release) })
-		done := goPass(t, rig.Reconciler(t, client, gate.Wrap))
-		testcleanup.Add(t, gate.letGo)
-		awaitClosed(t, "the pass's write of H1's record", gate.entered)
-		moved := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now())
-		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
-			waiting := rig.CountRows(t, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
-			return waiting, waiting > 0
-		})
-		if head := rig.headOf(t, 70); head != apitest.EachHeadH1 {
-			t.Fatalf("#70 is at %.7s while the pass writes what it read of H1, want H1: the move did not wait", head)
-		}
-		gate.letGo()
-		awaitClosed(t, "the pass to end", done)
-		rig.awaitAcked(t, moved, "the intake acknowledging the move to H2")
-		if head := rig.headOf(t, 70); head != eachHeadH2 {
-			t.Fatalf("#70 is at %.7s after the move, want H2", head)
-		}
-		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); len(st.Checks) == 0 {
-			t.Fatalf("the pass's write of H1, made before the move committed, left no record: %+v", st)
-		}
-	})
-	for _, verify := range []bool{false, true} {
-		name := "4 job A's late success at a former head, beside job B's run GitHub alone holds"
-		if verify {
-			name += ", with verification on"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, apitest.CheckStatesRigOptions{CiVerify: verify})
-			standIn, client := newReconcileStandIn(t)
-			standIn.Set(apitest.EachHeadH1, checkRunAnswer(apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success"),
-				checkRunAnswer(apitest.EachHeadH1, checkStatesJobB, 902, "completed", "success"))
-			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "")
-			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			rig.ageHead(t, 70)
-			rig.startIntake(t, rig.Issue)
-			rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now()), "the intake acknowledging the move to H2")
-			testserver.SettleOwed(t, rig.CheckStatesRig)
-			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
-			if verify {
-				reconciler := rig.Reconciler(t, client, nil)
-				verifyKey := "verify." + cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", apitest.EachHeadH1)
-				testwait.Until(t, "a verify pass marking "+rig.Issue+" for the former head H1", func() (int, bool) {
-					reconciler.Verify(t.Context())
-					marks := dueMarksHeld(t, rig.Database, rig.Issue)
-					return marks, marks > 0 && !rig.Listener.Holds(verifyKey)
-				})
-				if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1); st.VerifiedRev != 0 {
-					t.Fatalf("the verify pass marked the former head H1 verified at %d, want it never verified", st.VerifiedRev)
-				}
-			} else {
-				rig.awaitSettlement(t, 70, 1)
-			}
-			events := testserver.SettleOwed(t, rig.CheckStatesRig)
-			wantCISuccess(t, "job A's late success at H1", apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-			if k4 := apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1); len(k4) != 0 {
-				t.Fatalf("job A's success published k4 at H1: %v, want k4 unchanged", apitest.EventLines(k4))
-			}
-			if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k4"); !held || row.State != "no" || row.CiCase != "absent" {
-				t.Fatalf("k4 at H1 is published %+v (held %v), want no with CI case absent", row, held)
-			}
-			if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-				t.Fatalf("the reconcile's stand-in was asked %d times about the former head H1, want none", asked)
-			}
-		})
-	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})

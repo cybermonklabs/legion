@@ -37,16 +37,6 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
-type ciWholeReads struct {
-	ask   []checkStatePRRow
-	clear []checkStateAnsweredRead
-}
-
-type checkStateAnsweredRead struct {
-	checkStatePRRow
-	asks int64
-}
-
 type checkStatesRead struct {
 	proved  []checkStatesProved
 	at      delivery.NewestHead
@@ -144,18 +134,18 @@ func (r checkStatesRead) answers(ctx context.Context, head core.CheckStateHead, 
 	return answers, nil
 }
 
-func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head core.CheckStateHead) (map[string]core.CheckStateCI, ciExpiry, ciWholeReads, error) {
+func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head core.CheckStateHead) (map[string]core.CheckStateCI, ciExpiry, error) {
 	read := checkStatesReadOf(head)
 	var expiry ciExpiry
 	if len(read.proved) == 0 {
-		return nil, expiry, ciWholeReads{}, nil
+		return nil, expiry, nil
 	}
 	owner, name, named := strings.Cut(head.Repo, "/")
 	if !named {
-		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: the repository names no owner", read.subject, head.Sha)
+		return nil, expiry, fmt.Errorf("read the listener's CI record of %s at %s: the repository names no owner", read.subject, head.Sha)
 	}
 	if records == nil {
-		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: Dispatch runs with no CI bucket", read.subject, head.Sha)
+		return nil, expiry, fmt.Errorf("read the listener's CI record of %s at %s: Dispatch runs with no CI bucket", read.subject, head.Sha)
 	}
 	reads, failed := core.ReadCIRecords(ctx, records, owner, name, read.numbers, head.Sha)
 	var overflowed error
@@ -186,9 +176,9 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	}
 	switch {
 	case failed != nil:
-		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: %w", read.subject, head.Sha, failed)
+		return nil, expiry, fmt.Errorf("read the listener's CI record of %s at %s: %w", read.subject, head.Sha, failed)
 	case overflowed != nil:
-		return read.unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", read.subject, head.Sha)), expiry, ciWholeReads{}, overflowed
+		return read.unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", read.subject, head.Sha)), expiry, overflowed
 	}
 	recorded := core.CiRecordedHeadOf(reads)
 	names := read.names()
@@ -200,24 +190,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		}
 		bucket := core.HeadCIRecordsOf(reads, nil)
 		answers, err := read.answers(ctx, head, false, &bucket, selected, byID, nil)
-		return answers, expiry, ciWholeReads{}, err
-	}
-	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
-
-	var whole ciWholeReads
-	for _, pr := range head.PullRequests {
-		if pr.IsFormer {
-			continue
-		}
-		state, found := held[pr.Number]
-		settled := found && state.RunsWhole && state.HoldsEverySuite()
-		row := checkStatePRRow{repo: pr.RowRepo, number: pr.Number}
-		switch {
-		case settled && pr.WholeRead == head.Sha:
-			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.WholeAsks})
-		case !settled && needsRead && pr.WholeRead != head.Sha:
-			whole.ask = append(whole.ask, row)
-		}
+		return answers, expiry, err
 	}
 	bucket := core.HeadCIRecordsOf(reads, nil)
 	var failures map[string]cichecks.FailedRuns
@@ -226,7 +199,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		failures = cichecks.SelectFailures(input, names)
 	}
 	answers, err := read.answers(ctx, head, false, &bucket, selected, byID, failures)
-	return answers, expiry, whole, err
+	return answers, expiry, err
 }
 
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head core.CheckStateHead) (map[string]core.CheckStateCI, error) {

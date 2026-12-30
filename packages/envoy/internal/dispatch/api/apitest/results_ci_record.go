@@ -3,16 +3,12 @@
 package apitest
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -94,20 +90,4 @@ func FoldListenerCIWorkflowRun(t *testing.T, rig *ListenerCIRig, repo string, nu
 		RunID: strconv.FormatInt(run.RunID, 10), Attempt: run.Attempt, RunStartedAt: run.StartedAt}); err != nil {
 		t.Fatalf("fold suite %d's workflow run into %s#%d's record: %v", run.Suite, repo, number, err)
 	}
-}
-
-func CiReadWholeSHA(t *testing.T, database *store.Store, repo string, number int) string {
-	t.Helper()
-	var sha *string
-	if err := database.Pool.QueryRow(t.Context(),
-		`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&sha); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("Dispatch holds no row of %s#%d", repo, number)
-		}
-		t.Fatalf("read the whole-read request of %s#%d: %v", repo, number, err)
-	}
-	if sha == nil {
-		return ""
-	}
-	return *sha
 }

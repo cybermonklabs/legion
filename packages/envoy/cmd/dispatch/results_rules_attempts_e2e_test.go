@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -194,26 +193,6 @@ func attemptsRecordedRun(state cistore.State, name string, id int64) (cistore.Ch
 	return cistore.Check{}, false
 }
 
-func attemptsSetRunID[T ~uint64](field *T, id int64) { *field = T(id) }
-
-func (s *rulesServer) attemptsRow(t *testing.T, number int) (read, whole string) {
-	t.Helper()
-	if err := s.database.Pool.QueryRow(t.Context(),
-		`select coalesce(ci_read_sha, ''), coalesce(ci_read_whole_sha, '') from pull_request_heads where repo = $1 and number = $2`,
-		rulesRepo, number).Scan(&read, &whole); err != nil {
-		t.Fatalf("read the row of %s#%d: %v", rulesRepo, number, err)
-	}
-	return read, whole
-}
-
-func (s *rulesServer) requireWholeRead(t *testing.T, number int, want string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the whole-read request of #%d to name %q", number, want), func() (string, bool) {
-		_, whole := s.attemptsRow(t, number)
-		return "it names " + strconv.Quote(whole), whole == want
-	})
-}
-
 func attemptsReadsOf(requests []string, head string) []string {
 	var reads []string
 	for _, request := range requests {
@@ -315,11 +294,6 @@ func (s *rulesServer) attemptsStoredStates(t *testing.T, issue, head, check stri
 	return states
 }
 
-type attemptsDelivery struct {
-	event   string
-	payload map[string]any
-}
-
 type attemptsSubscriber struct {
 	conn         *natsgo.Conn
 	subscription *natsgo.Subscription
@@ -373,7 +347,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	records := ciStateBucket(t, server.natsURL)
 	subscriber := attemptsSubscribe(t, server.natsURL)
 	server.project(t, attemptsProject, "")
-	datedBack := time.Now().Add(-2 * cireconcile.UnreadGrace)
+	datedBack := time.Now().Add(-10 * time.Minute)
 
 	const folding = 91
 	foldHead := attemptsHead(folding)
@@ -611,7 +585,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		attemptsCheckRun(heldOnto, 2, attemptsBuild, "success", 2, attemptsAt("09:11:00"), attemptsAt("09:16:00")),
 	}
 
-	t.Run("a head whose record gains a run of a second suite, and that suite's workflow_run, from deliveries that name no pull request decides from its record, with no whole read and no read of GitHub", func(t *testing.T) {
+	t.Run("a head whose record gains a run of a second suite, and that suite's workflow_run, from deliveries that name no pull request decides from its record, with no read of GitHub", func(t *testing.T) {
 		before := len(server.github.served())
 		server.github.setRuns(rulesRepo, heldOntoHead, heldOntoRuns...)
 		server.github.setWorkflowRuns(rulesRepo, heldOntoHead, heldOntoSuites...)
@@ -629,9 +603,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		if !stored[len(stored)-1].equal(attemptsPass) {
 			t.Errorf("the settler stored %+v of c-build at %s, want a pass last: its record holds the second suite's pass and that suite's workflow run", stored, heldOntoHead)
 		}
-		if _, whole := server.attemptsRow(t, heldOnto); whole != "" {
-			t.Errorf("the whole-read request of #%d names %s, want none: its record holds both suites' facts", heldOnto, whole)
-		}
 		if reads := attemptsReadsOf(server.github.served(), heldOntoHead); len(reads) > 0 {
 			t.Errorf("GitHub was asked for %q of #%d's head %s, want nothing: its record holds both suites' facts", reads, heldOnto, heldOntoHead)
 		}
@@ -641,12 +612,12 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	})
 }
 
-func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
+func TestResultsRulesReadUnreadAHeadWhoseRecordLacksASuite(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
 	records := ciStateBucket(t, server.natsURL)
 	server.project(t, attemptsProject, "")
-	datedBack := time.Now().Add(-2 * cireconcile.UnreadGrace)
+	datedBack := time.Now().Add(-10 * time.Minute)
 
 	const stamped, firstRecord, unheld = 92, 95, 99
 	stampedHead, firstHead, unheldHead := attemptsHead(stamped), attemptsHead(firstRecord), attemptsHead(unheld)
@@ -693,25 +664,6 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 			rulesStateWant{Issue: firstIssue, Repo: rulesRepo, Head: firstHead, Check: "c-build", Want: attemptsPass},
 			rulesStateWant{Issue: unheldIssue, Repo: rulesRepo, Head: unheldHead, Check: "c-build", Want: attemptsAbsent},
 		)
-		for _, number := range []int{stamped, firstRecord, unheld} {
-			if _, whole := server.attemptsRow(t, number); whole != "" {
-				t.Errorf("the whole-read request of #%d names %s, want none: its record is whole and holds each suite's facts", number, whole)
-			}
-		}
-	})
-
-	t.Run("a released CI reconcile pass stamps the three heads whose records webhooks carry, and reads none of them", func(t *testing.T) {
-		before := len(server.github.served())
-		server.reconcileOnce(t)
-		during := server.github.served()[before:]
-		for number, head := range map[int]string{stamped: stampedHead, firstRecord: firstHead, unheld: unheldHead} {
-			if read, _ := server.attemptsRow(t, number); read != head {
-				t.Errorf("the pass left #%d stamped at %q, want at its head %s", number, read, head)
-			}
-			if reads := attemptsReadsOf(during, head); len(reads) > 0 {
-				t.Errorf("the pass read #%d's head %s: %q, want no read of a head whose record webhooks carry", number, head, reads)
-			}
-		}
 	})
 
 	const late = 94
@@ -726,7 +678,7 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 	}
 	var lateIssue string
 
-	t.Run("a head whose workflow_run delivery for one of its two suites comes after its check runs reads unread, and the settler asks a whole read", func(t *testing.T) {
+	t.Run("a head whose workflow_run delivery for one of its two suites comes after its check runs reads unread", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, lateHead, lateRuns...)
 		server.github.setWorkflowRuns(rulesRepo, lateHead, lateSuites...)
 		lateIssue = server.attemptsIssue(t, "A head whose suite's delivery comes late", attemptsCICheck("c-build", attemptsBuild))
@@ -738,16 +690,14 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 		server.listener.postCheckSuites(t, rulesRepo, lateHead, late, lateRuns...)
 		server.attemptsSettled(t, records, lateIssue, late, lateHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: lateIssue, Repo: rulesRepo, Head: lateHead, Check: "c-build", Want: attemptsUnread})
-		server.requireWholeRead(t, late, lateHead)
 	})
 
-	t.Run("once that delivery lands, with no pass released, the stored state follows dispatch results and the head's request is cleared", func(t *testing.T) {
+	t.Run("once that delivery lands, the stored state follows dispatch results", func(t *testing.T) {
 		server.listener.postWorkflowRun(t, rulesRepo, lateHead, late, "completed", lateSuites[1])
 		server.requireStoredAsResults(t, lateIssue, "c-build", lateHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(late, 2), 10))
-		server.requireWholeRead(t, late, "")
 	})
 
-	t.Run("after a listener built before the record's runs member writes the stamped head's record, and the head's listener writes the suite's workflow_run once more, its stored states read unread, and the settler asks a whole read", func(t *testing.T) {
+	t.Run("after a listener built before the record's runs member writes the stamped head's record, and the head's listener writes the suite's workflow_run once more, its stored states read unread", func(t *testing.T) {
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedLint)
 		attemptsRewriteBeforeRuns(t, records, stamped, stampedHead)
 		server.listener.postWorkflowRun(t, rulesRepo, stampedHead, stamped, "completed", stampedSuite)
@@ -759,7 +709,6 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 			rulesStateWant{Issue: stampedIssue, Repo: rulesRepo, Head: stampedHead, Check: "c-build", Want: attemptsUnread},
 			rulesStateWant{Issue: stampedIssue, Repo: rulesRepo, Head: stampedHead, Check: "c-scan", Want: attemptsUnread},
 		)
-		server.requireWholeRead(t, stamped, stampedHead)
 	})
 
 	const withheld = 93
@@ -774,7 +723,7 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 	}
 	var withheldIssue string
 
-	t.Run("a head whose workflow_run and check_suite deliveries for one of its two suites the harness withholds reads unread, naming the suite, and the settler asks a whole read while the listener holds the record", func(t *testing.T) {
+	t.Run("a head whose workflow_run and check_suite deliveries for one of its two suites the harness withholds reads unread, naming the suite, while the listener holds the record", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, withheldHead, withheldRuns...)
 		server.github.setWorkflowRuns(rulesRepo, withheldHead, withheldSuites...)
 		withheldIssue = server.attemptsIssue(t, "A head whose suite's delivery is withheld", attemptsCICheck("c-build", attemptsBuild))
@@ -785,7 +734,6 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 		}
 		server.listener.postCheckSuites(t, rulesRepo, withheldHead, withheld, withheldRuns[0])
 		server.requireStoredStates(t, rulesStateWant{Issue: withheldIssue, Repo: rulesRepo, Head: withheldHead, Check: "c-build", Want: attemptsUnread})
-		server.requireWholeRead(t, withheld, withheldHead)
 		check := server.results(t, withheldIssue, "c-build", "")
 		requireCI(t, check, "unread", "read_failed", withheldHead, "")
 		requireDetail(t, check, fmt.Sprintf("check suite %d", attemptsSuite(withheld, 2)))
@@ -808,7 +756,7 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 	}
 	var needsWithheld, needsRecorded string
 
-	t.Run("where two issues hold one pull request, the issue whose check needs the withheld suite settles first and asks a whole read, and the issue whose check needs a recorded suite settles after it and leaves the request", func(t *testing.T) {
+	t.Run("where two issues hold one pull request, the issue whose check needs the withheld suite reads unread, and the issue whose check needs a recorded suite passes", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, sharedHead, sharedRuns...)
 		server.github.setWorkflowRuns(rulesRepo, sharedHead, sharedSuites...)
 		needsWithheld = server.attemptsIssue(t, "An issue whose check needs the withheld suite", attemptsCICheck("c-build", attemptsBuild))
@@ -820,39 +768,26 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 		server.listener.postCheckSuites(t, rulesRepo, sharedHead, shared, sharedRuns...)
 		server.attemptsSettled(t, records, needsWithheld, shared, sharedHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: needsWithheld, Repo: rulesRepo, Head: sharedHead, Check: "c-build", Want: attemptsUnread})
-		server.requireWholeRead(t, shared, sharedHead)
 		needsRecorded = server.issue(t, attemptsProject, "An issue whose check needs a recorded suite", rulesOwnRepo, attemptsCICheck("c-lint", attemptsLint))
 		server.process.call(t, http.MethodPatch, "/api/v1/issues/"+needsRecorded, encodedBody(t, map[string]any{
 			"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", rulesRepo, shared)}},
 		}), http.StatusOK)
 		server.requireStoredStates(t, rulesStateWant{Issue: needsRecorded, Repo: rulesRepo, Head: sharedHead, Check: "c-lint", Want: attemptsPass})
-		if _, whole := server.attemptsRow(t, shared); whole != sharedHead {
-			t.Errorf("after the settle of %s, whose check needs only a recorded suite, the whole-read request of #%d names %q, want %s: the record still lacks the withheld suite %s's check needs",
-				needsRecorded, shared, whole, sharedHead, needsWithheld)
-		}
 	})
 
-	var unheldRequests []string
-
-	t.Run("a read-only caller's read of the head whose record holds no run of a listed GitHub Actions suite, after its settles have finished, reads the check unread and leaves its whole-read request empty", func(t *testing.T) {
+	t.Run("a read-only caller's read of the head whose record holds no run of a listed GitHub Actions suite, after its settles have finished, reads the check unread", func(t *testing.T) {
 		server.attemptsSettled(t, records, unheldIssue, unheld, unheldHead)
 		token := server.attemptsReadOnlyToken(t)
 		check := server.attemptsReadOnlyResults(t, token, unheldIssue, "c-build")
 		requireCI(t, check, "unread", "read_failed", unheldHead, "")
-		if _, whole := server.attemptsRow(t, unheld); whole != "" {
-			t.Errorf("after the read-only read the whole-read request of #%d names %s, want none", unheld, whole)
-		}
 	})
 
-	t.Run("dispatch results, a writer's read, reads it unread and asks a whole read, with no GitHub request beyond the head's check-run listing", func(t *testing.T) {
+	t.Run("dispatch results, a writer's read, reads it unread, with no GitHub request beyond the head's check-run listing", func(t *testing.T) {
 		before := len(server.github.served())
 		check := server.results(t, unheldIssue, "c-build", "")
-		unheldRequests = server.github.served()[before:]
+		unheldRequests := server.github.served()[before:]
 		requireCI(t, check, "unread", "read_failed", unheldHead, "")
 		requireDetail(t, check, fmt.Sprintf("check suite %d", attemptsSuite(unheld, 2)))
-		if _, whole := server.attemptsRow(t, unheld); whole != unheldHead {
-			t.Errorf("after the writer's read the whole-read request of #%d names %q, want %s", unheld, whole, unheldHead)
-		}
 		t.Logf("the writer's read sent GitHub %q", unheldRequests)
 		if attemptsCount(unheldRequests, "/repos/"+rulesRepo+"/commits/"+unheldHead+"/check-runs") == 0 {
 			t.Errorf("the writer's read listed no check runs of %s: %q", unheldHead, unheldRequests)
@@ -862,155 +797,10 @@ func TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite(t *testing.T) {
 		}
 	})
 
-	t.Run("the reconcile's next pass reads each head whose request stands once and clears each request", func(t *testing.T) {
-		before := len(server.github.served())
-		server.reconcileOnce(t)
-		during := server.github.served()[before:]
-		for _, number := range []int{stamped, withheld, shared, unheld} {
-			head := attemptsHead(number)
-			runListings := attemptsCount(during, "/repos/"+rulesRepo+"/commits/"+head+"/check-runs")
-			suiteListings := attemptsCount(during, "/repos/"+rulesRepo+"/commits/"+head+"/check-suites")
-			workflowListings := len(attemptsReadsOf(during, head)) - runListings - suiteListings
-			t.Logf("the pass read #%d's head: %q", number, attemptsReadsOf(during, head))
-			if runListings != 1 || suiteListings != 1 || workflowListings > 1 {
-				t.Errorf("the pass listed #%d's check runs %d times, its check suites %d times and its workflow runs %d times, want one whole read: each once, the workflow runs at most once",
-					number, runListings, suiteListings, workflowListings)
-			}
-			server.requireWholeRead(t, number, "")
-		}
-	})
-
-	t.Run("the stamped head that a listener built before the runs member wrote stores what dispatch results reads", func(t *testing.T) {
-		server.requireStoredAsResults(t, stampedIssue, "c-build", stampedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(stamped, 1), 10))
-		server.requireStoredAsResults(t, stampedIssue, "c-scan", stampedHead, "no_result", "absent", "")
-		if state, _ := attemptsRecord(t, records, stamped, stampedHead); !state.RunsWhole {
-			t.Errorf("after the pass's whole read the record of #%d does not read runs_whole", stamped)
-		}
-	})
-
-	t.Run("the head whose suite's deliveries were withheld settles in the listener once the whole read records the suite, and stores what dispatch results reads", func(t *testing.T) {
-		server.attemptsSettled(t, records, withheldIssue, withheld, withheldHead)
-		server.requireStoredAsResults(t, withheldIssue, "c-build", withheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(withheld, 2), 10))
-	})
-
-	t.Run("the issue whose check needs the withheld suite stores what dispatch results reads", func(t *testing.T) {
-		server.requireStoredAsResults(t, needsWithheld, "c-build", sharedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(shared, 2), 10))
-	})
-
-	t.Run("the head whose record held no run of the listed suite decides in its stored state and in dispatch results alike", func(t *testing.T) {
-		server.requireStoredAsResults(t, unheldIssue, "c-build", unheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(unheld, 2), 10))
-	})
-
 	t.Run("the head whose first record the head's listener created was settled from it with no read of its check runs, check suites, statuses or workflow runs", func(t *testing.T) {
 		if reads := attemptsReadsOf(server.github.served(), firstHead); len(reads) > 0 {
 			t.Errorf("GitHub was asked for %q of #%d's head %s, want nothing: its record starts whole and holds its suite's facts", reads, firstRecord, firstHead)
 		}
 		server.requireStoredStates(t, rulesStateWant{Issue: firstIssue, Repo: rulesRepo, Head: firstHead, Check: "c-build", Want: attemptsPass})
-	})
-}
-
-func TestResultsRulesRepairAMarkedAliasOfARunningHead(t *testing.T) {
-	t.Parallel()
-	server := startRulesServer(t)
-	records := ciStateBucket(t, server.natsURL)
-	server.project(t, attemptsProject, "")
-	datedBack := time.Now().Add(-2 * cireconcile.UnreadGrace)
-
-	t.Run("a whole read repairs a marked alias without stamping the canonical unmarked running record, which is scheduled to be read again", func(t *testing.T) {
-		const number = 102
-		const aliasOwner, aliasName = "Acme", "Widgets"
-		head := attemptsHead(number)
-		finishedSuite := attemptsWorkflowRun(number, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
-		runningSuite := attemptsWorkflowRun(number, 2, attemptsCI, "push", 1, attemptsAt("09:10:00"))
-		runningSuite.Status, runningSuite.Conclusion = "in_progress", ""
-		finished := attemptsCheckRun(number, 1, attemptsBuild, "success", 1, attemptsAt("09:01:00"), attemptsAt("09:06:00"))
-		running := attemptsCheckRun(number, 2, attemptsBuild, "", 2, attemptsAt("09:11:00"), "")
-		server.github.setRuns(rulesRepo, head, running)
-		server.github.setWorkflowRuns(rulesRepo, head, finishedSuite, runningSuite)
-		deliveries := []attemptsDelivery{
-			{event: "workflow_run", payload: rulesWorkflowRunWebhook(rulesRepo, head, number, "completed", finishedSuite)},
-			{event: "check_run", payload: rulesCheckRunWebhook(rulesRepo, head, number, "completed", finished)},
-		}
-		for _, payload := range rulesActionsSuiteWebhooks(rulesRepo, head, number, finished) {
-			deliveries = append(deliveries, attemptsDelivery{event: "check_suite", payload: payload})
-		}
-		for _, delivery := range deliveries {
-			repository := delivery.payload["repository"].(map[string]any)
-			repository["full_name"], repository["name"] = aliasOwner+"/"+aliasName, aliasName
-			repository["owner"].(map[string]any)["login"] = aliasOwner
-			server.listener.postGitHubWebhook(t, delivery.event, delivery.payload)
-		}
-		readAlias := func() cistore.State {
-			t.Helper()
-			state, found := attemptsRecordOf(t, records, aliasOwner, aliasName, number, head)
-			if !found {
-				t.Fatalf("the bucket holds no CI record of #%d at %s under %s/%s", number, head, aliasOwner, aliasName)
-			}
-			return state
-		}
-		testwait.Eventually(t, "the marked alias's completed run to settle before its repair", func() bool {
-			return readAlias().SettledEmitted
-		})
-		aliasBefore := readAlias()
-		if check, held := attemptsRecordedRun(aliasBefore, attemptsBuild, attemptsCheckRunID(number, 1)); !aliasBefore.Webhook || aliasBefore.WebhookAt == 0 || !held || check.Status != "completed" {
-			t.Fatalf("the alias before repair is %+v, want a webhook-marked record of the completed run", aliasBefore)
-		}
-		unmarkedRun := cistore.Check{Name: attemptsBuild, URL: running["html_url"].(string), Status: "in_progress",
-			ObservedAt: attemptsAt("09:11:00"), StartedAt: attemptsAt("09:11:00"), AppID: strconv.Itoa(rulesActionsApp),
-			SuiteID: strconv.FormatInt(attemptsSuite(number, 2), 10)}
-		attemptsSetRunID(&unmarkedRun.CheckRunID, attemptsCheckRunID(number, 2))
-		unmarked := encodedBody(t, cistore.State{
-			Owner: rulesOwner, Repo: rulesName, Number: strconv.Itoa(number), SHA: head,
-			Schema: 1, Generation: 1, LastEventAt: time.Now().UnixMilli(),
-			Suites: map[string]cistore.Suite{}, Checks: map[string]cistore.Check{contracts.CheckNameKey(attemptsBuild): unmarkedRun},
-		})
-		if _, err := records.Put(cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head), []byte(unmarked)); err != nil {
-			t.Fatalf("seed the canonical unmarked running record: %v", err)
-		}
-		issue := server.attemptsIssue(t, "An unmarked running head with a marked completed alias", attemptsCICheck("c-build", attemptsBuild))
-		server.openPullRequestAt(t, issue, rulesRepo, number, head, datedBack)
-		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: head, Check: "c-build", Want: attemptsUnread})
-		server.requireWholeRead(t, number, head)
-		if read, _ := server.attemptsRow(t, number); read != "" {
-			t.Fatalf("before repair #%d is stamped at %q, want no stamp", number, read)
-		}
-
-		retryParts := []string{`msg="ci reconcile reads a head again later: its record carries nothing on by itself"`,
-			"repository=" + rulesRepo, "pr=" + strconv.Itoa(number), "sha=" + head,
-			"retry_in=" + cireconcile.UnrecordedRetry.String()}
-		retriesBefore := len(server.process.logLines(retryParts...))
-		before := len(server.github.served())
-		server.reconcileOnce(t)
-		during := server.github.served()[before:]
-		for _, suffix := range []string{"check-runs", "check-suites"} {
-			if count := attemptsCount(during, "/repos/"+rulesRepo+"/commits/"+head+"/"+suffix); count != 1 {
-				t.Errorf("the repair listed #%d's %s %d times, want once: %q", number, suffix, count, attemptsReadsOf(during, head))
-			}
-		}
-		if count := attemptsCount(attemptsReadsOf(during, head), "/repos/"+rulesRepo+"/actions/runs"); count != 1 {
-			t.Errorf("the repair listed workflow runs %d times, want once for #%d's missing suite facts: %q", count, number, attemptsReadsOf(during, head))
-		}
-		canonical, found := attemptsRecord(t, records, number, head)
-		if !found || canonical.Webhook || canonical.WebhookAt != 0 || !canonical.RunsWhole {
-			t.Errorf("the canonical record after repair is %+v (found %t), want whole runs and no invented webhook mark", canonical, found)
-		}
-		aliasAfter := readAlias()
-		if !aliasAfter.Webhook || aliasAfter.WebhookAt != aliasBefore.WebhookAt || !aliasAfter.RunsWhole {
-			t.Errorf("the alias after repair is %+v, want whole runs and its unchanged webhook mark at %d", aliasAfter, aliasBefore.WebhookAt)
-		}
-		for spelling, state := range map[string]cistore.State{rulesRepo: canonical, aliasOwner + "/" + aliasName: aliasAfter} {
-			if check, held := attemptsRecordedRun(state, attemptsBuild, attemptsCheckRunID(number, 2)); !held || check.Status != "in_progress" || check.SuiteID != strconv.FormatInt(attemptsSuite(number, 2), 10) {
-				t.Errorf("the repaired record under %s holds the running run as %+v (held %t), want run %d in progress in suite %d",
-					spelling, check, held, attemptsCheckRunID(number, 2), attemptsSuite(number, 2))
-			}
-		}
-		requireSuiteFacts(t, records, number, head, runningSuite, cistore.Attempt{Number: 1, StartedAt: runningSuite.RunStartedAt})
-		server.requireWholeRead(t, number, "")
-		if read, _ := server.attemptsRow(t, number); read != "" {
-			t.Errorf("after the whole read #%d is stamped at %q, want no stamp: the canonical running record is unmarked even though its repaired alias is marked", number, read)
-		}
-		if retries := len(server.process.logLines(retryParts...)) - retriesBefore; retries != 1 {
-			t.Errorf("the pass scheduled #%d to be read again %d times, want once after its whole read", number, retries)
-		}
 	})
 }

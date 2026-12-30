@@ -269,23 +269,6 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *CloseBas
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	results, reader, err := s.discoverIssueChecksView(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{})
-	if reader != nil && len(reader.wholeReads) > 0 {
-		flushErr := func() error {
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				return beginErr
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
-				return execErr
-			}
-			return tx.Commit(ctx)
-		}()
-		if flushErr != nil {
-			read.Refusal = flushErr
-			return read, nil
-		}
-	}
 	if err != nil {
 		read.Refusal = err
 		return read, nil

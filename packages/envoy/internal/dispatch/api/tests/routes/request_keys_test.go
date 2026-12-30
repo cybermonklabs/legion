@@ -970,21 +970,12 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 			if got := apitest.CountRows(t, database, heldHead, apitest.CloseCheckRepo, issue); got != 1 {
 				t.Fatalf("refused close stored %d discovered heads, want one", got)
 			}
-			if !unavailable {
-				if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 91); asked != apitest.HeadCommit {
-					t.Fatalf("refused close asked for a whole read of %q, want %s", asked, apitest.HeadCommit)
-				}
-			}
 			if got := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
 				t.Fatalf("discovery marked %d close keys committed, want none", got)
 			}
 			if !unavailable {
-				apitest.SeedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, apitest.CloseCheckRepo)
 				preview := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
 				apitest.CloseCheckRefusal(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
-				if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 91); asked != "" {
-					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
-				}
 			}
 
 			checks.FailWith(0)
@@ -1045,8 +1036,9 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			if fault.Failed.Load() == 0 {
 				t.Fatal("the read never reached the failing check-word query")
 			}
-			if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 91); asked != apitest.HeadCommit {
-				t.Errorf("the answer error left a whole-read request for %q, want %s", asked, apitest.HeadCommit)
+			if held := apitest.CountRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and head_sha = $2 and issue_key = $3`,
+				apitest.CloseCheckRepo, apitest.HeadCommit, issue); held != 1 {
+				t.Errorf("the answer error left %d rows of the discovered head, want 1", held)
 			}
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
 		})

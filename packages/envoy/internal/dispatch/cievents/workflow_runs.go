@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +45,13 @@ func init() { Register(WorkflowRunHandler()) }
 //   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
 //     kind's handler does.
 func WorkflowRunHandler() Handler {
-	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
+	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns,
+		Head: workflowRunHead}
+}
+
+func workflowRunHead(msg Message) (Target, bool) {
+	in, err := incomingAttemptOf(msg)
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.run}, err == nil
 }
 
 type attemptKey struct {
@@ -58,6 +65,9 @@ func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for _, msg := range msgs {
 		if in, err := incomingAttemptOf(msg); err == nil && in.attempt > 0 {
 			keys = append(keys, attemptKey{in.run, in.attempt})
+		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubWorkflowRun && r.Attempt >= 0 && r.Attempt <= math.MaxInt32 {
+			keys = append(keys, attemptKey{r.ObjectID, int32(r.Attempt)})
 		}
 	}
 	if len(keys) == 0 {
@@ -80,7 +90,8 @@ func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 
 func lockWorkflowRunRows(ctx context.Context, tx pgx.Tx, runs, attempts []int64) error {
 	return store.ExecLockWait(ctx, tx, `select w.run_id from ci_workflow_runs w join unnest($1::bigint[], $2::bigint[]) k (run_id, run_attempt)
-		on w.run_id = k.run_id and w.run_attempt = k.run_attempt order by w.run_id, w.run_attempt for update of w`, runs, attempts)
+		on w.run_id = k.run_id and (k.run_attempt = 0 or w.run_attempt = k.run_attempt) order by w.run_id, w.run_attempt
+		for update of w`, runs, attempts)
 }
 
 func sign(n int64) int64 {
@@ -252,6 +263,7 @@ type incomingAttempt struct {
 	run     int64
 	attempt int32
 	repo    string
+	repoID  int64
 	sha     string
 	marker  bool
 	fields  object
@@ -289,6 +301,7 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 			return incomingAttempt{}, fmt.Errorf("decode the marker: %w", err)
 		}
 		in.repo, in.sha, in.marker = clean(marker.Repository), clean(marker.HeadSHA), true
+		in.repoID = markerRepositoryID(marker.RepositoryID)
 		return in, nil
 	}
 	run, ok, err := top.object("workflow_run")
@@ -324,6 +337,7 @@ func (in incomingAttempt) withRun(run, repository object, want int64) (incomingA
 		if err := repository.text("full_name", &in.repo); err != nil {
 			return incomingAttempt{}, err
 		}
+		_ = repository.number("id", &in.repoID)
 		if raw, ok := repository["default_branch"]; ok && !isNull(raw) {
 			var branch string
 			if json.Unmarshal(raw, &branch) == nil {

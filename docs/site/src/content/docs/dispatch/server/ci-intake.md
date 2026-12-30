@@ -28,6 +28,7 @@ a batch that changes nothing a reader serves marks nothing.
 These events need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), all but the last in the write's own transaction:
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
+the first record of an activation's full backfill (`cievents.RecordFullBackfill`), which ends the lane's gap `lane_not_backfilled`;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
 The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
@@ -88,8 +89,7 @@ A healthy server often reads a little above 0, because every message waits a mom
 The age leaves them out, since one lost message would otherwise raise it for days and hide a real delay.
 A receipt whose repair request is under way is in that count until its answer is applied.
 Every process reads both in one read, apart from its other database samples, and serves neither once its last good read is more than 3 minutes old.
-While the legacy readers answer, the age comes from the [CI reconcile](/legion/dispatch/server/ci-reconcile/) passes instead, and the count has no sample.
-That same read finds which of the two applies, so without a good one the age has no sample then either.
+While the legacy readers answer, neither has a sample.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
 The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.
@@ -111,7 +111,7 @@ A window in which the listener's CI copies are off (the listener setting `ENVOY_
 the stream lost nothing, so no gap row records it, and none is written by hand.
 The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)):
 suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again.
-While suspended, and before the first activation, the record reads no head whole;
+While suspended, before the first activation, and after an activation until a full backfill run of it records its completion, the record reads no head whole;
 after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation:
 with the copies off, no check run or workflow copy reached Dispatch either.

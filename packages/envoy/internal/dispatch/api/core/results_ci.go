@@ -583,7 +583,6 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	if err != nil {
 		return nil, err
 	}
-	var wholeReads []delivery.CIWholeRead
 	for index, head := range heads {
 		read := reads[index]
 		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
@@ -617,17 +616,7 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 			}
 		}
 		atHeads[index].answers = answers
-		if reader.readOnly || s.Deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
-			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
-			continue
-		}
-		open := pulls.open[0]
-		if i := slices.IndexFunc(pulls.open, func(row delivery.AttributedHead) bool { return row.Number == head.Number }); i >= 0 {
-			open = pulls.open[i]
-		}
-		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
 	}
-	reader.wholeReads = wholeReads
 	return atHeads, nil
 }
 
@@ -669,12 +658,6 @@ func ciRecordNumbers(numbers []int, subject CheckStateHead) []int {
 		}
 	}
 	return all
-}
-
-func ciListsUnheldSuite(runs []cichecks.Run, held map[int64]bool) bool {
-	return slices.ContainsFunc(runs, func(run cichecks.Run) bool {
-		return run.AppID == cichecks.GitHubActionsAppID && run.SuiteID != 0 && !held[run.SuiteID]
-	})
 }
 
 func CiRecordNote(head delivery.NewestHead, numbers []int, noBucket bool, recorded ciRecordedHead, err error) string {

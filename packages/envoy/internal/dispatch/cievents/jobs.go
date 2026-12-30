@@ -32,7 +32,12 @@ func init() { Register(WorkflowJobHandler()) }
 // with no body.
 func WorkflowJobHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Apply: applyWorkflowJob,
-		Lock: lockWorkflowJobs}
+		Lock: lockWorkflowJobs, Head: workflowJobHead}
+}
+
+func workflowJobHead(msg Message) (Target, bool) {
+	in, ok, err := jobMessageOf(msg)
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.id}, ok && err == nil
 }
 
 type jobRow struct {
@@ -85,6 +90,7 @@ type jobState struct {
 type jobMessage struct {
 	id          int64
 	repo, sha   string
+	repoID      int64
 	state       *jobState
 	delivery    bool
 	epoch, seq  int64
@@ -122,6 +128,7 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 		if err := repository.text("full_name", &in.repo); err != nil {
 			return jobMessage{}, false, err
 		}
+		_ = repository.number("id", &in.repoID)
 		job, in.delivery = member, true
 	}
 	state := jobState{}

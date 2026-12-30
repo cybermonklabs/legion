@@ -185,15 +185,11 @@ func (h *ciTrimHead) compare(step string) (held, all int) {
 	h.t.Helper()
 	state, recorded := h.recorded()
 	truth := core.CiRecordedHeadOf([]core.CiRecordReadForTest{{Number: ciTrimNumber, State: h.truth(), Held: true}})
-	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
-		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
-			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
+	if state.Overflowed || !recorded.RunsWhole {
+		h.t.Fatalf("%s: the record is overflowed %t and holds every run %t, want none overflowed and every run", step, state.Overflowed, recorded.RunsWhole)
 	}
 	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
 		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
-	}
-	if core.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
-		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
 	}
 	platform := map[string]string{}
 	for _, job := range ciTrimJobs {
@@ -228,28 +224,6 @@ func (h *ciTrimHead) compare(step string) (held, all int) {
 // the settler, reads from it what it would read from a record that kept every run.
 func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
-	t.Run("fresh suite attempt needs a whole read", func(t *testing.T) {
-		const suite = "10"
-		st := cistore.State{
-			RunsWhole: true,
-			Suites: map[string]cistore.Suite{suite: {
-				ID: suite, AppID: contracts.GithubActionsAppID, Status: "completed", CompletedAttempt: 1, TrimmedAttempt: 1,
-			}},
-			SuiteFacts: map[string]cistore.SuiteFacts{suite: {
-				Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}},
-			}},
-		}
-		stored := []core.CiRecordReadForTest{{State: st, Held: true}}
-		if got := core.CiRecordedHeadOf(stored); !got.HeldSuites[10] {
-			t.Fatal("trimmed attempt 1 should count as held")
-		}
-		st.SuiteFacts[suite] = cistore.SuiteFacts{
-			Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}, {Number: 2}},
-		}
-		if got := core.CiRecordedHeadOf(stored); got.HeldSuites[10] {
-			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
-		}
-	})
 	t.Run("a partial rerun cannot hide two jobs that both failed", func(t *testing.T) {
 		h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
 		const suite = 500

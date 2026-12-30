@@ -884,9 +884,9 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 
 func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 	t.Parallel()
-	ciRecordWrites := func(t *testing.T, options apitest.CheckStatesRigOptions) (rig *ciSettlementRig, linked string) {
+	ciRecordWrites := func(t *testing.T) (rig *ciSettlementRig, linked string) {
 		t.Helper()
-		rig = newCISettlementRigWith(t, apitest.CheckStatesWithCI, options)
+		rig = newCISettlementRig(t, apitest.CheckStatesWithCI)
 		linked = rig.FileIssue(t, "A change that links the pull request")
 		rig.Exec(t, `update issues set repo = 'acme/docs' where key = $1`, linked)
 		rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
@@ -905,87 +905,9 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.Issue, links, linked, want)
 		}
 	}
-	for _, exit := range []struct {
-		name   string
-		answer func(standIn *reconcileStandIn)
-	}{
-		{"the CI reconcile's give-up of a head GitHub refuses for good", func(standIn *reconcileStandIn) { standIn.Answer(apitest.EachHeadH1, http.StatusNotFound) }},
-		{"a CI reconcile pass whose read of a head with no record failed", func(standIn *reconcileStandIn) {
-			standIn.Answer(apitest.EachHeadH1, http.StatusInternalServerError)
-		}},
-		{"a CI reconcile pass GitHub answered no run of a head with no record", func(standIn *reconcileStandIn) { standIn.Set(apitest.EachHeadH1) }},
-	} {
-		t.Run(exit.name, func(t *testing.T) {
-			t.Parallel()
-			rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{})
-			standIn, client := newReconcileStandIn(t)
-			rig.ageHead(t, 70)
-			rig.ageHead(t, 99)
-			exit.answer(standIn)
-			rig.reconcilePass(t, client)
-			if standIn.runsRead(apitest.EachHeadH1) == 0 {
-				t.Fatal("the pass read nothing of #70's head")
-			}
-			wantEachMarked(t, rig, linked, 1, "the pass")
-		})
-	}
-	t.Run("a verify pass's permanent refusal at a current head", func(t *testing.T) {
-		t.Parallel()
-		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
-		standIn, client := newReconcileStandIn(t)
-		standIn.Answer(apitest.EachHeadH1, http.StatusNotFound)
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 701)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1) })
-		verifyRead(t, rig.Reconciler(t, client, nil), standIn, apitest.EachHeadH1, 0)
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the refused verify")
-	})
-	t.Run("a verify pass at a former head", func(t *testing.T) {
-		t.Parallel()
-		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
-		standIn, client := newReconcileStandIn(t)
-		rig.ageHead(t, 70)
-		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "in_progress", "")
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		rig.awaitAcked(t, rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now()), "the intake acknowledging the move to H4")
-		if head := rig.headOf(t, 70); head != eachHeadH4 {
-			t.Fatalf("#70 is at %.7s after the push, want H4", head)
-		}
-		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() {
-			rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "in_progress", "")
-			rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		})
-		wantEachMarked(t, rig, linked, 1, "the run's end at the former head")
-		testserver.SettleOwed(t, rig.CheckStatesRig)
-		reconciler := rig.Reconciler(t, client, nil)
-		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
-			reconciler.Verify(t.Context())
-			marks := [2]int{dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
-		})
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
-		if asked := standIn.askedAbout(apitest.EachHeadH1); asked != 0 {
-			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
-		}
-	})
-	t.Run("a verify pass that marks the record verified", func(t *testing.T) {
-		t.Parallel()
-		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{CiVerify: true})
-		standIn, client := newReconcileStandIn(t)
-		standIn.concluded(apitest.EachHeadH1, 701, "success")
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 701)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1) })
-		verifyRead(t, rig.Reconciler(t, client, nil), standIn, apitest.EachHeadH1, 0)
-		rig.awaitSettlement(t, 70, 1)
-		rig.awaitSettled(t, 70, apitest.EachHeadH1)
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the verified settlement")
-	})
 	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
 		t.Parallel()
-		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{})
+		rig, linked := ciRecordWrites(t)
 		rig.suiteRequested(t, 70, apitest.EachHeadH1, 701)
 		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1) })
 		rig.awaitSettlement(t, 70, 1)
@@ -1007,7 +929,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 	})
 	t.Run("a write of the CI record that brings no settlement", func(t *testing.T) {
 		t.Parallel()
-		rig, linked := ciRecordWrites(t, apitest.CheckStatesRigOptions{})
+		rig, linked := ciRecordWrites(t)
 		rig.Record(70, apitest.EachHeadH1, "acme-integration", 702, "in_progress", "")
 		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
 		testserver.SettleOwed(t, rig.CheckStatesRig)

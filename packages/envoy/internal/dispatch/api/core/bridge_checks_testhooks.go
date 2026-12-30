@@ -132,8 +132,6 @@ func CiHeadReadByIDForTest(v *ciHeadRead) map[int64]*CiRun { return v.byID }
 
 func CiHeadReadErrForTest(v *ciHeadRead) error { return v.err }
 
-var CiListsUnheldSuiteForTest = ciListsUnheldSuite
-
 var CiMappedResultForTest = ciMappedResult
 
 const CiNeverSupersededForTest = CiNeverSuperseded

@@ -57,11 +57,8 @@ A failed read logs a warning and leaves the previous read in place, with another
 All four samples are absent before the first successful read and once the last successful read is more than 3 minutes old.
 An absent sample means unknown, not zero usage.
 
-While the [legacy readers](/legion/dispatch/server/ci-intake/) answer, the CI-head gauges also need a fresh database sample and a CI reconcile pass that read its owed heads within the 15 minutes before that sample.
-`envoy_dispatch_ci_oldest_unread_head_seconds` is `0` when that pass owed no heads.
-When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
-When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
-`envoy_dispatch_ci_oldest_unread_head_seconds` also needs a successful read of the CI receipts from the last 3 minutes, in both modes, because that read tells the sampler whether the legacy readers answer.
+`envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_receipts_set_aside` come from one read of the CI receipts, apart from the database sampler's.
+Both are absent before that read's first success, once its last success is more than 3 minutes old, and while the [legacy readers](/legion/dispatch/server/ci-intake/) answer; that does not mean the backlog is empty.
 
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.

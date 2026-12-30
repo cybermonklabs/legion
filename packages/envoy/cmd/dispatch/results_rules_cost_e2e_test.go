@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -117,24 +116,20 @@ func costCheckBlock(id, name string) string {
 }
 
 const (
-	costStepFixture         = "the fixture"
-	costStepImport          = "the first dispatch architecture-sync"
-	costStepSettle          = "the listener's webhooks and the settles they cause"
-	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
-	costStepNone            = "the marked read of the issue whose check CI proves nothing"
-	costStepFallback        = "the marked read with a loaded matching fallback supersession marker"
-	costStepUnmarkedOne     = "the marked read with one unmarked canonical-CodeQL skipped fallback"
-	costStepUnmarkedMany    = "the marked read with three unmarked canonical-CodeQL skipped fallbacks"
-	costStepProvedAt        = "the marked read at one of its heads of the issue whose checks CI proves"
-	costStepNoneAt          = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
-	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
-	costStepFifthFirst      = "the first marked read of the fifth head's issue"
-	costStepSixthFirst      = "the first marked read of the sixth head's issue"
-	costStepPass            = "the one CI reconcile pass the test released"
-	costStepSettleAfterPass = "the settle of the fifth head after the pass"
-	costStepFifthSecond     = "the second marked read of the fifth head's issue"
-	costStepSixthSecond     = "the second marked read of the sixth head's issue"
-	costStepMoved           = "the dispatch architecture-sync of the moved head"
+	costStepFixture      = "the fixture"
+	costStepImport       = "the first dispatch architecture-sync"
+	costStepSettle       = "the listener's webhooks and the settles they cause"
+	costStepProved       = "the marked read of the issue whose checks CI proves at four heads"
+	costStepNone         = "the marked read of the issue whose check CI proves nothing"
+	costStepFallback     = "the marked read with a loaded matching fallback supersession marker"
+	costStepUnmarkedOne  = "the marked read with one unmarked canonical-CodeQL skipped fallback"
+	costStepUnmarkedMany = "the marked read with three unmarked canonical-CodeQL skipped fallbacks"
+	costStepProvedAt     = "the marked read at one of its heads of the issue whose checks CI proves"
+	costStepNoneAt       = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
+	costStepSetting      = "the marked writer's read of the issue of the two setting heads"
+	costStepFifth        = "the marked read of the fifth head's issue"
+	costStepSixth        = "the marked read of the sixth head's issue"
+	costStepMoved        = "the dispatch architecture-sync of the moved head"
 )
 
 type costRequest struct {
@@ -274,8 +269,6 @@ type costBuild struct {
 	unmarked                            []string
 	reads                               map[string]costRead
 
-	settingAsked []string
-
 	ran bool
 }
 
@@ -296,22 +289,9 @@ func (b *costBuild) run(t *testing.T) {
 	b.read(t, costStepFallback, b.fallback, "")
 	b.read(t, costStepUnmarkedOne, b.unmarked[0], "")
 	b.read(t, costStepUnmarkedMany, b.unmarked[1], "")
-	if asked := b.wholeRead(t, costFallback); asked != "" {
-		t.Errorf("the loaded-marker read requested a whole read of %s, want none", asked)
-	}
-	b.stampSetting(t)
 	b.read(t, costStepSetting, b.setting, "")
-	for _, at := range costSettingHeads {
-		b.settingAsked = append(b.settingAsked, b.wholeRead(t, at))
-	}
-	b.read(t, costStepFifthFirst, b.fifth, "")
-	b.read(t, costStepSixthFirst, b.sixth, "")
-	b.steps.during(costStepPass, func() { b.server.reconcileOnce(t) })
-	b.steps.during(costStepSettleAfterPass, func() {
-		b.requireStored(t, b.fifth, costFifth, "c-build", "yes", "success")
-	})
-	b.read(t, costStepFifthSecond, b.fifth, "")
-	b.read(t, costStepSixthSecond, b.sixth, "")
+	b.read(t, costStepFifth, b.fifth, "")
+	b.read(t, costStepSixth, b.sixth, "")
 	b.server.github.setMain(costCommitMoved, costChecksFile)
 	b.steps.during(costStepMoved, func() { b.server.sync(t, costProject, costCommitMoved) })
 	for _, name := range rulesBackgroundLeases {
@@ -377,7 +357,7 @@ func (b *costBuild) fixture(t *testing.T) {
 	for _, head := range costProvedHeads {
 		s.openPullRequest(t, b.proved, rulesRepo, head.number, head.commit())
 	}
-	s.openPullRequestAt(t, b.fifth, rulesRepo, costFifth.number, costFifth.commit(), time.Now().Add(-2*cireconcile.UnreadGrace))
+	s.openPullRequestAt(t, b.fifth, rulesRepo, costFifth.number, costFifth.commit(), time.Now().Add(-10*time.Minute))
 	s.mergedPullRequest(t, b.sixth, rulesRepo, costSixth.number, costSixth.commit())
 	for _, head := range costSettingHeads {
 		s.openPullRequest(t, b.setting, rulesRepo, head.number, head.commit())
@@ -488,48 +468,6 @@ func (b *costBuild) deliver(t *testing.T) {
 		b.requireStored(t, b.setting, at, "c-build", "yes", "success")
 	}
 	b.requireStored(t, b.fifth, costFifth, "c-build", "unknown", "read_failed")
-	testwait.Until(t, "the settler to ask the CI reconcile for a whole read of the fifth head", func() (string, bool) {
-		var asked *string
-		err := b.server.database.Pool.QueryRow(testwait.Context(t),
-			`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, rulesRepo, costFifth.number).Scan(&asked)
-		if err != nil || asked == nil {
-			return fmt.Sprintf("no request (%v)", err), false
-		}
-		return *asked, *asked == costFifth.commit()
-	})
-}
-
-func (b *costBuild) stampSetting(t *testing.T) {
-	t.Helper()
-	pool := b.server.database.Pool
-	for _, at := range costSettingHeads {
-		if err := cireconcile.StampCarriedForTest(testwait.Context(t), pool, rulesRepo, at.number, at.commit(), time.Now(), time.Hour); err != nil {
-			t.Fatalf("stamp the setting head %s#%d through the CI reconcile's write: %v", rulesRepo, at.number, err)
-		}
-		var stamped bool
-		if err := pool.QueryRow(testwait.Context(t), `
-			select ci_read_sha is not distinct from head_sha and ci_read_version is not distinct from ci_head_version
-			  and coalesce(ci_read_version, 0) > 0
-			from pull_request_heads where repo = $1 and number = $2 and head_sha = $3`, rulesRepo, at.number, at.commit()).Scan(&stamped); err != nil || !stamped {
-			t.Fatalf("the setting head %s#%d reads stamped %t (%v) before its issue's marked read, want stamped at its head", rulesRepo, at.number, stamped, err)
-		}
-		if asked := b.wholeRead(t, at); asked != "" {
-			t.Fatalf("the settler asked the CI reconcile for a whole read of the setting head %s at %s, want none before its issue's marked read", at.commit(), asked)
-		}
-	}
-}
-
-func (b *costBuild) wholeRead(t *testing.T, head costHead) string {
-	t.Helper()
-	var asked *string
-	if err := b.server.database.Pool.QueryRow(testwait.Context(t),
-		`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, rulesRepo, head.number).Scan(&asked); err != nil {
-		t.Fatalf("read the whole-read request of %s#%d: %v", rulesRepo, head.number, err)
-	}
-	if asked == nil {
-		return ""
-	}
-	return *asked
 }
 
 func (b *costBuild) requireStored(t *testing.T, issue string, head costHead, check, state, ciCase string) {
@@ -608,7 +546,7 @@ func costReads(requests []costRequest) []string {
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	head := &costBuild{}
-	t.Run("the server runs on a database of its own with the fixture, behind the six leases", head.run)
+	t.Run("the server runs on a database of its own with the fixture, behind its background loops' leases", head.run)
 
 	t.Run("no marked read makes more database operations than its limit", func(t *testing.T) {
 		head.requireRan(t)
@@ -616,15 +554,6 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			if read := head.reads[step]; read.calls > most {
 				t.Errorf("%s: db_calls are %d, want at most %d\nthe server logged during the read:\n%s\nthe loopback GitHub answered: %v",
 					step, read.calls, most, read.logged, head.steps.of(step))
-			}
-		}
-	})
-
-	t.Run("the marked writer's read of an issue whose two open pull requests' current heads, each stamped by the CI reconcile, each list a suite their records lack sets ci_read_whole_sha on both heads", func(t *testing.T) {
-		head.requireRan(t)
-		for index, at := range costSettingHeads {
-			if asked := head.settingAsked[index]; asked != at.commit() {
-				t.Errorf("%s: the whole-read request of %s#%d reads %q after the read, want %s", costStepSetting, rulesRepo, at.number, asked, at.commit())
 			}
 		}
 	})
@@ -718,49 +647,35 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		head.requireRan(t)
-		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepUnmarkedOne, costStepUnmarkedMany, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepUnmarkedOne, costStepUnmarkedMany, costStepFifth, costStepSixth} {
 			if heads := costWorkflowRunListings(head.steps.of(step)); len(heads) != 0 {
 				t.Errorf("%s: the read listed the workflow runs of %q", step, heads)
 			}
 		}
 	})
 
-	t.Run("the fifth head reads unread (read_failed) in the results read until the pass lists its workflow runs once, then decides, and its reads ask GitHub for its check runs alone", func(t *testing.T) {
+	t.Run("the fifth head, whose record lacks a suite's workflow run, reads unread (read_failed) and asks GitHub for its check runs alone", func(t *testing.T) {
 		head.requireRan(t)
-		fifth := costFifth
-		first := rulesChecks(t, head.reads[costStepFifthFirst].body, "checks", "c-build")
-		requireCI(t, first, "unread", "read_failed", fifth.commit(), "")
-		if heads := costWorkflowRunListings(head.steps.of(costStepPass)); !slices.Equal(heads, []string{fifth.commit()}) {
-			t.Errorf("%s: the head listed the workflow runs of %q, want of %s once", costStepPass, heads, fifth.commit())
-		}
-		second := rulesChecks(t, head.reads[costStepFifthSecond].body, "checks", "c-build")
-		requireCI(t, second, "pass", "success", fifth.commit(), costDerived(fifth.namedBuild()))
-		for _, step := range []string{costStepFifthFirst, costStepFifthSecond} {
-			if calls := costCalls(head.steps.of(step)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(fifth.commit())}) {
-				t.Errorf("%s: the head's loopback GitHub answered %q, want the one check-run listing of %s", step, calls, fifth.commit())
-			}
+		requireCI(t, rulesChecks(t, head.reads[costStepFifth].body, "checks", "c-build"), "unread", "read_failed", costFifth.commit(), "")
+		if calls := costCalls(head.steps.of(costStepFifth)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(costFifth.commit())}) {
+			t.Errorf("%s: the loopback GitHub answered %q, want the one check-run listing of %s", costStepFifth, calls, costFifth.commit())
 		}
 	})
 
 	t.Run("the sixth head, a merged pull request's final head with no record, reads its check of two suites unread (read_failed) and decides its check of one suite, asking GitHub for its check runs alone", func(t *testing.T) {
 		head.requireRan(t)
-		sixth := costSixth
-		for _, step := range []string{costStepSixthFirst, costStepSixthSecond} {
-			body := head.reads[step].body
-			requireCI(t, rulesChecks(t, body, "checks", "c-build"), "unread", "read_failed", sixth.commit(), "")
-			requireCI(t, rulesChecks(t, body, "checks", "c-lint"), "pass", "success", sixth.commit(), costDerived(sixth.laterLint()))
-			if calls := costCalls(head.steps.of(step)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(sixth.commit())}) {
-				t.Errorf("%s: the head's loopback GitHub answered %q, want the one check-run listing of %s", step, calls, sixth.commit())
-			}
+		body := head.reads[costStepSixth].body
+		requireCI(t, rulesChecks(t, body, "checks", "c-build"), "unread", "read_failed", costSixth.commit(), "")
+		requireCI(t, rulesChecks(t, body, "checks", "c-lint"), "pass", "success", costSixth.commit(), costDerived(costSixth.laterLint()))
+		if calls := costCalls(head.steps.of(costStepSixth)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(costSixth.commit())}) {
+			t.Errorf("%s: the loopback GitHub answered %q, want the one check-run listing of %s", costStepSixth, calls, costSixth.commit())
 		}
 	})
 
-	t.Run("no settle, of the fifth head before the pass and after it or of any other head, makes a GitHub request", func(t *testing.T) {
+	t.Run("no settle of any head makes a GitHub request", func(t *testing.T) {
 		head.requireRan(t)
-		for _, step := range []string{costStepSettle, costStepSettleAfterPass} {
-			if requests := head.steps.of(step); len(requests) != 0 {
-				t.Errorf("%s: the head's loopback GitHub answered %v, want nothing", step, requests)
-			}
+		if requests := head.steps.of(costStepSettle); len(requests) != 0 {
+			t.Errorf("%s: the loopback GitHub answered %v, want nothing", costStepSettle, requests)
 		}
 	})
 

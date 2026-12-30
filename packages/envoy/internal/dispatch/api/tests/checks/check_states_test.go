@@ -32,7 +32,7 @@ func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, e
 
 func newCheckStatesRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *testserver.CheckStatesRig {
 	t.Helper()
-	listener := apitest.NewListenerCIRigOf(t, options.CiVerify)
+	listener := apitest.NewListenerCIRig(t)
 	listener.Reader = listener.Open(listener.Conn)
 	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader, CurrentHeadExpiry: options.CurrentHeadExpiry}, listener)
 }

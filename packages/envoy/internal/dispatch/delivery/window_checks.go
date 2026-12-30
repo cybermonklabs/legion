@@ -174,14 +174,6 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 	return s.CheckRuns
 }
 
-func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
-	var s cistore.Summary
-	if err := json.Unmarshal(settlement, &s); err != nil {
-		return nil, err
-	}
-	return windowAppRuns(s), nil
-}
-
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
 	type run struct {
 		name string
@@ -377,7 +369,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		return true, commitWindowObservation(ctx, tx, then)
+		return true, commitWindowObservation(ctx, tx, then, nil)
 	}
 	var raw []byte
 	var unread bool
@@ -392,7 +384,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
-		return false, commitWindowObservation(ctx, tx, then)
+		return false, commitWindowObservation(ctx, tx, then, nil)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
@@ -402,7 +394,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
-	return true, commitWindowObservation(ctx, tx, then)
+	return true, commitWindowObservation(ctx, tx, then, nil)
 }
 
 func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
@@ -450,24 +442,32 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 	return settlement, nil
 }
 
-func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
-	if then == nil {
-		return tx.Commit(ctx)
+func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error, written *windowSource) error {
+	var thenErr error
+	if then != nil {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if thenErr = then(savepoint); thenErr != nil {
+			if err := savepoint.Rollback(ctx); err != nil {
+				return errors.Join(thenErr, err)
+			}
+		} else if err := savepoint.Commit(ctx); err != nil {
+			return err
+		}
 	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	if thenErr := then(savepoint); thenErr != nil {
-		if err := savepoint.Rollback(ctx); err != nil {
+	if written != nil {
+		// A sweep that is committing an observation of this head holds its facts row, which the
+		// invalidation's own statement misses while the row still names another head or is new.
+		if _, err := lockChecksFacts(ctx, tx, windowEnvelope{repo: written.repo, p: written.p}); err != nil {
 			return errors.Join(thenErr, err)
 		}
-		return errors.Join(thenErr, tx.Commit(ctx))
+		if err := invalidateWindowReadiness(ctx, tx, *written); err != nil {
+			return errors.Join(thenErr, err)
+		}
 	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return errors.Join(thenErr, tx.Commit(ctx))
 }
 
 func windowViewsEqual(a, b cistore.Summary) bool {

@@ -1,9 +1,9 @@
 // Package cirecord publishes the listener's CI record (internal/cistore) for code outside Envoy's
-// tree that reads or writes it, such as Dispatch's CI results and its tests: a head's record and
-// its parts, their keys, and the readers and writers of the CI state bucket. It holds only aliases
-// of internal/cistore's types, its constants and forwarders of its functions, so internal/cistore
-// stays the one place the record is described and changed, and an alias keeps a value's type, so a
-// record built here is the one the listener stores.
+// tree that reads it, such as Dispatch's CI results and its tests: a head's record and its parts,
+// their keys, and the readers of the CI state bucket. It holds only aliases of internal/cistore's
+// types, its constants and forwarders of its functions, so internal/cistore stays the one place the
+// record is described and changed, and an alias keeps a value's type, so a record built here is the
+// one the listener stores.
 package cirecord
 
 import (
@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // A head's record and its parts.
@@ -27,29 +25,14 @@ type (
 	StatusRef       = cistore.StatusRef
 	StatusGroup     = cistore.StatusGroup
 	Attempt         = cistore.Attempt
-	Carriage        = cistore.Carriage
-	HeadRecord      = cistore.HeadRecord
 	Summary         = cistore.Summary
 	SettlementClaim = cistore.SettlementClaim
 	ConcludedRun    = cistore.ConcludedRun
 	CIOKRun         = cistore.CIOKRun
 	AppRun          = cistore.AppRun
-	Marks           = cistore.Marks
-	MarksCursor     = cistore.MarksCursor
 	OverflowError   = cistore.OverflowError
-	VerifyStop      = cistore.VerifyStop
 	SummaryObserver = cistore.SummaryObserver
 	Reader          = cistore.Reader
-	Writer          = cistore.Writer
-)
-
-// Retirement is how Writer.RetireVerify retired a head's verify request.
-type Retirement = cistore.Retirement
-
-const (
-	RetirementRefused  = cistore.RetirementRefused
-	RetirementStopped  = cistore.RetirementStopped
-	RetirementAnswered = cistore.RetirementAnswered
 )
 
 // RecordWait bounds one Record or RecordSuite of the listener's store as a whole.
@@ -83,16 +66,4 @@ func WithReaderClock(c clock.Clock) cistore.ReaderOption {
 
 func WithSettlerLookup() cistore.ReaderOption {
 	return cistore.WithSettlerLookup()
-}
-
-func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *cistore.VerifyWatch, opts ...cistore.WriterOption) (*Writer, error) {
-	return cistore.OpenWriter(conn, js, logger, requests, opts...)
-}
-
-func WithWriterClock(c clock.Clock) cistore.WriterOption {
-	return cistore.WithWriterClock(c)
-}
-
-func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logger, options...)
 }

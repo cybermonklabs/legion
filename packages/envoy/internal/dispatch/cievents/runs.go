@@ -58,7 +58,13 @@ func init() { Register(CheckRunHandler()) }
 // Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
 // repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns,
+		Head: checkRunHead}
+}
+
+func checkRunHead(msg Message) (Target, bool) {
+	in, err := incomingOf(msg)
+	return Target{Repo: in.repo, RepoID: in.repoID, SHA: in.sha, Object: in.id}, err == nil
 }
 
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
@@ -66,6 +72,9 @@ func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for _, msg := range msgs {
 		if in, err := incomingOf(msg); err == nil {
 			ids = append(ids, in.id)
+		}
+		if r, ok := parkedRead(msg); ok && r.Kind == contracts.GithubCheckRun {
+			ids = append(ids, r.ObjectID)
 		}
 	}
 	if len(ids) == 0 {
@@ -329,7 +338,16 @@ func (in incoming) ofMarker(payload string) (incoming, error) {
 		return incoming{}, fmt.Errorf("the marker names check run %q of %q", marker.ObjectID, marker.Repository)
 	}
 	in.id, in.repo, in.sha, in.marker = id, clean(marker.Repository), clean(marker.HeadSHA), true
+	in.repoID = markerRepositoryID(marker.RepositoryID)
 	return in, nil
+}
+
+func markerRepositoryID(text string) int64 {
+	id, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || id < 0 {
+		return 0
+	}
+	return id
 }
 
 func (in incoming) withRun(checkRun object, want int64) (incoming, error) {

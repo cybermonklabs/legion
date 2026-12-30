@@ -76,6 +76,7 @@ ci_head_evidence server repositories
 ci_lane_controls none repositories
 ci_lane_covers server repositories
 ci_lane_head_holds server repositories
+ci_lane_head_kind_holds server repositories
 ci_lane_serving open repositories
 ci_loss_interior_scan none repositories
 ci_loss_recovery none repositories

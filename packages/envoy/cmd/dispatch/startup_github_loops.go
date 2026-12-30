@@ -26,8 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-func (startup *startupState) startGitHubLoops() func() {
-	stopCIPolling := func() {}
+func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -92,22 +91,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 	}
 
-	if startup.ciPollingAvailable && recordCIPollingJobs(runner) {
-		pollCtx, cancel := context.WithCancel(ctx)
-		stopped := make(chan struct{})
-		var endWatch func(time.Time)
-		go func() {
-			defer close(stopped)
-			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
-		}()
-		stopCIPolling = func() {
-			cancel()
-			<-stopped
-			if endWatch != nil {
-				endWatch(startup.exitDeadline)
-			}
-		}
-	}
 	var mergeReadsStopped <-chan struct{}
 	if runner.allows(jobMergeStateReads) {
 		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
@@ -247,7 +230,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
-	return stopCIPolling
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {

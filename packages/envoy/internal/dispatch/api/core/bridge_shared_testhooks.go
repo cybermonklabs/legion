@@ -225,10 +225,9 @@ const CallerUnscopedForTest = CallerUnscopedForAPI
 const CallerWorkflowWaitSessionForTest = CallerWorkflowWaitSessionForAPI
 
 type CheckStatePullRequestFieldsForTest struct {
-	IsFormer  bool
-	Number    int
-	RowRepo   string
-	WholeRead string
+	IsFormer bool
+	Number   int
+	RowRepo  string
 }
 
 type CheckStatePullRequestForTest = checkStatePullRequest
@@ -723,7 +722,7 @@ func NewAskV2ReadForTest(f AskV2ReadFieldsForTest) *AskV2Read {
 }
 
 func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
-	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo, WholeRead: f.WholeRead}
+	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo}
 }
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
