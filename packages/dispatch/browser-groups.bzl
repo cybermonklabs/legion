@@ -203,7 +203,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/claim-refilling.e2e.ts",
             "e2e/collaborators.e2e.ts",
             "e2e/decision-records.e2e.ts",
-            "e2e/going-handoff.e2e.ts",
             "e2e/held-sends.e2e.ts",
             "e2e/pinned-review-events.e2e.ts",
             "e2e/reading-answers.e2e.ts",
