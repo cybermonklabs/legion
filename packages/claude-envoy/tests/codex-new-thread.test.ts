@@ -257,7 +257,7 @@ test("a topic that a session asked for by its own name stays when it removes the
   const removal = async (named: string): Promise<unknown> =>
     JSON.parse(await run.callTool("envoy_unsubscribe", { topics: [named] }))
   const post = (name: string): Promise<Fate> =>
-    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `the ${name} post`, topic), subject: topic })
+    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `words ${name}`, topic), subject: topic })
   const restart = async (): Promise<void> => {
     await run.kill()
     await run.start(first)
@@ -270,14 +270,23 @@ test("a topic that a session asked for by its own name stays when it removes the
   expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
   await restart()
   expect(await post("kept")).toBe("queued")
-  expect(await shows(run, first)).toContain("the kept post")
+  expect(await shows(run, first)).toContain("words kept")
   expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
   expect(await post("left")).toBe("done")
 
   await run.callTool("envoy_subscribe", { topics: [wide] })
   await restart()
   expect(await removal(wide)).toEqual({ removed: [topic, wide], kept: [] })
-  expect(run.removals).toEqual([[wide], [topic], [topic, wide]])
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("again")).toBe("queued")
+  expect(await shows(run, first)).toContain("words again")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  expect(run.removals).toEqual([[wide], [topic], [topic, wide], [wide], [topic]])
 })
 
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
