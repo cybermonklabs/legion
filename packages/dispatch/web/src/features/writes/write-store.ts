@@ -256,6 +256,7 @@ interface WriteSpecBase<D, K> {
   readonly keyed?: false;
   readonly stored?: false;
   readonly takesPlaceOf?: number;
+  readonly onRow?: (id: number) => void;
   readonly press?: WritePress;
   readonly unseen?: Unseen;
 }
@@ -573,6 +574,7 @@ export class Writes {
     if (spec.file !== undefined && login !== undefined) {
       this.#keepFile(entry, key, login, spec.file, () => this.#update(entry, entry.write));
     }
+    spec.onRow?.(entry.write.id);
     this.#join(entry, "sending");
     return press.promise as Promise<T | null>;
   }
@@ -587,6 +589,20 @@ export class Writes {
 
   retry(id: number, press?: WritePress): void {
     this.#pressAgain(id, press, false);
+  }
+
+  awaitRetry<T>(id: number, press?: WritePress): Promise<T | null> | undefined {
+    const entry = this.#entries.get(id);
+    if (entry === undefined || entry.write.status === "made") return undefined;
+    if (
+      entry.write.status === "refused" &&
+      (!retriesUnderItsKey(entry.write.refusal) || entry.outdated || entry.keeping !== undefined)
+    ) {
+      return undefined;
+    }
+    entry.press ??= Promise.withResolvers<unknown>();
+    this.retry(id, press);
+    return entry.press.promise as Promise<T | null>;
   }
 
   pressAnew(id: number, press?: WritePress): void {
