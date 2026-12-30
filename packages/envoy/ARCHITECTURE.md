@@ -110,12 +110,12 @@ The three share one module, which pins their dependency versions, and one image;
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the second gate, so a create never holds two pool connections.
   A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
-  A create that went past one for want of its record also goes past a refusal of its second gate, and nothing records that one.
+  A create that went past one for want of its record also goes past a refusal of its second gate, and its record then names a check that was not made, not the refusal.
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement that one install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
   Where one install lands between the two walks of the stamp, or two overtake the version of a settlement that made no repairs, it stores the stamp alone and schedules that pass.
-  Where two overtake the version of a settlement that has already changed its room through repairs, it runs the version stage once more, and takes the ordinary abandon path if two more overtake that, because another pass would not recreate the repair events.
+  Where two overtake the version of a settlement that has already changed its room through repairs, it runs the version stage once more, and takes the ordinary abandon path if one more overtakes the second run of that stage, because another pass would not recreate the repair events.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.
