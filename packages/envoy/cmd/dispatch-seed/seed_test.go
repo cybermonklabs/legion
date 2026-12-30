@@ -554,12 +554,21 @@ func rollBackToTheBase(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		for _, statement := range pgmigrate.Statements(string(text)) {
+		statements := pgmigrate.Statements(string(text))
+		if !slices.ContainsFunc(statements, runsOutsideATransaction) {
+			statements = slices.Concat([]string{"begin"}, statements, []string{"commit"})
+		}
+		for _, statement := range statements {
 			if _, err := session.Exec(context.Background(), statement); err != nil {
 				t.Fatalf("roll back %s: %s: %v", name, statement, err)
 			}
 		}
 	}
+}
+
+func runsOutsideATransaction(statement string) bool {
+	text := strings.ToLower(strings.TrimSpace(pgmigrate.WithoutComments(statement)))
+	return text == "begin" || strings.Contains(text, "concurrently")
 }
 
 // TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind

@@ -108,8 +108,10 @@ const alice: Actor = { id: "alice", kind: "user" };
 const now = Date.now();
 const recentAttemptAt = new Date(now - 60_000).toISOString();
 
+let knownRead: Mock<typeof api.getKnownSessions>;
 beforeEach(() => {
   setSystemTime(new Date(now));
+  knownRead = stubKnownSessions(() => new Promise(() => undefined));
 });
 
 function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
@@ -347,6 +349,7 @@ function stubScrollIntoView() {
 afterEach(() => {
   jest.useRealTimers();
   setSystemTime();
+  knownRead.mockRestore();
 });
 
 // If this test fails because it is brittle, delete it.

@@ -2279,8 +2279,8 @@ async function claudeAdmissionHold(proof: Proof): Promise<void> {
       const deliveries = proof.deliveries
         .filter((row) => row.session === host.id && row.data.includes(sent.id))
         .map((row) => row.at - press.clickedAt);
-      const stored = await proof.message(sent.id);
-      const rows = stored.message.deliveries.filter((row) => row.session_id === host.id);
+      const stored = await proof.post(sent.id);
+      const rows = stored.comment.deliveries.filter((row) => row.session_id === host.id);
       const receipts = rows.map((row) => ({ state: row.state, error: row.error }));
       const accepted = rows.map((row) => row.accepted_as);
       const ran = existsSync(marker) || claudeToolNamesMarker(host, turn.rows, marker);

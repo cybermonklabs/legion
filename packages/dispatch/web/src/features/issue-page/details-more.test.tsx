@@ -130,6 +130,7 @@ beforeEach(() => {
   timelineReads = [
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    stubKnownSessions(() => new Promise(() => undefined)),
   ];
 });
 afterEach(() => {
