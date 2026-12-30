@@ -1677,9 +1677,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
-// Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
-// caller's first lock.
+// begin opens a transaction of the shared pool.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
@@ -1688,20 +1686,35 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
-	if err := limitToTransactionBound(ctx, tx); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, fmt.Errorf("set the transaction's bound: %w", err)
-	}
 	return tx, nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	bound, bounded := ctx.Value(TransactionBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return pool.BeginInTurn(ctx, opening)
+	}
+	tx, err := pool.BeginInTurnWithin(ctx, bound.start, opening)
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurnLoading(ctx, load, opening)
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

@@ -123,17 +123,32 @@ func (p *Pool) SetTurnLimitsForTest(limits TurnLimits) {
 
 // WritersInMemoryForTest is how many writers of p wait for their turn with no connection.
 func (p *Pool) WritersInMemoryForTest() int {
+	_, inMemory := p.WritersWaitingForTest()
+	return inMemory
+}
+
+// WritersWaitingForTest is, at one moment, how many writers of p wait for their turn in Postgres's
+// line and how many wait with no connection.
+func (p *Pool) WritersWaitingForTest() (inLine, inMemory int) {
 	p.turns.mu.Lock()
 	defer p.turns.mu.Unlock()
-	waiting := map[*turn]bool{}
+	seen := map[*turn]bool{}
 	for _, turns := range p.turns.byLock {
 		for _, writer := range turns {
-			if writer.state == turnWaiting {
-				waiting[writer] = true
+			if seen[writer] {
+				continue
+			}
+			seen[writer] = true
+			switch writer.state {
+			case turnWaiting:
+				inMemory++
+			case turnInLine:
+				inLine++
+			case turnTrying, turnLoading, turnWorking:
 			}
 		}
 	}
-	return len(waiting)
+	return inLine, inMemory
 }
 
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran

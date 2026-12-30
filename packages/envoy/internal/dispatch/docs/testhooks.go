@@ -357,31 +357,6 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
-// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before acquireEditTurn returns to the
-// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
-// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
-// the Legion fence refused stored anything, which the request's later release would hide. It is
-// set before the service admits any edit, since an admission reads it unlocked.
-func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
-	s.afterConditionalEditAdmission = hook
-}
-
-// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
-// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
-// that a refused edit's release sets both back.
-func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.editGates.Load(artifactID)
-	if !held {
-		return 0
-	}
-	gate := value.(*editGate)
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
-}
-
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
