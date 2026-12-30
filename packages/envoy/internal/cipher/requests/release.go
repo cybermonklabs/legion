@@ -889,12 +889,6 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 	if err != nil {
 		return nil, err
 	}
-	fenced := false
-	defer func() {
-		if !fenced {
-			_ = tx.Rollback(ctx)
-		}
-	}()
 	var held int
 	_, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`)
 	if err == nil {
@@ -907,9 +901,9 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 		err = m.fence(ctx, tx, set, true)
 	}
 	if err != nil {
+		_ = tx.Rollback(ctx)
 		return nil, err
 	}
-	fenced = true
 	return &fencedTx{Tx: tx, m: m}, nil
 }
 
