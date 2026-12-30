@@ -464,7 +464,6 @@ type residentLoad struct {
 	bytes    int64
 	charge   int64
 	uncapped int64
-	taken    int64
 	ended    bool
 }
 
@@ -514,7 +513,6 @@ func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 	}
 	load.bytes += n
 	s.residentBytes.Add(n)
-	load.taken += n * roomHeapPerStoredByte
 	s.roomSlots.chargeLoadLocked(load, load.uncapped+n*roomHeapPerStoredByte)
 	s.closeOverLimitLocked()
 }

@@ -221,8 +221,10 @@ The three share one module, which pins their dependency versions, and one image;
   A document that does not fit closes others that nothing uses to make room.
   If it still does not fit, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
   A document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
-  The price is 512 KiB and 96 bytes for each stored byte, which covers the densest document that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads: many writers typed it and half of it is deleted, and it takes about 83 bytes for each.
-  A fold joins items that an open document keeps apart, so after a fold the charge is at least 512 bytes for each item.
+  The price is 512 KiB and 96 bytes for each stored byte, which covers the densest document that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads: many writers typed it and half of it is deleted, and it takes about 86 bytes for each.
+  A fold shortens the stored rows and leaves the open document as it is: its items stay apart, and the few characters left of a long paste keep the whole paste in memory.
+  So a fold lowers the charge no further than to 512 KiB plus 512 bytes for each item and 2 bytes for each byte that the document received.
+  One byte for each is too low, because Go rounds a long text up by as much as a quarter: 100 pastes of 32,769 bytes hold 4.9 MB, for which it would charge 4.0 MB.
   An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
   When one of those uses ends, the process checks the limit again and closes documents that nothing uses.
   Within the limit, a document that nothing uses stays open until its idle minute ends, or, where a save opened it, until that save ends.

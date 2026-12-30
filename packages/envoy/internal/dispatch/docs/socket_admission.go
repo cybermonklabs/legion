@@ -210,7 +210,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.reserveConnection() {
-		s.refuseBusy(w, r, room, 0)
+		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
 	charge, fits, err := s.reserveRoom(r.Context(), room)
