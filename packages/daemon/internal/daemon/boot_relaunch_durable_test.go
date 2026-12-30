@@ -19,6 +19,21 @@ import (
 
 func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 	t.Parallel()
+	testBootRecoversLaunch(t, false, true)
+}
+
+func TestBootRecoversPacedProjectReleaseLaunch(t *testing.T) {
+	t.Parallel()
+	t.Run("the first boot starts it", func(t *testing.T) {
+		testBootRecoversLaunch(t, true, false)
+	})
+	t.Run("the next boot starts it after a crash following requeue", func(t *testing.T) {
+		testBootRecoversLaunch(t, true, true)
+	})
+}
+
+func testBootRecoversLaunch(t *testing.T, releaseStopped, crashAfterRequeue bool) {
+	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	cfg := testConfig(t)
 	project := claimProjectOf(t, cfg)
@@ -47,7 +62,8 @@ func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
 		State: supervise.StateLaunching, Generation: 1, PluginContract: api.DaemonAPIVersion(),
 		BootTokenHash: supervise.HashBootToken("the previous daemon's launch"), ServingGeneration: 1,
-		Pending: &supervise.Delivery{ID: deliveryID, Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
+		ProjectReleaseStopped: releaseStopped,
+		Pending:               &supervise.Delivery{ID: deliveryID, Task: "plan the change", Phase: phase.Planning, Generation: 1, QueuedAt: time.Now().UTC()},
 	})
 
 	restore := func(st *store.Store) (*supervision, *fake.Runtime, []claim.Token) {
@@ -73,6 +89,21 @@ func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 	if len(unfinished) != 1 || unfinished[0] != token {
 		t.Fatalf("first boot restored unfinished claims %v, want %s alone", unfinished, token)
 	}
+	if !crashAfterRequeue {
+		if refused := first.launchUnfinished(ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+			t.Fatalf("first boot refused unfinished launches %v", refused)
+		}
+		launches := launchesOf(firstRuntime, token)
+		if len(launches) != 1 || launches[0].Spec.Generation != 2 {
+			t.Fatalf("first boot made replacement launches %+v, want one launch at generation 2", launches)
+		}
+		stored, found, err := firstStore.ReadClaim(ctx, token)
+		if err != nil || !found || stored.Generation != 2 || stored.Locator == nil || stored.ProjectReleaseStopped || stored.BootRelaunchOwed {
+			t.Fatalf("first boot recorded generation %d, locator %+v, release stop %t, relaunch owed %t (found %t, err %v), want the replacement process with both marks cleared",
+				stored.Generation, stored.Locator, stored.ProjectReleaseStopped, stored.BootRelaunchOwed, found, err)
+		}
+		return
+	}
 	machine, ok := first.supervisor.Machine(token)
 	if !ok {
 		t.Fatalf("first boot restored no machine for %s", token)
@@ -91,6 +122,10 @@ func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 	if err != nil || !found || requeued.State != supervise.StateQueued || requeued.Generation != 1 || requeued.Locator != nil {
 		t.Fatalf("after the first boot the reopened store holds state %s, generation %d, locator %+v (found %t, err %v), want queued at generation 1 with no process",
 			requeued.State, requeued.Generation, requeued.Locator, found, err)
+	}
+	if !requeued.BootRelaunchOwed || requeued.ProjectReleaseStopped != releaseStopped {
+		t.Fatalf("after the first boot's requeue, relaunch owed = %t and release stop = %t, want true and %t",
+			requeued.BootRelaunchOwed, requeued.ProjectReleaseStopped, releaseStopped)
 	}
 	if requeued.Pending == nil || requeued.Pending.ID != deliveryID {
 		t.Fatalf("the committed requeue left pending delivery %+v, want %s", requeued.Pending, deliveryID)
@@ -125,9 +160,9 @@ func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 
 	thirdStore := openStore()
 	settled, found, err := thirdStore.ReadClaim(ctx, token)
-	if err != nil || !found || settled.Generation != 2 || settled.Locator == nil {
-		t.Fatalf("the reopened store holds generation %d, locator %+v (found %t, err %v), want the replacement process at generation 2",
-			settled.Generation, settled.Locator, found, err)
+	if err != nil || !found || settled.Generation != 2 || settled.Locator == nil || settled.ProjectReleaseStopped || settled.BootRelaunchOwed {
+		t.Fatalf("the reopened store holds generation %d, locator %+v, release stop %t, relaunch owed %t (found %t, err %v), want the replacement process with both marks cleared",
+			settled.Generation, settled.Locator, settled.ProjectReleaseStopped, settled.BootRelaunchOwed, found, err)
 	}
 	third, thirdRuntime, unfinished := restore(thirdStore)
 	if len(unfinished) != 0 {

@@ -576,8 +576,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
 		native_task_start_binding = excluded.native_task_start_binding,
+		-- The release mark stays set while pacing holds a replacement launch.
 		boot_relaunch_owed = not $100::boolean and excluded.generation = claims.generation and not claims.over
-			and excluded.state in ('queued', 'launching') and excluded.locator is null and not excluded.release_stopped
+			and excluded.state in ('queued', 'launching') and excluded.locator is null
 			and not ((claims.stopped_start_row <> 0 or excluded.stopped_start_row <> 0)
 				and excluded.last_start_row <= greatest(claims.stopped_start_row, excluded.stopped_start_row, 0))
 			and (claims.boot_relaunch_owed or

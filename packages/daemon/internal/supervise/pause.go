@@ -29,7 +29,7 @@ func pauseHolding(deps *Deps, controller bool) (int64, bool) {
 
 func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
 	c := &m.claim
-	if c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() || c.ProjectReleased() || c.BootRelaunchCancelled {
+	if c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() || c.BootRelaunchCancelled {
 		return false, nil
 	}
 	reading, cancel := m.bounded(ctx)
@@ -39,7 +39,7 @@ func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("%w for %s: %w", ErrReadOwedRelaunch, c.Token, err)
 	}
 	c.BootRelaunchOwed = found && row.Generation == c.Generation && row.State == StateQueued && row.Locator == nil &&
-		!row.Over && !row.StopHolds() && !row.ProjectReleased() && row.BootRelaunchOwed
+		!row.Over && !row.StopHolds() && row.BootRelaunchOwed
 	return c.BootRelaunchOwed, nil
 }
 
