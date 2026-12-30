@@ -118,6 +118,11 @@ export interface ItemNumbers {
     canonical?: NativeCost;
   };
   sources: ItemSources;
+  /**
+   * The window the item route read, as its answer's `window` gives it: the requested window, less
+   * any part the read model does not hold.
+   */
+  window?: { from: string; to: string };
   issues?: IssueSamples;
   /** Internal durations from a reader in this process. The item answer shows milliseconds. */
   durationsNs?: ComparisonDurationsNs;
@@ -279,6 +284,15 @@ function joined(reasons: (string | null)[]): string | null {
  */
 function windowOf(answer: ItemNumbers, from: number, to: number) {
   const { delivered, total, cost, sources } = answer;
+  // API design, "The comparison": "Each number of a selection or a period is the item route's
+  // number for the same experiment and window", so a window the item route read only in part is
+  // labelled with the bounds it read, not the requested ones.
+  const bound = (read: string | undefined, ms: number) => {
+    const ns = read === undefined ? null : utcNanos(read);
+    return typeof ns === "bigint" && ns !== BigInt(4 * ms) * quarterMsNs
+      ? rfc3339(Number(ns / quarterMsNs) / 4)
+      : rfc3339(ms);
+  };
   const sessions = behind(sources.sessions, to, "session records");
   const calls = behind(sources.calls, to, "model calls");
   const merges = behind(sources.merges, to, "merge facts");
@@ -357,8 +371,8 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     durationsNs: answer.durationsNs,
   };
   const shown: WindowAnswer = {
-    from: rfc3339(from),
-    to: rfc3339(to),
+    from: bound(answer.window?.from, from),
+    to: bound(answer.window?.to, to),
     proofs: measured.proofs.value,
     proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
     work_ms: shownMs(partOf("work"), work),

@@ -573,6 +573,34 @@ test("the comparison answers both selections and their periods, and refuses a ke
 
 const liveItem = "/api/v2/projects/ACME/activity/experiments/experiment%3Aforest-exp-a";
 
+test("the comparison labels a window that the item route read only in part with the bounds the item route read", async () => {
+  using model = experimentModel();
+  withProject(model);
+  // The read model holds 26 December; the compared selection runs 4 hours past its end.
+  const query = {
+    ...comparison,
+    compare_from: "2026-12-26T20:00:00Z",
+    compare_to: "2026-12-27T04:00:00Z",
+  };
+  const answered = await get(model, comparisonPath, query);
+  expect(answered.status).toBe(200);
+  const bounds = ({ from, to }: { from: string; to: string }) => [from, to];
+  const [baseline, compared] = answered.body.selections;
+  expect(bounds(baseline)).toEqual(["2026-12-26T00:00:00Z", "2026-12-26T08:00:00Z"]);
+  expect([compared, ...compared.periods].map(bounds)).toEqual([
+    ["2026-12-26T20:00:00Z", "2026-12-27T00:00:00Z"],
+    ["2026-12-26T20:00:00Z", "2026-12-26T22:00:00Z"],
+    ["2026-12-26T22:00:00Z", "2026-12-27T00:00:00Z"],
+    // A period wholly outside the read model reads none of it, so it keeps the requested bounds.
+    ["2026-12-27T00:00:00Z", "2026-12-27T02:00:00Z"],
+    ["2026-12-27T02:00:00Z", "2026-12-27T04:00:00Z"],
+  ]);
+  const item = await get(model, liveItem, { from: query.compare_from, to: query.compare_to });
+  expect([item.status, Date.parse(item.body.window.from), Date.parse(item.body.window.to)]).toEqual(
+    [200, Date.parse(compared.from), Date.parse(compared.to)]
+  );
+});
+
 async function itemSchema(model: Model) {
   const document = await get(model, "/api/v2/openapi");
   return z.fromJSONSchema(
