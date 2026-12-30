@@ -1803,7 +1803,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
 	}
-	markedBefore := anchoredMarkSet(tree.node)
+	markedBefore := anchoredMarkSplits(tree.node)
 	var removedMarks map[pmdoc.MarkRef]markRecord
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
@@ -1868,7 +1868,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 			}
 		}
 		if len(markedBefore) > 0 {
-			markedAfter := anchoredMarkSet(next)
+			markedAfter := anchoredMarkSplits(next)
 			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}

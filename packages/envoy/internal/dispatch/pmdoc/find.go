@@ -1259,22 +1259,92 @@ type MarkFound struct {
 	Range Range
 	Quote string
 	Attrs MarkAttrs
+	later []markedBlock
+}
+
+type markedBlock struct{ quoted, from, before int }
+
+func (f MarkFound) BlocksContaining(quote string) []MarkFound {
+	if len(f.later) == 0 || quote == "" {
+		return nil
+	}
+	blockAt := func(offset int) int {
+		return sort.Search(len(f.later), func(index int) bool { return f.later[index].quoted > offset })
+	}
+	var groups []MarkFound
+	ended := -1
+	for from := 0; ; {
+		at := strings.Index(f.Quote[from:], quote)
+		if at < 0 {
+			return groups
+		}
+		first, last := blockAt(from+at), blockAt(from+at+len(quote))
+		if last == ended {
+			groups = groups[:len(groups)-1]
+		}
+		ended = last
+		groups = append(groups, f.blocks(first, last))
+		if first == len(f.later) {
+			return groups
+		}
+		from = f.later[first].quoted
+	}
+}
+
+func (f MarkFound) BlocksFrom(block Range) (MarkFound, bool) {
+	if block.From <= f.Range.From && f.Range.From < block.To {
+		return f, true
+	}
+	first := sort.Search(len(f.later), func(index int) bool { return f.later[index].from >= block.From })
+	if first == len(f.later) || f.later[first].from >= block.To {
+		return MarkFound{}, false
+	}
+	return f.blocks(first+1, len(f.later)), true
+}
+
+func (f MarkFound) blocks(first, last int) MarkFound {
+	group := MarkFound{Range: f.Range, Attrs: f.Attrs}
+	from, to := 0, len(f.Quote)
+	if first > 0 {
+		from, group.Range.From = f.later[first-1].quoted, f.later[first-1].from
+	}
+	if last < len(f.later) {
+		to, group.Range.To = f.later[last].quoted-1, f.later[last].before
+	}
+	group.Quote = f.Quote[from:to]
+	return group
 }
 
 func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
+	places := findMarkPlaces(doc, keys, true)
+	found := make(map[MarkRef]MarkFound, len(places))
+	for key, at := range places {
+		found[key] = at[0]
+	}
+	return found
+}
+
+func FindMarkPlaces(doc *Node, keys []MarkRef) map[MarkRef][]MarkFound {
+	return findMarkPlaces(doc, keys, false)
+}
+
+func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]MarkFound {
 	if len(keys) == 0 {
-		return map[MarkRef]MarkFound{}
+		return nil
 	}
 	wanted := make(map[MarkRef]*markSearch, len(keys))
 	for _, key := range keys {
 		if _, ok := wanted[key]; !ok {
-			wanted[key] = &markSearch{last: -1}
+			wanted[key] = &markSearch{}
 		}
 	}
 	unfinished := len(wanted)
 	var open []*markSearch
-	run := 0
+	run, block := 0, 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if isTextblock(node.Type) {
+			block++
+		}
 		if node.Type != "text" {
 			return true
 		}
@@ -1289,12 +1359,13 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				continue
 			}
 			search.run = run
-			if search.state == markUnseen {
+			if search.state == markOutside {
 				search.state = markOpen
+				search.last, search.block = -1, block
 				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
 				open = append(open, search)
 			}
-			search.add(node.Text, pos, end)
+			search.add(node.Text, pos, end, block)
 		}
 		kept := open[:0]
 		for _, search := range open {
@@ -1303,7 +1374,10 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				continue
 			}
 			search.close()
-			unfinished--
+			if firstOnly {
+				search.state = markClosed
+				unfinished--
+			}
 		}
 		clear(open[len(kept):])
 		open = kept
@@ -1312,33 +1386,36 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 	for _, search := range open {
 		search.close()
 	}
-	found := make(map[MarkRef]MarkFound, len(wanted))
+	places := make(map[MarkRef][]MarkFound, len(wanted))
 	for key, search := range wanted {
-		if search.state != markUnseen {
-			found[key] = search.found
+		if len(search.places) > 0 {
+			places[key] = search.places
 		}
 	}
-	return found
+	return places
 }
 
 type markSearchState uint8
 
 const (
-	markUnseen markSearchState = iota
+	markOutside markSearchState = iota
 	markOpen
 	markClosed
 )
 
 type markSearch struct {
 	state   markSearchState
+	places  []MarkFound
 	found   MarkFound
 	run     int
+	block   int
 	quote   strings.Builder
 	last    int
 	pending []int
 }
 
-func (s *markSearch) add(text string, pos, end int) {
+func (s *markSearch) add(text string, pos, end, block int) {
+	before := s.found.Range.To
 	s.found.Range.To = end
 	flushed := 0
 	for flushed < len(s.pending) && s.pending[flushed] < end {
@@ -1350,7 +1427,11 @@ func (s *markSearch) add(text string, pos, end int) {
 		s.pending = append(s.pending, pos)
 		return
 	}
-	s.write(text, pos, end)
+	if s.block != block {
+		s.block = block
+		s.found.later = append(s.found.later, markedBlock{quoted: s.quote.Len() + 1, from: pos, before: before})
+	}
+	s.write(nulAsReplacement(text), pos, end)
 }
 
 func (s *markSearch) write(text string, pos, end int) {
@@ -1362,8 +1443,9 @@ func (s *markSearch) write(text string, pos, end int) {
 }
 
 func (s *markSearch) close() {
-	s.state = markClosed
-	s.found.Quote = nulAsReplacement(s.quote.String())
+	s.state = markOutside
+	s.found.Quote = s.quote.String()
+	s.places = append(s.places, s.found)
 	s.quote = strings.Builder{}
 	s.pending = nil
 }
@@ -1385,16 +1467,20 @@ type MarkRef struct {
 
 type Marked struct {
 	MarkRef
-	By string
+	By    string
+	Split bool
 }
 
 func ListMarks(doc *Node) []Marked {
-	seen := make(map[MarkRef]struct{})
+	seen := make(map[MarkRef]int)
 	var marked []Marked
+	var lastRun []int
+	run := 0
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "text" {
 			return true
 		}
+		run++
 		for _, mark := range node.Marks {
 			if !strings.HasPrefix(mark.Type, "proof") && mark.Type != "dispatchAsk" {
 				continue
@@ -1404,12 +1490,15 @@ func ListMarks(doc *Node) []Marked {
 				continue
 			}
 			ref := MarkRef{Type: mark.Type, ID: id}
-			if _, ok := seen[ref]; ok {
+			if at, ok := seen[ref]; ok {
+				marked[at].Split = marked[at].Split || lastRun[at] < run-1
+				lastRun[at] = run
 				continue
 			}
-			seen[ref] = struct{}{}
+			seen[ref] = len(marked)
 			by := mark.Attrs.By().Value()
 			marked = append(marked, Marked{MarkRef: ref, By: by})
+			lastRun = append(lastRun, run)
 		}
 		return true
 	})

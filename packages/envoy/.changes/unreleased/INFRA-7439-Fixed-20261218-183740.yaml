@@ -33,7 +33,14 @@ body: |-
   `orphaned_before`); a block written under the id before the refresh is not told from the block
   that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
   that block stands, and a comment made beside a peer's repeated id names no block until the
-  settlement repairs it. An upload marks an anchor again only in the block that stands for its
+  settlement repairs it. A copy of commented words can carry the comment's mark, so one mark can
+  cover several places. While it does, or where a closed row's mark covers other words than its
+  quote, no refresh moves the row to another block: the row keeps its block id while that block
+  stands and loses it otherwise. An upload over several places marks the comment's own again, and
+  leaves the comment an orphan where the text shows none: it takes a place in the comment's block
+  that holds the quote, then the only place in that block where the quote is the words of the
+  first place in the document, then the first place that holds the quote.
+  An upload marks an anchor again only in the block that stands for its
   own, judged by the content Markdown can write. An unchanged block needs agreement from every
   strict and loose best reading. A changed block needs agreement from every strict and edited
   best reading, membership in every longest in-order run with no edit pinned, and no loose best
@@ -44,7 +51,7 @@ body: |-
   An upload that rewrites a commented paragraph as
   front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
   differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
-  a row only to the block that holds its own mark. A background pass under the lease
+  a row only to the block that holds its own mark, and pins no row whose mark covers several places. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
   form into its canonical spelling, so a process whose roles include worker opens one more
   connection, which the Pulumi component's `dispatchConnectionsPerPod` counts.

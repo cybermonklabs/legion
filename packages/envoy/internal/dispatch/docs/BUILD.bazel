@@ -535,6 +535,7 @@ go_test(
         "margin_equivalence_fixtures_test.go",
         "margin_equivalence_flows_test.go",
         "margin_equivalence_test.go",
+        "mark_places_test.go",
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "mutation_test.go",

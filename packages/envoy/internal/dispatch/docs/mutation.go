@@ -166,7 +166,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
-	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment, op.settles); err != nil {
+	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.tree, actor, op.decidedComment, op.settles, false); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
 	op.write.anchorsTree = rendered.tree
@@ -271,8 +271,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
 	}
-	if was := anchoredMarkSet(before.Node()); len(was) > 0 {
-		removed, err := recordRemovedMarkBlocks(write.removedMarkBlocks, before.Node(), was, anchoredMarkSet(tree.Node()))
+	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
+		removed, err := recordRemovedMarkBlocks(write.removedMarkBlocks, before.Node(), was, anchoredMarkSplits(tree.Node()))
 		if err != nil {
 			return err
 		}
@@ -812,7 +812,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			for index, row := range anchors {
 				keys[index] = row.markRef()
 			}
-			marks := pmdoc.FindMarks(current, keys)
 			stands, err := upload.stands.In(current, target)
 			if err != nil {
 				return err
@@ -821,6 +820,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				live: current, target: target, stands: stands, aligned: upload.stands,
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
+			marks := placing.choose(anchors, pmdoc.FindMarkPlaces(current, keys))
 			var places map[pmdoc.MarkRef]pmdoc.Range
 			if places, decided, orphans, err = placing.decide(anchors, marks); err != nil {
 				return err
@@ -2573,7 +2573,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 	}
 	if live := joinedLiveWrite(ctx, artifactID); live == nil || live.anchorsTree != tree {
-		if err := s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", spec.settlement); err != nil {
+		if err := s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", spec.settlement, false); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

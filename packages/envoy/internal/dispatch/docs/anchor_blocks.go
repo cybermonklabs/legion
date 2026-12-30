@@ -136,6 +136,9 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 	if err != nil {
 		return "", err
 	}
+	if len(pmdoc.MarkSpans(tree, ref.Type, ref.ID)) > 1 {
+		return "", nil
+	}
 	anchored, err := readAnchored(tree, MarkKind(ref.Type), ref.ID)
 	if errors.Is(err, ErrAnchorMissing) {
 		return "", nil

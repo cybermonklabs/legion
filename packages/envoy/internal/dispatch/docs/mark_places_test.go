@@ -1,0 +1,393 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const placesMarkID = "00000000-0000-4000-8000-0000000000f7"
+
+type placesDocument struct {
+	t          *testing.T
+	service    *Service
+	artifactID string
+	kind       string
+	mark       pmdoc.Mark
+	ids        map[string]string
+}
+
+type placesAnchor struct {
+	block, quote string
+	orphaned     bool
+	marked       string
+}
+
+func (kind placesKind) table() string { return anchorTable(string(kind.mark)) }
+
+type placesKind struct {
+	name, row string
+	mark      MarkKind
+	close     string
+}
+
+var (
+	placesOpenComment = placesKind{name: "an open comment", row: "comment", mark: MarkComment}
+	placesOpenAsk     = placesKind{name: "an open ask", row: "ask", mark: MarkAsk}
+	placesSuggestion  = placesKind{name: "an open suggestion", row: "suggestion", mark: MarkSuggestion}
+	placesResolved    = placesKind{name: "a resolved comment", row: "comment", mark: MarkComment,
+		close: `update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`}
+	placesAnswered = placesKind{name: "an answered ask", row: "ask", mark: MarkAsk,
+		close: `update asks set state = 'answered', answer = '{"text":"Yes."}' where id = $1`}
+	placesOpen   = []placesKind{placesOpenComment, placesOpenAsk, placesSuggestion}
+	placesClosed = []placesKind{placesResolved, placesAnswered}
+)
+
+func newPlacesDocument(t *testing.T, kind placesKind, holdsBlock bool) *placesDocument {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "a red\n\nseparator\n\nthe blue\n\ntail\n")
+	settleCurrentGeneration(t, service, artifactID)
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: kind.mark, ID: placesMarkID, By: model.Actor{Kind: "user", ID: "alice"},
+	}, "blue", nil)
+	if err != nil {
+		t.Fatalf("mark blue: %v", err)
+	}
+	insertAnchorRow(t, service, artifactID, kind.row, placesMarkID, placesMarkID, "blue")
+	ctx := context.Background()
+	if holdsBlock {
+		if _, err := service.store.Pool.Exec(ctx, `
+			update `+kind.table()+` set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text)) where id = $1
+		`, placesMarkID, anchored.BlockID); err != nil {
+			t.Fatalf("give the anchor its block: %v", err)
+		}
+	}
+	if kind.close != "" {
+		if _, err := service.store.Pool.Exec(ctx, kind.close, placesMarkID); err != nil {
+			t.Fatalf("close the anchor's row: %v", err)
+		}
+	}
+	document := &placesDocument{t: t, service: service, artifactID: artifactID, kind: kind.table(), ids: map[string]string{}}
+	tree := liveTree(t, service, artifactID)
+	for index, name := range []string{"red", "separator", "own", "tail"} {
+		document.ids[name] = tree.Children[index].ID()
+	}
+	attrs, found := pmdoc.FindMarkAttrs(tree, string(kind.mark), placesMarkID)
+	if !found {
+		t.Fatal("the document holds no mark after its create")
+	}
+	document.mark = pmdoc.Mark{Type: string(kind.mark), Attrs: attrs}
+	return document
+}
+
+func (d *placesDocument) peerWrites(layout string) {
+	d.t.Helper()
+	editAsPeer(d.t, d.service, d.artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = nil
+		for _, line := range strings.Split(layout, "|") {
+			name, text, _ := strings.Cut(line, ":")
+			block := &pmdoc.Node{Type: "paragraph"}
+			if id := d.ids[name]; id != "" {
+				block.Attrs.BlockID = pmdoc.Some(id)
+			}
+			for marked := false; text != ""; marked = !marked {
+				part, rest, _ := strings.Cut(text, map[bool]string{false: "[", true: "]"}[marked])
+				if part != "" {
+					run := &pmdoc.Node{Type: "text", Text: part}
+					if marked {
+						run.Marks = []pmdoc.Mark{d.mark}
+					}
+					block.Children = append(block.Children, run)
+				}
+				text = rest
+			}
+			tree.Children = append(tree.Children, block)
+		}
+		return tree
+	})
+}
+
+func (d *placesDocument) settles(layout string) {
+	d.t.Helper()
+	d.peerWrites(layout)
+	settleCurrentGeneration(d.t, d.service, d.artifactID)
+}
+
+func (d *placesDocument) uploads(layout string) {
+	d.t.Helper()
+	var blocks []string
+	for _, line := range strings.Split(layout, "|") {
+		_, text, _ := strings.Cut(line, ":")
+		blocks = append(blocks, strings.NewReplacer("[", "", "]", "").Replace(text))
+	}
+	uploadDocumentVersion(d.t, d.service.store, d.service, d.artifactID, strings.Join(blocks, "\n\n")+" of the upload\n")
+	settleCurrentGeneration(d.t, d.service, d.artifactID)
+}
+
+func (d *placesDocument) applies(ops ...model.EditOp) {
+	d.t.Helper()
+	if _, err := joinedApplyOps(d.service, d.artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		d.t.Fatalf("apply the edit: %v", err)
+	}
+	settleCurrentGeneration(d.t, d.service, d.artifactID)
+}
+
+func (d *placesDocument) reads() placesAnchor {
+	d.t.Helper()
+	var encoded []byte
+	if err := d.service.store.Pool.QueryRow(context.Background(), `select anchor from `+d.kind+` where id = $1`, placesMarkID).Scan(&encoded); err != nil {
+		d.t.Fatalf("read the anchor: %v", err)
+	}
+	var anchor struct {
+		BlockID  string `json:"block_id"`
+		Quote    string `json:"quote"`
+		Orphaned bool   `json:"orphaned"`
+	}
+	if err := json.Unmarshal(encoded, &anchor); err != nil {
+		d.t.Fatalf("decode the anchor: %v", err)
+	}
+	read := placesAnchor{quote: anchor.Quote, orphaned: anchor.Orphaned}
+	if anchor.BlockID != "" {
+		read.block = "a block that stands nowhere"
+	}
+	for _, block := range persistedProofTree(d.t, d.service.store, d.artifactID).Children {
+		var text strings.Builder
+		for _, run := range block.Children {
+			shown := run.Text
+			for _, mark := range run.Marks {
+				if mark.Type == d.mark.Type {
+					shown = "[" + run.Text + "]"
+				}
+			}
+			text.WriteString(shown)
+		}
+		if block.ID() == anchor.BlockID && anchor.BlockID != "" {
+			read.block = strings.NewReplacer("[", "", "]", "").Replace(text.String())
+		}
+		if read.marked != "" {
+			read.marked += "|"
+		}
+		read.marked += text.String()
+	}
+	return read
+}
+
+const (
+	placesBoth    = "red:a [red]|separator:separator|own:the [blue]|tail:tail"
+	placesRedOnly = "red:a [red]|separator:separator|tail:tail"
+)
+
+func TestAMarkOnSeveralPlacesMovesNoAnchorsBlock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		kinds []placesKind
+		steps func(*placesDocument)
+		want  placesAnchor
+	}{
+		{
+			name: "an edit puts the mark on red too and changes no text", kinds: placesOpen,
+			steps: func(d *placesDocument) { d.settles(placesBoth) },
+			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+		},
+		{
+			name: "an edit puts the mark on red too and changes no text", kinds: placesClosed,
+			steps: func(d *placesDocument) { d.settles(placesBoth) },
+			want:  placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+		},
+		{
+			name: "then the tail's text changes", kinds: placesOpen,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a [red]|separator:separator|own:the [blue]|tail:tail one")
+			},
+			want: placesAnchor{block: "the blue", quote: "red", marked: "a [red]|separator|the [blue]|tail one"},
+		},
+		{
+			name: "a server operation on the tail beside both", kinds: placesOpen,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.applies(model.EditOp{Op: "replace", Find: "tail", With: "tail one"})
+			},
+			want: placesAnchor{block: "the blue", quote: "red", marked: "a [red]|separator|the [blue]|tail one"},
+		},
+		{
+			name: "red loses the mark again", kinds: placesOpen,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a red|separator:separator|own:the [blue]|tail:tail")
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
+		},
+		{
+			name: "red loses the mark again", kinds: placesClosed,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a red|separator:separator|own:the [blue]|tail:tail")
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"},
+		},
+		{
+			name: "blue is deleted and its block stands", kinds: placesClosed,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles("red:a [red]|separator:separator|own:the |tail:tail")
+			},
+			want: placesAnchor{block: "the ", quote: "blue", marked: "a [red]|separator|the |tail"},
+		},
+		{
+			name: "the block of blue is deleted with it", kinds: placesClosed,
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.settles(placesRedOnly)
+			},
+			want: placesAnchor{quote: "blue", marked: "a [red]|separator|tail"},
+		},
+		{
+			name: "one edit deletes the block of blue and then red", kinds: []placesKind{placesOpenComment, placesOpenAsk},
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.applies(model.EditOp{Op: "delete", Block: d.ids["own"]}, model.EditOp{Op: "delete", Find: "red"})
+			},
+			want: placesAnchor{quote: "blue", orphaned: true, marked: "a |separator|tail"},
+		},
+		{
+			name: "one edit deletes blue and then red, and both blocks stand", kinds: []placesKind{placesOpenComment, placesOpenAsk},
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.applies(model.EditOp{Op: "delete", Find: "blue"}, model.EditOp{Op: "delete", Find: "red"})
+			},
+			want: placesAnchor{block: "the ", quote: "blue", orphaned: true, marked: "a |separator|the |tail"},
+		},
+		{
+			name: "blue is deleted by an edit that did not settle, and a server operation deletes red", kinds: []placesKind{placesOpenComment},
+			steps: func(d *placesDocument) {
+				d.settles(placesBoth)
+				d.peerWrites("red:a [red]|separator:separator|own:the |tail:tail")
+				d.applies(model.EditOp{Op: "delete", Find: "red"})
+			},
+			want: placesAnchor{block: "the ", quote: "blue", orphaned: true, marked: "a |separator|the |tail"},
+		},
+		{
+			name: "an orphan's mark comes back on both and no text changes", kinds: []placesKind{placesOpenComment, placesOpenAsk},
+			steps: func(d *placesDocument) {
+				d.settles("red:a red|separator:separator|own:the blue|tail:tail")
+				d.settles(placesBoth)
+			},
+			want: placesAnchor{block: "the blue", quote: "blue", marked: "a [red]|separator|the [blue]|tail"},
+		},
+	} {
+		for _, kind := range row.kinds {
+			t.Run(kind.name+": "+row.name, func(t *testing.T) {
+				t.Parallel()
+				document := newPlacesDocument(t, kind, true)
+				row.steps(document)
+				if got := document.reads(); got != row.want {
+					t.Errorf("the anchor reads %+v, want %+v", got, row.want)
+				}
+			})
+		}
+	}
+}
+
+func TestTheAnchorBlockBackfillLeavesAMarkOnSeveralPlacesWithoutABlock(t *testing.T) {
+	t.Parallel()
+	document := newPlacesDocument(t, placesResolved, false)
+	document.settles(placesBoth)
+	report, err := document.service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill the anchor blocks: %v", err)
+	}
+	if report.Comments != 0 || report.Skipped != 1 {
+		t.Errorf("the backfill reports %#v, want the one row skipped", report)
+	}
+	if got := document.reads(); got.block != "" {
+		t.Errorf("the backfill gave the comment the block %q, want none", got.block)
+	}
+}
+
+func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
+	t.Parallel()
+	const tail = "|tail:tail"
+	for _, row := range []struct {
+		name, layout     string
+		settled, noBlock bool
+		block, quote     string
+		marked           string
+	}{
+		{name: "red above, blue in its block", layout: "red:a [red]|separator:separator|own:the [blue]",
+			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
+		{name: "red above, blue in its block, after a refresh", layout: "red:a [red]|separator:separator|own:the [blue]", settled: true,
+			block: "the blue", quote: "blue", marked: "a red|separator|the [blue]"},
+		{name: "red and blue! in its block", layout: "separator:separator|own:the [red] and [blue!]",
+			block: "the red and blue!", quote: "blue!", marked: "separator|the red and [blue!]"},
+		{name: "blue in its block, a copy below", layout: "own:the [blue]|separator:separator|red:a [blue]",
+			block: "the blue", quote: "blue", marked: "the [blue]|separator|a blue"},
+		{name: "blue! in its block, a copy below", layout: "own:the [blue!]|separator:separator|red:a [blue]",
+			block: "the blue!", quote: "blue!", marked: "the [blue!]|separator|a blue"},
+		{name: "a copy above, blue! in its block", layout: "red:a [blue]|separator:separator|own:the [blue!]",
+			block: "the blue!", quote: "blue!", marked: "a blue|separator|the [blue!]"},
+		{name: "blue! and an unedited copy behind it in its block", layout: "separator:separator|own:the [blue!] and [blue]",
+			block: "the blue! and blue", quote: "blue!", marked: "separator|the [blue!] and blue"},
+		{name: "red in its block, blue in the block that Enter made", layout: "separator:separator|own:the [red] and|:then [blue]",
+			block: "then blue", quote: "blue", marked: "separator|the red and|then [blue]"},
+		{name: "red in its block, blue! in the block that Enter made", layout: "separator:separator|own:the [red] and|:then [blue!]",
+			block: "then blue!", quote: "blue!", marked: "separator|the red and|then [blue!]"},
+		{name: "azure in its block, a copy below", layout: "own:the [azure]|separator:separator|red:a [blue]",
+			block: "a blue", quote: "blue", marked: "the azure|separator|a [blue]"},
+		{name: "a copy above, azure in its block", layout: "red:a [blue]|separator:separator|own:the [azure]",
+			block: "the azure", quote: "azure", marked: "a blue|separator|the [azure]"},
+		{name: "two edited copies, its block gone", layout: "red:a [red]|separator:separator|:the [green]",
+			quote: "blue", marked: "a red|separator|the green"},
+		{name: "red in its block, green in another, blue deleted", layout: "separator:separator|own:the [red]|red:a [green]",
+			quote: "blue", marked: "separator|the red|a green"},
+		{name: "green in another block, blue deleted", layout: "red:a [green]|separator:separator|own:the rest",
+			quote: "blue", marked: "a green|separator|the rest"},
+		{name: "azure in its block", layout: "red:a red|separator:separator|own:the [azure]",
+			block: "the azure", quote: "azure", marked: "a red|separator|the [azure]"},
+		{name: "azure, and the anchor names no block", layout: "red:a red|separator:separator|own:the [azure]", noBlock: true,
+			block: "the azure", quote: "azure", marked: "a red|separator|the [azure]"},
+		{name: "the whole paragraph blue, its copy red directly below", layout: "separator:separator|own:[blue]|red:[red]",
+			block: "blue", quote: "blue", marked: "separator|[blue]|red"},
+		{name: "the copy red directly above the whole paragraph blue", layout: "separator:separator|red:[red]|own:[blue]",
+			block: "blue", quote: "blue", marked: "separator|red|[blue]"},
+		{name: "azure is the whole paragraph, a copy directly above", layout: "separator:separator|red:[red]|own:[azure]",
+			block: "azure", quote: "azure", marked: "separator|red|[azure]"},
+		{name: "azure is the whole paragraph, a copy directly below", layout: "separator:separator|own:[azure]|red:[red]",
+			block: "azure", quote: "azure red", marked: "separator|[azure]|[red]"},
+		{name: "an empty paragraph between blue and its copy red", layout: "separator:separator|own:[blue]|:|red:[red]",
+			block: "blue", quote: "blue", marked: "separator|[blue]|red"},
+		{name: "Enter before blue, its copy red directly below", layout: "separator:separator|own:the|:[blue]|red:[red]",
+			block: "blue", quote: "blue", marked: "separator|the|[blue]|red"},
+		{name: "Enter inside blue", layout: "separator:separator|own:the [bl]|:[ue] and",
+			block: "the bl", quote: "bl ue", marked: "separator|the [bl]|[ue] and"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, placesOpenComment, !row.noBlock)
+			layout := row.layout + tail
+			document.peerWrites(layout)
+			if row.settled {
+				settleCurrentGeneration(t, document.service, document.artifactID)
+				layout += " one"
+				document.settles(layout)
+				if got := document.reads().quote; got != "red" {
+					t.Fatalf("the refresh left the quote %q, want red, the first place's text", got)
+				}
+			}
+			document.uploads(layout)
+			want := placesAnchor{block: row.block, quote: row.quote, orphaned: !strings.Contains(row.marked, "["),
+				marked: row.marked + "|" + strings.TrimPrefix(layout[strings.LastIndex(layout, "|"):], "|tail:") + " of the upload"}
+			if got := document.reads(); got != want {
+				t.Errorf("the anchor reads %+v, want %+v", got, want)
+			}
+		})
+	}
+}

@@ -3,7 +3,10 @@ package docs
 import (
 	"math"
 	"slices"
+	"strings"
+	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -12,6 +15,75 @@ type uploadAnchors struct {
 	liveQuotes, uploaded *pmdoc.QuoteFinder
 	stands               map[*pmdoc.Node]*pmdoc.Node
 	aligned              *pmdoc.StandIns
+}
+
+func (u uploadAnchors) choose(rows []anchoredMark, found map[pmdoc.MarkRef][]pmdoc.MarkFound) map[pmdoc.MarkRef]pmdoc.MarkFound {
+	named := sync.OnceValue(func() map[string][]pmdoc.Range {
+		ids := make(map[string]struct{}, len(rows))
+		for _, row := range rows {
+			if row.anchor.BlockID != nil {
+				ids[*row.anchor.BlockID] = struct{}{}
+			}
+		}
+		return pmdoc.BlockIDSpans(u.live, ids)
+	})
+	chosen := make(map[pmdoc.MarkRef]pmdoc.MarkFound, len(found))
+	for _, row := range rows {
+		ref := row.markRef()
+		if runs := found[ref]; len(runs) > 0 && chosen[ref].Quote == "" {
+			chosen[ref] = commentPlace(row.anchor, runs, named)
+		}
+	}
+	return chosen
+}
+
+func commentPlace(anchor model.Anchor, runs []pmdoc.MarkFound, named func() map[string][]pmdoc.Range) pmdoc.MarkFound {
+	places := make([]pmdoc.MarkFound, 0, len(runs))
+	for _, run := range runs {
+		if groups := run.BlocksContaining(anchor.Quote); len(groups) > 0 {
+			places = append(places, groups...)
+		} else {
+			places = append(places, run)
+		}
+	}
+	quoted := func(place pmdoc.MarkFound) bool { return strings.Contains(anchorQuote(place.Quote), anchor.Quote) }
+	if len(places) == 1 && quoted(places[0]) {
+		return places[0]
+	}
+	namesNone := anchor.BlockID == nil || *anchor.BlockID == ""
+	var blocks []pmdoc.Range
+	if !namesNone {
+		blocks = named()[*anchor.BlockID]
+	}
+	var inBlock []pmdoc.MarkFound
+	for _, place := range places {
+		if slices.ContainsFunc(blocks, func(block pmdoc.Range) bool {
+			return block.From <= place.Range.From && place.Range.To <= block.To
+		}) {
+			inBlock = append(inBlock, place)
+		}
+	}
+	if at := slices.IndexFunc(inBlock, quoted); at >= 0 {
+		return inBlock[at]
+	}
+	if len(inBlock) == 1 && anchorQuote(places[0].Quote) == anchor.Quote {
+		return inBlock[0]
+	}
+	if at := slices.IndexFunc(places, quoted); at >= 0 {
+		return places[at]
+	}
+	if len(places) > 1 {
+		return pmdoc.MarkFound{}
+	}
+	if namesNone {
+		return places[0]
+	}
+	for _, block := range blocks {
+		if own, lies := places[0].BlocksFrom(block); lies {
+			return own
+		}
+	}
+	return pmdoc.MarkFound{}
 }
 
 func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (

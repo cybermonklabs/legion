@@ -99,7 +99,7 @@ func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchor
 		if !judged {
 			continue
 		}
-		if _, recorded := w.markRecordOf(row); recorded {
+		if record, recorded := w.markRecordOf(row); recorded && record.kind != markUnknown {
 			continue
 		}
 		if w.uploadVerdicts == nil {
