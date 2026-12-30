@@ -28,6 +28,8 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
+		accessEpoch := h.Server.SocketAccess.Epoch()
+		h.refreshSocketReaders(g)
 		for h.runDue(g) {
 		}
 		now := h.Clock.Now()
@@ -45,6 +47,7 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-accessEpoch:
 		case <-g.wakeWork:
 		}
 	}
@@ -56,11 +59,18 @@ func (h *DeliveryHub) runDue(g *hubGeneration) bool {
 	var due *deliveryView
 	var dueAt time.Time
 	var cause string
+	var reader *deliverySub
 	for _, view := range g.views {
 		at, why, ok := view.dueAt()
-		if ok && !at.After(now) && (due == nil || at.Before(dueAt)) {
-			due, dueAt, cause = view, at, why
+		if !ok || at.After(now) || due != nil && !at.Before(dueAt) {
+			continue
 		}
+		if present := view.presentReader(); present != nil {
+			due, dueAt, cause, reader = view, at, why, present
+		}
+	}
+	if due != nil && due.spec.reader != nil {
+		due.spec.readerEpoch = reader.readerEpoch
 	}
 	h.mu.Unlock()
 	switch {
@@ -105,8 +115,13 @@ func (h *DeliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 		}
 	}
 	for _, view := range g.views {
-		if at, _, ok := view.dueAt(); ok {
+		if at, _, ok := view.dueAt(); ok && view.presentReader() != nil {
 			consider(at)
+		}
+		for sub := range view.subs {
+			if !sub.rereadAt.IsZero() {
+				consider(sub.rereadAt)
+			}
 		}
 	}
 	if g.known && g.fresh.lastReconcileAt != nil {
@@ -153,6 +168,10 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			err, refused = checkErr, false
 		}
 	}
+	missed := false
+	if err == nil && classes.Reads == viewReadsDelivery && spec.reader == nil {
+		missed, err = h.missedAccessChange(g.readContext(), view, spec)
+	}
 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
 	now := h.Clock.Now()
@@ -169,8 +188,9 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
+	case missed:
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		view.spec.readerEpoch = nil
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -180,12 +200,13 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				continue
 			}
 			sub.conn.Send(LiveRefusal(sub.id, code, message))
-			sub.told, sub.needsSnapshot = true, true
+			sub.told, sub.toldUnread, sub.needsSnapshot = true, false, true
 			sent++
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
+			sent = view.tellUnreadLocked()
 		}
 		if !view.dirty {
 			view.dirty, view.firstDirty, view.cause = true, now, cause
@@ -197,7 +218,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			read.seq, read.changedAt = 0, nil
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
+		view.body, view.bodyEpoch, view.seq, view.changedAt = &read.body, spec.readerEpoch, read.seq, read.changedAt
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
@@ -237,17 +258,6 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	if spec.reader != nil {
-		if current := h.Server.SocketAccess.Epoch(); spec.readerEpoch != current {
-			reader := *spec.reader
-			viewer, err := h.Server.ViewerOf(ctx, reader)
-			if err != nil {
-				return read, err
-			}
-			reader.Viewer = &viewer
-			spec.reader, spec.readerEpoch = &reader, current
-		}
-	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -257,7 +267,6 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
-	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
@@ -527,7 +536,7 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false
-		if g.known {
+		if g.known && !isLimited(sub.caller) {
 			sub.conn.Send(g.freshnessFrameLocked(g.sent))
 		}
 	}
@@ -536,9 +545,9 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 
 func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
-	sub.told = false
+	sub.told, sub.toldUnread = false, false
 	if sub.needsSnapshot {
-		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
+		h.sendBodyLocked(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -547,7 +556,7 @@ func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 		return false
 	}
 	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
-	sub.conn.Send(delta)
+	h.sendBodyLocked(sub, delta)
 	sub.revs = view.body.revs
 	return true
 }

@@ -116,6 +116,11 @@ func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
+			h.mu.Lock()
+			for _, view := range g.views {
+				view.tellUnreadLocked()
+			}
+			h.mu.Unlock()
 		}
 		return false
 	}
