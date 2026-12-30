@@ -138,7 +138,8 @@ const (
 // and a shorter Retry-After (held until the reset now, the Retry-After before). A 403 or a 429 with
 // no request remaining, a reset and GitHub's secondary or abuse wording is the secondary limit until
 // the reset, as before (githubrate.WordedKind): its hold holds every transport, not the REST calls
-// alone. No row holds as primary what Dispatch held as secondary before.
+// alone, and the GraphQL reading records it as secondary wherever in the body the wording is, in a
+// body that is no JSON too. No row holds as primary what Dispatch held as secondary before.
 func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -185,6 +186,9 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 			primary(10 * time.Minute), primary(10 * time.Minute), queryPrimary},
 		{"a 403 with no request remaining, a reset and GitHub's secondary wording", http.StatusForbidden,
 			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset), secondaryMessage,
+			secondary(10 * time.Minute), secondary(10 * time.Minute), querySecondary},
+		{"a 403 with no request remaining, a reset and GitHub's secondary wording in a body that is no JSON", http.StatusForbidden,
+			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset), `You have exceeded a secondary rate limit.`,
 			secondary(10 * time.Minute), secondary(10 * time.Minute), querySecondary},
 		{"a 403 whose message names a repository's rate limit", http.StatusForbidden, nil, `{"message":"Repository rate limit reached for this integration"}`,
 			secondary(time.Minute), secondary(time.Minute), querySecondary},

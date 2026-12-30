@@ -14,7 +14,9 @@ import (
 // holds for no shorter a wait and in no narrower a scope; class is the census's class of the same
 // answer, which the hold's kind differs from where a floor or HoldOf holds it. An answer of a status
 // the rule reads as no refusal, a 404 with a Retry-After or with no request remaining and a reset,
-// holds nothing unless its envelope names a limit, as the client held it before.
+// holds nothing unless its envelope names a limit, as the client held it before. A 403 or a 429
+// whose body carries GitHub's secondary or abuse wording outside a message, or in a body that is
+// no JSON, is the secondary limit even at a reset (WordedKind), as main held it.
 func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -57,6 +59,11 @@ func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 		{"a 403 with a RATE_LIMITED error", http.StatusForbidden, http.Header{}, rateLimited, SecondaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
 		{"a 400 with a RATE_LIMITED error", http.StatusBadRequest, http.Header{}, rateLimited, PrimaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
 		{"a 403 with GitHub's secondary wording and a Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"120"}}, secondaryTop, SecondaryLimit, 2 * time.Minute, true, []string{secondary}},
+		{"a 403 with no request remaining, a reset and GitHub's secondary wording in a body that is no JSON", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, secondary, SecondaryLimit, 10 * time.Minute, true, nil},
+		{"a 429 with no request remaining, a reset and GitHub's abuse wording outside its message", http.StatusTooManyRequests,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
+			`{"message":"Too many requests","detail":"You have triggered an abuse detection mechanism."}`, SecondaryLimit, 10 * time.Minute, true, nil},
 		{"a 502 with a RATE_LIMITED error", http.StatusBadGateway, http.Header{}, rateLimited, PrimaryLimit, time.Minute, false, []string{"RATE_LIMITED: " + primary}},
 		{"a 404 with a Retry-After", http.StatusNotFound, http.Header{"Retry-After": {"60"}}, notFound, NoLimit, 0, false, nil},
 		{"a 404 with no request remaining and a reset", http.StatusNotFound, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, notFound, NoLimit, 0, false, nil},

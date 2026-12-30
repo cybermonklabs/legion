@@ -221,9 +221,9 @@ func WordedKind(status int, kind LimitKind, body []byte) LimitKind {
 // it (QueryHoldOf).
 type QueryHold struct {
 	// Kind is NoLimit for an answer that holds nothing. Otherwise it is the kind of the first reading
-	// below that holds the answer: HoldOf's for an answer of a status the rule reads, the rule's
-	// (ruleKind) for a query's 200, which may be UnclassifiedLimit, else SecondaryLimit for a floor's
-	// hold that is Secondary and PrimaryLimit for one that is not.
+	// below that holds the answer: HoldOf's, as WordedKind reads it, for an answer of a status the
+	// rule reads, the rule's (ruleKind) for a query's 200, which may be UnclassifiedLimit, else
+	// SecondaryLimit for a floor's hold that is Secondary and PrimaryLimit for one that is not.
 	Kind LimitKind
 	// Wait is how long the hold lasts from now: the longest wait of the readings that hold it.
 	Wait time.Duration
@@ -243,12 +243,15 @@ type QueryHold struct {
 // QueryHoldOf is the hold of a GraphQL query's answer: the status, header and body (the body's first
 // bytes, all of them when whole) GitHub answered at now. It holds for the longest of:
 //  1. HoldOf's hold, for an answer of a status the refusal rule reads (isRuleRefusalStatus) but a
-//     422: the shared rule's hold of a refusal. An answer of any other status refused nothing, a 404
-//     with a Retry-After among them: it holds by the floors below alone, as the client held it
-//     before, and its caller gets GitHub's answer. A 422 is GitHub's answer to its caller too, as on
-//     main: its Retry-After and its wording hold nothing, and its authoritative rate headers
-//     (X-RateLimit-Remaining 0 and a reset) hold the queries after it until the reset, Answered,
-//     unless a floor below holds the answer itself;
+//     422: the shared rule's hold of a refusal, of the kind WordedKind reads, as on main: a 403 or
+//     a 429 whose body carries GitHub's secondary or abuse wording anywhere, in a message or not,
+//     is the secondary limit, which holds the installation's REST calls too, whatever its headers
+//     say. An answer of any other status refused nothing, a 404 with a Retry-After among them: it
+//     holds by the floors below alone, as the client held it before, and its caller gets GitHub's
+//     answer. A 422 is GitHub's answer to its caller too, as on main: its Retry-After and its
+//     wording hold nothing, and its authoritative rate headers (X-RateLimit-Remaining 0 and a
+//     reset) hold the queries after it until the reset, Answered, unless a floor below holds the
+//     answer itself;
 //  2. the rule's own reading of a query's 200 (the census's: readGraphQLRule and ruleKind), whose
 //     errors name a limit, for LimitWait;
 //  3. the envelope floor: an envelope whose top-level message or errors name a limit, an error typed
@@ -283,7 +286,7 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 		}
 	case isRuleRefusalStatus(status):
 		if kind, wait := HoldOf(status, header, body, whole, now); kind != NoLimit {
-			held(kind, wait)
+			held(WordedKind(status, kind, body), wait)
 		}
 	}
 	mentions := mentionsLimit(body)
