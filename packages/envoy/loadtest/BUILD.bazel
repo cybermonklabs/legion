@@ -372,6 +372,7 @@ go_library(
         "families.go",
         "fleet_peers.go",
         "free_database.go",
+        "gitfiles.go",
         "github_fake_window.go",
         "graph_walkable.go",
         "guard.go",
@@ -589,6 +590,7 @@ go_library(
         "step_files.go",
         "step_log.go",
         "stepcheck.go",
+        "stepprobe.go",
         "stub_request_lines.go",
         "stubbroker.go",
         "stubchat.go",
@@ -689,11 +691,11 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/gitblob",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/verify",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
@@ -793,7 +795,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -852,7 +853,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -937,7 +937,6 @@ go_test(
         "go_source_test.go",
         "guard_personal_linux_test.go",
         "guard_personal_other_test.go",
-        "guard_test.go",
         "heaponly_test.go",
         "help_test.go",
         "hold_check_test.go",
@@ -966,8 +965,6 @@ go_test(
         "lists_test.go",
         "locksampler_waitstart_test.go",
         "logger_test.go",
-        "loopseed_check_test.go",
-        "loopseed_export_test.go",
         "merge_state_github_test.go",
         "metrics_window_test.go",
         "mix_conditional_test.go",
@@ -992,7 +989,6 @@ go_test(
         "phase_receipts_test.go",
         "podcpu_test.go",
         "pr_subscribers_test.go",
-        "probe_test.go",
         "prodlatency_test.go",
         "read_limits_mix_test.go",
         "read_limits_preflight_test.go",
@@ -1011,7 +1007,6 @@ go_test(
         "report_test.go",
         "request_line_fixture_test.go",
         "request_line_forms_test.go",
-        "rosterfront_test.go",
         "route_counts_test.go",
         "routecensus_test.go",
         "routecost_test.go",
@@ -1022,7 +1017,6 @@ go_test(
         "search_times_test.go",
         "seed_asks_test.go",
         "seed_tree_test.go",
-        "seedfinish_test.go",
         "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
@@ -1030,6 +1024,7 @@ go_test(
         "sizing_test.go",
         "slot_readings_test.go",
         "step_files_test.go",
+        "stepprobe_test.go",
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
@@ -1073,14 +1068,14 @@ go_test(
         "routes-polls.txt",  # keep
         "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
         ":common_scripts",  # keep
         ":loadtest_exports",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_postgres",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
-        "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
@@ -1120,15 +1115,18 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1153,7 +1151,6 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1592,7 +1589,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/refs",
@@ -1990,8 +1986,6 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/indexupkeep",
-        "//packages/envoy/internal/dispatch/indexupkeep/namedtables",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -2127,6 +2121,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -2452,8 +2447,8 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -2568,6 +2563,7 @@ go_test(
         "//packages/envoy/infra/gcp:go_files",
     ],
     embed = [":loadtest_lib"],
+    env = {},
     services = ["postgres"],
     deps = [
         "//packages/envoy/agentloop",
@@ -2580,6 +2576,8 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/cipher",
@@ -2611,7 +2609,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@org_golang_google_api//option",
     ],
-    env = {},
 )
 
 # keep
@@ -3520,10 +3517,10 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -3598,7 +3595,7 @@ go_test(
     services = ["postgres"],
     tools = ["git"],
     deps = [
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -3620,7 +3617,7 @@ go_test(
     services = ["postgres"],
     tools = ["git"],
     deps = [
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -3643,7 +3640,7 @@ go_test(
     services = ["postgres"],
     tools = ["git"],
     deps = [
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -3666,7 +3663,7 @@ go_test(
     services = ["postgres"],
     tools = ["git"],
     deps = [
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

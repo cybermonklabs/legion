@@ -34,7 +34,10 @@ const (
 )
 
 func newAPI(base, token string, maxIdle int) *api {
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: keepingTransport(maxIdle), Timeout: apiRequestTimeout}}
+	forms := keepingTransport(maxIdle)
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: keepingTransport(maxIdle), Timeout: apiRequestTimeout},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 // driverIdleConns is more connections than one address has local ports for, so the driver closes none
@@ -49,10 +52,6 @@ func keepingTransport(maxIdle int) *http.Transport {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	forms := tr.Clone()
-	forms.DisableCompression = true
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
-		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 func noRedirectClient(timeout time.Duration) *http.Client {

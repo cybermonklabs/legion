@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -155,8 +156,8 @@ const eventHeadHole = "event_head"
 const (
 	rosterMiddleHole = "roster_middle"
 	rosterEndHole    = "roster_end"
-	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
-	rosterEndBack    = (rosterFrontFixtureLagMs + rosterFrontSpreadMs) * time.Millisecond
+	rosterMiddleBack = contracts.SessionHeartbeat / 2
+	rosterEndBack    = contracts.SessionHeartbeat
 )
 
 const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"

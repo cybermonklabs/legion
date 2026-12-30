@@ -96,6 +96,11 @@ type stubEmbedAnswer struct {
 	query     string
 }
 
+type stubEmbedDraw struct {
+	at    time.Time
+	delay time.Duration
+}
+
 type stubEmbedQueryDelays struct {
 	times []time.Duration
 	draw  string
