@@ -296,6 +296,9 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 		if err == nil && shared != nil {
 			updates, err = s.unstoredShare(query.Room, shared)
 		}
+		if err == nil && len(updates) > 0 {
+			updates, err = deletionsOf(updates)
+		}
 		if err != nil {
 			r.service.log().Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
 				"room", query.Room, "error", err)
@@ -304,7 +307,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 		if len(updates) > roomShareLimit {
 			answer.TooLarge, updates = true, nil
 		}
-		r.send(ctx, query, answer, s.connectedActors(query.Room), updates)
+		r.send(ctx, query, answer, kindsAndIDsOf(s.connectedActors(query.Room)), updates)
 	case roomQueryFlush:
 		classes := s.unstoredSnapshot(query.Room, live)
 		s.hooks.releaseFlushHold(query.Room)
@@ -426,6 +429,14 @@ func (s *Service) connectedActors(room string) []model.Actor {
 	return actorSlice(distinct)
 }
 
+func kindsAndIDsOf(actors []model.Actor) []model.Actor {
+	named := make([]model.Actor, 0, len(actors))
+	for _, actor := range actors {
+		named = append(named, model.Actor{Kind: actor.Kind, ID: actor.ID})
+	}
+	return named
+}
+
 func (s *Service) unstoredSnapshot(room string, live *crdt.Doc) []*queuedClass {
 	s.observeRoomDoc(room, live)
 	instance := s.instanceOf(live)
@@ -445,6 +456,18 @@ func (s *Service) unstoredShare(room string, live *crdt.Doc) ([]byte, error) {
 		updates = append(updates, class.update)
 	}
 	return mergeUpdates(updates)
+}
+
+func deletionsOf(update []byte) ([]byte, error) {
+	_, end, err := crdt.ParseUpdateMeta(update)
+	if err != nil {
+		return nil, fmt.Errorf("read where an update's structs end: %w", err)
+	}
+	deletions, err := crdt.DiffUpdateV1(update, end)
+	if err != nil {
+		return nil, fmt.Errorf("cut an update to its deletions: %w", err)
+	}
+	return deletions, nil
 }
 
 func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedClass) error {

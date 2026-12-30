@@ -104,6 +104,10 @@ Document rooms use Postgres, not NATS, so a bus outage alone does not stop room 
 Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
 A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
+Before an agent's write is stored, its process asks the others for the edits that their rooms have not stored yet, to see whether one of them deletes the text that the agent wrote.
+Every login that may connect to the database can `LISTEN` to the answers, so an answer holds only the deletions of those edits, and names a reader of the room by kind and id alone.
+An answer can't say which block has an id now, because a writer can type an id (`:::ask{#some-words}`).
+An editor moves a block by rewriting blocks in place and swapping their ids, so the asking process takes the agent's text for lost once its block's id is deleted, even if the block was moved back before its room stored the move: judged by the text alone, a write would be stored in another block.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.

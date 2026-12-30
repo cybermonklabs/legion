@@ -253,7 +253,9 @@ func (s *Service) lostWriteParticipants(room string, actor *model.Actor, answers
 	}
 	for _, answer := range answers {
 		for _, connected := range answer.actors {
-			participants[actorKey(connected)] = connected
+			if _, held := participants[actorKey(connected)]; !held {
+				participants[actorKey(connected)] = connected
+			}
 		}
 	}
 	if actor != nil {

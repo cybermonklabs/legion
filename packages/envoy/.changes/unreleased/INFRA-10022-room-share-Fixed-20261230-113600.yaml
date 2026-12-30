@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A database login that listens on Dispatch's notification channels no longer gets text that people
+  type into a document. Before an agent's write is stored, the server asks the others whether
+  somebody has deleted the text that the agent wrote. An answer held all edits that were not stored
+  yet, and now holds only what they delete: where, and how much. It also names who has the document
+  open, now by kind and id alone and no longer with, for example, a session's owner and the scopes
+  of its credential. So in a `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, a participant on another server
+  is named by its kind and id alone, without `owner`, `act`, `project` and `proven`. If somebody on
+  another server moves the very block that an agent is editing and moves it back before the move is
+  saved, the agent's edit is refused with that 409 and has to be sent again. A long paste on another
+  server no longer makes the answer too large to judge the write by. While a release rolls, servers
+  of the release before still send the text until the last one has stopped.
+time: 2026-12-30T11:36:00Z
+custom:
+  Issue: INFRA-10022
