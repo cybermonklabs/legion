@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -83,8 +86,6 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 	}
 }
 
-// The bus ends a try that no stream takes shortly before the try's deadline. A deadline that has
-// passed ends such a try after one send, while the try's own context goes on.
 type passedDeadlines struct {
 	*clocktest.Fake
 	bounds []time.Duration
@@ -151,11 +152,9 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 				if send == 1 {
 					bound += row.late
 				}
-				// The clock stops where one publish would have ended: a try that may outlast it never ends.
 				clk.Advance(min(bound, began.Add(bus.PublishBound).Sub(clk.Now())))
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			// The first bound is the one that the tries share.
 			tries := clk.bounds[1:]
 			if want := row.untaken + row.sends; len(tries) != want {
 				t.Errorf("the exception had %d tries, want %d", len(tries), want)
@@ -265,6 +264,58 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 				t.Fatalf("an attempt record of %s is there: %t, want %t", sessionID, got, tc.wantAttempt)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAFailedFanoutToALiveSessionEndsAtTheTwentiethDeliveryOfAnOldTerm(t *testing.T) {
+	recorded := eventlinetest.Install(t, eventline.Listener, "fanout-last-try", time.Hour)
+	const consumer = "listener-fanout-last-try"
+	uri := testnats.URL(t)
+	acks, sub := watchAcks(t, uri), ackBoundSubscription(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	const sessionID, topic = "ses_fanout_last_try", "notifications.github.acme.fanout-last-try.mention"
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+		t.Fatalf("register %s's interest: %v", sessionID, err)
+	}
+	if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
+		t.Fatalf("register %s's entry: %v", sessionID, err)
+	}
+	testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
+		_, err := harness.sessions.Get(sessionID)
+		return err == nil
+	})
+	harness.config.undecided.begin(0, 0, time.Now().Add(-undecidedDelayMax))
+	handler := jetStreamDeliveryHandler(harness.config)
+	item := listenerTestEnvelope(topic, "fanout-last-try")
+	hand := func(delivered uint64) ackRecord {
+		msg := ackedDelivery(sub, consumer, 7, delivered)
+		msg.Subject, msg.Data = topic, marshalListenerEnvelope(t, item)
+		handler(context.Background(), msg)
+		return acks.answer(t, consumer, 7, delivered)
+	}
+	ended := map[string]any{"level": "WARN", "event_id": item.EventID, "delivered": float64(consumerMaxDeliver)}
+
+	if answer := hand(consumerMaxDeliver - 1); !answer.waited(durableRetryDelay) {
+		t.Fatalf("the 19th delivery was answered %s, want it sent back for %s", answer, durableRetryDelay)
+	}
+	if answer := hand(consumerMaxDeliver); !answer.acknowledged() {
+		t.Fatalf("the 20th delivery was answered %s, want an acknowledgement", answer)
+	}
+	durable := bus.ListenerDurable(harness.config.machineID)
+	if got := durableOutcomesOf(t, recorded, durable, 7, consumerMaxDeliver-1); !slices.Equal(got, []string{"nak"}) {
+		t.Errorf("the lines say the 19th delivery ended as %v, want one nak", got)
+	}
+	if got := durableOutcomesOf(t, recorded, durable, 7, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
+		t.Errorf("the lines say the 20th delivery ended as %v, want one give_up", got)
+	}
+	if lines := linesIn(harness.logs.String(), lastTryFailedLine, ended); len(lines) != 1 {
+		t.Fatalf("the last try logged %v, want one WARN %q:\n%s", lines, lastTryFailedLine, harness.logs.String())
 	}
 }
 

@@ -7,14 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -36,215 +36,181 @@ func (a *accountTokens) Read() (string, error) {
 
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
-type capturingHandler struct {
-	records *[]slog.Record
+func listenerClient(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
 }
 
-func (h capturingHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h capturingHandler) Handle(_ context.Context, r slog.Record) error {
-	*h.records = append(*h.records, r)
-	return nil
+type listenerSend struct {
+	listenerwire.SendRequest
+	method, path, bearer, reads string
 }
 
-func (h capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+type listenerStandIn struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	sends    []listenerSend
+	statuses []int
+}
 
-func (h capturingHandler) WithGroup(string) slog.Handler { return h }
-
-func TestNotifyPresentsTheAccountToken(t *testing.T) {
-	var gotMethod, gotPath, gotAuth string
-	var gotBody listenerwire.SendRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
-		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
-			t.Fatalf("decode body: %v", err)
+func startListener(t *testing.T, statuses ...int) *listenerStandIn {
+	t.Helper()
+	l := &listenerStandIn{statuses: statuses}
+	l.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		send := listenerSend{method: r.Method, path: r.URL.Path, bearer: r.Header.Get("Authorization"), reads: r.Header.Get(listenerwire.ReadsHeader)}
+		if err := json.NewDecoder(r.Body).Decode(&send.SendRequest); err != nil {
+			t.Errorf("decode a send: %v", err)
 		}
-		w.WriteHeader(200)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.sends = append(l.sends, send)
+		status := http.StatusOK
+		if len(l.statuses) > 0 {
+			status, l.statuses = l.statuses[0], l.statuses[1:]
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"event_id":"stored-` + send.IdempotencyKey + `"}`))
 	}))
-	defer srv.Close()
+	t.Cleanup(l.server.Close)
+	return l
+}
 
-	account := &accountTokens{tokens: []string{"account-token-1", "account-token-2"}}
-	e := Envoy{URL: srv.URL, Account: account, HTTP: srv.Client()}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-	if gotAuth != "Bearer account-token-1" {
-		t.Fatalf("authorization: got %q, want the account's token", gotAuth)
-	}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-	if gotAuth != "Bearer account-token-2" {
-		t.Fatalf("authorization: got %q, want the account's rotated token", gotAuth)
-	}
+func (l *listenerStandIn) envoy() *Envoy {
+	return &Envoy{URL: l.server.URL, Account: staticAccount("account-token"), HTTP: l.server.Client()}
+}
 
-	if gotMethod != http.MethodPost {
-		t.Fatalf("method: got %q, want POST", gotMethod)
-	}
-	if gotPath != "/v1/messages/send" {
-		t.Fatalf("path: got %q, want /v1/messages/send", gotPath)
-	}
-	if gotBody.TargetSession != "sess-123" {
-		t.Fatalf("target_session: got %q, want %q", gotBody.TargetSession, "sess-123")
-	}
-	if gotBody.Source != "envoy" {
-		t.Fatalf("source: got %q, want %q (contracts.Envelope.Validate's enum has no agent-secrets entry)", gotBody.Source, "envoy")
-	}
-	if gotBody.Message != "secret request approved" {
-		t.Fatalf("message: got %q, want %q", gotBody.Message, "secret request approved")
-	}
+func (l *listenerStandIn) sent() []listenerSend {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sent := l.sends
+	l.sends = nil
+	return sent
+}
 
-	if gotBody.Payload == nil {
-		t.Fatal("the send carried no payload")
+// With no lane named, a wake goes to the listener's send route as the broker's own account, whose
+// token is read for each call, and the broker writes one line with the event the listener stored and
+// the session.
+func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
+	t.Parallel()
+	listener, now := startListener(t), time.Now()
+	capture := &logtest.Recorder{}
+	envoy := listener.envoy()
+	envoy.Account = &accountTokens{tokens: []string{"account-token-1", "account-token-2"}}
+	w := &Wakes{Pool: storetest.Open(t).Pool, Listener: envoy, Log: slog.New(capture)}
+	for _, bearer := range []string{"Bearer account-token-1", "Bearer account-token-2"} {
+		record(t, w, "sess-123", requestID, "expired", now)
+		before := len(linesAt(capture, slog.LevelInfo))
+		sendOwed(t, w, now)
+		sent := listener.sent()
+		if len(sent) != 1 {
+			t.Fatalf("the listener was sent %d wakes; want one", len(sent))
+		}
+		got := sent[0]
+		if got.method != http.MethodPost || got.path != "/v1/messages/send" || got.bearer != bearer {
+			t.Fatalf("the broker sent %s %s with %q; want POST /v1/messages/send with %q", got.method, got.path, got.bearer, bearer)
+		}
+		if got.TargetSession != "sess-123" || got.Source != "envoy" || got.Message != "secret request expired" || got.Payload == nil {
+			t.Fatalf("the broker sent %+v; want session sess-123 told by envoy that its secret request expired", got.SendRequest)
+		}
+		var payload secretRequestPayload
+		if err := json.Unmarshal([]byte(*got.Payload), &payload); err != nil || payload != (secretRequestPayload{"secret-request", requestID, "expired"}) {
+			t.Fatalf("the wake's payload is %s, %v", *got.Payload, err)
+		}
+		lines := linesAt(capture, slog.LevelInfo)[before:]
+		if len(lines) != 1 || lines[0]["event_id"] != "stored-"+got.IdempotencyKey || lines[0]["session"] != "sess-123" {
+			t.Fatalf("the broker logged %v; want one line with the stored event and its session", lines)
+		}
 	}
-	var payload secretRequestPayload
-	if err := json.Unmarshal([]byte(*gotBody.Payload), &payload); err != nil {
-		t.Fatalf("payload is not JSON-encoded text: %v", err)
-	}
-	if payload.Type != "secret-request" {
-		t.Fatalf("payload.type: got %q, want %q", payload.Type, "secret-request")
-	}
-	if payload.RequestID != "req-456" {
-		t.Fatalf("payload.request_id: got %q, want %q", payload.RequestID, "req-456")
-	}
-	if payload.State != "approved" {
-		t.Fatalf("payload.state: got %q, want %q", payload.State, "approved")
+	if left := owedIn(t, w.Pool); len(left) != 0 {
+		t.Fatalf("the broker still owes %+v", left)
 	}
 }
 
-type noticeListener struct {
-	answers []int
-	taken   []string
-	keys    []string
-	stored  int
-}
-
-const answerLost = 0
-
-func (l *noticeListener) RoundTrip(r *http.Request) (*http.Response, error) {
-	status := l.answers[len(l.keys)]
-	var sent listenerwire.SendRequest
-	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-		return nil, err
-	}
-	key := sent.IdempotencyKey
-	l.keys = append(l.keys, key)
-	if (status == answerLost || status == http.StatusOK) && (key == "" || !slices.Contains(l.taken, key)) {
-		l.taken = append(l.taken, key)
-		l.stored++
-	}
-	if status == answerLost {
-		return nil, errors.New("the connection was lost before its answer")
-	}
-	return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
-}
-
-func TestNotifySendsTheSameNoticeAgainUntilAnAnswerIsFinal(t *testing.T) {
-	const unavailable = http.StatusServiceUnavailable
+// A listener that failed, was busy or did not admit the broker's token is sent the wake again under
+// the same key. One that refused the wake itself is not: the wake ends with a warning that names it.
+func TestTheListenersAnswerSaysWhetherAWakeIsSentAgain(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		taken   []string
-		answers []int
-		within  time.Duration
-		tries   int
-		stored  int
-		warned  bool
+		status int
+		again  bool
 	}{
-		{name: "the first answer is lost", answers: []int{answerLost, http.StatusOK}, tries: 2, stored: 1},
-		{name: "two tries are answered 503", answers: []int{unavailable, unavailable, http.StatusOK}, tries: 3, stored: 1},
-		{name: "every try is answered 500", answers: []int{500, 500, 500, 500}, tries: 3, warned: true},
-		{name: "every answer is lost", answers: []int{answerLost, answerLost, answerLost, answerLost}, tries: 3, stored: 1, warned: true},
-		{name: "the listener refuses the notice", answers: []int{http.StatusNotFound, http.StatusOK}, tries: 1, warned: true},
-		{name: "the caller's context ends before the second try", answers: []int{unavailable, http.StatusOK}, within: time.Millisecond, tries: 1, warned: true},
-		{name: "another sender used the request and its state as a key first", taken: []string{"secret-request:req-456:expired"}, answers: []int{http.StatusOK}, tries: 1, stored: 1},
+		{http.StatusInternalServerError, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusUnauthorized, true},
+		{http.StatusForbidden, true},
+		{http.StatusBadRequest, false},
+		{http.StatusNotFound, false},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			testwait.Bubble(t, func(t testing.TB) {
-				var records []slog.Record
-				logtest.SetDefault(t, capturingHandler{records: &records})
-				ctx := context.Background()
-				if row.within > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, row.within)
-					defer cancel()
+		t.Run(http.StatusText(row.status), func(t *testing.T) {
+			t.Parallel()
+			listener, now := startListener(t, row.status), time.Now()
+			capture := &logtest.Recorder{}
+			w := &Wakes{Pool: storetest.Open(t).Pool, Listener: listener.envoy(), Log: slog.New(capture)}
+			record(t, w, "sess-123", requestID, "expired", now)
+			if err := w.SendOwed(t.Context(), now); (err != nil) != row.again {
+				t.Fatalf("SendOwed = %v; want an error only for a wake it sends again (%t)", err, row.again)
+			}
+			first := listener.sent()
+			sendOwed(t, w, now.Add(shortestPause))
+			repeats := listener.sent()
+			if left := owedIn(t, w.Pool); len(first) != 1 || len(left) != 0 {
+				t.Fatalf("the broker sent %d wakes and still owes %+v; want one sent and none owed", len(first), left)
+			}
+			warnings := linesAt(capture, slog.LevelWarn)
+			if !row.again {
+				if len(repeats) != 0 || len(warnings) != 1 || warnings[0]["session"] != "sess-123" || warnings[0]["request"] != requestID {
+					t.Fatalf("a refused wake was sent %d more times with the warnings %v; want none and one warning naming it", len(repeats), warnings)
 				}
-				listener := &noticeListener{taken: row.taken, answers: row.answers}
-				e := Envoy{URL: "http://listener.invalid", Account: staticAccount("tok"), HTTP: &http.Client{Transport: listener}}
-				e.Notify(ctx, "sess-123", "req-456", "expired")
-				if len(listener.keys) != row.tries {
-					t.Errorf("the notice was sent %d times, want %d", len(listener.keys), row.tries)
-				}
-				if keys := slices.Compact(slices.Clone(listener.keys)); len(keys) != 1 {
-					t.Errorf("the tries of one notice carried the keys %q, want one key", keys)
-				}
-				if listener.stored != row.stored {
-					t.Errorf("the listener stored %d copies of the notice sent under %q, want %d", listener.stored, listener.keys, row.stored)
-				}
-				warnings := 0
-				for _, record := range records {
-					if record.Level == slog.LevelWarn {
-						warnings++
-					}
-				}
-				want := 0
-				if row.warned {
-					want = 1
-				}
-				if warnings != want {
-					t.Errorf("Notify logged %d warnings, want %d: only the last failure of a notice that never got through", warnings, want)
-				}
-			})
+				return
+			}
+			if len(repeats) != 1 || repeats[0].IdempotencyKey != first[0].IdempotencyKey || len(warnings) != 0 {
+				t.Fatalf("a wake whose send failed was sent again as %+v with the warnings %v; want once more under the key %q", repeats, warnings, first[0].IdempotencyKey)
+			}
 		})
 	}
 }
 
-func TestTwoNoticesOfOneRequestAndStateCarryDifferentKeys(t *testing.T) {
-	listener := &noticeListener{answers: []int{http.StatusOK, http.StatusOK}}
-	e := Envoy{URL: "http://listener.invalid", Account: staticAccount("tok"), HTTP: &http.Client{Transport: listener}}
-	for range 2 {
-		e.Notify(context.Background(), "sess-123", "req-456", "expired")
-	}
-	if len(listener.keys) != 2 || listener.keys[0] == listener.keys[1] {
-		t.Fatalf("two notices were sent under the keys %q, want two that differ: a key that repeats can be known before its notice goes out", listener.keys)
-	}
-}
-
-func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
+func TestAFailedSendPrintsNoCredentialOfTheListenersURL(t *testing.T) {
+	t.Parallel()
 	const password, user = "madeUpWakePassword0123", "madeUpWakeUser0123"
-	e := Envoy{URL: "http://" + user + ":" + password + "@" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{Transport: &http.Transport{}}}
-	testwait.Bubble(t, func(testing.TB) { e.Notify(context.Background(), "sess-123", "req-456", "approved") })
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the connection failure, got none")
-	}
-	var logged strings.Builder
-	for _, record := range records {
-		logged.WriteString(record.Message)
-		record.Attrs(func(a slog.Attr) bool { logged.WriteString(" " + a.Key + "=" + a.Value.String()); return true })
+	now := time.Now()
+	w := &Wakes{Pool: storetest.Open(t).Pool, Listener: &Envoy{URL: "http://" + user + ":" + password + "@" + testport.Refused(t), Account: staticAccount("tok"), HTTP: listenerClient(t)}}
+	record(t, w, "sess-123", requestID, "expired", now)
+	err := w.SendOwed(t.Context(), now)
+	if err == nil {
+		t.Fatal("a send that no listener took reported no failure")
 	}
 	for _, secret := range []string{user, password} {
-		if strings.Contains(logged.String(), secret[:10]) {
-			t.Fatalf("the warning %q holds %q", logged.String(), secret[:10])
+		if strings.Contains(err.Error(), secret[:10]) {
+			t.Fatalf("the failure %q holds %q", err, secret[:10])
 		}
 	}
 }
 
-func TestNotifySendsNothingWithoutTheAccountToken(t *testing.T) {
-	sent := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sent = true
-		w.WriteHeader(200)
-	}))
-	defer srv.Close()
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	e := Envoy{URL: srv.URL, Account: &accountTokens{err: errors.New("the token file is missing")}, HTTP: srv.Client()}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-	if sent {
-		t.Fatal("a notice went out with no account token")
+func TestNoWakeGoesOutWithoutTheAccountToken(t *testing.T) {
+	t.Parallel()
+	listener, now := startListener(t), time.Now()
+	envoy := listener.envoy()
+	envoy.Account = &accountTokens{err: errors.New("the token file is missing")}
+	w := &Wakes{Pool: storetest.Open(t).Pool, Listener: envoy}
+	record(t, w, "sess-123", requestID, "expired", now)
+	if err := w.SendOwed(t.Context(), now); err == nil || !strings.Contains(err.Error(), "the token file is missing") {
+		t.Fatalf("SendOwed = %v; want the unread account token named", err)
 	}
-	if len(records) == 0 {
-		t.Fatal("expected a warning naming the unread account token, got none")
+	if sent := listener.sent(); len(sent) != 0 {
+		t.Fatalf("a notice went out with no account token: %+v", sent)
+	}
+}
+
+func TestABrokerThatNamesNeitherPathOwesNoWake(t *testing.T) {
+	t.Parallel()
+	w := &Wakes{Pool: storetest.Open(t).Pool}
+	record(t, w, "sess-123", requestID, "expired", time.Now())
+	if owed := owedIn(t, w.Pool); len(owed) != 0 {
+		t.Fatalf("a broker with no lane and no listener recorded %+v", owed)
 	}
 }
 
@@ -252,7 +218,7 @@ func TestTheWakeClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T
 	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
 		client := NewHTTPClient()
 		return client, func(ctx context.Context) error {
-			Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}.Notify(ctx, "ses_waiting", "request", "approved")
+			_, _ = (&Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}).send(ctx, owedWake{SessionID: "ses_waiting", RequestID: "request", State: "approved"})
 			return nil
 		}
 	})
