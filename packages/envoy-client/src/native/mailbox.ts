@@ -35,6 +35,8 @@ export interface Mailbox {
   readonly rest: "none" | "more" | { readonly until: number };
   readonly answered?: Spot;
   readonly ownPlace?: Spot;
+  readonly sentPlace?: bigint;
+  readonly isReadOwed?: true;
 }
 
 export interface LiveGate {
@@ -88,8 +90,9 @@ export function cut(state: Mailbox): Mailbox {
   };
 }
 
+/** A recovery has begun: no page counts that was asked for before it, and one that is asked for after it has to come. */
 export function outdateReads(state: Mailbox): Mailbox {
-  return { ...state, version: state.version + 1 };
+  return { ...state, version: state.version + 1, isReadOwed: true };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -223,8 +226,8 @@ export function readWanted(
   const checkingStore = state.otherStore !== undefined;
   const fromPlace = reset || checkingStore;
   if (!reset && (!options.isFree || options.hasWaiting)) return undefined;
-  if (!fromPlace && state.rest === "none" && state.reach <= state.number.seq && !options.gaps)
-    return undefined;
+  const hasUnread = state.rest !== "none" || state.reach > state.number.seq;
+  if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
   return {
     version: state.version,
     ...(state.store === undefined ? { isFirst: true } : {}),
@@ -315,7 +318,7 @@ export function takePage(
     if (!known.has(copy.message_id)) fresh.push(copy);
     known.add(copy.message_id);
   }
-  const { otherStore, ...reading } = current;
+  const { otherStore, isReadOwed, ...reading } = current;
   const identities = new Map(hear(current, page.copies).identities);
   if (from === undefined) {
     const shown = new Set(page.copies.map(({ message_id }) => message_id));
@@ -435,6 +438,17 @@ export function place(state: Mailbox): Spot | undefined {
   return at !== undefined && (state.answered === undefined || at.seq > state.answered.seq)
     ? at
     : undefined;
+}
+
+/** A receipt that names this place goes out. */
+export function sendPlace(state: Mailbox, spot: Spot | undefined): Mailbox {
+  return spot === undefined ? state : { ...state, sentPlace: higher(spot.seq, state.sentPlace) };
+}
+
+/** Whether the owed place is one that no receipt has named yet. Only one that goes again has to wait. */
+export function isPlaceNew(state: Mailbox): boolean {
+  const owed = place(state);
+  return owed !== undefined && (state.sentPlace === undefined || owed.seq > state.sentPlace);
 }
 
 export function handled(state: Mailbox): SessionCopyId | null {

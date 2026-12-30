@@ -1,18 +1,22 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { SessionMailPage, SessionMessageCopy } from "@legion/contracts/envoy-native";
 import {
   acknowledge,
   complete,
   cut,
   isNext,
+  isPlaceNew,
   isSafe,
   type Mailbox,
   newMailbox,
+  otherMailbox,
+  outdateReads,
   place,
   type ReadCall,
   readWanted,
   reread,
   type Spot,
+  sendPlace,
   takePage,
 } from "../native/mailbox";
 
@@ -257,4 +261,98 @@ test("rule 13: a numbered page at the own place gives that number the name of th
   ).state;
   expect(next.ownPlace).toEqual(through);
   expect(isSafe(next, [], new Map(), next.ownPlace)).toBe(true);
+});
+
+describe("rule 5: a place that no receipt has named yet is told apart from one that goes again", () => {
+  const handledTo = (state: Mailbox, last: number): Mailbox =>
+    Array.from({ length: last }, (_, at) => `m${at + 1}`).reduce(
+      (next, id) => complete(next, id, true),
+      state
+    );
+  const four = (): Mailbox => started(...[1, 2, 3, 4].map((seq) => copy(seq, `m${seq}`)));
+  const answered = (state: Mailbox, seq: number): Mailbox =>
+    acknowledge(state, spot(seq), [], false, "m1");
+
+  test("HB12: answered as sent, what the host handled since is new", () => {
+    const state = sendPlace(handledTo(four(), 1), spot(1));
+    expect(place(state)).toEqual(spot(1));
+    expect(isPlaceNew(state)).toBe(false);
+    const next = answered(handledTo(state, 4), 1);
+    expect(place(next)).toEqual(spot(4));
+    expect(isPlaceNew(next)).toBe(true);
+  });
+
+  test("HB12: answered lower, the sent place is owed and not new, and a handled copy behind it is", () => {
+    let state = answered(sendPlace(handledTo(four(), 2), spot(2)), 1);
+    expect(place(state)).toEqual(spot(2));
+    expect(isPlaceNew(state)).toBe(false);
+    state = handledTo(state, 3);
+    expect(isPlaceNew(state)).toBe(true);
+    state = answered(sendPlace(state, spot(3)), 1);
+    expect(place(state)).toEqual(spot(3));
+    expect(isPlaceNew(state)).toBe(false);
+  });
+
+  test("HB12: an answered place above the own one leaves nothing to send, and an open copy no place", () => {
+    const state = handledTo(four(), 3);
+    expect(isPlaceNew(answered(state, 4))).toBe(false);
+    expect(isPlaceNew(four())).toBe(false);
+  });
+
+  test("a receipt that names no place, or a lower one, takes nothing back", () => {
+    const sent = sendPlace(handledTo(four(), 2), spot(2));
+    for (const lower of [undefined, spot(1)])
+      expect(isPlaceNew(answered(sendPlace(sent, lower), 0))).toBe(false);
+  });
+
+  test("it outlives the connection and a new reading, and ends with the mailbox", () => {
+    const sent = sendPlace(handledTo(four(), 2), spot(2));
+    let state = cut(sent);
+    state = answer(state, read(state), [copy(3, "m3")], 3).state;
+    state = answered(state, 1);
+    expect(place(state)).toEqual(spot(2));
+    expect(isPlaceNew(state)).toBe(false);
+    let other = otherMailbox(sent, "m2");
+    other = answer(other, read(other), [copy(1, "n1")], 1, { store: "m2" }).state;
+    expect(isPlaceNew(complete(other, "n1", true))).toBe(true);
+  });
+});
+
+describe("rule 3: after a recovery one read goes, although nothing is unread", () => {
+  const idle = (): Mailbox => started(copy(1, "a"));
+
+  test("FO5: it asks from the library's own number, until its page has come", () => {
+    expect(readWanted(idle(), FREE)).toBeUndefined();
+    let state = outdateReads(idle());
+    const lost = read(state);
+    expect(lost.after).toEqual(new Map([["s", 1n]]));
+    expect(lost.reach).toBeUndefined();
+    const again = read(state);
+    expect(again).toEqual(lost);
+    state = answer(state, again, [], 1).state;
+    expect(readWanted(state, FREE)).toBeUndefined();
+  });
+
+  test("a page that was asked for before the recovery does not settle it", () => {
+    const early = read({ ...idle(), reach: 2n });
+    const state = outdateReads(idle());
+    const late = answer(state, early, [copy(2, "b")], 2);
+    expect(late.kind).toBe("stale");
+    expect(read(late.state).after).toEqual(new Map([["s", 1n]]));
+  });
+
+  test("it waits for a row that is full, and for the service's own wait", () => {
+    const state = outdateReads(idle());
+    expect(readWanted(state, { now: 0, isFree: false })).toBeUndefined();
+    expect(readWanted(state, { ...FREE, hasWaiting: true })).toBeUndefined();
+    const held = { ...state, rest: { until: 10 } };
+    expect(readWanted(held, FREE)).toBeUndefined();
+    expect(readWanted(held, { ...FREE, now: 10 })).toBeDefined();
+  });
+
+  test("the first page of a new connection settles it too", () => {
+    let state = cut(outdateReads(idle()));
+    state = answer(state, read(state), [], 1, { keep: ["a"] }).state;
+    expect(readWanted(state, FREE)).toBeUndefined();
+  });
 });

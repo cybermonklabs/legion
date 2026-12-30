@@ -79,6 +79,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
 });
 
 test("LO13.3: a saved-only request retries the acknowledgement on changed's returned base", () => {
+  const taken_off = new Map([["closed", ["T"]]]);
   const rig = withOptions({ changes: [], isNew: false }).start().answer("mail", page());
   ack(rig);
   saveAll(rig);
@@ -86,14 +87,18 @@ test("LO13.3: a saved-only request retries the acknowledgement on changed's retu
     .event({
       kind: "heartbeat",
       fence: heartbeatFence(rig.state),
-      mail: { ...known(), taken_off: new Map([["closed", ["T"]]]) },
+      mail: { ...known(), taken_off },
     })
     .run();
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: { start: false, add: [], saved: ["T"] },
   });
-  rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 20n } });
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 20n, taken_off },
+  });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: {

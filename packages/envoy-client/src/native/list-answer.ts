@@ -5,21 +5,25 @@ import type {
 } from "@legion/contracts/envoy-native";
 import {
   chain,
+  endedBy,
   type Follows,
   isHostAsked,
   type ListCall,
   type PendingChange,
   signIn,
+  type TakenList,
+  tell,
   withWhole,
 } from "./follows";
+import { newRemovals, stillTold, type ToldRemovals } from "./removals";
 import {
   isAnswerBeingSaved,
   listAt,
   listBase,
   queueNews,
   type SessionNews,
+  type TakenOff,
   type TopicChange,
-  unsavedRemovals,
 } from "./session-news";
 import { pause } from "./wait";
 
@@ -36,7 +40,7 @@ export function takeAnswer(
 ): Follows {
   if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
     return state;
-  if (answer === "list_too_large") return splitCall(counted(state), call);
+  if (answer === "list_too_large") return canSplit(call) ? splitCall(counted(state), call) : state;
   if (answer.status === "ended") return state;
   const { otherList, ...rest } = counted(state);
   if (answer.status === "no_list") return askWhole(rest, call, saving);
@@ -46,8 +50,11 @@ export function takeAnswer(
     isReached(otherList.listSeq, state.base, answer.list);
   const next = isSettled ? rest : { ...rest, otherList };
   if (answer.status === "stored") return takeStored(next, call, answer, now, random);
-  return takeChanged(next, call, answer);
+  return takeChanged(next, call, answer, saving);
 }
+
+const canSplit = ({ whole, changes }: ListCall): boolean =>
+  !whole && changes.some(({ kind }) => kind === "follow");
 
 function isReached(
   named: bigint | null,
@@ -65,6 +72,7 @@ function counted(state: Follows): Follows {
   return {
     ...rest,
     answeredCall: state.calls,
+    trying: new Set(),
     listAnswers: state.listAnswers + 1,
   };
 }
@@ -75,10 +83,14 @@ function splitCall(state: Follows, call: ListCall): Follows {
     return { ...state, split: [...new Set([...state.split, ...call.changes.map(({ id }) => id)])] };
   if (!isPartOf(state.changes.get(word.topic), word.id) || isAnswerBeingSaved(state, word.id))
     return state;
-  return queueNews(state, {
-    answered: chain(word).map(({ id }) => id),
-    refused: [{ topic: word.topic, reason: "list_too_large" }],
-  });
+  return queueNews(
+    state,
+    {
+      answered: chain(word).map(({ id }) => id),
+      refused: [{ topic: word.topic, reason: "list_too_large" }],
+    },
+    { holds: "host" }
+  );
 }
 
 function askWhole(state: Follows, { base, topics, whole }: ListCall, saving?: number): Follows {
@@ -90,37 +102,57 @@ function askWhole(state: Follows, { base, topics, whole }: ListCall, saving?: nu
     ...(base === null ? { hostQuestion: {} } : {}),
     ...(state.isNew ? {} : { listAsk: state.askCount + 1 }),
     askCount: state.askCount + 1,
-    news: state.news.filter(({ id, news }) => !news.listAskIsOver || id === saving),
+    news: withoutEnd(state, saving),
   };
   const isEnding = next.news.some(({ news }) => news.listAskIsOver);
   const isBeingMarked = next.news.some(({ news }) => news.listWasAsked);
   if (state.isNew || isBeingMarked || (!isEnding && next.listWasAsked)) return next;
-  return queueNews(next, { listWasAsked: true }, { holdsList: true });
+  return queueNews(next, { listWasAsked: true }, { holds: "list" });
 }
 
-function needsHost(state: Follows, { base, whole, start }: ListCall, list: SessionList): boolean {
-  if (base === null) return start && !whole && state.listWasAsked;
-  if (list.log_id === base.log_id) return list.list_seq < base.list_seq;
-  return whole || (start && state.listWasAsked);
+function takeChanged(
+  state: Follows,
+  call: ListCall,
+  { list }: Exclude<Taken, Stored>,
+  saving?: number
+): Follows {
+  const { base, whole, start, savedNews } = call;
+  const taken = { list, savedNews };
+  const isOther = base?.log_id !== list.log_id;
+  const isLost = base !== null && (isOther ? whole : list.list_seq < base.list_seq);
+  const isByMark = !isLost && isOther && start && !whole && state.listWasAsked;
+  if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);
+  const news = withoutEnd(state, saving);
+  return {
+    ...state,
+    news,
+    ...(news.length < state.news.length ? { isPastGaps: true } : {}),
+    hostQuestion: { taken, isByMark },
+  };
 }
 
-function takeChanged(state: Follows, call: ListCall, { list }: Exclude<Taken, Stored>): Follows {
-  if (needsHost(state, call, list)) return { ...state, hostQuestion: { list } };
-  return afterList(state, list, call.whole && call.base === null);
-}
+/** The queue without an end of the mark, unless the host is writing it already. */
+const withoutEnd = (state: Follows, saving?: number): Follows["news"] =>
+  state.news.filter(({ id, news }) => !news.listAskIsOver || id === saving);
 
-function afterList(state: Follows, list: SessionList, addsBack: boolean): Follows {
+export function afterList(
+  state: Follows,
+  { list, savedNews }: TakenList,
+  addsBack: boolean
+): Follows {
+  const told = stillTold(state.told, list.taken_off, savedNews, list);
+  const removals = newRemovals(told, list.taken_off);
   const news = {
-    answered: endedByRemoval(state, list),
-    ...differences(state, list, { addsBack }),
+    answered: endedBy(state, removals),
+    ...differences(state, list, { told, removals, addsBack }),
     ...listNews(state, list),
   };
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   return queueNews(
-    adopt(isOtherLog ? signIn(state, "start") : state, list, false),
+    tell(adopt(isOtherLog ? signIn(state, "start") : state, list, false), told, removals, list),
     news,
-    isAddedBack ? { holdsList: true } : {}
+    { holds: isAddedBack ? "list" : "host" }
   );
 }
 
@@ -133,7 +165,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
     ...rest,
     ...(isKnown ? { changes: withWhole(state, words) } : {}),
   };
-  if (hostQuestion?.list !== undefined) return afterList(next, hostQuestion.list, true);
+  if (hostQuestion?.taken !== undefined) return afterList(next, hostQuestion.taken, true);
   if (next.lostList === undefined) return next;
   const changes = isKnown
     ? [...next.changes.values()].filter((word) => word.kind === "follow")
@@ -146,7 +178,9 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
       changes,
     },
   };
-  return isKnown ? ready : queueNews(ready, { followsGone: true }, { holdsList: true });
+  return isKnown
+    ? ready
+    : queueNews({ ...ready, hostTopics: new Set() }, { followsGone: true }, { holds: "list" });
 }
 
 function takeStored(
@@ -156,7 +190,10 @@ function takeStored(
   now: number,
   random: () => number
 ): Follows {
-  const adopted = adopt(state, answer.list, true);
+  const { list } = answer;
+  const told = stillTold(state.told, list.taken_off, call.savedNews, list);
+  const removals = newRemovals(told, list.taken_off);
+  const adopted = tell(adopt(state, list, true), told, removals, list);
   const { changes, answered, made } = settle(state, call, answer, now, random);
   return queueNews(
     {
@@ -170,20 +207,21 @@ function takeStored(
           : { rights: state.debts.rights }),
       },
       changes,
-      saved: new Set([...state.saved].filter((topic) => !call.saved.includes(topic))),
+      saved: new Set([...adopted.saved].filter((topic) => !call.saved.includes(topic))),
       isNew: false,
       split: state.split.filter((id) => !answered.includes(id)),
     },
     {
-      answered: [...new Set([...answered, ...endedByRemoval(state, answer.list)])],
+      answered: [...new Set([...answered, ...endedBy(state, removals)])],
       ...(made.length === 0 ? {} : { changes: made }),
       refused: newRefusals(state, call, answer, answered),
-      ...differences(state, answer.list, { stored: { call, answer } }),
-      ...listNews(state, answer.list),
+      ...differences(state, list, { told, removals, stored: { call, answer } }),
+      ...listNews(state, list),
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
-    }
+    },
+    { holds: "host" }
   );
 }
 
@@ -197,6 +235,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   return {
     ...rest,
     base: { ...base, list_id },
+    hostTopics: new Set(list.topics),
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
     list,
   };
@@ -235,16 +274,6 @@ function settle(
   return { changes, answered, made };
 }
 
-function endedByRemoval(state: Follows, list: SessionList): readonly string[] {
-  return unsavedRemovals(state, list.taken_off).flatMap(({ topic }) => {
-    const word = state.changes.get(topic);
-    if (word?.kind !== "follow" || !word.wasFollowed) return [];
-    return chain(word)
-      .map(({ id }) => id)
-      .filter((id) => !isAnswerBeingSaved(state, id));
-  });
-}
-
 function newRefusals(
   state: Follows,
   call: ListCall,
@@ -271,32 +300,42 @@ function differences(
   state: Follows,
   list: SessionList,
   {
+    told,
+    removals,
     stored,
     addsBack = false,
   }: {
+    readonly told: ToldRemovals;
+    readonly removals: readonly TakenOff[];
     readonly stored?: { readonly call: ListCall; readonly answer: Stored };
     readonly addsBack?: boolean;
   }
 ): Pick<SessionNews, "takenOff" | "takenOn"> {
   const now = new Set(list.topics);
-  const last = state.news.flatMap(({ news }) => news.list ?? []).at(-1) ?? state.savedList;
-  const before = new Set(last?.topics);
-  const own = new Set(stored?.call.changes.map(({ topic }) => topic));
-  const removals = unsavedRemovals(state, list.taken_off);
+  const before = state.hostTopics ?? new Set<string>();
+  const own = new Set(
+    stored?.call.changes
+      .filter(({ topic, id }) => isPartOf(state.changes.get(topic), id))
+      .map(({ topic }) => topic)
+  );
   const removedNow = new Set([...list.taken_off.values()].flat());
   const explained = new Set([
     ...own,
     ...(stored?.answer.refused.map(({ topic }) => topic) ?? []),
     ...(stored?.answer.later?.topics ?? []),
     ...removals.map(({ topic }) => topic),
-    ...state.saved,
-    ...state.news.flatMap(({ news }) => news.takenOff.map(({ topic }) => topic)),
   ]);
-  const told = new Set(state.news.flatMap(({ news }) => news.takenOn.map(({ topic }) => topic)));
+  const toldBack = new Set(
+    state.news.flatMap(({ news }) => news.takenOn.map(({ topic }) => topic))
+  );
   const again = [...(addsBack ? state.changes : [])]
     .filter(
       ([topic, word]) =>
-        word.kind === "follow" && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
+        word.kind === "follow" &&
+        !now.has(topic) &&
+        !toldBack.has(topic) &&
+        !told.has(topic) &&
+        !removedNow.has(topic)
     )
     .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
     .map(([topic]) => topic);
@@ -319,8 +358,9 @@ function differences(
   const come = [...now].filter(
     (topic) =>
       !removedNow.has(topic) &&
+      !told.has(topic) &&
       (moved.has(topic) ||
-        (last !== undefined &&
+        (state.hostTopics !== undefined &&
           !before.has(topic) &&
           !own.has(topic) &&
           !asksTo(state, "follow", topic)))

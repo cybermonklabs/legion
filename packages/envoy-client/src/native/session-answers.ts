@@ -4,8 +4,9 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isRecoveryOpen, pastGaps, retryList, signIn } from "./follows";
+import { isRecoveryOpen, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
+import { pastGaps } from "./list-save";
 import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
 import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";

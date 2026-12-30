@@ -21,21 +21,18 @@ import {
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
 import {
-  askEndFailed,
   change,
-  endAsk,
   endSent,
   heartbeat,
   isHostAsked,
   newFollows,
   nextList,
-  pastGaps,
   reconnect,
   retryList,
-  saveNews,
   signIn,
 } from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
+import { askEndFailed, endAsk, pastGaps, saveNews } from "../native/list-save";
 
 describe("sign-in and recovery", () => {
   test("FO1, FO2: the sign-in has no changes and unanswered local words follow stored", () => {
@@ -949,7 +946,8 @@ describe("after changed to the whole list the sign-in is still owed", () => {
   const other = changed(list(20, ["T"]));
   const signedIn = () =>
     saved(answer(newFollows({ changes: [], isNew: true }), stored(list(10, ["T"]))));
-  const lost = () => forgotten(heartbeat(signedIn(), signedIn(), knownMail({ log_id: "l1", list_seq: 9n })));
+  const lost = () =>
+    forgotten(heartbeat(signedIn(), signedIn(), knownMail({ log_id: "l1", list_seq: 9n })));
   const start = { start: true, whole: false, base: { log_id: "l1", list_seq: 20n }, add: [] };
 
   test.each([

@@ -87,13 +87,13 @@ test("new rights during the lower-list callback are stored before its pending fo
   expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
 });
 
-for (const prior of [false, true]) {
-  test(`a service removal is never also a restoration gate with saved reason ${prior}`, () => {
+for (const isHeard of [false, true]) {
+  test(`FO12: the answer to a whole list tells the removal and ends the follow, a heartbeat before it: ${isHeard}`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
     const rig = host.start().answer("list", { status: "no_list" });
     host.whole(rig, [marked]);
     const taken_off = new Map([["private_project", ["T"]]]);
-    if (prior) {
+    if (isHeard) {
       rig
         .event({
           kind: "heartbeat",
@@ -102,6 +102,7 @@ for (const prior of [false, true]) {
         })
         .run();
       host.saveAll(rig);
+      expect(host.told().off).toEqual([]);
     }
     rig.answer("list", {
       status: "changed",
@@ -116,9 +117,7 @@ for (const prior of [false, true]) {
       { topic: "T", reason: "private_project" },
     ]);
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n } });
-    expect(rig.last("list").request).toMatchObject({
-      request: { start: false, add: prior ? ["T"] : [] },
-    });
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: [] } });
   });
 }
 

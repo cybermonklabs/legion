@@ -92,27 +92,3 @@ test("rule 10: the answer to the agent's own follow says its refusal, though the
     state.news.filter(({ news }) => news.answered.includes("t")).map(({ news }) => news.refused)
   ).toEqual([refused]);
 });
-
-test.each([
-  { what: "a follow of what was followed until now ends", wasFollowed: true as const, goes: [] },
-  { what: "a new follow goes out", goes: ["T"] },
-])("rule 10: with the save that first tells of a removal, $what", ({ wasFollowed, goes }) => {
-  const reason = "private_project";
-  const words = [
-    follow("older", "T"),
-    { ...follow("t", "T"), ...(wasFollowed && { wasFollowed }) },
-  ];
-  let state = answer(
-    change(remembered(hostList(["T"])), words),
-    changed({ ...list(12), taken_off: new Map([[reason, ["T"]]]) })
-  );
-  expect(state.news.map(({ news }) => news)).toMatchObject([
-    {
-      answered: wasFollowed ? ["older", "t"] : [],
-      takenOff: [{ topic: "T", reason }],
-      takenOn: [],
-    },
-  ]);
-  state = saved(answer(saved(state), stored(list(13))));
-  expect(nextList(state, 0)?.add ?? []).toEqual(goes);
-});

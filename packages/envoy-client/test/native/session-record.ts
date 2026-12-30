@@ -1,6 +1,6 @@
 import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isHostAsked, type SessionMailOptions } from "../../src/native/follows";
-import type { SessionNews, TopicChange } from "../../src/native/session-news";
+import { removedBy, type SessionNews, type TopicChange } from "../../src/native/session-news";
 import { ack, currentReceipt, type Rig, withOptions } from "./session-bench";
 
 export class SessionRecord {
@@ -46,7 +46,11 @@ export class SessionRecord {
     this.options = {
       ...this.options,
       changes: [...made, ...this.options.changes]
-        .filter(({ id }) => !answered.includes(id))
+        .filter(
+          ({ id, topic, kind, wasFollowed }) =>
+            !answered.includes(id) &&
+            !(kind === "follow" && wasFollowed && removedBy(news).has(topic))
+        )
         .map(({ wasFollowed, ...change }) =>
           wasFollowed && !takenOn.some(({ topic }) => topic === change.topic)
             ? { ...change, wasFollowed }

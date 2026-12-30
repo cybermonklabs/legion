@@ -21,10 +21,10 @@ import {
   newFollows,
   nextList,
   retryList,
-  saveNews,
   signIn,
 } from "../native/follows";
 import { takeAnswer } from "../native/list-answer";
+import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 
 const marked: TopicChange = { ...follow("t", "T"), wasFollowed: true };

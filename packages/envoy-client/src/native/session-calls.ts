@@ -38,7 +38,7 @@ export function callList(turn: Turn): void {
     for (const word of follows.changes.values()) later(turn, word.until);
     return;
   }
-  const { call, version, signIn, debts, topics, changes, ...request } = next.call;
+  const { call, version, savedNews, signIn, debts, topics, changes, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);

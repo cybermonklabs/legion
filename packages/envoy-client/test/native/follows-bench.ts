@@ -1,16 +1,14 @@
 import type { HeartbeatMail, SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import {
-  endAsk,
   type Follows,
   isHostAsked,
   type ListCall,
   newFollows,
-  pastGaps,
   type SessionMailOptions,
-  saveNews,
   startList,
 } from "../../src/native/follows";
 import { wholeList as hostNamed, takeAnswer } from "../../src/native/list-answer";
+import { endAsk, pastGaps, saveNews } from "../../src/native/list-save";
 import type { TopicChange } from "../../src/native/session-news";
 
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });

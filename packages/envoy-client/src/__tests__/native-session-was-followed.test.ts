@@ -148,7 +148,7 @@ test("FO17: the mark tells nothing on a later stored list while its topic still 
   host.change(rig, [{ id: "v", topic: "V", kind: "follow" }]);
   const calls = rig.calls("list").length;
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 12n, topics: ["V"] } });
-  expect(rig.state.follows.news.some(({ holdsList }) => holdsList)).toBe(false);
+  expect(rig.state.follows.news.some(({ holds }) => holds === "list")).toBe(false);
   host.saveAll(rig);
   expect(host.options.changes).toEqual([marked]);
   rig.advance(30_000);
@@ -260,7 +260,7 @@ for (const isSaved of [false, true]) {
     });
     if (isSaved) host.saveAll(rig);
     rig = host.start().answer("list", { ...STORED, list: { ...list, list_seq: 12n } });
-    expect(rig.state.follows.news.some(({ holdsList }) => holdsList)).toBe(false);
+    expect(rig.state.follows.news.some(({ holds }) => holds === "list")).toBe(false);
     expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
     host.saveAll(rig);
     expect(host.options.changes).toEqual([marked]);
