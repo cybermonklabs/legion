@@ -815,13 +815,7 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
-   The login's own database is restored into a new instance, once the old one is closed.
-   If that database is already away, the rollout with `restore` of step 1 does not end. Do not wait for
-   it: the copies get `restore` together with the new address.
-   If the old database cannot be closed, give every copy an address at which nothing listens, and then
-   stop the older copies by hand: the rollout waits for them otherwise. Nobody gets secrets for up to 75
-   seconds. Then at least one new copy serves, and the others wait until they get the new address. Go on
-   only once a new copy serves and no older one runs. Each pod that
+   The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
    the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is

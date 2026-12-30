@@ -118,6 +118,7 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 }
 
 const (
+	openingLimit   = 5 * time.Second
 	readyingLimit  = 5 * time.Second
 	preparingLimit = 5 * time.Second
 	// answerLimit leaves the time within preparingLimit to open a connection in the place of one without an answer.
@@ -126,7 +127,9 @@ const (
 
 // OpenPool opens a pool of size connections of its own to d for use, and does not wait for them. The pool
 // opens them all at once and keeps them, since a login that waits for a new one can run out of its time
-// where the database stands far away. Their ages are spread, so that they do not all end together.
+// where the database stands far away. Their ages are spread, so that they do not all end together. One that is
+// not open within openingLimit gives its place up, which serves no login until then, unless the URL sets a
+// connect_timeout.
 //
 // A login that takes a connection nobody used for a second does not wait for a ping of it, as it would in
 // pgxpool: that is one more trip. The pool looks for the end of the connection without a question to the
@@ -150,6 +153,9 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 			return err
 		}
 		return nil
+	}
+	if config.ConnConfig.ConnectTimeout <= 0 {
+		config.ConnConfig.ConnectTimeout = openingLimit
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

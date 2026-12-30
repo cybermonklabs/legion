@@ -3,7 +3,7 @@
 # must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -295,7 +295,7 @@
+@@ -301,7 +301,7 @@
  	switch {
  	case named > 1:
  		return "", fmt.Errorf("%s: it names search_path more than once, in small letters and in capitals", setting)
