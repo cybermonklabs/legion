@@ -370,6 +370,96 @@ test("an HTML paste of an anchor holding an image and text keeps a link mark on 
   });
 });
 
+const missingPicture = (words: string) =>
+  `<span id="alttext-container"><br class="Apple-interchange-newline"><img id="alttext-image" width="16" height="16" align="left"><span id="alttext">${words}</span></span>`;
+const MISSING_BADGE = `<img alt="badge" src="https://p.example/b.png" title="t">${missingPicture("badge")}`;
+const BADGE_MARKDOWN = '![badge](https://p.example/b.png "t")';
+
+test.each([
+  {
+    html: `<a href="https://u.com" title="lt">${MISSING_BADGE}</a>`,
+    markdown: `[${BADGE_MARKDOWN}](https://u.com "lt")\n`,
+    name: "a linked picture alone",
+  },
+  {
+    html: `<p>Build: <a href="https://u.com">${MISSING_BADGE}</a> is red</p>`,
+    markdown: `Build: [${BADGE_MARKDOWN}](https://u.com) is red\n`,
+    name: "a linked picture between words",
+  },
+  {
+    html: `<a href="https://u.com"><img alt="two  spaces" src="i.png" title="t">${missingPicture("two spaces")}</a>`,
+    markdown: '[![two  spaces](i.png "t")](https://u.com)\n',
+    name: "a linked picture whose alternative text has more spaces than its drawing",
+  },
+  {
+    html: `<a href="https://u.com"><img src="i.png" title="only a title">${missingPicture("only a title")}</a>`,
+    markdown: '[![](i.png "only a title")](https://u.com)\n',
+    name: "a linked picture drawn by its title",
+  },
+  {
+    html: `<a href="https://u.com"><img src="i.png">${missingPicture("")}</a>`,
+    markdown: "[![](i.png)](https://u.com)\n",
+    name: "a linked picture with no words",
+  },
+  {
+    html: `<p>See ${MISSING_BADGE}</p>`,
+    markdown: `See ${BADGE_MARKDOWN}\n`,
+    name: "a picture with no link",
+  },
+  {
+    html: `<a href="" title="lt">${MISSING_BADGE}</a>`,
+    markdown: `${BADGE_MARKDOWN}\n`,
+    name: "a picture whose link has no address to follow",
+  },
+])(
+  "an HTML paste out of Chromium of $name, which did not load, leaves out the browser's drawing of it",
+  async ({ html, markdown }) => {
+    await withMarksEditor("", ({ handle, view }) => {
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  }
+);
+
+const LOOKALIKES: { html: string; shown: string[] }[] = [
+  { html: missingPicture("other words"), shown: ["text:other words"] },
+  { html: ` ${missingPicture("x")}`, shown: ["text:x"] },
+  { html: "<span>x</span>", shown: ["text:x"] },
+  { html: '<b id="alttext-container"><span id="alttext">x</span></b>', shown: ["text:x"] },
+  {
+    html: '<span id="alttext-container"><span id="alttext">x</span><span id="alttext"></span></span>',
+    shown: ["text:x"],
+  },
+  {
+    html: '<span id="alttext-container"><a id="alttext" href="/details">x</a><img src="second.png" alt="y"></span>',
+    shown: ["text:x", "image:second.png"],
+  },
+  {
+    html: '<span id="alttext-container"><img id="alttext-image" src="second.png"><span id="alttext">x</span></span>',
+    shown: ["image:second.png", "text:x"],
+  },
+  {
+    html: '<form id="alttext-container"><input name="querySelector"><input name="id"></form>',
+    shown: [],
+  },
+];
+
+test.each(LOOKALIKES)(
+  "an HTML paste keeps what only looks like the browser's drawing of a missing picture: $html",
+  async ({ html, shown }) => {
+    await withMarksEditor("", ({ view }) => {
+      withHTMLElementGlobal(() =>
+        pasteHtml(view, `<p><a href="https://u.com"><img alt="x" src="i.png">${html}</a></p>`)
+      );
+      expect(images(view.state.doc).map(linkOf)).not.toContain("https://u.com");
+      const reading = inlineReading(view.state.doc)
+        .map((node) => node.replace(/ \[.*\]$/, "").trim())
+        .filter((node) => node !== "text:" && !node.startsWith("hardbreak"));
+      expect(reading).toEqual(["image:i.png", ...shown]);
+    });
+  }
+);
+
 test("setDocumentJSON of a tree holding a linked image keeps both attributes", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   const tree = parseMarkdown(LINKED_WITH_TITLES).toJSON() as DocumentJSON;
