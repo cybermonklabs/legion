@@ -14,7 +14,7 @@ export interface CodexHistoryBase {
 
 export interface CodexRolloutHead {
   readonly thread: string
-  readonly base?: CodexHistoryBase
+  readonly base?: CodexHistoryBase | "unreadable"
 }
 
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -157,6 +157,9 @@ async function rolloutsNamed(
   return found.sort((left, right) => (basename(left) < basename(right) ? -1 : 1))
 }
 
+const isPlace = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+
 export function rolloutHead(
   row: Readonly<Record<string, unknown>> | undefined,
 ): CodexRolloutHead | undefined {
@@ -174,18 +177,14 @@ export function rolloutHead(
   if (
     typeof rolloutId !== "string" ||
     !threadIdShape(rolloutId) ||
-    !Number.isSafeInteger(endOrdinalExclusive) ||
-    !Number.isSafeInteger(endByteOffset)
+    !isPlace(endOrdinalExclusive) ||
+    !isPlace(endByteOffset)
   ) {
-    throw new Error("a Codex rollout names a history it cannot go on from")
+    return { ...own, base: "unreadable" }
   }
   return {
     ...own,
-    base: {
-      rolloutId,
-      endOrdinalExclusive: endOrdinalExclusive as number,
-      endByteOffset: endByteOffset as number,
-    },
+    base: { rolloutId, endOrdinalExclusive, endByteOffset },
   }
 }
 
