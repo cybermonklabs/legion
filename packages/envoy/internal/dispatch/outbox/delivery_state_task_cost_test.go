@@ -144,12 +144,11 @@ func taskClaimHistory(t *testing.T, completed int) (*store.Store, []int64) {
 	).Scan(&live, &done); err != nil || len(live) != 10 || done != completed {
 		t.Fatalf("the fixture holds %d live and %d completed targets, want 10 and %d: %v", len(live), done, completed, err)
 	}
-	const tables = "events, event_delivery_state, event_delivery_queue, outbox_task_reconciliations, outbox_task_reconciliation_queue"
-	for _, statement := range []string{"analyze " + tables, "vacuum (index_cleanup on) " + tables} {
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	tables := []string{"events", "event_delivery_state", "event_delivery_queue", "outbox_task_reconciliations", "outbox_task_reconciliation_queue"}
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze "+strings.Join(tables, ", ")); err != nil {
+		t.Fatalf("analyze events and delivery state: %v", err)
 	}
+	vacuumUntilAllVisible(t, database, tables...)
 	return database, live
 }
 

@@ -1601,6 +1601,47 @@ const claimLocksSQL = `
 	end
 	$$`
 
+func vacuumUntilAllVisible(t *testing.T, database *store.Store, tables ...string) {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	flush, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the synchronous commit: %v", err)
+	}
+	defer flush.Rollback(ctx)
+	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+		if _, err := flush.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var commits, defaultCommits string
+	if err := flush.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'synchronous_commit'`).Scan(&commits, &defaultCommits); err != nil {
+		t.Fatalf("read the transaction's synchronous_commit: %v", err)
+	}
+	if err := flush.Commit(ctx); err != nil {
+		t.Fatalf("commit synchronously: %v", err)
+	}
+	named := strings.Join(tables, ", ")
+	visible := testwait.Until(t, "every page of "+named+" all-visible", func() (string, bool) {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum (index_cleanup on) "+named); err != nil {
+			t.Fatalf("vacuum %s: %v", named, err)
+		}
+		var pages string
+		var every bool
+		if err := database.Pool.QueryRow(ctx, `
+			select string_agg(format('%s %s of %s pages', relname, relallvisible, relpages), ', ' order by relname),
+			       bool_and(relpages > 0 and relallvisible = relpages)
+			from pg_class
+			where oid in (select name::regclass from unnest($1::text[]) as name)`, tables,
+		).Scan(&pages, &every); err != nil {
+			t.Fatalf("read the visibility of %s: %v", named, err)
+		}
+		return pages, every
+	})
+	t.Logf("the fixture committed once with synchronous_commit %s, where the session's default is %s, and its vacuum left all-visible: %s",
+		commits, defaultCommits, visible)
+}
+
 // measureClaim seeds a database of its own with backlog backed-off events and backlog pending
 // commands, ten events the publisher has sent and ten it has not, and reports what the statement
 // choosing a batch costs there. Each size needs its own database: events.id is a sequence, so rows
@@ -1661,23 +1702,6 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	claim := claims[0]
 	// Ten more due events, so the statement measured and explained has a batch to choose.
 	unpublished := fresh()
-	flush, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the synchronous commit: %v", err)
-	}
-	defer flush.Rollback(ctx)
-	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
-		if _, err := flush.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	var commits, defaultCommits string
-	if err := flush.QueryRow(ctx, `select setting, reset_val from pg_settings where name = 'synchronous_commit'`).Scan(&commits, &defaultCommits); err != nil {
-		t.Fatalf("read the transaction's synchronous_commit: %v", err)
-	}
-	if err := flush.Commit(ctx); err != nil {
-		t.Fatalf("commit synchronously: %v", err)
-	}
 	// The scan's publish left the old versions of the events it published dead, with their
 	// entries in the indexes of events. The first claim to step over such an entry once no
 	// snapshot can see its row marks it dead and reads its page again to do it, and whether a
@@ -1687,25 +1711,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	reading := testwait.ReadingContext(t)
-	visible := testwait.Until(t, "every page of events, event_delivery_state and event_delivery_queue all-visible", func() (string, bool) {
-		if err := testdb.ExecSetupMaintenance(reading, database.Pool, `vacuum (index_cleanup on) events, event_delivery_state, event_delivery_queue`); err != nil {
-			t.Fatalf("vacuum events and delivery state: %v", err)
-		}
-		var pages string
-		var every bool
-		if err := database.Pool.QueryRow(reading, `
-			select string_agg(format('%s %s of %s pages', relname, relallvisible, relpages), ', ' order by relname),
-			       bool_and(relpages > 0 and relallvisible = relpages)
-			from pg_class
-			where oid in ('events'::regclass, 'event_delivery_state'::regclass, 'event_delivery_queue'::regclass)`,
-		).Scan(&pages, &every); err != nil {
-			t.Fatalf("read the visibility of events and delivery state: %v", err)
-		}
-		return pages, every
-	})
-	t.Logf("with a backlog of %d the fixture committed once with synchronous_commit %s, where the session's default is %s, and its vacuum left all-visible: %s",
-		backlog, commits, defaultCommits, visible)
+	vacuumUntilAllVisible(t, database, "events", "event_delivery_state", "event_delivery_queue")
 
 	// The fastest of several runs: the box is small and shared, and a run another test's work
 	// delayed says nothing about the statement.
