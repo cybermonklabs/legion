@@ -196,7 +196,7 @@ func treeNodes(tree json.RawMessage, opaque func(kind string) bool) ([]treeNode,
 				return err
 			}
 			body := bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
-			nodes[at].body = body[:len(body):len(body)]
+			nodes[at].body = body
 		}
 		_, err := decoder.ReadToken()
 		return err
