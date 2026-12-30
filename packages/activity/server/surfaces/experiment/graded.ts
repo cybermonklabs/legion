@@ -38,6 +38,14 @@ function instant(value: number | null | undefined): string | null {
   return value == null ? null : iso(value);
 }
 
+/**
+ * The projection's own reason exactly as it sent it, since reader reasons pass through verbatim;
+ * null when it sent none or only blanks, which explain nothing, so the read words its own.
+ */
+function sentReason(reason: string | null | undefined): string | null {
+  return reason?.trim() ? reason : null;
+}
+
 function inWindow(row: GradeFact, from: number, to: number, firstPoint = from) {
   if (row.kind === "grade")
     return row.pushed_at !== null && row.pushed_at >= firstPoint && row.pushed_at < to;
@@ -110,7 +118,7 @@ function listing(
         coveredUntil: instant(row.covered_until),
         listedAt: instant(row.listed_at),
         state: row.state,
-        reason: row.reason?.trim() || null,
+        reason: sentReason(row.reason),
       });
       if (
         row.state !== "complete" ||
@@ -119,7 +127,7 @@ function listing(
         row.covered_from > partFrom ||
         row.covered_until < partTo
       )
-        reason ??= row.reason?.trim() || "a scoped grade listing does not cover the window";
+        reason ??= sentReason(row.reason) ?? "a scoped grade listing does not cover the window";
     }
     if (!hasCoverage) reason ??= "the scoped grade read has no coverage listing";
     cursor = Math.max(cursor, partTo);
@@ -259,7 +267,8 @@ function gradeCounts(run: Reading) {
     links: links.value,
     points: points.value,
     reason:
-      run.reason?.trim() || reasons(functions.reason, proofs.reason, links.reason, points.reason),
+      sentReason(run.reason) ??
+      reasons(functions.reason, proofs.reason, links.reason, points.reason),
   };
 }
 
@@ -391,7 +400,7 @@ function readMeasure(
   const endpointReasons = [first, last].flatMap((endpoint, index) => {
     if (added === null || endpoint === undefined) return [];
     const side = index === 0 ? "first" : "last";
-    const provider = endpoint.reason?.trim() || null;
+    const provider = sentReason(endpoint.reason);
     const functions = gradeCount(endpoint, "built.functions", "build").reason;
     const points = gradeCount(endpoint, "points", "collector").reason;
     if (functions === null && points === null) return [];

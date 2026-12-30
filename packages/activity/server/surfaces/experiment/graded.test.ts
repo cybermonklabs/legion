@@ -418,6 +418,60 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     ]);
   });
 
+  test("passes each grade reason the projection sends through verbatim", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn(
+        listed([
+          grade("last-before", day.from - hour, 10, 1),
+          { ...grade("first-in", day.from + hour, 20, 2), reason: " grading_failed " },
+          {
+            ...grade("last-in", day.from + 2 * hour, 29, 4),
+            reason: " collector_late ",
+            evidence: { build: "ok", collector: "partial" },
+          },
+        ])
+      )
+    );
+    const response = await answer(model);
+    expect(response.status).toBe(200);
+    const [measure] = response.grades?.measures ?? [];
+    expect(measure?.runs?.map(({ reason }) => reason)).toEqual([
+      " grading_failed ",
+      " collector_late ",
+    ]);
+    // The last push's own reason stands beside why its points are unknown.
+    expect(measure?.reason).toContain(" collector_late ");
+  });
+
+  test("passes a coverage listing's reason through verbatim", async () => {
+    using model = routeModel();
+    const paused = " paused by the collector ";
+    await publish(
+      model.db,
+      standIn(() => [coverage({ state: "partial", reason: paused })])
+    );
+    const response = await answer(model);
+    expect(response.status).toBe(200);
+    const [measure] = response.grades?.measures ?? [];
+    expect(measure?.coverage.map(({ reason }) => reason)).toEqual([paused]);
+    expect(measure?.reason).toBe(paused);
+  });
+
+  test("words its own reason for a coverage listing whose reason is blank", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn(() => [coverage({ state: "partial", reason: "  " })])
+    );
+    const response = await answer(model);
+    expect(response.status).toBe(200);
+    const [measure] = response.grades?.measures ?? [];
+    expect(measure?.coverage.map(({ reason }) => reason)).toEqual([null]);
+    expect(measure?.reason).toBe("a scoped grade listing does not cover the window");
+  });
+
   test("returns separate grade changes for two measures of the same run and commits", async () => {
     using model = routeModel();
     const fixtures = [
