@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -125,7 +125,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 	}
 
-	var agentPublisher api.AgentPublisher
+	var agentPublisher core.AgentPublisher
 	if natsClient != nil {
 		agentPublisher = natsClient
 	} else {

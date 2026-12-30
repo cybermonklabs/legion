@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -336,7 +336,7 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
 	},
 	{
-		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: api.IssuePatchApplicationName,
+		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: core.IssuePatchApplicationName,
 		seed: func(t *testing.T, db *store.Store) {
 			migrateSQL(t, db, migrateProject+`
 				insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
