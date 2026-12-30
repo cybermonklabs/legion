@@ -92,7 +92,7 @@ func callerAttrs(caller Caller) []slog.Attr {
 
 func (p *Pass) handOver(ctx context.Context, caller Caller, request native.RoleSendRequest) ended {
 	body, err := native.EncodeRolePassRequest(native.RolePassRequest{
-		PublicationID: request.PublicationID, Envelope: request.Envelope, DeliveryMode: request.DeliveryMode, Caller: caller.Verified,
+		PublicationID: request.PublicationID, Attempt: request.Attempt, Envelope: request.Envelope, DeliveryMode: request.DeliveryMode, Caller: caller.Verified,
 	})
 	if err != nil {
 		return ended{err: &RequestError{Status: http.StatusBadRequest, Message: err.Error()}, reason: invalidRequest}

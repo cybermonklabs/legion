@@ -31,16 +31,18 @@ func TestARolePassRequestCarriesItsEnvelopeAndCallerUnchanged(t *testing.T) {
 	body, err := native.EncodeRolePassRequest(request)
 	require.NoError(t, err)
 	require.Contains(t, string(body), `a <b> & c`, "an envelope grows by no HTML escape")
+	require.NotContains(t, string(body), `"attempt"`, "the first attempt states none")
 	decoded, err := native.DecodeRolePassRequest(body)
 	require.NoError(t, err)
 	require.Equal(t, request, decoded)
 
 	service := request
-	service.PublicationID = "outbox-7:notifications.envoy.kept.INFRA.controller:attempt:2"
+	service.PublicationID, service.Attempt = "outbox-7:notifications.envoy.kept.role.INFRA.controller:attempt:2", 2
 	service.DeliveryMode = native.RoleDeliveryConnectedOnly
 	service.Caller = native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: native.CanonicalScope{Scope: native.RoleScopeAll, OnBehalfOf: "dispatch:dispatch-a"}}
 	body, err = native.EncodeRolePassRequest(service)
 	require.NoError(t, err)
+	require.Contains(t, string(body), `"attempt":2`)
 	decoded, err = native.DecodeRolePassRequest(body)
 	require.NoError(t, err)
 	service.Caller.Scope.Projects = []string{}
@@ -73,6 +75,9 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 		{"publication_id", `""`, "publication_id is empty"},
 		{"envelope", `"{}"`, "envelope is not a supported envelope: malformed envelope: event_id is missing"},
 		{"delivery_mode", `"now"`, "is none of"},
+		{"attempt", `1`, "attempt is not a whole number from 2 to 9007199254740991"},
+		{"attempt", `"2"`, "attempt is not a whole number from 2 to 9007199254740991"},
+		{"attempt", `null`, "attempt is not a whole number from 2 to 9007199254740991"},
 		{"caller.kind", `"listener"`, "is none of"},
 		{"caller.session", `"ses_b"`, "session does not match the caller's kind and identity"},
 		{"caller.scope.projects", `["LEGION","INFRA"]`, "projects is not sorted and unique"},
@@ -90,6 +95,13 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 	require.ErrorContains(t, err, "protocol is not a protocol version")
 	_, err = native.DecodeRolePassRequest([]byte("[]"))
 	require.Error(t, err)
+
+	for _, attempt := range []int{-2, 1} {
+		request := rolePassRequest()
+		request.Attempt = attempt
+		_, err = native.EncodeRolePassRequest(request)
+		require.ErrorContains(t, err, "attempt is not a whole number from 2", "attempt %d", attempt)
+	}
 
 	listener := rolePassRequest()
 	listener.Caller.Kind, listener.Caller.Session = native.RoleCallerListener, ""

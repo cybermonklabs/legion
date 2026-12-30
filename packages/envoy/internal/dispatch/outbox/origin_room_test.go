@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -22,10 +23,11 @@ import (
 )
 
 type roomCopy struct {
-	bytes    int
-	msgID    string
-	envelope contracts.Envelope
-	frame    struct {
+	bytes        int
+	attemptBytes int
+	msgID        string
+	envelope     contracts.Envelope
+	frame        struct {
 		Project  string `json:"project"`
 		IssueKey string `json:"issue_key"`
 		Payload  struct {
@@ -46,9 +48,13 @@ func newestStored(t *testing.T, rig *roleRig, subject string) roomCopy {
 	if err != nil {
 		t.Fatalf("read the newest copy on %s: %v", subject, err)
 	}
+	size := (&natsgo.Msg{Header: stored.Header, Data: stored.Data}).Size()
+	withoutAttempt := maps.Clone(stored.Header)
+	withoutAttempt.Del("Envoy-Keep-Attempt")
 	read := roomCopy{
-		bytes: (&natsgo.Msg{Header: stored.Header, Data: stored.Data}).Size(),
-		msgID: stored.Header.Get(natsgo.MsgIdHdr),
+		bytes:        size,
+		attemptBytes: size - (&natsgo.Msg{Header: withoutAttempt, Data: stored.Data}).Size(),
+		msgID:        stored.Header.Get(natsgo.MsgIdHdr),
 	}
 	if err := json.Unmarshal(stored.Data, &read.envelope); err != nil {
 		t.Fatalf("decode the copy on %s: %v", subject, err)
@@ -197,7 +203,7 @@ func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames
 	const calibration = 1_000
 	first, measured := send(1, calibration)
 	limit := int(rig.conn.MaxPayload())
-	atRoom := calibration + limit - native.OriginHeaderRoomBytes - measured.bytes
+	atRoom := calibration + limit - native.OriginHeaderRoomBytes - (measured.bytes - measured.attemptBytes)
 
 	whole, copied := send(2, atRoom)
 	if len(fmt.Sprint(whole.ID)) != len(fmt.Sprint(first.ID)) {
@@ -215,6 +221,9 @@ func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames
 	if !small.frame.Payload.Omitted || small.frame.Payload.Body != "" {
 		t.Fatalf("a copy that leaves %d bytes free arrived with %d bytes of body, its payload left out %t; want the small copy",
 			native.OriginHeaderRoomBytes-1, len(small.frame.Payload.Body), small.frame.Payload.Omitted)
+	}
+	if copied.attemptBytes != 0 || small.attemptBytes != measured.attemptBytes {
+		t.Errorf("the attempt's header takes %d bytes in the copy at the limit and %d in the small copy, want 0 and the first copy's %d", copied.attemptBytes, small.attemptBytes, measured.attemptBytes)
 	}
 	renamed := strings.NewReplacer(
 		events.EnvelopeEventID(whole.ID), events.EnvelopeEventID(past.ID), "room-role-2", "room-role-3", "ses_room_2", "ses_room_3")
