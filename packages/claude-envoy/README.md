@@ -1212,9 +1212,9 @@ the transcript about 0.1 seconds after that request, up to 2.1.325 as soon as it
 turn's first request is composed as the turn starts, so a row stored after that waits for the turn's
 second request, or for the prompt that points at it at the turn's end. An Escape or a Stop before
 the model has produced anything takes a prompt that a person typed back into the composer, and a row
-that came with it can leave the conversation too. The prompt of a turn that the plugin started
-stays, with "[Request interrupted by user]" below it, and after any work of the model everything
-stays. From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the
+that the plugin wrote above that prompt stays. The prompt of a turn that the plugin started stays,
+with "[Request interrupted by user]" below it, and after any work of the model everything stays.
+From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the
 row stands in the transcript already. The mod keeps each row until a request carried it. The rows
 that waited when a step began count once its first piece shows that a request went out (a failed
 request brings one too), once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`), or once
