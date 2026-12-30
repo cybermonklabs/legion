@@ -91,6 +91,8 @@ type Inspection struct {
 	Binding *LiveBinding
 	// Enrollments is how many enrollments of the pod all calls for it have ended.
 	Enrollments int64
+	// NewLogins and NewEnrollments are how many live machine logins and how many enrollments this call ended.
+	NewLogins, NewEnrollments int
 }
 
 // EndedLogin is a machine login of an Inspection. The sessions that run under it go on.
@@ -128,9 +130,14 @@ func (s *Service) EndService(ctx context.Context, tx pgx.Tx, end serviceends.End
 	if err != nil {
 		return Inspection{}, fmt.Errorf("enroll: find the logins of an ended %s: %w", end.Kind, err)
 	}
+	met := Inspection{Logins: logins}
 	for _, login := range logins {
-		if err := retireTx(ctx, tx, login.ID.String(), end.By); err != nil {
+		wasLive, err := retireTx(ctx, tx, login.ID.String(), end.By)
+		if err != nil {
 			return Inspection{}, fmt.Errorf("enroll: retire a login of an ended %s: %w", end.Kind, err)
+		}
+		if wasLive {
+			met.NewLogins++
 		}
 	}
 	var enrollments []string
@@ -149,11 +156,10 @@ func (s *Service) EndService(ctx context.Context, tx pgx.Tx, end serviceends.End
 			return Inspection{}, fmt.Errorf("enroll: end an enrollment of an ended pod: %w", err)
 		}
 	}
-	total, err := serviceends.AddEnrollments(ctx, tx, end, len(enrollments))
-	if err != nil {
+	met.NewEnrollments = len(enrollments)
+	if met.Enrollments, err = serviceends.AddEnrollments(ctx, tx, end, len(enrollments)); err != nil {
 		return Inspection{}, err
 	}
-	met := Inspection{Logins: logins, Enrollments: total}
 	if err := s.inspectEnd(ctx, tx, end, account, &met); err != nil {
 		return Inspection{}, fmt.Errorf("enroll: read what an ended %s meets: %w", end.Kind, err)
 	}
