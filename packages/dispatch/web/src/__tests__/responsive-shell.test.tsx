@@ -13,6 +13,7 @@ import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { tabComesBackTo } from "./held-press";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -251,14 +252,13 @@ test("compact top bar draws the count read's number", async () => {
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
-test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
+test("the compact header's one Inbox link counts the unread threads too, opens the Inbox, and stands alone", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
   renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  const agents = screen.getByRole("link", { name: "New reply 1" });
-  expect(inbox.nextElementSibling).toBe(agents);
+  expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
@@ -648,6 +648,7 @@ test.each([
     expect(beside).toHaveAccessibleDescription(reason);
     expect(beside.title).toBe(reason);
     expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    expect(await tabComesBackTo(user, beside)).toBe(open.length === 2);
     act(() => beside.focus());
     expect(beside).toHaveFocus();
     await user.keyboard("{Enter}");
