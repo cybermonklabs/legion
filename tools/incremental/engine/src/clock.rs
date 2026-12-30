@@ -63,6 +63,12 @@ pub fn read_for<T>(changed: (i64, i64), looked: SystemTime, read: impl FnOnce() 
     (read(), tells)
 }
 
+/// Whether the `write` that gave a file of this size this time can still go on at `looked`. A file gets its time as a write
+/// begins. One call writes 2 GiB at most, and here it gets ten seconds and one more for each 4 MB of the file.
+pub fn can_go_on(changed: (i64, i64), size: u64, looked: SystemTime) -> bool {
+    is_since(changed, looked - Duration::from_secs(10) - Duration::from_millis(size.min(1 << 31) / 4000))
+}
+
 /// Where the times of file systems can be had.
 #[derive(Clone, Debug)]
 pub struct Clock {

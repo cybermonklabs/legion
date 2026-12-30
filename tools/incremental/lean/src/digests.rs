@@ -3,7 +3,7 @@
 
 use crate::toolchain::{Stamp, stamp_of};
 use incremental::clock::read_for;
-use incremental::world::copy;
+use incremental::world::{copy, may_be_in_a_write};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -43,10 +43,11 @@ impl Digests {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(stamp) = stamp else { return copy(path, None) };
+        let is_unsure = std::fs::metadata(path).is_ok_and(|there| may_be_in_a_write(path, &there, looked));
         // Who writes a file can set the time of its bytes, and not that of its state.
         let (digest, tells) = read_for((stamp[5], stamp[6]), looked, || copy(path, None));
         let digest = digest?;
-        if tells && stamp_of(path) == Some(stamp) {
+        if tells && !is_unsure && stamp_of(path) == Some(stamp) {
             *one = Some((stamp, digest.clone()));
         }
         Ok(digest)

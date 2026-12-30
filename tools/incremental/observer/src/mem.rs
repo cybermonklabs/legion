@@ -897,6 +897,12 @@ pub fn tells(t: (i64, i64)) -> bool {
     tick_is_over(t) && age_ms(t) >= 20
 }
 
+/// Whether the `write` that gave a file of this size this time can still go on, since a file gets its time as a write begins. One
+/// call writes 2 GiB at most, and here it gets ten seconds and one more for each 4 MB of the file.
+pub fn can_go_on(t: (i64, i64), size: i64) -> bool {
+    age_ms(t) < 10_000 + size.min(1 << 31) / 4000
+}
+
 /// Waits until [`tick_is_over`]. That takes a tick of the clock at most, and up to two seconds where a file system keeps whole
 /// seconds. A time from further ahead is that of a clock that was put back, or of another machine, and nobody waits for it.
 pub fn outlast(t: (i64, i64)) {
@@ -922,6 +928,18 @@ mod tests {
         assert!(age_ms((now - 1, 0)) < 20, "it can have changed just now");
         assert!(age_ms((now - 1, 1)) >= 20, "a file system that keeps nanoseconds says when");
         assert!(age_ms((now - 4, 0)) >= 20, "whatever came in that step is over");
+        const GB: i64 = 1 << 30;
+        for (age, size, is_long) in [
+            (8, 0, true),
+            (12, 100, false),
+            (30, 100_000_000, true),
+            (40, 100_000_000, false),
+            (500, 2 * GB, true),
+            (600, 500 * GB, false),
+            (-5, 0, true),
+        ] {
+            assert_eq!(can_go_on((now - age, 1), size), is_long, "a write of {size} bytes that began {age} s ago");
+        }
     }
 
     #[test]
