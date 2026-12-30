@@ -300,7 +300,7 @@
 ["TestAReadBesideAStaleRoomAnswersTheStoredDocument"]	300
 ["TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke"]	300
 ["TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate"]	300
-["TestAReadOfARoomBehindTheStoredHeadReadsTheStoreAndOfACurrentOneReadsTheRoom"]	300
+["TestAReadOfARoomBehindTheStoredHeadAddsTheNewerRowsAndOfACurrentOneReadsTheRoom"]	300
 ["TestAReadOnlyConnectionIsNoEditsAuthor"]	300
 ["TestAReadPointAndForkHoldWhatACommitParked"]	300
 ["TestAReadPointDeliversEveryCommitBeforeIt"]	300
