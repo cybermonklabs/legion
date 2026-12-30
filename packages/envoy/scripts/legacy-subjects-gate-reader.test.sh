@@ -252,7 +252,10 @@ kubectl_double() {
   esac
   case "$namespace ${operands[*]}" in
     "example-hub get configmap example-cut") printf '{"data": {"auth.conf": "user EXAMPLE'; printf '\nit stopped half way\nand more\n' >&2; return 1 ;;
-    "example-hub get configmap "*) cat "$work/configmaps/${operands[2]}.json" 2>/dev/null || { echo "it is not there" >&2; return 1; } ;;
+    "example-hub get configmap "*)
+      [ ! -f "$work/hub-next.json" ] || mv "$work/hub-next.json" "$work/hub-after.json"
+      cat "$work/configmaps/${operands[2]}.json" 2>/dev/null || { echo "it is not there" >&2; return 1; }
+      ;;
     "example-hub get statefulset example-nats") cat "$work/hub-after.json" 2>/dev/null || { echo "the hub is not there" >&2; return 1; } ;;
     *) echo "kubectl was asked for ${operands[*]} in $namespace" >&2; return 1 ;;
   esac
@@ -260,8 +263,13 @@ kubectl_double() {
 finds() {
   local found status=0
   jq -n "{metadata: {resourceVersion: \"41\"}, spec: {template: {spec: {volumes: $1}}}}" >"$work/hub.json"
-  rm -f "$work/hub-after.json"
-  [ "${2:-}" = gone ] || jq "${2:-.}" "$work/hub.json" >"$work/hub-after.json"
+  rm -f "$work/hub-after.json" "$work/hub-next.json"
+  if [ "${3:-}" = meanwhile ]; then
+    cp "$work/hub.json" "$work/hub-after.json"
+    jq "$2" "$work/hub.json" >"$work/hub-next.json"
+  elif [ "${2:-}" != gone ]; then
+    jq "${2:-.}" "$work/hub.json" >"$work/hub-after.json"
+  fi
   found=$(hub_auth_conf example-hub example-nats "$work/hub.json" "$work/found.conf" kubectl_double) || status=$?
   if [ "$status" = 0 ]; then
     echo "$found: $(cat "$work/found.conf")"
@@ -280,19 +288,19 @@ annotation='{downwardAPI: {items: [{path: "nats.conf", fieldRef: {fieldPath: "me
 its_own="{configMap: {name: \"$own\", items: [{key: \"auth.conf\", path: \"auth.conf\"}]}}"
 the_hub="the StatefulSet example-hub/example-nats"
 
-echo "case: the gate finds the hub's auth.conf in what the volume config writes, as infra/hubfile does"
+echo "case: the gate finds the hub's auth.conf in what the volume config or hub-file writes, as infra/hubfile does"
 check "a whole ConfigMap" "example-nats-config: flat" \
   "$(finds '[{name: "pid", emptyDir: {}}, {name: "config", configMap: {name: "example-nats-config"}}]')"
 check "a ConfigMap of its own beside an annotation" "$own: $own_text" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, $annotation]}}]")"
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
 check "another volume that mounts the old ConfigMap is no second source" "$own: $own_text" \
-  "$(finds "[{name: \"other\", configMap: {name: \"example-nats-config\"}}, {name: \"config\", projected: {sources: [$its_own, $annotation]}}]")"
+  "$(finds "[{name: \"other\", configMap: {name: \"example-nats-config\"}}, {name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
 check "a source that takes nats.conf alone is no second source" "$own: $own_text" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"nats.conf\", path: \"nats.conf\"}]}}]}}]")"
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"nats.conf\", path: \"nats.conf\"}]}}]}}]")"
 check "a file auth.conf in a directory of the volume is no second source" "$own: $own_text" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"auth.conf\", path: \"old/auth.conf\"}]}}]}}]")"
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"auth.conf\", path: \"old/auth.conf\"}]}}]}}]")"
 check "a whole ConfigMap without auth.conf is no second source" "$own: $own_text" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-alone\"}}]}}]")"
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-alone\"}}]}}]")"
 check "the key that the volume writes to auth.conf, not the key of that name" "example-nats-config: served" \
   "$(finds '[{name: "config", configMap: {name: "example-nats-config", items: [{key: "live", path: "./auth.conf"}]}}]')"
 
@@ -301,11 +309,11 @@ check "a name that holds another hash" \
   "refused: the ConfigMap example-hub/${own%?}0 is not named example-nats-config, and its name does not hold the hash of its auth.conf" \
   "$(finds "[{name: \"config\", configMap: {name: \"${own%?}0\"}}]")"
 check "two sources, one at a path that the kubelet cleans" \
-  "refused: the volume config of $the_hub names two sources of auth.conf: the ConfigMaps $own and example-nats-config" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"live\", path: \"./auth.conf\"}]}}]}}]")"
+  "refused: the volume hub-file of $the_hub names two sources of auth.conf: the ConfigMaps $own and example-nats-config" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"live\", path: \"./auth.conf\"}]}}]}}]")"
 check "auth.conf as binary data" \
   "refused: the ConfigMap example-hub/example-binary holds its auth.conf as binary data, which no render of a hub does" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-binary\"}}]}}]")"
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {configMap: {name: \"example-binary\"}}]}}]")"
 check "an empty auth.conf" "refused: the ConfigMap example-hub/example-empty holds an empty auth.conf" \
   "$(finds '[{name: "config", configMap: {name: "example-empty"}}]')"
 check "a key that is not there" \
@@ -325,21 +333,24 @@ for name in "--output=jsonpath-file=$work/local" "-example" "--"; do
 done
 check "a read that answers nothing" "refused: the ConfigMap example-hub/example-nothing is no JSON object that holds auth.conf" \
   "$(finds '[{name: "config", configMap: {name: "example-nothing"}}]')"
-check "auth.conf from an annotation" "refused: the volume config of $the_hub takes auth.conf from an annotation" \
-  "$(finds '[{name: "config", projected: {sources: [{downwardAPI: {items: [{path: "auth.conf", fieldRef: {fieldPath: "metadata.annotations"}}]}}]}}]')"
-check "a Secret" "refused: the volume config of $the_hub takes a file from something other than a ConfigMap or an annotation" \
-  "$(finds "[{name: \"config\", projected: {sources: [$its_own, {secret: {name: \"example\"}}]}}]")"
-check "no source of auth.conf" "refused: the volume config of $the_hub gives no auth.conf" \
-  "$(finds "[{name: \"config\", projected: {sources: [$annotation]}}]")"
-check "no volume config" "refused: $the_hub has no volume config that takes its files from a ConfigMap" \
+check "auth.conf from an annotation" "refused: the volume hub-file of $the_hub takes auth.conf from an annotation" \
+  "$(finds '[{name: "hub-file", projected: {sources: [{downwardAPI: {items: [{path: "auth.conf", fieldRef: {fieldPath: "metadata.annotations"}}]}}]}}]')"
+check "a Secret" "refused: the volume hub-file of $the_hub takes a file from something other than a ConfigMap or an annotation" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$its_own, {secret: {name: \"example\"}}]}}]")"
+check "no source of auth.conf" "refused: the volume hub-file of $the_hub gives no auth.conf" \
+  "$(finds "[{name: \"hub-file\", projected: {sources: [$annotation]}}]")"
+check "no volume of the two" "refused: $the_hub has no volume config or hub-file that takes its files from a ConfigMap" \
   "$(finds '[{name: "other", configMap: {name: "example-nats-config"}}]')"
-check "a volume config of another kind" "refused: $the_hub has no volume config that takes its files from a ConfigMap" \
+check "a volume config of another kind" "refused: $the_hub has no volume config or hub-file that takes its files from a ConfigMap" \
   "$(finds '[{name: "config", emptyDir: {}}]')"
+check "the volume of each form" "refused: $the_hub has both a volume config and a volume hub-file" \
+  "$(finds "[{name: \"config\", configMap: {name: \"example-nats-config\"}}, {name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]")"
 
 echo "case: a StatefulSet that is not the same after its auth.conf was read is refused"
-moved="[{name: \"config\", projected: {sources: [$its_own, $annotation]}}]"
+moved="[{name: \"hub-file\", projected: {sources: [$its_own, $annotation]}}]"
 changed="refused: $the_hub changed while its auth.conf was read: run the gate again"
 check "a later version" "$changed" "$(finds "$moved" '.metadata.resourceVersion = "42"')"
+check "a later version from the read of the ConfigMap on" "$changed" "$(finds "$moved" '.metadata.resourceVersion = "42"' meanwhile)"
 check "no version" "$changed" "$(finds "$moved" 'del(.metadata.resourceVersion)')"
 check "a second read that answers nothing" "$changed" "$(finds "$moved" empty)"
 check "a StatefulSet that is not there or cannot be read" \

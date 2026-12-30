@@ -257,7 +257,7 @@ func (s *stack) mountOwnFile(text string) string {
 	template := []any{"spec", "template"}
 	hub := s.object("statefulset", hubStatefulSet)
 	set(hub, "include ./auth.conf\n", append(template, "metadata", "annotations", "example.org/nats-conf")...)
-	set(hub, []any{map[string]any{"name": "config", "projected": map[string]any{"sources": []any{
+	set(hub, []any{map[string]any{"name": hubfile.OwnVolume, "projected": map[string]any{"sources": []any{
 		map[string]any{"configMap": map[string]any{"name": name, "items": []any{map[string]any{"key": "auth.conf", "path": "auth.conf"}}}},
 		map[string]any{"downwardAPI": map[string]any{"items": []any{map[string]any{"path": "nats.conf", "fieldRef": map[string]any{"fieldPath": "metadata.annotations['example.org/nats-conf']"}}}}},
 	}}}}, append(template, "spec", "volumes")...)

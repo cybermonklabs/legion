@@ -3,12 +3,12 @@
 # must fail: TestANameHoldsTheHashOfTheTextWithoutItsEntry
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -51,7 +51,7 @@
+@@ -58,7 +58,7 @@
  	if err != nil {
  		return "", err
  	}
--	return sharedName(statefulSet) + "-" + hash, nil
-+	return sharedName(statefulSet) + "-" + hash[:32], nil
+-	return SharedConfigMapName(statefulSet) + "-" + hash, nil
++	return SharedConfigMapName(statefulSet) + "-" + hash[:32], nil
  }
  
- func sharedName(statefulSet string) string { return statefulSet + "-config" }
+ // SharedConfigMapName is the name of the ConfigMap that the NATS chart renders, which holds both files of
