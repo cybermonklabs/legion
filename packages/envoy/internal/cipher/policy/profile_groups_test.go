@@ -126,3 +126,17 @@ func TestAProfileOfAGroupOwnedSourceIsTheGroups(t *testing.T) {
 		t.Fatalf("a member, group stale: Evaluate(TEAM_PROXY) = %+v, %v; want an approval of %s", d, err, approversOwner)
 	}
 }
+
+func TestGroupMemberWithoutVerifiedPlacementCannotAskForRoleReader(t *testing.T) {
+	fake := groupstest.New()
+	fake.Set(approversGroup, groupMember)
+	ordinary := policytest.Secret("TEAM_KEY", approversOwner, policy.TierAgent, "team-value")
+	value := policytest.TypeValue(policy.TypeGoogleServiceAccount)
+	roleReader := policytest.TypeSecret("TEAM_READER", approversOwner, policy.TierAgent, policy.TypeGoogleServiceAccount, value)
+	roleReader.Tags["requester-role"] = "engineering"
+	set := profiledWithGroups(t, []memory.Secret{ordinary, roleReader}, fake).Get()
+
+	member := policy.Requester{Operator: groupMember}
+	evaluated(t, set, "TEAM_KEY", "the same group member keeps an ordinary grant", member, policy.Automatic, "")
+	evaluated(t, set, "TEAM_READER", "membership without verified placement", member, policy.Deny, policy.ReasonRequesterNotListed)
+}
