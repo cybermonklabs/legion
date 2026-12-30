@@ -226,7 +226,7 @@ func TestStubFileStoreDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 
 // TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes: stubFileStoreDispatchRoutes
 // names each of Dispatch's routes whose handler reaches the file store (Deps.Files' Get or Put),
-// read from the api package's code, and nothing else, each with the store call that handler makes.
+// read from the server's code, and nothing else, each with the store call that handler makes.
 func TestStubFileStoreDrawsEachDispatchRouteFromTheStoreCallItMakes(t *testing.T) {
 	t.Parallel()
 	reach := apiClientReach(t, "Files", "files.Store", map[string]map[string]bool{"Get": {stubFileStoreMedia: true}, "Put": {stubFileStoreUpload: true}})
