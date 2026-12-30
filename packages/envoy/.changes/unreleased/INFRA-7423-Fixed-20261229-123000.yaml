@@ -1,5 +1,5 @@
 kind: Fixed
-body: The undo of an approved Going row on an issue that stays busy waits as long as its caller does. It no longer ends with a 500 after about a minute.
+body: The undo of an approved Going row on an issue that stays busy waits for as long as its caller does, and under an `Idempotency-Key` for up to 10 minutes after the caller leaves. It no longer ends with a 500 after about a minute.
 time: 2026-12-29T12:30:00Z
 custom:
   Issue: INFRA-7423
