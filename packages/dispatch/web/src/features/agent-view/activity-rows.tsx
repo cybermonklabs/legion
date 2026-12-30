@@ -18,9 +18,11 @@ function changeWords({ content, from, to }: AgentStreamPlanChange): string {
 export function planChangeWords(changes: readonly AgentStreamPlanChange[], omitted = 0): string {
   const more = omitted === 0 ? "" : ` · ${omitted} more ${omitted === 1 ? "change" : "changes"}`;
   if (changes.length === 0) return `no change${more}`;
-  const added = changes.length + omitted;
-  if (added > 1 && changes.every(({ from, to }) => from === undefined && to === "pending")) {
-    return `${added} to-dos added`;
+  if (
+    changes.length > 1 &&
+    changes.every(({ from, to }) => from === undefined && to === "pending")
+  ) {
+    return `${changes.length} to-dos added${more}`;
   }
   return `${changes.map(changeWords).join(" · ")}${more}`;
 }
