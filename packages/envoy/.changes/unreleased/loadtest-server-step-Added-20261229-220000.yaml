@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Generate a load-test server's copy ledger, schema and worker fixtures, table and column refusals, build registration and compatibility decision report in one output directory.
+  Name BEFORE INSERT trigger hazards first, compare changed migration texts against the server's declared earlier identities, and distinguish a complete result with open decisions from a run that wrote nothing.
+custom:
+  Issue: INFRA-9502
