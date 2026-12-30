@@ -211,8 +211,6 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-var DocumentSubscriberBaseForTest = documentSubscriberBase
-
 var DueMarksOfForTest = dueMarksOf
 
 var EndGoingRunForTest = endGoingRun
@@ -336,8 +334,6 @@ type IssueProposedForTest = issueProposed
 type IssueRoleHolderForTest = issueRoleHolder
 
 type IssueRoleHoldersForTest = issueRoleHolders
-
-var IssueSubscriberBaseForTest = issueSubscriberBase
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
 
