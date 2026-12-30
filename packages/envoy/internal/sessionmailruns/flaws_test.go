@@ -120,7 +120,7 @@ const (
 	takesAnOlderAnswer         = "tells a removal again after an older answer"
 	takesUnknownForNothingOff  = "tells a removal again after a heartbeat without a word on the mail"
 	neverForgetsARemoval       = "is silent about the second removal of a topic"
-	silentAboutAFollowAgain    = "is silent when another program follows a removed topic again"
+	comparesWithTheOldList     = "compares with the list from before the word on a removal"
 	followsBeforeTheNotice     = "follows a removed topic before the host has saved the notice"
 	strikesEachChange          = "strikes each change of a topic that was taken off"
 	addsBackARemoval           = "adds back a topic that the answer names as taken off"
@@ -137,6 +137,7 @@ const (
 	keepsHandledToItself       = "sends no receipt for what is handled above the place"
 	refusesTheOldNumber        = "refuses under the number of the mailbox before"
 	repeatsTheGoodbye          = "ends its presence again after the answer"
+	savesARemovedTopic         = "saves an older list with a topic that it told as taken off"
 	dropsPagesForASignIn       = "drops a page for a sign-in that no_list did not ask for"
 	neverTellsOfAStandstill    = "never tells of a standstill"
 	countsOnEachConnection     = "counts a standstill anew on each connection"
@@ -270,7 +271,7 @@ var flaws = []flaw{
 	{name: takesAnOlderAnswer, statement: "told", says: "as taken off, want map[]", script: "an older list comes after the word on a removal", call: "list 3", fault: "answer_slow"},
 	{name: takesUnknownForNothingOff, statement: "told", says: "as taken off, want map[]", script: "the word on a removal stands over an unknown heartbeat"},
 	{name: neverForgetsARemoval, statement: "told", says: "the host does not hear that T1 is taken off", script: "a topic is taken off twice"},
-	{name: silentAboutAFollowAgain, statement: "told", says: "as taken on, want map[notifications.dispatch.issue.ACME.ACME-1.>:changed_elsewhere]", script: "another program follows a removed topic again"},
+	{name: comparesWithTheOldList, statement: "told", says: "as taken on, want map[notifications.dispatch.issue.ACME.ACME-1.>:changed_elsewhere]", script: "another program follows a removed topic again"},
 	{name: followsBeforeTheNotice, statement: "told", says: "before the host has saved that it was taken off", script: "a follow comes before the word on its removal is saved", call: "save 3", fault: "save_waits"},
 	{name: strikesEachChange, statement: "save", says: "the host strikes change-3, which has no answer", script: "an end waits while its topic is taken off"},
 	{name: addsBackARemoval, statement: "told", says: "as taken on, want map[", script: "a lower list names a removal", call: "save 3", fault: "save_waits"},
@@ -287,6 +288,7 @@ var flaws = []flaw{
 	{name: keepsHandledToItself, statement: "handled", says: "which is handled", script: "answers out of order"},
 	{name: refusesTheOldNumber, statement: "refusal", says: "refuses a copy that nobody has to refuse", script: "the mailbox comes back while a refusal has no answer", call: "give 2", fault: "host_waits"},
 	{name: repeatsTheGoodbye, statement: "stop", says: "has answered that it ended", script: "the program stops"},
+	{name: savesARemovedTopic, statement: "save", says: "with [T1 T3], and it has [T3]", script: "an older list comes after the word on a removal", call: "list 3", fault: "answer_slow"},
 	{name: dropsPagesForASignIn, statement: "read", says: "while the host has not got gap", script: "a call hears first of another log", call: "list 2", fault: "connection_breaks"},
 	{name: neverTellsOfAStandstill, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},
 	{name: countsOnEachConnection, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},

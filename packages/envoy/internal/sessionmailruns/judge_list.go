@@ -251,6 +251,10 @@ func (w *world) judgeWish(c call, topic string, ends bool) {
 	}
 }
 
+func (w *world) untold() []string {
+	return slices.DeleteFunc(slices.Collect(maps.Keys(w.wordsHeard)), func(topic string) bool { return !w.toldAt[topic].IsZero() })
+}
+
 func (w *world) judgeWholeList(c call) {
 	r := c.list
 	switch {
@@ -258,7 +262,7 @@ func (w *world) judgeWholeList(c call) {
 		w.fail("whole list", "%s is no whole list, and the service has none", c)
 	case !w.isNew && !w.host.ListWasAsked:
 		w.fail("whole list", "%s goes out before the host has saved that the list was asked for", c)
-	case w.base != nil && w.remembered && !sameTopics(r.Add, w.topics):
+	case w.base != nil && w.remembered && !sameTopics(r.Add, w.topics) && !sameTopics(r.Add, slices.Concat(w.topics, w.untold())):
 		w.fail("whole list", "%s has %v, and the list of its base has %v", c, w.short(r.Add), w.short(w.topics))
 	case w.base == nil && !w.knowsNamed:
 		w.fail("whole list", "%s goes out, and the host has not named its topics", c)
@@ -313,31 +317,27 @@ func (w *world) takesIn(l *native.SessionList, sentAt time.Time) *adoption {
 	for _, g := range l.LeavesOut {
 		a.leavesOut[g.Topic] = g.What
 	}
-	again := map[string]bool{}
 	for topic := range w.wordsHeard {
 		newer := l.ListSeq > w.offSeq[topic] && slices.Contains(l.Topics, topic)
-		if told := !w.toldAt[topic].IsZero() && !sentAt.Before(w.toldAt[topic]); newer || told && !names(l.TakenOff, topic) {
-			again[topic] = newer
-			if w.toldAt[topic].IsZero() {
-				w.offSeq[topic], w.followedAgain[topic] = l.ListSeq, true
-				continue
-			}
+		told := !w.toldAt[topic].IsZero()
+		switch {
+		case newer && !told:
+			w.offSeq[topic], w.followedAgain[topic] = l.ListSeq, true
+		case newer, told && !sentAt.Before(w.toldAt[topic]) && !names(l.TakenOff, topic):
 			w.forgetsWord(topic)
 		}
 	}
+	gone := func(topic string) bool { return w.wordsHeard[topic] != "" && !w.followedAgain[topic] }
+	a.topics = slices.DeleteFunc(a.topics, gone)
+	maps.DeleteFunc(a.leavesOut, func(topic string, _ []string) bool { return gone(topic) })
 	w.hearsWords(l.TakenOff, l.ListSeq)
-	for topic := range again {
-		if again[topic] && len(w.waiting(topic)) == 0 {
-			a.on[topic] = changedElsewhere
-		}
-	}
 	if w.remembered {
 		for _, topic := range w.topics {
 			if !slices.Contains(l.Topics, topic) && len(w.waiting(topic)) == 0 && w.wordsHeard[topic] == "" {
 				a.off[topic] = changedElsewhere
 			}
 		}
-		for _, topic := range l.Topics {
+		for _, topic := range a.topics {
 			if !slices.Contains(w.topics, topic) && len(w.waiting(topic)) == 0 {
 				a.on[topic] = changedElsewhere
 			}
@@ -376,6 +376,7 @@ func (w *world) hearsWords(off map[string][]string, seq uint64) {
 		for _, topic := range topics {
 			if w.wordsHeard[topic] == "" {
 				w.wordsHeard[topic], w.offSeq[topic], w.strikes[topic] = reason, seq, w.followsAgain(topic)
+				w.topics = slices.DeleteFunc(slices.Clone(w.topics), func(x string) bool { return x == topic })
 			}
 		}
 	}

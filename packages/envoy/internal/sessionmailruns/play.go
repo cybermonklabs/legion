@@ -31,7 +31,7 @@ func Play(t *testing.T, runs *Runs, run Run, bound time.Duration, start Start) (
 		w := &world{
 			data: runs, bound: bound, run: run, make: start, rights: "full", liveWorks: true, missed: len(run.Faults) > 0,
 			count: map[string]int{}, requests: map[string]string{}, stores: newStores(runs, sessionID), running: newRunning(),
-			host: hostRecord{ended: map[string]bool{}, handled: map[string]bool{}, asked: map[string]int{}},
+			host: hostRecord{handled: map[string]bool{}, asked: map[string]int{}},
 		}
 		if run.Script.KeptFor > 0 {
 			w.stores.kept = run.Script.KeptFor.d()

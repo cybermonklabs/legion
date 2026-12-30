@@ -328,7 +328,7 @@
     },
     "told": {
       "must_not": "The host hears twice of the same refused, taken-off or added topic, or of one that nothing happened to.",
-      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
+      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. From the removal on, the saved list has the topic no more: a list is compared with what will be saved once the waiting saves are through, and an older list that comes later is saved without the topic. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
     },
     "add back": {
       "must_not": "A topic is added back that rule 7 does not add back. The sign-in waits for another save than the one that tells of the topic.",
@@ -356,7 +356,7 @@
     },
     "standstill": {
       "must_not": "The host is told that the mail stands still while it moves, or a second time for the same standstill.",
-      "has_to": "After two minutes it is told once, and since when, over any number of connections. When the mail moves again, it is told that. The same for a change of a topic without an answer, and once for a call that the service calls malformed, a heartbeat too."
+      "has_to": "After two minutes it is told once, and since when, over any number of connections. When the mail moves again, it is told that. Where the host asks, it hears how the mail stands and how it came. The same for a change of a topic without an answer, and once for a call that the service calls malformed, a heartbeat too."
     },
     "stop": {
       "must_not": "After the host's word a further copy starts. The list ends. The program is gone before its presence has ended.",
@@ -1011,6 +1011,42 @@
         { "at": 20, "do": "taken_off", "topic": "T1" },
         { "at": 90.12, "do": "other_program", "follow": ["T1"] },
         { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "another program ends a topic while its removal is told",
+      "why": "FO12: its newer list lacks the topic without a reason, and nothing more is told",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 90.12, "do": "other_program", "unfollow": ["T1"] },
+        { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "the program stops before it says that a topic is followed again",
+      "why": "FO12: the saved list has lost the topic with the word on its removal, so the next start tells of it",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 100, "do": "other_program", "follow": ["T1"] },
+        { "at": 180.22, "do": "crash" },
+        { "at": 240, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the same after an older list came late",
+      "why": "FO12: the older list is saved without the topic",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 89.4, "do": "follow", "topic": "T3" },
+        { "at": 89.5, "do": "taken_off", "topic": "T1" },
+        { "at": 96, "do": "other_program", "follow": ["T1"] },
+        { "at": 180.22, "do": "crash" },
+        { "at": 240, "do": "store", "kinds": ["plain"], "topic": "T1" }
       ]
     },
     {

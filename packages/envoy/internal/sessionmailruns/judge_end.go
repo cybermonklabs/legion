@@ -172,8 +172,7 @@ func (w *world) judgeQuiet() {
 		w.failOnce("list in the end", "the service has no list in the end")
 		return
 	}
-	unheard := slices.DeleteFunc(slices.Clone(s.list.topics), func(topic string) bool { return !w.host.ended[topic] })
-	if !sameTopics(s.list.topics, slices.Concat(w.host.follows, unheard)) {
+	if !sameTopics(s.list.topics, w.host.follows) {
 		w.fail("list in the end", "the list has %v, and the host follows %v", w.short(s.list.topics), w.short(w.host.follows))
 	}
 	if w.host.List == nil || w.host.List.At != s.list.SessionListBase {

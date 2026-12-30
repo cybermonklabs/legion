@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -111,7 +112,6 @@ type Told struct {
 }
 
 type hostRecord struct {
-	ended map[string]bool
 	Saved
 	follows   []string
 	notKnown  bool
@@ -143,7 +143,7 @@ func (h *hostRecord) wish(topic string, ends bool) Change {
 		last := waiting[len(waiting)-1]
 		c.WasFollowed = !last.Ends && last.WasFollowed
 	default:
-		c.WasFollowed = h.List != nil && slices.Contains(h.List.Topics, topic) && !h.ended[topic]
+		c.WasFollowed = h.List != nil && slices.Contains(h.List.Topics, topic)
 	}
 	h.Changes = append(h.Changes, c)
 	h.settle()
@@ -152,7 +152,7 @@ func (h *hostRecord) wish(topic string, ends bool) Change {
 
 func (h *hostRecord) settle() {
 	if h.List != nil {
-		h.follows = slices.DeleteFunc(slices.Clone(h.List.Topics), func(topic string) bool { return h.ended[topic] })
+		h.follows = slices.Clone(h.List.Topics)
 	}
 	for _, c := range h.Changes {
 		h.follows = slices.DeleteFunc(h.follows, func(topic string) bool { return topic == c.Topic })
@@ -163,7 +163,7 @@ func (h *hostRecord) settle() {
 }
 
 func (h *hostRecord) save(news News) {
-	before := h.Changes
+	var gone []string
 	h.Changes = slices.DeleteFunc(slices.Clone(h.Changes), func(c Change) bool { return slices.Contains(news.Answered, c.ID) })
 	for _, c := range slices.Backward(news.Changes) {
 		if !slices.ContainsFunc(h.Changes, func(x Change) bool { return x.ID == c.ID }) {
@@ -173,11 +173,10 @@ func (h *hostRecord) save(news News) {
 	for _, off := range news.TakenOff {
 		if off.Reason != changedElsewhere {
 			h.Changes = slices.DeleteFunc(h.Changes, func(c Change) bool { return c.Topic == off.Topic && !c.Ends && c.WasFollowed })
-			h.ended[off.Topic] = true
+			gone = append(gone, off.Topic)
 		}
 	}
 	for _, on := range news.TakenOn {
-		delete(h.ended, on.Topic)
 		for i := range h.Changes {
 			if h.Changes[i].Topic == on.Topic {
 				h.Changes[i].WasFollowed = false
@@ -187,11 +186,14 @@ func (h *hostRecord) save(news News) {
 	if news.List != nil {
 		l := *news.List
 		h.List = &l
-		for _, change := range before {
-			if slices.Contains(news.Answered, change.ID) && !change.Ends && slices.Contains(l.Topics, change.Topic) {
-				delete(h.ended, change.Topic)
-			}
-		}
+	}
+	if h.List != nil && len(gone) > 0 {
+		l := *h.List
+		l.Topics = slices.DeleteFunc(slices.Clone(l.Topics), func(topic string) bool { return slices.Contains(gone, topic) })
+		l.LeavesOut = maps.Clone(l.LeavesOut)
+		maps.DeleteFunc(l.LeavesOut, func(topic string, _ []string) bool { return slices.Contains(gone, topic) })
+		h.List = &l
+
 	}
 	if news.FollowsGone {
 		h.follows, h.notKnown = nil, false

@@ -92,7 +92,6 @@ const bentAt = 5 * time.Second
 type sample struct {
 	saidGoodbye            bool
 	reads                  map[string]uint64
-	again                  []string
 	log                    string
 	startSeq               int
 	beatUnfit, endAnswered bool
@@ -1347,6 +1346,16 @@ type removal struct {
 	savedAt time.Time
 }
 
+func (c *sample) withoutTold(l *native.SessionList) *native.SessionList {
+	told := func(topic string) bool {
+		return c.heardOff[topic] != nil && !c.heardOff[topic].over && !c.is(savesARemovedTopic)
+	}
+	out := *l
+	out.Topics = slices.DeleteFunc(slices.Clone(l.Topics), told)
+	out.LeavesOut = slices.DeleteFunc(slices.Clone(l.LeavesOut), func(g native.SessionTopicGap) bool { return told(g.Topic) })
+	return &out
+}
+
 func namedOff(off map[string][]string, topic string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(off)), func(topics []string) bool { return slices.Contains(topics, topic) })
 }
@@ -1367,9 +1376,6 @@ func (c *sample) forgetsWords(off map[string][]string, l *native.SessionList, se
 		} else {
 			delete(c.heardOff, topic)
 		}
-		if newer && !c.is(silentAboutAFollowAgain) {
-			c.again = append(c.again, topic)
-		}
 	}
 }
 
@@ -1382,6 +1388,9 @@ func (c *sample) hearOff(off map[string][]string, seq uint64) {
 			}
 			if c.heardOff[topic] == nil || c.is(tellsAtEachHeartbeat) {
 				c.heardOff[topic] = &removal{seq: seq}
+				if !c.is(comparesWithTheOldList) {
+					c.topics = slices.DeleteFunc(slices.Clone(c.topics), func(x string) bool { return x == topic })
+				}
 				news.TakenOff = append(news.TakenOff, runs.TopicWord{Topic: topic, Reason: why})
 				news.Answered = append(news.Answered, c.endFollows(topic)...)
 			}
@@ -1647,12 +1656,6 @@ func (c *sample) adopt(l *native.SessionList) (gone, come []string) {
 		gone = slices.DeleteFunc(slices.Clone(c.topics), func(topic string) bool { return slices.Contains(l.Topics, topic) })
 		come = slices.DeleteFunc(slices.Clone(l.Topics), func(topic string) bool { return slices.Contains(c.topics, topic) })
 	}
-	for _, topic := range c.again {
-		if !slices.Contains(come, topic) {
-			come = append(come, topic)
-		}
-	}
-	c.again = nil
 	at := l.SessionListBase
 	c.base, c.topics, c.listID, c.remembered, c.reconciles = &at, slices.Clone(l.Topics), l.ListID, true, false
 	return gone, come
@@ -1679,6 +1682,7 @@ func (c *sample) elsewhere(topics []string, explained func(topic string) bool) [
 func (c *sample) takeStored(t try, result *native.SessionListResult) {
 	l := result.List
 	c.takeOffWords(l, t.at)
+	l = c.withoutTold(l)
 	gone, come := c.adopt(l)
 	news := runs.News{List: saved(l), PathChangeSaved: result.PathChangeSaved}
 	carried := func(topic string) bool {
@@ -1788,7 +1792,6 @@ func (c *sample) hearsRights(t try, context string) (retries bool) {
 }
 
 func (c *sample) takeOffWords(l *native.SessionList, sent time.Time) {
-	c.again = nil
 	c.forgetsWords(l.TakenOff, l, sent)
 	c.hearOff(l.TakenOff, l.ListSeq)
 }
@@ -1797,6 +1800,7 @@ func (c *sample) takeChanged(t try, result *native.SessionListResult) (retries b
 	l, base := result.List, t.request.Base
 	c.listID = l.ListID
 	c.takeOffWords(l, t.at)
+	l = c.withoutTold(l)
 	c.hearsLosses(result.Lacks)
 	retries = c.hearsRights(t, result.ContextID)
 	otherLog, lower := base != nil && base.LogID != l.LogID, base != nil && base.LogID == l.LogID && base.ListSeq > l.ListSeq
