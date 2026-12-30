@@ -85,8 +85,8 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 			}
 			built, err := store.BuildSearchIndexes(ctx)
 			want := slices.DeleteFunc(searchIndexBuildResults(), func(built SearchIndexBuildResult) bool { return strings.Contains(built.Name, "bm25") })
-			if err != nil || !slices.Equal(built, want) || len(want) != 2 {
-				t.Errorf("BuildSearchIndexes built %+v, %v; want the two indexes that are no bm25 index, %+v", built, err, want)
+			if err != nil || !slices.Equal(built, want) || len(want) != 5 {
+				t.Errorf("BuildSearchIndexes built %+v, %v; want the five indexes that are no bm25 index, %+v", built, err, want)
 			}
 			requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
 			applications := appliedMigrations(t, store)

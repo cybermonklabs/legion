@@ -352,13 +352,19 @@ func claimMeaningVectorOwnerRepair(ctx context.Context, pool *Pool, leftOut []*m
 	var unknown bool
 	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
 		select distinct pid from pg_locks where locktype = 'virtualxid'
+	), maintenance as materialized (
+		select pid from pg_stat_progress_vacuum
+		union
+		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
 	)
 	select min(a.xact_start), least(min(a.xact_start), statement_timestamp()),
 	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
 	       (array_agg(a.pid order by a.xact_start, a.pid) filter (where a.xact_start is not null))[1]
 	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
-	  and a.usesysid = (select oid from pg_roles where rolname = session_user)`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
+	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
+	  and not ((`+MaintenanceBackend+`) and a.backend_xid is null)
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`).Scan(&oldest, &horizon, &unknown, &oldestPID); err != nil {
 		return nil, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
 	}
 	if unknown {

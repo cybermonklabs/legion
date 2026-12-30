@@ -262,7 +262,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	fillMeaningVectors(t, ctx, database)
+	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}

@@ -153,7 +153,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		)
 	}
 	names := testserver.V2TextNames()
-	run, wait := sideBySide(t)
+	run, wait := apitest.SideBySide(t)
 	defer wait()
 	for server := range keySetServers {
 		run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {

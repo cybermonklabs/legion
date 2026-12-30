@@ -141,7 +141,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
-		readFailed: searchIndexesMigrateReadFailedLine,
+		graphsRunning: searchIndexesMigrateGraphsRunningLine, readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {

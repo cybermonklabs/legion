@@ -305,6 +305,33 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_search_degraded_total{reason, cause} counts each search answer that carried a
+// degraded mark once: reason is embedder_unavailable, meaning_timeout, indexes_building or
+// meaning_partial, and cause the first in order of graph_missing, graph_cold, reach_failed,
+// graph_held or filter_budget beside meaning_partial, slots_busy or the fallback reason
+// (no_embedder, embed_timeout, embed_cancelled or embed_failed) beside embedder_unavailable, and
+// empty where the reason has none. The search's request line and its search record name the same
+// pair; a search abandoned while embedding has no answer and is not counted, and neither is a search
+// that asks for the vector arms by its request's header (api's meaningVectorArmsHeader).
+//
+// envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue that
+// waited after the last repeat pass of this process (store.MarkMeaningVectorRepeats), with no
+// sample before that process's first pass. The rows of a project whose first graph is not built yet
+// count too: no pass takes them, and they stand until that graph's build marks the project.
+//
+// envoy_dispatch_meaning_graph_misses{kind} is, for each graph kind, the blocks of the kind's meaning
+// graphs that the prewarm records warm read from outside shared buffers between the prewarm's last
+// two readings, a pass apart (core.RegisterMeaningGraphMisses). A kind that keeps missing has graphs
+// that shared buffers no longer hold. It names no graph: a graph's name holds its project's key, which
+// is private, and the prewarm's log line names the graphs.
+//
+// envoy_dispatch_meaning_prewarm_bytes_total{session, scope, read},
+// envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and
+// envoy_dispatch_meaning_prewarm_passes_total{session, scope} count each prewarm session's
+// sequential and row-read bytes, backend I/O time and passes. session is the zero-based ordinal its
+// pass line names. Where the server has no reading of a backend's I/O, as before PostgreSQL 18, a
+// pass adds neither time nor row-read bytes (read is probe), though it reads the rows.
+//
 // envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
 // server's time for each priorities read, from the route taking the request to the end of its
 // answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
@@ -466,6 +493,25 @@
 // (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
 // series (Prometheus metrics, above) show the pools' use.
 //
+// # Meaning slots
+//
+// A process has DISPATCH_MEANING_SLOTS meaning slots, or core.DefaultMeaningSlots with it unset, and
+// the holder of one can have core.MeaningSlotConnections connections of the shared pool at once.
+// Where the slots could hold more than the pool's size (DISPATCH_POOL_SIZE_SHARED), a process whose
+// roles include api refuses to start and names the settings that are set. With
+// DISPATCH_MEANING_SLOTS unset it starts and logs one WARN line,
+// msg="dispatch: the default meaning slots can hold more connections than the shared pool has", with
+// slots, connections_per_slot and shared_pool.
+//
+// # Deferred index migrations beside the meaning graph builds
+//
+// With DISPATCH_MIGRATE_STEP off, a worker builds its deferred index migrations itself, and one that
+// waits for a meaning graph build keeps two shared connections until that build ends, which can take
+// hours. A worker whose shared pool is below the size from which on every other caller is still served
+// (store.DeferredMigrationSharedPool) logs one WARN line at its start,
+// msg="dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds",
+// with shared_pool, needed and remedy.
+//
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
@@ -575,6 +621,9 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 5 min, meaningPartitionAnalyzeBound: the graph pass's analyze of a meaning vector partition
+//     before its first graph build (store/meaning_vectors_indexes.go, analyzeMeaningPartition),
+//     the same runner's bound.
 //   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
 //     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
 //     measured bound: a concurrent index build of any table waits for a running step, and gives up
@@ -692,10 +741,11 @@
 //     subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row, which
+//     a completion holds to its commit (lockPendingLink); the stale meaning vector sweep's progress
+//     row (lockStaleSweepProgress); a meaning graph build's session-level lock on its own connection
+//     (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a session-level lock on
+//     the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

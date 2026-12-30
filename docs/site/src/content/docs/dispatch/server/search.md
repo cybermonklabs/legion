@@ -21,7 +21,7 @@ In a search of the present, unjoined ask and message arms check a row's project 
 Keep the issue-owner access check after `meaning_issue_nearest`: a vector's project label alone must not authorize an issue.
 In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
 An unreadable projectless ask can therefore use a candidate place there without being returned.
-The vector graphs that the issue, ask and message arms walk each hold every project's vectors, so a window that the reader may not read is never returned or counted, but it can change which readable windows a walk finds.
+Until the `meaning_vectors` fill is done, and for each search that runs with `DISPATCH_MEANING_VECTOR_ARMS` off and without the header named below, the vector graphs that the issue, ask and message arms walk each hold every project's vectors, so a window that the reader may not read is never returned or counted, but it can change which readable windows a walk finds.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
 Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
@@ -42,8 +42,9 @@ With `fastupdate = off`, those entries go directly into the index.
 A HOT update needs room on the old page and must not change a column used by a non-summarizing index, including an index expression or predicate.
 Summarizing indexes such as BRIN are exempt from that indexed-column restriction, and a HOT update adds no GIN entry.
 
-A comment or document meaning arm would have to scan its kind's vectors because no vector index that an arm may read holds either kind.
+A comment or document meaning arm over `embeddings` would have to scan its kind's vectors, because no vector index of that table that an arm may read holds either kind.
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
+So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
 **Rebuilding the search table.**
 
@@ -200,6 +201,42 @@ Coverage fold and recount take one transaction-scoped lock, so a fold cannot add
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
 
+### Meaning search by project
+
+`DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
+Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
+Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
+With the setting on, a search of the present finds comments and documents by meaning too; a search at a past time still finds them by their words alone.
+Each arm then reads only the partitions of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
+Where the fill's record cannot be read, a search leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.
+
+`degraded: meaning_partial` says that a search left out part of its meaning half, so an item that shares no word with the query can be missing.
+A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
+The cause says which part, and where several apply, the first in this order is named:
+
+- `graph_missing`: a large project's comment or document graph is not built, or its rows still stand in the default partition.
+
+- `graph_cold`: a graph is not recorded as read into shared buffers, as after a restart of the database or a rebuild of the graph, until a pass of the prewarm has read it.
+  An issue, ask or message graph in that state is still walked, so for those the cause says that the time for such walks ran out first.
+
+- `reach_failed`: the search could not read which vectors it can reach, or whether the fill is done.
+
+- `graph_held`: a rebuild swapped in a new comment or document graph while the search read the old one.
+
+- `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
+
+A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+
+### Meaning slots
+
+A search by meaning holds one meaning slot from its embedding until its page is read, and `DISPATCH_MEANING_SLOTS` sets how many slots each process has.
+Related-item checks take slots too, but never the last one, so they alone cannot make a search wait.
+The holder of a slot can have five connections of the shared pool: the search's own and those of its four helpers.
+So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than `DISPATCH_POOL_SIZE_SHARED`.
+With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
+Every other request of the process uses that pool too, so leave room in it beside the slots.
+A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
+
 ### Waiting for the query embedding
 
 A search of the present that a caller waits on gives its query embedding `searchEmbedBudget`, or until its keyword read answers where that is later, and then answers by keywords marked `degraded: embedder_unavailable`.
@@ -248,8 +285,9 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
-In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
-A search at a past time makes no such check and keeps the rows that its walk found.
+In a search of the present, a walk of a graph of `embeddings` that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
+On the graphs of `meaning_vectors`, a search of either time makes that check for issues, asks and messages, and keeps a short walk's rows for comments and documents.
+A search at a past time makes no such check on the graphs of `embeddings` and keeps the rows that its walk found.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
@@ -300,6 +338,20 @@ The `fallback_reason` `embed_timeout` also marks a search that ended its embeddi
 An interactive search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
 Where its keyword read found a page, its `degraded_cause` is `slots_busy`; a search refused with `SEARCH_BUSY` has the same shape and a null cause.
 `degraded` and `degraded_cause` are null in every record stored before migration `20261223070200`, whatever its search answered.
+Beside `meaning_partial`, `degraded_cause` is the first that applied of [its causes](#meaning-search-by-project).
+`fallback_reason` `meaning_timeout` also marks a search that lost its database connection in its meaning half; where its keyword read then finds nothing, that search answers `500` and not `503`.
+A `shape` that ends in `+vectors` marks a search whose meaning arms read `meaning_vectors`.
+The step `cold_dropped` counts the walks of cold issue, ask and message graphs that the search never began because the time for them had ended; a reader gets the whole count, but only the pairs of its sample whose project they may see.
+A `filtered_pass` step runs within the time of the search's other steps, so leave it out of a sum of them.
+The parts of a `statement` step do not overlap and sum to at most its time: `statement_count`, `statement_page`, and with the vector arms on `statement_round_1` and `statement_round_2`.
+`statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
+`statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
+They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
+`statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
+Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
+That sum can pass the search's own time, so leave the step out of a sum of steps.
+A keyword search holds the count and the page too; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
+`searchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
@@ -346,4 +398,5 @@ A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with
 So the embedding starts as soon as the create's request is read, and a create that is refused after that still costs the call.
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
+With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
 

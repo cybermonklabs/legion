@@ -178,9 +178,13 @@ type bootConfig struct {
 	TextTreeFillOff           bool
 	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
+	MeaningVectorArms         bool
+	MeaningSlots              int
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	MeaningVectorPrewarm      core.MeaningVectorPrewarm
+	MeaningGraphBuild         store.GraphBuildBudget
 	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

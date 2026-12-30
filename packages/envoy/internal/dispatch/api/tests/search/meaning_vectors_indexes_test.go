@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -38,10 +39,13 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database)
-	var valid bool
-	if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
-		where indexrelid=to_regclass('public.meaning_vectors_p_vect_hnsw')), false)`).Scan(&valid); err != nil || !valid {
-		t.Fatalf("index after maintenance failure: valid=%t error=%v", valid, err)
+	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	for _, kind := range store.MeaningGraphKinds {
+		name := store.MeaningGraphName("meaning_vectors_p_vect", kind.Key)
+		var valid bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
+			where indexrelid=to_regclass('public.' || $1)), false)`, name).Scan(&valid); err != nil || !valid {
+			t.Fatalf("%s after maintenance failure: valid=%t error=%v", name, valid, err)
+		}
 	}
 }

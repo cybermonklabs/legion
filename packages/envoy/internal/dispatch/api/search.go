@@ -208,6 +208,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters core.SearchParameters) (displaymodel.SearchResponse, error) {
+	parameters.VectorArms = parameters.Versions == nil && r.Header.Get(core.MeaningVectorArmsHeader) == "on"
 	ctx := r.Context()
 	span := s.SearchSpan(ctx)
 	parameters, err := s.StartSearch(ctx, parameters)
