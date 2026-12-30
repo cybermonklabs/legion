@@ -43,6 +43,9 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 	for name, microVM := range map[string]bool{"microVM": true, "gVisor": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if microVM {
+				requireNamespaceParents(t)
+			}
 			r := newRoleCommandRig(t)
 			r.m.cfg.MicroVM = microVM
 			r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
