@@ -109,10 +109,36 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownPassesAHeldStepAtTheExitDeadline(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		request bool
+	}{{"with no request in flight", false}, {"once the request in flight is answered", true}} {
+		t.Run(row.name, func(t *testing.T) { shutdownPassesAHeldStep(t, row.request) })
+	}
+}
+
+func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	server := httptest.NewServer(http.NotFoundHandler())
+	arrived, answer := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(arrived)
+		<-answer
+	}))
 	defer server.Close()
+	answerRequest := sync.OnceFunc(func() { close(answer) })
+	defer answerRequest()
+	answered := make(chan error, 1)
+	if requestInFlight {
+		go func() {
+			response, err := server.Client().Get(server.URL)
+			if err == nil {
+				err = response.Body.Close()
+			}
+			answered <- err
+		}()
+		testwait.Receive(t, "the request to reach its handler", arrived)
+	}
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	entered, release, stepped := make(chan error, 1), make(chan struct{}), make(chan struct{})
@@ -142,6 +168,10 @@ func TestShutdownPassesAHeldStepAtTheExitDeadline(t *testing.T) {
 			deregister: func() { deregistered = true }, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, exitDeadline)
 	}()
+	if requestInFlight {
+		fake.AwaitArmedAt(t, "shutdown's HTTP drain bound", began.Add(httpDrainBeforeDocuments))
+		fake.Advance(httpDrainBeforeDocuments)
+	}
 	if err := testwait.Receive(t, "the merge bot's step to hold a connection", entered); err != nil {
 		t.Fatalf("take the merge bot's connection: %v", err)
 	}
@@ -150,6 +180,16 @@ func TestShutdownPassesAHeldStepAtTheExitDeadline(t *testing.T) {
 		t.Fatal("shutdown passed the held step before the exit deadline")
 	}
 	fake.Set(exitDeadline)
+	if requestInFlight {
+		logtest.AwaitLogged(t, &logged, "the warning at the exit deadline", joinsPastDeadlineWarning)
+		if _, returned := testwait.Within(done, 2*drainPollInterval); returned {
+			t.Fatal("shutdown returned at the exit deadline while a request was in flight")
+		}
+		answerRequest()
+		if err := testwait.Receive(t, "the request's answer", answered); err != nil {
+			t.Errorf("the request in flight at the exit deadline got no answer: %v", err)
+		}
+	}
 	testwait.Receive(t, "shutdown to return at the exit deadline with the step still held", done)
 	line := logged.Lines(joinsPastDeadlineWarning)
 	var warning struct {
