@@ -228,6 +228,22 @@ func TestTheOwnerLockGateContractRefusesUntilTheStagedOldBodyDrains(t *testing.T
 			if !xidless {
 				t.Fatal("the staged read-only call has a permanent transaction id")
 			}
+			preserved := func() string {
+				t.Helper()
+				var objects string
+				if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
+					'functions', (select jsonb_agg(jsonb_build_array(p.oid, pg_get_functiondef(p.oid)) order by p.oid)
+						from pg_proc p where p.oid in (
+							'public.owner_lock(text,integer,text[],double precision,double precision)'::regprocedure,
+							'public.owner_lock_legacy_arrival()'::regprocedure,
+							'public.owner_lock_legacy_registration()'::regprocedure)),
+					'triggers', (select jsonb_agg(jsonb_build_array(t.oid, pg_get_triggerdef(t.oid)) order by t.oid)
+						from pg_trigger t where t.tgname in ('dashboard_builds_owner_lock_legacy_arrival', 'server_processes_owner_lock_legacy_arrival')))::text`).Scan(&objects); err != nil {
+					t.Fatal(err)
+				}
+				return objects
+			}
+			preservedBefore := preserved()
 			before := ownerLockGateContractSnapshot(t, database)
 			fake := underLocking(database, 30*time.Second)
 			finished := startOwnerLockGateContract(t, ctx, database)
@@ -261,6 +277,9 @@ func TestTheOwnerLockGateContractRefusesUntilTheStagedOldBodyDrains(t *testing.T
 			}
 			if err := ownerLockGateContractCatalogError(ctx, database); err != nil {
 				t.Fatal(err)
+			}
+			if after := preserved(); after != preservedBefore {
+				t.Fatal("the contraction changed the supported owner_lock or the permanent refusal objects")
 			}
 		})
 	}

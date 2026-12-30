@@ -268,29 +268,6 @@ With the step off, a release's required migrations and release passes, lock wait
 With the step on, the migrate Job's deadline bounds the run instead, but not a statement that PostgreSQL already runs.
 Kubernetes marks a rollout as failed at the Deployment's progress deadline but takes no other action, so a migration, build or drop can still be running after that mark.
 
-**Contracting the retired owner-lock gate.**
-Migration `20261229070052_owner_lock_gate_contract` removes only `public.owner_lock_fleet(double precision, double precision)`, `public.owner_lock_fleet_read(double precision, double precision)` and `public.owner_lock_legacy_mark`.
-The supported `public.owner_lock` signature and answers and both protocol-0 refusal triggers remain unchanged.
-The rollback floor, `legion-envoy-v56.2.3` (`d9a8040c67e0`), includes retirement `20261221082654`; neither its server nor a later one calls these three objects.
-
-After its applied-version recheck, the store drains transactions that can still execute the pre-retirement function body, before explicit transaction-id assignment or preliminary table locks.
-`schema_migrations.applied_at` is the recording transaction's start, not its commit.
-The earliest greater `applied_at` of a version that runs under the migration key bounds retirement's commit from above: that version waited for the key, which retirement held until it had committed.
-The deferred index versions take another key and are left out.
-Version order supplies no such bound because migrations can merge out of order.
-Without a later timestamp, the runner uses its current transaction's start and counts every transaction already open.
-Without a retirement row, it refuses: it has no record that the function's old body was replaced.
-The newest baseline covers retirement and records its version with the other covered files in the baseline transaction; the earlier baseline does not cover retirement, so the ordinary retirement still runs.
-
-The store clears the activity snapshot and captures `(pid, virtualxid)` pairs from granted exclusive virtual-id locks in this database.
-A transaction counts if its start is at or before the bound, or PostgreSQL hides that start.
-It excludes background processes with no login, which cannot execute a client call, but does not filter by login identity, query text, registry membership, heartbeat or a permanent transaction id.
-Transactions begun after the bound do not hold up the migration, and new transactions never extend the captured cohort.
-The injected clock bounds the observation to five minutes by default (`pgmigrate.IndexBuildLockTimeout`); observations are at most once per second.
-Cancellation, failed observation or expiry refuses the migration without drops or a contract-version row and lists the remaining pairs.
-Let those transactions finish and retry the same migrate or boot command.
-The contract never locks `server_processes` or `dashboard_builds`, terminates a backend or records a persistent drained flag.
-
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
 `Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.

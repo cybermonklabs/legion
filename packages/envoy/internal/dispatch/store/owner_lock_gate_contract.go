@@ -47,7 +47,7 @@ func (s *Store) awaitOwnerLockGateDrain(ctx context.Context, tx pgx.Tx) error {
 	}
 	var callers []string
 	undrained := func(err error) error {
-		return fmt.Errorf("wait for the calls of the retired owner_lock body, which use what this migration drops: a transaction counts that began by %s or whose start this login cannot read; (pid, virtualxid) of those open when last read: %v: %w", retiredBy.UTC().Format(time.RFC3339Nano), callers, err)
+		return fmt.Errorf("wait for the calls of the retired owner_lock body, which use what this migration drops: a transaction counts that began by %s or whose start PostgreSQL hides; (pid, virtualxid) of those open when last read: %v: %w", retiredBy.UTC().Format(time.RFC3339Nano), callers, err)
 	}
 	for {
 		if _, err := tx.Exec(ctx, "select pg_stat_clear_snapshot()", pgx.QueryExecModeExec); err != nil {

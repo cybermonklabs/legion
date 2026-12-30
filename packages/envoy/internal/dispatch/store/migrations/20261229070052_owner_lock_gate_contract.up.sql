@@ -11,6 +11,8 @@
 -- own start when no such row exists. A transaction begun at or before that bound counts, and one
 -- whose start PostgreSQL hides counts too. After five minutes it names what remains and applies
 -- nothing. A visible transaction begun after the bound does not hold up an already upgraded database.
+-- Only versions that run under the migration key supply that bound: they waited for the key that
+-- retirement held until it committed. Deferred index versions take another key and are left out.
 --
 -- Locks: ACCESS EXCLUSIVE on owner_lock_legacy_mark, which no release from the rollback floor on
 -- reads or writes. None on server_processes or dashboard_builds.
