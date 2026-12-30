@@ -247,6 +247,8 @@ While the stored privacy answer is `restricted`, the listener asks Dispatch at t
 It rejects a verdict if that registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
+A walk of the lane goes on past such a copy and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
+With a full list the walk stops at the next copy that it cannot give, and logs `listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full` at WARN with the role and the sequence.
 An unread check logs a WARN with its error, event, topic, role and receiving session.
 
 Unless Dispatch's verdict says that the receiver may read every row (`SeesAll`), no field of a delivered envelope names a session that its receiver may not see (`recipientVerdict.envelopeFor`, `cmd/listener/session_access.go`).
@@ -2750,7 +2752,7 @@ after both the cursor it wrote against and the copy it ended, which can lie days
 the copy only when that write carries its own `end_id`; another walk's write there means that walk
 reports it. A handover this process lost - a
 restart, a rolling deploy - is picked up by a sweep every five minutes, which hands over every lane
-that holds copies after its cursor, whether the role has a live holder, a holder that is not live
+that holds copies after its cursor or lists copies it passed over, whether the role has a live holder, a holder that is not live
 or no claim at all. The sweep is a loop of the pod holding the machine's delivery lease, and each
 such pod sweeps at a phase of its own in each five minutes of the clock, read from a hash of its
 host name (in Kubernetes, the pod's name), so its first sweep comes within five minutes of the start
@@ -2776,8 +2778,9 @@ stream's lead. A walk that ended there could hide the copies before the start, s
 the message its start rests on instead. A read of a lane's head or cursor, and the read back below,
 loads the block that holds its message. Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
-starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
-read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
+starts at the oldest copy that its lane's cursor does not count as settled (one after the cursor, or
+one the cursor lists as passed over) or whose lane head the sweep could not read, and that the
+stream still holds. A copy at the stream's 72-hour age limit can leave between
 the walk and its lane's head read and then read as past its lane's cursor, so a pass in which a
 lane holds the walk reads the stream's first sequence once, after its last lane-head read; no copy
 below it holds the walk, whatever its lane's cursor says, since it left at its age, no handover can

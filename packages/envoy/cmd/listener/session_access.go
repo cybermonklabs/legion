@@ -209,6 +209,8 @@ const (
 	recipientAllowed
 )
 
+var errNoRecipientQuestion = errors.New("the stored privacy answer is restricted and this process has no way to ask Dispatch about an item")
+
 var errRecipientUndecided = errors.New("the listener could not decide whether the role's holder may take the message: the holder's registration records no credential or changed meanwhile")
 
 type recipientVerdict struct {
@@ -229,12 +231,14 @@ func (cfg listenerDeliveryHandlerConfig) recipientAccess() recipientAccess {
 	return recipientAccess{access: cfg.sessionAccess, privacy: cfg.privacy, atEdge: cfg.edge != nil}
 }
 
+func (r recipientAccess) stands() bool { return r.access != nil || r.privacy != nil }
+
 func (r recipientAccess) asks(source string) bool {
-	return r.access != nil && source == "dispatch" && r.privacy.current() != bus.PrivacyAnswerOpen
+	return r.stands() && source == "dispatch" && r.privacy.current() != bus.PrivacyAnswerOpen
 }
 
 func (r recipientAccess) judge(ctx context.Context, source string, question func(context.Context) (bus.DispatchSessionAccessRequest, bool, error), stands func(context.Context) (bool, error)) (recipientVerdict, error) {
-	if r.access == nil || source != "dispatch" {
+	if !r.stands() || source != "dispatch" {
 		return recipientVerdict{outcome: recipientAllowed}, nil
 	}
 	switch r.privacy.current() {
@@ -243,6 +247,9 @@ func (r recipientAccess) judge(ctx context.Context, source string, question func
 	case bus.PrivacyAnswerRestricted:
 	default:
 		return recipientVerdict{}, errPrivacyAnswerUnknown
+	}
+	if r.access == nil {
+		return recipientVerdict{}, errNoRecipientQuestion
 	}
 	request, asks, err := question(ctx)
 	if err != nil || !asks {
@@ -361,7 +368,7 @@ func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context
 	if err != nil {
 		return false, err
 	}
-	relays := &sessionRelays{sessions: cfg.sessions, private: cfg.private}
+	relays := &sessionRelays{cfg: cfg, sessions: cfg.sessions, private: cfg.private}
 	verdict := relays.privateWithholds(sessionID, bus.SessionMessage{
 		Subject: contracts.LegacyAgentSubject(sessionID),
 		Header:  nats.Header{native.HeaderOriginSubject: {origin}},

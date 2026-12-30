@@ -650,12 +650,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
   Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
   The reference to an earlier message is the one exception: the verdict says that it has to go, and the edge listener takes it out with the words that it quotes (`contracts.WithoutReplyParent`), so that a person's reply arrives.
-  A role's kept copy stays private until a current eligible holder can take it.
+  The verdict at the send is the last word on a frame: a refusal there sends nothing, and the gap that the frame would have reported goes with the session's next one.
   A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
   Such an agent holds no registration, so the listener asks with the one project of its registry entry, and an entry that places no project allows nothing private.
   A hand-over whose publish failed can be stored all the same, so no wake follows it, since the message would be answered twice.
   One that was not judged published nothing: the durable's holder asks again every 30 s, and the message ends with a wake at the server's last delivery, or at once where 128 messages already wait.
   Such a question ends with the receive term, and these waits are not among the 20 tries that a message gets.
+
+- A role's kept copy stays private until a current eligible holder can take it.
+  A walk of a role's kept lane goes on past a copy that its holder cannot be given, so one hidden message does not hold back the messages behind it.
+  The lane's cursor lists each copy that was passed over (`bus.KeptRoleCursor.Passed`), in the one record that already says how far the lane is, so that no second record can disagree with it.
+  Each walk looks at the listed copies first, oldest first, and a copy leaves the list when it is delivered, when it ends or when the stream no longer holds it.
+  The list holds 100 copies: with a full list the walk stops at the next copy that it would have to pass, and the lane waits there until a listed copy leaves.
+  One question that gets no answer ends the questions of that walk, and it passes every further copy that needs one, since a Dispatch that is away would take the walk's whole time.
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
@@ -664,6 +671,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
   A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
   Use reports and item checks retain separate bounded service capacity.
+  An edge relay has 16 messages of a session in flight at most, and an item that waits for a verdict keeps its place: with 16 of them waiting, the session gets nothing more until one is decided or reaches its age.
 
 - The relay of a listener that is not an edge judges a frame in two stages, each by one source.
   The first goes by the list of private projects alone (`privateFrameVerdict`): a list that can be read and is empty passes the frame whole, whatever the stored answer is.

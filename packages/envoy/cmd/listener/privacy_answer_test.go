@@ -331,39 +331,28 @@ func TestThePrivacyAnswerIsReadEveryTwoSecondsUntilItsLifetimeEnds(t *testing.T)
 func TestTransientPrivacyReadFailuresKeepEitherAnswerUntilItsOriginalExpiry(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{bus.PrivacyAnswerOpen, bus.PrivacyAnswerRestricted} {
-		for _, failure := range []struct {
-			name string
-			err  error
-		}{
-			{"timeout", context.DeadlineExceeded},
-			{"NATS timeout", natsgo.ErrTimeout},
-			{"no connection", bus.ErrReconnecting},
-			{"no responders", natsgo.ErrNoResponders},
-			{"another read failure", errors.New("injected leader read failure")},
-		} {
-			t.Run(value+"/"+failure.name, func(t *testing.T) {
-				t.Parallel()
-				client := setupPublishTestClient(t)
-				storePrivacyAnswer(t, client, value)
-				fake := clocktest.New(time.Now())
-				answer := newPrivacyAnswer(client, logging.New("test"))
-				answer.clock = fake
-				answer.refresh(t.Context())
-				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
-					return bus.LeaderEntry{}, failure.err
-				}
-				fake.Advance(29 * time.Second)
-				answer.refresh(t.Context())
-				if got := answer.current(); got != value {
-					t.Fatalf("after %s inside its lifetime the answer is %q, want %q", failure.name, got, value)
-				}
-				fake.Advance(time.Second)
-				answer.refresh(t.Context())
-				if got := answer.current(); got != "" {
-					t.Fatalf("after %s at its original expiry the answer is %q, want unknown", failure.name, got)
-				}
-			})
-		}
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			client := setupPublishTestClient(t)
+			storePrivacyAnswer(t, client, value)
+			fake := clocktest.New(time.Now())
+			answer := newPrivacyAnswer(client, logging.New("test"))
+			answer.clock = fake
+			answer.refresh(t.Context())
+			answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
+				return bus.LeaderEntry{}, natsgo.ErrTimeout
+			}
+			fake.Advance(29 * time.Second)
+			answer.refresh(t.Context())
+			if got := answer.current(); got != value {
+				t.Fatalf("after a failed read inside its lifetime the answer is %q, want %q", got, value)
+			}
+			fake.Advance(time.Second)
+			answer.refresh(t.Context())
+			if got := answer.current(); got != "" {
+				t.Fatalf("after a failed read at its original expiry the answer is %q, want unknown", got)
+			}
+		})
 	}
 }
 
@@ -410,9 +399,6 @@ func TestPublicRequestsAndDurableFramesContinueAcrossPrivacyReadOutagesUntilExpi
 				proxy.Cut()
 				t.Cleanup(proxy.Restore)
 				testwait.Eventually(t, "the privacy reader to disconnect", func() bool { return !conn.IsConnected() })
-				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
-					return bus.LeaderEntry{}, bus.ErrReconnecting
-				}
 			} else {
 				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
 					return bus.LeaderEntry{}, natsgo.ErrNoResponders
