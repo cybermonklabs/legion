@@ -406,9 +406,12 @@ import sys
 
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(int(sys.argv[1])))
+termination = {signal.SIGTERM}
+signal.pthread_sigmask(signal.SIG_BLOCK, termination)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
 print(child.pid, flush=True)
-signal.pause()
+signal.sigwait(termination)
+sys.exit(int(sys.argv[1]))
 """
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
