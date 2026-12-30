@@ -3,6 +3,7 @@ package oauthstore
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -17,26 +18,50 @@ type RestoredEnds struct {
 	ResultGrants  int
 }
 
+const (
+	paneSessionsTable  = "oauth_pane_sessions"
+	actorBindingsTable = "oauth_actor_bindings"
+)
+
+// AbsentRights answers which tables of a right the database of tx does not have, of the two that are younger
+// than the oldest backup whose rights the broker ends. A table that is there and cannot be read is not absent.
+func AbsentRights(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	rows, err := tx.Query(ctx, `select name from unnest($1::text[]) name where to_regclass(name) is null`, []string{paneSessionsTable, actorBindingsTable})
+	if err != nil {
+		return nil, fmt.Errorf("oauthstore: look for the tables of the rights: %w", err)
+	}
+	absent, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("oauthstore: look for the tables of the rights: %w", err)
+	}
+	return absent, nil
+}
+
 // EndRestored ends every token, begun machine login, registration, actor's binding and result grant, in the
-// transaction that ctx carries. Its caller has locked each of their tables.
-func (s *Store) EndRestored(ctx context.Context) (RestoredEnds, error) {
+// transaction that ctx carries, but for the rights of the tables absent (AbsentRights). Its caller has locked
+// each of their tables.
+func (s *Store) EndRestored(ctx context.Context, absent []string) (RestoredEnds, error) {
 	tx, err := txOf(ctx)
 	if err != nil {
 		return RestoredEnds{}, err
 	}
 	var ended RestoredEnds
 	for _, step := range []struct {
-		what string
-		end  func(ctx context.Context, tx pgx.Tx) (int, error)
-		into *int
+		what  string
+		table string
+		end   func(ctx context.Context, tx pgx.Tx) (int, error)
+		into  *int
 	}{
-		{"tokens", endAllTokens, &ended.Tokens},
-		{"begun machine logins", s.endAllDeviceCodes, &ended.DeviceCodes},
-		{"pod registrations", endAllPodSessions, &ended.PodSessions},
-		{"pane registrations", s.endAllPaneSessions, &ended.PaneSessions},
-		{"actor bindings", endAllActorBindings, &ended.ActorBindings},
-		{"result grants", deleteAllResultGrants, &ended.ResultGrants},
+		{"tokens", "oauth_access_tokens", endAllTokens, &ended.Tokens},
+		{"begun machine logins", "oauth_device_codes", s.endAllDeviceCodes, &ended.DeviceCodes},
+		{"pod registrations", "oauth_pod_sessions", endAllPodSessions, &ended.PodSessions},
+		{"pane registrations", paneSessionsTable, s.endAllPaneSessions, &ended.PaneSessions},
+		{"actor bindings", actorBindingsTable, endAllActorBindings, &ended.ActorBindings},
+		{"result grants", "result_grants", deleteAllResultGrants, &ended.ResultGrants},
 	} {
+		if slices.Contains(absent, step.table) {
+			continue
+		}
 		if *step.into, err = step.end(ctx, tx.tx); err != nil {
 			return RestoredEnds{}, fmt.Errorf("oauthstore: end the %s: %w", step.what, err)
 		}

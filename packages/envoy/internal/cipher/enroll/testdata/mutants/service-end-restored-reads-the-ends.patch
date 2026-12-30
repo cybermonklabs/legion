@@ -1,0 +1,37 @@
+# service-end-restored-reads-the-ends: each sign-in ends as one that its person revokes, which reads the table of the ends, so the command stops on a backup of an older release.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/a_backup_from_before_the_ends
+# must fail: TestARestoredBackupGivesNoRight/a_backup_from_before_the_panes_and_the_actors
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -110,7 +110,7 @@
+ 	if ended.MachineLogins, err = s.endRestoredLogins(ctx, tx); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: end the machine logins: %w", err)
+ 	}
+-	if ended.SignIns, err = store.RevokeAllPersonSignInsTx(ctx, tx); err != nil {
++	if ended.SignIns, err = s.endRestoredSignIns(ctx, tx); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: end the sign-ins: %w", err)
+ 	}
+ 	if ended.BrowserSessions, err = store.DeleteAllBrowserSessionsTx(ctx, tx); err != nil {
+@@ -176,3 +176,21 @@
+ 	}
+ 	return len(logins), nil
+ }
++
++func (s *Service) endRestoredSignIns(ctx context.Context, tx pgx.Tx) (int, error) {
++	rows, err := tx.Query(ctx, `select id::text, person from person_signins where revoked_at is null order by id`)
++	if err != nil {
++		return 0, err
++	}
++	type signIn struct{ ID, Person string }
++	signIns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[signIn])
++	if err != nil {
++		return 0, err
++	}
++	for _, in := range signIns {
++		if _, err := s.endSignIn(ctx, tx, in.ID, in.Person, RestoredActor, restoredReason); err != nil {
++			return 0, err
++		}
++	}
++	return len(signIns), nil
++}

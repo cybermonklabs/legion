@@ -12,9 +12,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -252,16 +254,118 @@ func liveRights(t *testing.T, db *pgx.Conn) map[string]int {
 		if !ends {
 			continue
 		}
-		var rows int
-		if err := db.QueryRow(ctx, `select count(*) from `+pgx.Identifier{table}.Sanitize()+` where `+where).Scan(&rows); err != nil {
-			t.Fatalf("count the live rights of %s: %v", table, err)
-		}
-		live[table] = rows
+		live[table] = countLive(t, db, table, where)
 	}
 	if len(live) != len(restoredRightsEnd) {
 		t.Errorf("the database holds %d of the %d tables with a right: %v", len(live), len(restoredRightsEnd), live)
 	}
 	return live
+}
+
+func countLive(t *testing.T, db *pgx.Conn, table, where string) (rows int) {
+	t.Helper()
+	if err := db.QueryRow(testwait.Context(t), `select count(*) from `+pgx.Identifier{table}.Sanitize()+` where `+where).Scan(&rows); err != nil {
+		t.Fatalf("count the live rights of %s: %v", table, err)
+	}
+	return rows
+}
+
+type olderBackup struct {
+	name string
+	last int
+	// lacks are the tables of restoredRightsEnd that a later migration makes.
+	lacks []string
+	url   string
+}
+
+func (o olderBackup) liveRights(t *testing.T, db *pgx.Conn) map[string]int {
+	t.Helper()
+	live := map[string]int{}
+	for table, where := range restoredRightsEnd {
+		if !slices.Contains(o.lacks, table) {
+			live[table] = countLive(t, db, table, where)
+		}
+	}
+	return live
+}
+
+// restore makes the backup's database: the migrations up to last, and in their tables the rows of the database
+// at from.
+func (o *olderBackup) restore(t *testing.T, from string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const dir = "../../internal/cipher/store/migrations"
+	migrations, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fstest.MapFS{}
+	for _, migration := range migrations {
+		number, _, _ := strings.Cut(migration.Name(), "_")
+		if version, err := strconv.Atoi(number); err != nil || version > o.last {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(dir, migration.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["migrations/"+migration.Name()] = &fstest.MapFile{Data: text}
+	}
+	const versions = "broker_schema_migrations"
+	o.url = storetest.DatabaseURL(t)
+	st, err := store.Open(ctx, o.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.MigrateSet(ctx, store.MigrationSet{Files: files, Table: versions}); err != nil {
+		t.Fatal(err)
+	}
+
+	source, target := connectToBroker(t, from), connectToBroker(t, o.url)
+	defer func() { _, _ = source.Close(ctx), target.Close(ctx) }()
+	if _, err := target.Exec(ctx, `set session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := target.Query(ctx, `select quote_ident(table_name), string_agg(quote_ident(column_name), ', ' order by ordinal_position)
+		from information_schema.tables join information_schema.columns using (table_schema, table_name)
+		where table_schema = current_schema() and table_type = 'BASE TABLE' and is_generated = 'NEVER' and table_name <> $1
+		group by table_name`, versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type table struct{ Name, Columns string }
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[table])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		var stored bytes.Buffer
+		if _, err := source.PgConn().CopyTo(ctx, &stored, `copy `+table.Name+` (`+table.Columns+`) to stdout`); err != nil {
+			t.Fatalf("read %s: %v", table.Name, err)
+		}
+		if _, err := target.Exec(ctx, `delete from `+table.Name); err != nil {
+			t.Fatalf("empty %s: %v", table.Name, err)
+		}
+		if _, err := target.PgConn().CopyFrom(ctx, &stored, `copy `+table.Name+` (`+table.Columns+`) from stdin`); err != nil {
+			t.Fatalf("write %s: %v", table.Name, err)
+		}
+	}
+	rows, err = target.Query(ctx, `select format('select setval(%L, (select coalesce(max(%I), 0) + 1 from %I), false)',
+			pg_get_serial_sequence(quote_ident(table_name), column_name), column_name, table_name)
+		from information_schema.columns where table_schema = current_schema() and pg_get_serial_sequence(quote_ident(table_name), column_name) is not null`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sequence := range sequences {
+		if _, err := target.Exec(ctx, sequence); err != nil {
+			t.Fatalf("%s: %v", sequence, err)
+		}
+	}
 }
 
 // TestARestoredBackupGivesNoRight makes one right of each kind, copies the database, ends some of them on the live one,
@@ -397,11 +501,16 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 	}
 	stopBroker(t, broker)
 
-	live, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal(err)
+	backupURL := backupOf(t, databaseURL)
+	younger := []string{"oauth_pane_sessions", "oauth_actor_bindings", "oauth_actor_access_tokens"}
+	older := []*olderBackup{
+		{name: "a backup from before the ends", last: 76},
+		{name: "a backup from before the panes and the actors", last: 65, lacks: younger},
 	}
-	backupURL := testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), strings.TrimPrefix(live.Path, "/"), "broker_test", "search_path="+live.Query().Get("search_path"))
+	tooOld := &olderBackup{last: 64, lacks: younger}
+	for _, backup := range append(slices.Clone(older), tooOld) {
+		backup.restore(t, backupURL)
+	}
 
 	broker = s.serve(t, databaseURL)
 	s.revokeSignIn(t, thumbprintOf(t, revokedKey))
@@ -479,6 +588,16 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a backup that is too old keeps its rights", func(t *testing.T) {
+		held := connectToBroker(t, tooOld.url)
+		before := tooOld.liveRights(t, held)
+		if out := runWithDatabase(t, binary, tooOld.url, 1, endRestoredRightsCommand, file); !strings.Contains(out, "changed nothing: the database lacks what each one from migration 0065 on has") {
+			t.Errorf("on a backup from before migration 0065 the command printed %q, want the oldest that it takes", out)
+		}
+		if after := tooOld.liveRights(t, held); !maps.Equal(after, before) {
+			t.Errorf("the refused command left the live rights %v, want the backup's %v", after, before)
+		}
+	})
 	t.Run("a second run changes nothing", func(t *testing.T) {
 		readAudit := func() (rows int) {
 			t.Helper()
@@ -499,8 +618,8 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 		}
 	})
 
-	s.serve(t, backupURL)
-	t.Run("no right of the backup is served", func(t *testing.T) {
+	noRightIsServed := func(t *testing.T, databaseURL string, db *pgx.Conn) {
+		t.Helper()
 		for name, token := range tokens {
 			newPlainBroker(s.addr).requireInactiveScalar(t, token, s.apiToken, name+" is a right of the backup")
 		}
@@ -528,7 +647,7 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 		for name, cookie := range cookies {
 			requireSignInRedirect(t, cluster, ciphertest.NewBrowser(t, s.public.URL, http.DefaultTransport, cluster).Get(t, page, cookie), "the page with the cookie of the browser "+name)
 		}
-		st, err := store.Open(ctx, backupURL)
+		st, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -536,7 +655,35 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 		if held, err := oauthstore.New(st.Pool).ResultGrants().MintedByID(ctx, result.ID); err == nil {
 			t.Errorf("the grant of a CI run is served: %+v", held)
 		}
-	})
+	}
+	for _, backup := range older {
+		t.Run(backup.name, func(t *testing.T) {
+			held := connectToBroker(t, backup.url)
+			for table, rows := range backup.liveRights(t, held) {
+				if rows == 0 {
+					t.Errorf("the backup holds no live right in %s, so the command's work on it is not seen", table)
+				}
+			}
+			want := printed
+			if len(backup.lacks) != 0 {
+				want = strings.NewReplacer("pane registrations: 1", "pane registrations: 0", "actor bindings: 1", "actor bindings: 0").Replace(printed)
+			}
+			if out := runWithDatabase(t, binary, backup.url, 0, endRestoredRightsCommand, file); out != want {
+				t.Errorf("the command printed\n%s\nwant\n%s", out, want)
+			}
+			broker := s.serve(t, backup.url)
+			for table, rows := range liveRights(t, held) {
+				if rows != 0 {
+					t.Errorf("%d rights of the backup are live in %s once a copy of this release has started", rows, table)
+				}
+			}
+			noRightIsServed(t, backup.url, held)
+			stopBroker(t, broker)
+		})
+	}
+
+	s.serve(t, backupURL)
+	t.Run("no right of the backup is served", func(t *testing.T) { noRightIsServed(t, backupURL, db) })
 	t.Run("the key of an ended sign-in is refused", func(t *testing.T) {
 		for name, key := range map[string]*ecdsa.PrivateKey{
 			"revoked after the backup": revokedKey, "that the backup alone held": keptKey, "made and revoked after the backup": laterKey,

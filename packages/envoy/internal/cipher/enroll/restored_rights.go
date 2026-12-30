@@ -3,6 +3,7 @@ package enroll
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,9 +57,18 @@ func (e *StillServingError) Error() string {
 	return "enroll: brokers count as serving on the database: " + strings.Join(copies, ", ")
 }
 
-const lockRestoredRights = `lock table browser_sessions, person_signins, launcher_credentials, oauth_device_codes,
-	oauth_actor_bindings, oauth_refresh_tokens, oauth_access_tokens, oauth_narrowed_access_tokens,
-	enrollments, grants, requests, oauth_pod_sessions, oauth_pane_sessions, result_grants in exclusive mode`
+// rightTables are the tables of the rights, in the order in which EndRestoredRights locks them.
+var rightTables = []string{
+	"browser_sessions", "person_signins", "launcher_credentials", "oauth_device_codes",
+	"oauth_actor_bindings", "oauth_refresh_tokens", "oauth_access_tokens", "oauth_narrowed_access_tokens",
+	"enrollments", "grants", "requests", "oauth_pod_sessions", "oauth_pane_sessions", "result_grants",
+}
+
+func lockRestoredRights(ctx context.Context, tx pgx.Tx, absent []string) error {
+	tables := slices.DeleteFunc(slices.Clone(rightTables), func(table string) bool { return slices.Contains(absent, table) })
+	_, err := tx.Exec(ctx, "lock table "+strings.Join(tables, ", ")+" in exclusive mode")
+	return err
+}
 
 // EndRestoredRights ends every right that the database holds, for a database that was restored from a backup: a
 // right that was revoked since the backup is live in it again, and no record says which. It stores each key of
@@ -67,11 +77,18 @@ const lockRestoredRights = `lock table browser_sessions, person_signins, launche
 // a right, and then has to see what that writer wrote. The locks stand in an order in which each end of the
 // running broker takes them, so that the two cannot wait for each other. While a broker serves on the database it
 // changes nothing and returns a StillServingError.
+//
+// No copy may start before it, so no migration has run on the backup: it reads nothing that is younger than
+// migration 0065, but for the tables that AbsentRights looks for.
 func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey) (RestoredRights, error) {
 	if err := refuseBesideServing(ctx, tx); err != nil {
 		return RestoredRights{}, err
 	}
-	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {
+	absent, err := oauthstore.AbsentRights(ctx, tx)
+	if err != nil {
+		return RestoredRights{}, err
+	}
+	if err := lockRestoredRights(ctx, tx, absent); err != nil {
 		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
 	}
 	var ended RestoredRights
@@ -84,8 +101,7 @@ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []Re
 			ended.UnknownKeys++
 		}
 	}
-	var err error
-	if ended.RestoredEnds, err = oauthstore.New(s.Store.Pool).EndRestored(oauthstore.WithTx(ctx, tx)); err != nil {
+	if ended.RestoredEnds, err = oauthstore.New(s.Store.Pool).EndRestored(oauthstore.WithTx(ctx, tx), absent); err != nil {
 		return RestoredRights{}, err
 	}
 	if err := s.endRestoredEnrollments(ctx, tx, &ended); err != nil {
@@ -94,7 +110,7 @@ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []Re
 	if ended.MachineLogins, err = s.endRestoredLogins(ctx, tx); err != nil {
 		return RestoredRights{}, fmt.Errorf("enroll: end the machine logins: %w", err)
 	}
-	if ended.SignIns, err = s.endRestoredSignIns(ctx, tx); err != nil {
+	if ended.SignIns, err = store.RevokeAllPersonSignInsTx(ctx, tx); err != nil {
 		return RestoredRights{}, fmt.Errorf("enroll: end the sign-ins: %w", err)
 	}
 	if ended.BrowserSessions, err = store.DeleteAllBrowserSessionsTx(ctx, tx); err != nil {
@@ -159,22 +175,4 @@ func (s *Service) endRestoredLogins(ctx context.Context, tx pgx.Tx) (int, error)
 		}
 	}
 	return len(logins), nil
-}
-
-func (s *Service) endRestoredSignIns(ctx context.Context, tx pgx.Tx) (int, error) {
-	rows, err := tx.Query(ctx, `select id::text, person from person_signins where revoked_at is null order by id`)
-	if err != nil {
-		return 0, err
-	}
-	type signIn struct{ ID, Person string }
-	signIns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[signIn])
-	if err != nil {
-		return 0, err
-	}
-	for _, in := range signIns {
-		if _, err := s.endSignIn(ctx, tx, in.ID, in.Person, RestoredActor, restoredReason); err != nil {
-			return 0, err
-		}
-	}
-	return len(signIns), nil
 }
