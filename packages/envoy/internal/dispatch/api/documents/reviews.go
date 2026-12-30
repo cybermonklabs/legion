@@ -268,7 +268,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
-				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, documents, specform.ActRequest)
+				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, nil, documents, specform.ActRequest)
 				if err != nil || readBack != nil {
 					return nil, err
 				}

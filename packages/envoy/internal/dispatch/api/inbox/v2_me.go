@@ -524,7 +524,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 
 func lockMarkThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
-	owners func(context.Context, store.OwnerLocker, ...store.Owner) error,
+	owners func(context.Context, pgx.Tx, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
 	if len(threads) > 0 {

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -36,6 +37,16 @@ func miscTourSteps() []TourStep {
 	}
 	window := func() (string, string) {
 		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	}
+	referencedBy := func(surface string, page url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			query := url.Values{
+				"to": {"dispatch://" + tour.Issue(t).Key}, "surface": {surface},
+				"kind": {"mentions,attached_to"}, "node_kind": {"artifact,block"},
+			}
+			maps.Copy(query, page)
+			return TourRequest{Query: query, As: alice}
+		}
 	}
 	return []TourStep{
 		{
@@ -126,6 +137,18 @@ func miscTourSteps() []TourStep {
 				issue := "dispatch://" + tour.Issue(t).Key
 				return TourRequest{Query: url.Values{"ref": {issue, "dispatch://NOPE-1"}}, As: alice}
 			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Status: http.StatusOK,
+			Setup: referencedBy("header", nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Name: "a page past the first on the new page", Status: http.StatusOK,
+			Setup: referencedBy("details", url.Values{"limit": {"1"}, "offset": {"1"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-row-count", Status: http.StatusOK,
+			Setup: referencedBy("details", nil),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,

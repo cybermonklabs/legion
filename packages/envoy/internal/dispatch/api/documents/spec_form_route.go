@@ -40,7 +40,7 @@ func (s *Server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, nil, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

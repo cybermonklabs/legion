@@ -278,7 +278,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 		{
 			name: "message",
 			open: func(t *testing.T) string {
-				message := createSessionIssueMessage(t, handler, issue.Key, "a message a send waits on")
+				message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "a message a send waits on")
 				exec(t, seedPendingMessageAttempt, message.ID)
 				return message.ID
 			},
