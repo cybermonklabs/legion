@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,10 +24,11 @@ type windowSender interface {
 }
 
 // The boot's bus connections: a send through the outbox's reply path is answered under
-// natsgrant.DispatchOutboxInbox of ENVOY_MACHINE_ID, and one through Dispatch's other publishing connection under nats.go's
-// _INBOX., so the outbox's answers come where no session's grant publishes while the watches and
-// the rest keep their inboxes. Each row reads the reply subject of its send as the server carries
-// it, and its send is acknowledged. The exit's close ends both connections.
+// natsgrant.DispatchOutboxInbox of ENVOY_MACHINE_ID, and one through Dispatch's other publishing
+// connection under _INBOX.notifications., so the outbox's answers come where no session's grant
+// publishes, while the watches and the rest take theirs under the word of the account that holds
+// Dispatch's stores. Each row reads the reply subject of its send as the server carries it, and its
+// send is acknowledged. The exit's close ends both connections.
 func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -59,7 +58,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		prefix string
 	}{
 		{"the outbox's reply path", state.replyPath, natsgrant.DispatchOutboxInbox("host.example") + "."},
-		{"Dispatch's publishing connection", state.natsClient, natsgo.InboxPrefix},
+		{"Dispatch's publishing connection", state.natsClient, "_INBOX.notifications."},
 	} {
 		testwait.Until(t, row.name+" connected", func() (bool, bool) { return true, row.sender.Connected() })
 		item := contracts.Envelope{EventID: row.name, DedupeKey: row.name, Source: "dispatch", SourceEventID: row.name,
