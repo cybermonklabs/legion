@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -29,7 +31,7 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. An integer 0..3 → its
 // value. Anything else → 400 INVALID_PRIORITY.
 func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*int, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*int, error) {
 		var value int
 		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
 			return nil, Errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
@@ -75,6 +77,13 @@ type CreateIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+func (input CreateIssueInput) seededSpec() string {
+	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
+		return ""
+	}
+	return *input.Spec
+}
+
 // outageCreate is supplied only by the authenticated server-internal outage route.
 // After queues its mapping and effect with the new issue in the ledger transaction.
 type OutageCreate struct {
@@ -107,7 +116,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	create, err := s.readIssueCreate(r, caller, input, outage != nil)
+	var pool Queryer
+	if s.Deps.Store != nil {
+		pool = s.Deps.Store.Pool
+	}
+	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
+		apiform.WarnLoneCR(r.Context(), field, values...)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -254,16 +269,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if rule := s.Deps.ParentStatusRule; rule.On() {
-			chain, err := readRuleChain(r.Context(), tx, parentKey)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if conflict := createParentConflict(chain, rule); conflict != nil {
-				s.WriteHandlerError(w, r, conflict)
-				return
-			}
+		if err := createParentStatusConflict(r.Context(), tx, s.Deps.ParentStatusRule, parentKey); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
@@ -366,10 +374,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var markdown string
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		markdown = *input.Spec
-	}
+	markdown := input.seededSpec()
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	// The issue's row and its spec's artifacts row are both written below, after the document
@@ -614,8 +619,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
+	if advice != nil && input.seededSpec() != "" {
+		advice.DocumentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
@@ -644,7 +649,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	WriteJSON(w, http.StatusCreated, WithSuggestions(issue, advice, suggestions))
+	WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -654,11 +659,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
+func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
 	var private bool
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select i.project_key, i.assignee, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -674,6 +679,20 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
+}
+
+func createParentStatusConflict(ctx context.Context, q Queryer, rule ParentStatusRule, parentKey string) error {
+	if !rule.On() {
+		return nil
+	}
+	chain, err := readRuleChain(ctx, q, parentKey)
+	if err != nil {
+		return err
+	}
+	if conflict := createParentConflict(chain, rule); conflict != nil {
+		return conflict
+	}
+	return nil
 }
 
 // duplicateGateTimeout bounds the near-copy gate's whole read, on the context and as the read
@@ -791,28 +810,32 @@ func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, 
 		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
 	`, externalURLs(repo, number))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
 	key, err := oneIssueRefKey(ref, keys)
 	if err != nil {
 		return "", err
 	}
+	return key, externalProjectRefusal(ctx, q, ref, key, project)
+}
+
+func externalProjectRefusal(ctx context.Context, q Queryer, ref, key, project string) error {
 	var ownerProject string
 	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
-		return "", err
+		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {
-		return key, nil
+		return nil
 	}
 	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
 		linked = "an issue of another project"
 	}
-	return "", Errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
+	return Errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
@@ -885,7 +908,7 @@ func (s *Server) respondWithExistingExternalIssue(
 		record:  true,
 	}, RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, WithSuggestions(existing, advice, suggestions))
+	WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
 }
 
 func IsUniqueViolation(err error) bool {
