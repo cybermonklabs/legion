@@ -363,4 +363,7 @@ var (
 	//carry:part asks_codes.go
 
 	//carry:part agents_codes.go
+
+	// MergeBotDayNotKept refuses a UTC day wholly before the merge bot's retention cutoff.
+	MergeBotDayNotKept = v2Only("MERGE_BOT_DAY_NOT_KEPT", http.StatusGone)
 )

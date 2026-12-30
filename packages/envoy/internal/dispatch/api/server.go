@@ -821,6 +821,9 @@ func routeLayerTable() []routeLayer {
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.withinGoingRun(next, core.KeyedMethod(route))
 		}, judge: (*server).judgesNothing},
+		{applies: func(route core.ApiRoute) bool { return route.AuthorizeBeforeRun != nil }, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return authorizeKeyedBeforeRun(route.AuthorizeBeforeRun, next)
+		}, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			var decoder *v2Decoder
 			if route.Decoded() {

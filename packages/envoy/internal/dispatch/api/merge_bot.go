@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -118,6 +119,9 @@ var mergeBotDayRefusals = []apicode.Refusal{
 	{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
 }
 
+var mergeBotGroupDayRefusals = append(slices.Clone(mergeBotDayRefusals),
+	apicode.Refusal{Condition: apicode.MergeBotDayBeforeRetention, Code: apicode.MergeBotDayNotKept})
+
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
 	return parseMergeBotDayQuery(w, r, core.V2Query[mergeBotDayQuery](r))
 }
@@ -134,6 +138,14 @@ func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBo
 		return "", time.Time{}, false
 	}
 	return owner + "/" + name, day, true
+}
+
+func mergeBotKeepsDay(w http.ResponseWriter, r *http.Request, day, now time.Time) bool {
+	if !day.AddDate(0, 0, 1).After(now.UTC().Add(-delivery.MergeBotRecordRetention)) {
+		core.WriteError(w, r, apicode.MergeBotDayNotKept, fmt.Sprintf("merge bot groups for %s are not kept", day.Format(time.DateOnly)))
+		return false
+	}
+	return true
 }
 
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
