@@ -140,7 +140,7 @@ test.each([
 );
 
 test.each([{ width: 1024 }, { width: 1279 }])(
-  "at $width px the head's Previous item and Next item step through the list beside the opened item",
+  "at $width px Previous item and Next item stand in the list's bar beside the opened item and in its head with the list hidden, and step through the list",
   async ({ width }) => {
     const user = userEvent.setup();
     const restoreWidth = setInboxViewport({ width });
@@ -164,17 +164,31 @@ test.each([{ width: 1024 }, { width: 1279 }])(
     const { unmount } = renderInbox("/?item=ask-a");
     const opened = async (id: string) =>
       expect(within(await screen.findByTestId("inbox-pane")).getByTestId(`ask-${id}`)).toBeTruthy();
-    const step = (name: string) =>
-      within(screen.getByTestId("inbox-pane")).getByRole("button", { name });
+    const pane = () => within(screen.getByTestId("inbox-pane"));
     try {
       await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
       await opened("ask-a");
-      expect(screen.getAllByRole("button", { name: "Next item" })).toEqual([step("Next item")]);
-      expect(step("Previous item")).toHaveAttribute("aria-disabled", "true");
-      await user.click(step("Next item"));
+      expect(screen.getAllByRole("button", { name: "Next item" })).toHaveLength(1);
+      expect(pane().queryByRole("button", { name: "Next item" }), "none in the head").toBeNull();
+      expect(screen.getByRole("button", { name: "Previous item" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await user.click(screen.getByRole("button", { name: "Next item" }));
       await waitFor(() => opened("ask-b"));
-      expect(step("Next item")).toHaveAttribute("aria-disabled", "true");
-      await user.click(step("Previous item"));
+      expect(screen.getByRole("button", { name: "Next item" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await user.click(pane().getByRole("button", { name: "Hide the list" }));
+      expect(screen.getAllByRole("button", { name: "Next item" })).toEqual([
+        pane().getByRole("button", { name: "Next item" }),
+      ]);
+      expect(pane().getByRole("button", { name: "Next item" })).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await user.click(pane().getByRole("button", { name: "Previous item" }));
       await waitFor(() => opened("ask-a"));
     } finally {
       unmount();
