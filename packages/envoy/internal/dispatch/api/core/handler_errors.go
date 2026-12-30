@@ -27,20 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func DocumentErrorCode(err error) (apicode.Code, bool) {
-	switch {
-	case errors.Is(err, docs.ErrServiceUnavailable):
-		return apicode.DocServiceUnavailable, true
-	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return apicode.DocumentUnloadable, true
-	case errors.Is(err, docs.ErrDocNewerContent):
-		return apicode.DocNewerContent, true
-	case errors.Is(err, docs.ErrDocSchema):
-		return apicode.DocSchema, true
-	}
-	return apicode.InternalError, false
-}
-
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
 	Document string                        `json:"document"`
@@ -107,7 +93,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !ViewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
@@ -144,7 +130,7 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
-func DeletedPostError(kind refs.ItemKind) *ApiError {
+func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
@@ -243,13 +229,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
-	var apiErr *ApiError
+	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
 		if apiErr.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if apiErr.Scope != "" {
+			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
 		if apiErr.StatusOverride != 0 {
 			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
@@ -298,7 +284,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
-	documentCode, documentError := DocumentErrorCode(err)
+	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
@@ -569,9 +555,11 @@ func callerLogsFailure(w http.ResponseWriter) bool {
 	return ok && answer.CallerLogs
 }
 
-func (a *ErrorAnswer) Header() http.Header         { return a.HeaderForAPI }
+func (a *ErrorAnswer) Header() http.Header { return a.HeaderForAPI }
+
 func (a *ErrorAnswer) Write(p []byte) (int, error) { return a.Body.Write(p) }
-func (a *ErrorAnswer) WriteHeader(status int)      { a.Status = status }
+
+func (a *ErrorAnswer) WriteHeader(status int) { a.Status = status }
 
 func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
 
