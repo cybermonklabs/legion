@@ -27,7 +27,7 @@ interface PodSession extends Running {
   readonly topic: string;
 }
 
-const SOON_SECS = 5;
+export const SOON_SECS = 5;
 export const AFTER_THE_RUN_SECS = 3_600;
 
 export function unloadThreadsAfter({ codexHome }: CodexHost, seconds: number): void {
@@ -260,7 +260,7 @@ function codexRows(host: CodexHost, name: "logs" | "queue", sql: string, value: 
   }
 }
 
-function isUnloaded(host: CodexHost, thread: string): boolean {
+export function isUnloaded(host: CodexHost, thread: string): boolean {
   const line = `thread ${thread} has no subscribers and is idle; shutting down`;
   return (
     codexRows(host, "logs", "SELECT id FROM logs WHERE feedback_log_body = ?", line).length > 0

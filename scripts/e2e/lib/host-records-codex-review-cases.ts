@@ -21,7 +21,9 @@ import { CodexHost, type CodexPack, marker } from "./host-records-codex-host";
 import {
   AFTER_THE_RUN_SECS,
   isQueued,
+  isUnloaded,
   QUEUE_LOOK_MS,
+  SOON_SECS,
   unloadThreadsAfter,
 } from "./host-records-codex-pod";
 import { freeze, signal } from "./host-records-codex-process";
@@ -1451,8 +1453,8 @@ export async function codexResumeSharedTopic(
   const host = scenarios.host(join(dir, "resume-shared-topic"));
   const note = (step: string, value: Json): void =>
     record(join(host.dir, "resume-shared-topic.jsonl"), { at: Date.now(), step, ...value });
-  // The earlier thread stays loaded, as it does when a person goes back to it soon.
-  unloadThreadsAfter(host, AFTER_THE_RUN_SECS);
+  // While the earlier thread is loaded, the later session has no tool to follow a topic with.
+  unloadThreadsAfter(host, SOON_SECS);
   const topic = `notifications.team.host-records-shared-${randomUUID()}`;
   const shownIn = (thread: string, words: string): number =>
     copiesOf(linesOf(host, words).filter((line) => line.thread === thread));
@@ -1486,6 +1488,22 @@ export async function codexResumeSharedTopic(
 
   const left = await asSetup(host.newSession());
   if (role !== undefined) await asSetup(role.heldBy(left));
+  await reached(
+    "Codex to unload the earlier thread",
+    () => (isUnloaded(host, back) ? true : undefined),
+    SHOWN_MS
+  );
+  await reached(
+    "the later session's own tools to start",
+    async () => {
+      // The model answers the same follow only once in a conversation.
+      const probe = `notifications.team.host-records-probe-${randomUUID()}`;
+      await host.prompt(`HOST-RECORDS-FOLLOW:${probe}`);
+      await host.idle();
+      return (await host.interests()).includes(probe) ? true : undefined;
+    },
+    SHOWN_MS
+  );
   await asSetup(host.follow(topic));
   premise(
     (await asSetup(registeredProcess(rig.listener, back))) === undefined,
