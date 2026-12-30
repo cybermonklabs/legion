@@ -1580,17 +1580,17 @@ test("by touch, the box of a one-line title is 44 px high and its words stay whe
         });
         const opener =
           kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
-        const heightAt = async (width: number) => {
-          await page.setViewportSize({ height: 900, width });
+        const heightAt = async (width: number, height = 900) => {
+          await page.setViewportSize({ height, width });
           await expect(heading).toBeVisible();
           const closed = await place(heading);
           await opener.click();
           await expect(editor).toBeFocused();
-          const height = hasTouch ? Math.max(44, closed.height) : closed.height;
+          const boxHeight = hasTouch ? Math.max(44, closed.height) : closed.height;
           expect(
             await place(editor),
             `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
-          ).toEqual({ ...closed, height });
+          ).toEqual({ ...closed, height: boxHeight });
           await page.keyboard.press("Enter");
           await expect(editor).toHaveCount(0);
           return closed.height;
@@ -1598,7 +1598,7 @@ test("by touch, the box of a one-line title is 44 px high and its words stay whe
         expect(await heightAt(390)).toBe(38);
         expect(await heightAt(1024)).toBe(30);
         await setDefaultFont(page, 32);
-        expect(await heightAt(280)).toBeGreaterThan(44);
+        expect(await heightAt(280, 1200)).toBeGreaterThan(44);
         await page.close();
       }
     } finally {
