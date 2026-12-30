@@ -148,6 +148,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
+	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
@@ -172,6 +173,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				}
 			}
 			undeclared++
+			visits.Add(route)
 			walked++
 			continue
 		}
@@ -194,6 +196,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				}
 			}
 			refused++
+			visits.Add(route)
 			walked++
 			continue
 		}
@@ -209,6 +212,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.Runs)
 		}
 		answered++
+		visits.Add(route)
 		walked++
 	}
 	if walked == 0 || walked != mounted {

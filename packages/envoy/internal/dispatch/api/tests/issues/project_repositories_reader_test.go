@@ -8,11 +8,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -107,6 +107,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		TestHooks: true, Oidc: issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
+		Register:                 apptest.RegisterModules,
 	})
 	apitest.CreateTestProject(t, handler, "SEEN")
 	testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
@@ -137,10 +138,12 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				}
 			}
 			refused, admitted := 0, 0
-			for _, route := range api.ServerRoutesForTest(served) {
+			visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+			for _, route := range testserver.ServedRoutes(served) {
 				name := route.Method + " " + route.Pattern
 				target := walkTarget(route.Pattern)
 				response := apitest.AgentRequest(t, handler, route.Method, target, nil, caller.token)
+				visits.Add(route)
 				code := apitest.RefusalCode(response.Body.Bytes())
 				if slices.Contains(caller.admitted, name) {
 					admitted++

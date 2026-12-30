@@ -34,7 +34,7 @@ func (c *BrokerCaller) presentingProbe(t *testing.T, route core.ApiRouteForTest,
 	return request
 }
 
-func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
+func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
 	t.Helper()
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
@@ -79,6 +79,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 				refusedV2++
 			}
 		}
+		visit(route)
 		walked++
 	}
 
@@ -116,7 +117,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
 }
 
-func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
+func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
 	t.Helper()
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
@@ -139,6 +140,7 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 		} else if response.Code != want.Status || (want.Code != "" && apitest.GateRefusalOf(response).Code != want.Code) {
 			t.Errorf("%s answered %s %d %s, want its handler's %d %s", name, token.Kind, response.Code, response.Body.String(), want.Status, want.Code)
 		}
+		visit(route)
 		walked++
 	}
 
