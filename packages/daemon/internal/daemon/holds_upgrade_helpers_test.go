@@ -77,11 +77,19 @@ func predecessorEntryRun(t *testing.T, st *store.Store, key string, role claim.R
 	return roleEntryRun(t, st.Pool(), key, role)
 }
 
-func predecessorIssue(t *testing.T, st *store.Store, key string) *record.Issue {
+type predecessorStanding struct {
+	Phase      phase.Phase
+	Generation uint64
+}
+
+func predecessorIssue(t *testing.T, st *store.Store, key string) predecessorStanding {
 	t.Helper()
-	restore := openRetainedHistory(t, st)
-	defer restore()
-	return readIssue(t, st.Pool(), key)
+	var at string
+	var generation int64
+	if err := st.Pool().QueryRow(t.Context(), `select phase, generation from issues where key = $1`, key).Scan(&at, &generation); err != nil {
+		t.Fatalf("read issue %s on the predecessor schema: %v", key, err)
+	}
+	return predecessorStanding{Phase: phase.Phase(at), Generation: uint64(generation)}
 }
 
 func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
@@ -115,14 +123,24 @@ func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, genera
 
 func putHeldPredecessorIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status,
-		rank, handed_over, last_dispatch_seq, repo, default_branch, github_repo, issue_state)
-		values ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		rank, handed_over, last_dispatch_seq, repo, default_branch, github_repo, issue_state, dispatch_status)
+		values ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		issue.Key, issue.Tree, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation), issue.Status,
-		issue.Rank, issue.HandedOver, issue.LastDispatchSeq, issue.Repo, issue.DefaultBranch, issue.GitHubRepo, string(issue.OwnState))
+		issue.Rank, issue.HandedOver, issue.LastDispatchSeq, issue.Repo, issue.DefaultBranch, issue.GitHubRepo, string(issue.OwnState),
+		issue.DispatchStatus)
 	if err != nil {
 		return fmt.Errorf("write issue %s on the predecessor schema: %w", issue.Key, err)
 	}
 	return nil
+}
+
+type heldPredecessorRecords struct {
+	record.Store
+}
+
+func (heldPredecessorRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, standing record.PhaseCopy) error {
+	issue.Phase = standing.Phase
+	return putHeldPredecessorIssue(ctx, tx, issue)
 }
 
 func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
