@@ -153,6 +153,7 @@ func readEvent(raw []byte) (testEvent, error) {
 	if !validName(pkg) || hasTestField && !validName(name) || hasTimeField && !hasTime {
 		return testEvent{}, invalid
 	}
+	var cached bool
 	switch action {
 	case "start":
 		start, err := time.Parse(time.RFC3339Nano, timestamp)
@@ -168,12 +169,15 @@ func readEvent(raw []byte) (testEvent, error) {
 		if !hasOutput {
 			return testEvent{}, invalid
 		}
+		if name == "" {
+			summary := strings.Fields(output)
+			cached = len(summary) == 3 && summary[0] == "ok" && summary[1] == pkg && summary[2] == "(cached)"
+		}
 	case "pass", "fail", "skip", "attr", "artifacts":
 	default:
 		return testEvent{}, invalid
 	}
 	_, failedBuild := fields["FailedBuild"]
-	cached := action == "output" && name == "" && strings.TrimSpace(output) == "ok\t"+pkg+"\t(cached)"
 	return testEvent{testID: testID{pkg, name}, action: action, time: timestamp, failedBuild: failedBuild, cached: cached}, nil
 }
 

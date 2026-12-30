@@ -455,8 +455,12 @@ func TestReceiptIdentifiesSubstitutedBaselineRoot(t *testing.T) {
 }
 
 func TestReceiptRejectsCachedPackage(t *testing.T) {
-	cachedSummary := `{"Action":"output","Package":"example.org/project/internal/api","Output":"ok\texample.org/project/internal/api\t(cached)\n"}` + "\n"
-	candidate := strings.Replace(passingCandidate(), eventLine("pass", newPackage, ""), cachedSummary+eventLine("pass", newPackage, ""), 1)
-	rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
-	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+	for _, status := range []string{"ok", "ok  "} {
+		t.Run(status, func(t *testing.T) {
+			cachedSummary := `{"Action":"output","Package":"example.org/project/internal/api","Output":"` + status + `\texample.org/project/internal/api\t(cached)\n"}` + "\n"
+			candidate := strings.Replace(passingCandidate(), eventLine("pass", newPackage, ""), cachedSummary+eventLine("pass", newPackage, ""), 1)
+			rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
+			wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+		})
+	}
 }
