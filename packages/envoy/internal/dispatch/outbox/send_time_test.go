@@ -515,7 +515,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 	written := appendEvents(t, database, rig.broker,
 		message(),
 		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: map[string]any{"artifact_id": guide}},
-		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: map[string]any{}},
+		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: model.ProjectUpdatedEventPayload{}},
 		model.Event{Type: model.PlanRecordedEventType, Actor: daemon, Payload: model.PlanRecordedEventPayload{
 			PlanRecord: model.PlanRecord{ID: recordPlanID, Issue: "T-1", Generation: 1, Source: "default",
 				Tasks: []model.PlanTask{{ID: "default", Steps: []string{"implement"}}}},

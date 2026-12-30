@@ -58,7 +58,10 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == ClearArguments {
+		return startTimed(ctx, 0)
+	}
 	return startTimed(ctx, 1)
 }
 
