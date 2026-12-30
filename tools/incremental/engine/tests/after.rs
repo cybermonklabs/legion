@@ -7,8 +7,9 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Asked, Ended, Question, Ran, Unit};
+use incremental::message::{Answer, Asked, Ended, Question, Ran, Unit};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::fs;
 use std::sync::Mutex;
@@ -258,6 +259,16 @@ fn a_unit_whose_order_is_dropped_is_decided_again_where_the_other_wrote_what_it_
 /// `maker`: an order that closes a circle with the need, so it is dropped. While `listed` holds words, each list takes the
 /// last of them in place of `keys`.
 fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit, listed: &'a RefCell<Vec<&'static str>>) -> Closures<'a> {
+    made_and_seen(scratch, reader, listed, false)
+}
+
+/// As [`made_and_read`], where `reader` lists `seen` with `names`, and reads nothing in it.
+fn made_and_seen<'a>(
+    scratch: &'a Scratch,
+    reader: Unit,
+    listed: &'a RefCell<Vec<&'static str>>,
+    names: bool,
+) -> Closures<'a> {
     let units = vec![Unit { makes: true, ..needs("maker", &["reader"]) }, reader];
     let answer = |_: Option<&str>, asked: &Question| match asked {
         Question::Units(Some(_)) => {
@@ -269,12 +280,22 @@ fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit, listed: &'a RefCell<Vec
         }
         _ => yes(asked),
     };
-    let run = |name: &str| match name {
+    let run = move |name: &str| match name {
         "maker" => done(name, vec![Asked::Alone(file("keys"))]),
+        "reader" if names => {
+            let entries = fs::read_dir(scratch.path("seen")).into_iter().flatten().flatten();
+            let mut seen: Vec<String> = entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            seen.sort();
+            scratch.write("out/reader", &seen.join(" "));
+            with_path(done(name, vec![Asked::Alone(Question::Dir("seen".to_owned()))]), "text", "out/reader")
+        }
         "reader" => {
-            let seen = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
-            scratch.write("out/reader", &seen);
-            with_path(done(name, vec![Asked::Alone(file("seen/maker@b"))]), "text", "out/reader")
+            // It says what it found, so its record can always be compared with what is there.
+            let seen = fs::read_to_string(scratch.path("seen/maker@b")).ok();
+            scratch.write("out/reader", seen.as_deref().unwrap_or_default());
+            let found =
+                seen.map_or(Answer::Absent, |text| Answer::Found(format!("{:x}", Sha256::digest(text.as_bytes()))));
+            with_path(done(name, vec![Asked::Got(file("seen/maker@b"), found)]), "text", "out/reader")
         }
         made => {
             // The first line alone: another second line makes it run, and write the same.
@@ -392,6 +413,48 @@ fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_k
             if !rest.values().all(|end| *end == KEPT) {
                 wrong.push(format!("not at rest after the next run: {what}: {rest:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `reader` lists `seen`, where each unit that `maker` lists writes, and later in the run `maker` lists `b` no more, so that
+/// name goes: names that came or went in a directory start no unit a second time in a run. The next run starts `reader`
+/// where it listed other names, and the run after that keeps all.
+#[test]
+fn a_unit_that_listed_where_a_maker_takes_a_unit_away_later_in_the_run_starts_in_the_next_run() {
+    let mut wrong = Vec::new();
+    for reader in [unit("reader"), after("reader", &["maker"])] {
+        let scratch = Scratch::new();
+        for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+            scratch.write(path, text);
+        }
+        let listed = RefCell::new(Vec::new());
+        let mut plugin = made_and_seen(&scratch, reader.clone(), &listed, true);
+        let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+        assert!(settled.values().all(|end| *end == KEPT), "{:?}: {settled:?}", reader.after);
+        // `maker` reads `keys`, so it runs, and lists `a b` and then `a`.
+        scratch.write("keys", "a");
+        *listed.borrow_mut() = vec!["a", "a b"];
+        plugin.started.borrow_mut().clear();
+        let ends = scratch.drive(&mut plugin);
+        let what = format!("after {:?}", reader.after);
+        let starts =
+            |plugin: &Closures| plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+        if starts(&plugin) > 1 {
+            wrong.push(format!("started {} times in one run: {what}: {ends:?}", starts(&plugin)));
+        }
+        if !listed.borrow().is_empty() {
+            wrong.push(format!("not each list was asked for: {what}: {ends:?}"));
+        }
+        let read = scratch.read("out/reader");
+        let next = scratch.drive(&mut plugin);
+        if read != "maker@a" && next["reader"] == KEPT {
+            wrong.push(format!("kept on the names {read:?} in the next run: {what}: {next:?}"));
+        }
+        let rest = scratch.drive(&mut plugin);
+        if !rest.values().all(|end| *end == KEPT) {
+            wrong.push(format!("not at rest after the next run: {what}: {rest:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
