@@ -16,6 +16,14 @@ const (
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
+func cutExceptions(topic string) (lead, wrapped string) {
+	wrapped = topic
+	for len(wrapped) > len(exceptionPrefix) && strings.HasPrefix(wrapped, exceptionPrefix) {
+		wrapped = wrapped[len(exceptionPrefix):]
+	}
+	return topic[:len(topic)-len(wrapped)], wrapped
+}
+
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
 }
@@ -110,7 +118,8 @@ func init() {
 		{family: "notifications.whatsapp.>", read: noProject},
 		{family: "notifications.team.>", read: noProject},
 		{family: "notifications.envoy.exceptions.>", read: func(rest []string) (string, string) {
-			project, repo, ok := SubjectProject(strings.Join(rest, "."))
+			_, wrapped := cutExceptions(strings.Join(rest, "."))
+			project, repo, ok := SubjectProject(wrapped)
 			if !ok {
 				return NoProject, ""
 			}
@@ -252,9 +261,9 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 		}
 		return topic, false
 	}
-	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(topic); lead != "" {
 		if canonical, legacy := CanonicalTopic(wrapped); legacy {
-			return exceptionPrefix + canonical, true
+			return lead + canonical, true
 		}
 		return topic, false
 	}
@@ -265,9 +274,9 @@ func CanonicalTopic(topic string) (canonical string, legacy bool) {
 }
 
 func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
-	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(topic); lead != "" {
 		if canonical, legacy := LegacyIssueFilter(wrapped); legacy {
-			return exceptionPrefix + canonical, true
+			return lead + canonical, true
 		}
 		return "", false
 	}
@@ -330,9 +339,9 @@ func LegacyTwin(canonical string) (string, bool) {
 			return "", false
 		}
 	}
-	if wrapped, found := strings.CutPrefix(canonical, exceptionPrefix); found {
+	if lead, wrapped := cutExceptions(canonical); lead != "" {
 		if twin, ok := LegacyTwin(wrapped); ok {
-			return exceptionPrefix + twin, true
+			return lead + twin, true
 		}
 		return "", false
 	}

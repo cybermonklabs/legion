@@ -354,3 +354,38 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 		}
 	}
 }
+
+func TestRepeatedExceptionPrefixesReadAsOneAtTheSameCost(t *testing.T) {
+	type reading struct {
+		Project, Repo, Canonical, Filter, Twin string
+		Known, Legacy, Filters, HasTwin        bool
+	}
+	read := func(prefixes int, topic string) (r reading) {
+		lead := strings.Repeat("notifications.envoy.exceptions.", prefixes)
+		r.Project, r.Repo, r.Known = SubjectProject(lead + topic)
+		r.Canonical, r.Legacy = CanonicalTopic(lead + topic)
+		r.Filter, r.Filters = LegacyIssueFilter(lead + topic)
+		r.Twin, r.HasTwin = LegacyTwin(lead + topic)
+		for _, name := range []*string{&r.Canonical, &r.Filter, &r.Twin} {
+			*name = strings.TrimPrefix(*name, lead)
+		}
+		return r
+	}
+	for _, topic := range []string{
+		"notifications.dispatch.issue.INFRA-1.commented", "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+		"notifications.dispatch.issue.*.commented", "notifications.agent.ses_a", "notifications.agent.INFRA.ses_a",
+		"notifications.role.legion-infra-reviewer", "notifications.github.sjawhar.legion.pull.1",
+		"notifications.envoy.kept.role.reviewer", "notifications.team.deploys", "envoy.other", "notifications.", "",
+	} {
+		want := read(1, topic)
+		allowed := testing.AllocsPerRun(5, func() { read(1, topic) }) + 10
+		for _, prefixes := range []int{2, 3, 2000} {
+			if got := read(prefixes, topic); got != want {
+				t.Errorf("%q behind %d prefixes reads as %+v, and as %+v behind one", topic, prefixes, got, want)
+			}
+			if took := testing.AllocsPerRun(5, func() { read(prefixes, topic) }); took > allowed {
+				t.Errorf("%q behind %d prefixes takes %v allocations, more than %v", topic, prefixes, took, allowed)
+			}
+		}
+	}
+}
