@@ -797,45 +797,68 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-func (h *mergeBotRuntime) overlayFlags(component string) []string {
+// runtimeInactiveStepLine is the line print mode adds after each bot step in an inactive-* case, so
+// that the case can wait for a step that writes nothing.
+var runtimeInactiveStepLine = runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"}
+
+// runtimeOverlayMutations are the mutations one component's build takes, in the order they apply:
+// print mode's step line in an inactive-* case, then the control's own, if it plants them in that
+// component.
+func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
-	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
-		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
+	if component == "server" && printInactive {
+		mutations = append(mutations, runtimeInactiveStepLine)
 	}
+	if control.Component == component {
+		mutations = append(mutations, control.Mutations...)
+	}
+	return mutations
+}
+
+// runtimePatched applies the mutations in order to the files they name under root. Each applies to
+// the text the mutations before it left, and fill rewrites each planted text first. It gives the
+// patched text of each file by its path, or an error at the first anchor that does not occur
+// exactly once.
+func runtimePatched(root string, mutations []runtimeMutation, fill func(string) string) (map[string]string, error) {
+	texts := map[string]string{}
+	for _, m := range mutations {
+		path := filepath.Join(root, m.File)
+		text, read := texts[path]
+		if !read {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			text = string(b)
+		}
+		if count := strings.Count(text, m.Old); count != 1 {
+			return nil, fmt.Errorf("%q occurs %d times in %s", m.Old, count, path)
+		}
+		texts[path] = strings.Replace(text, m.Old, fill(m.New), 1)
+	}
+	return texts, nil
+}
+
+func (h *mergeBotRuntime) overlayFlags(component string) []string {
+	var control runtimeControl
 	if *mergeBotRuntimeControl != "" {
-		control, ok := runtimeControls[*mergeBotRuntimeControl]
-		if !ok {
+		var ok bool
+		if control, ok = runtimeControls[*mergeBotRuntimeControl]; !ok {
 			h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
 		}
-		if control.Component == component {
-			mutations = append(mutations, control.Mutations...)
-		}
 	}
+	mutations := runtimeOverlayMutations(component, h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-"), control)
 	if len(mutations) == 0 {
 		return nil
 	}
-	root := runtimeSource(h.t)
+	texts, err := runtimePatched(runtimeSource(h.t), mutations, strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace)
+	if err != nil {
+		h.t.Fatalf("control %s: %v", *mergeBotRuntimeControl, err)
+	}
 	replacements := map[string]string{}
-	for i, m := range mutations {
-		path := filepath.Join(root, m.File)
-		var b []byte
-		var err error
-		if previous, ok := replacements[path]; ok {
-			b, err = os.ReadFile(previous)
-		} else {
-			b, err = os.ReadFile(path)
-		}
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		text := string(b)
-		if strings.Count(text, m.Old) != 1 {
-			h.t.Fatalf("control %s: %q occurs %d times in %s", *mergeBotRuntimeControl, m.Old, strings.Count(text, m.Old), path)
-		}
-		newText := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace(m.New)
-		text = strings.Replace(text, m.Old, newText, 1)
+	for i, path := range slices.Sorted(maps.Keys(texts)) {
 		replacement := filepath.Join(h.trace, fmt.Sprintf("mutation-%d.go", i))
-		runtimeWrite(h.t, replacement, []byte(text))
+		runtimeWrite(h.t, replacement, []byte(texts[path]))
 		replacements[path] = replacement
 	}
 	overlay := filepath.Join(h.trace, "overlay.json")
