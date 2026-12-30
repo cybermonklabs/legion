@@ -195,8 +195,8 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	for index, text := range input.Findings {
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.Shape)
-	s.StoreDisplayTrees(ctx, invocation.id, core.WalkedTexts(answer.Texts)...)
+	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
+	s.StoreDisplayTrees(ctx, invocation.id, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -326,8 +326,8 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := findingWritten(written[0], input.Text)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.Shape)
-	s.StoreDisplayTrees(ctx, answer.ID, core.WalkedTexts(answer.Texts)...)
+	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
+	s.StoreDisplayTrees(ctx, answer.ID, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
