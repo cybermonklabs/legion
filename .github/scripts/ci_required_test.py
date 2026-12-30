@@ -346,7 +346,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')
@@ -364,6 +364,22 @@ go_test rule //{root}/store:store_test
                           '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_a_change_of_the_api_core_alone_selects_the_fence_model(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in (root + '/api/core', model):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/api/core/legion_fence.go')
+        head = self.commit()
+        rows = f'''source file //{root}/api/core:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+'''
+        self.comparison(rows)
+        self.assertIn(target, self.select(head, rows).stdout.splitlines())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'

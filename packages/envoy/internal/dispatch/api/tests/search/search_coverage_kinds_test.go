@@ -57,7 +57,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	items := requireEveryKindCovered(t, report)
 	for kind, counts := range coverageKinds(report) {
 		if counts.Current != counts.Items || counts.Lacking != 0 || counts.Failed != 0 || counts.OldestLackingSeconds != nil {
@@ -169,7 +169,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	before := searchCoverageResponse(t, handler)
+	before := apitest.SearchCoverageResponse(t, handler)
 	for kind, counts := range coverageKinds(before) {
 		if counts.Items < 1 || counts.Current != counts.Items || counts.Lacking != 0 || counts.Failed != 0 {
 			t.Fatalf("%s = %+v, want a complete kind to tell an uncovered one from", kind, counts)
@@ -188,7 +188,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	seedNotIndexedKinds(t, database, corpus, "SRCH")
 	apitest.SettleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 
-	after := searchCoverageResponse(t, handler)
+	after := apitest.SearchCoverageResponse(t, handler)
 	counts := requireNotIndexedCountsItsTables(t, database, after)
 	for kind, want := range map[string]int64{
 		"component": 1, "session": 2, "result": 1, "handoff": 1,
@@ -212,7 +212,7 @@ func TestSearchCoverageNamesNoKindTwice(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	covered := coverageKinds(report)
 	seen := map[string]bool{}
 	for _, row := range report.NotIndexed {
