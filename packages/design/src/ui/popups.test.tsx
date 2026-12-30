@@ -431,3 +431,33 @@ test("final focus captures a new invoker and successor for every opening", () =>
   second.invoker.remove();
   expect(view.result.current()).toBe(second.successor);
 });
+
+for (const [mark, marked] of [
+  ["isComposing", { isComposing: true }],
+  ["key code 229", { keyCode: 229 }],
+] as const) {
+  for (const key of [" ", "Enter"]) {
+    test(`${key === " " ? "Space" : key} that an input method takes, marked by ${mark}, presses no item of a menu; the same key alone does`, () => {
+      const presses: string[] = [];
+      render(
+        <Menu open>
+          <MenuTrigger>Actions</MenuTrigger>
+          <MenuPopup aria-label="Actions">
+            <MenuItem closeOnClick={false} onClick={() => presses.push("Pin")}>
+              Pin
+            </MenuItem>
+            <MenuCheckboxItem onClick={() => presses.push("Watch")}>Watch</MenuCheckboxItem>
+          </MenuPopup>
+        </Menu>
+      );
+      const items = [
+        screen.getByRole("menuitem", { name: "Pin" }),
+        screen.getByRole("menuitemcheckbox", { name: "Watch" }),
+      ];
+      for (const item of items) fireEvent.keyDown(item, { ...marked, key });
+      expect(presses).toEqual([]);
+      for (const item of items) fireEvent.keyDown(item, { key });
+      expect(presses).toEqual(["Pin", "Watch"]);
+    });
+  }
+}

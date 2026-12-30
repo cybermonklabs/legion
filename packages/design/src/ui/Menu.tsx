@@ -64,6 +64,13 @@ export function Menu<Payload = unknown>({
   );
 }
 
+function keepInputMethodKeyOut(event: ReactKeyboardEvent) {
+  const { key, nativeEvent, target } = event;
+  if (key !== "Enter" && key !== " ") return;
+  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
+  if (isInputMethodKey(nativeEvent)) event.stopPropagation();
+}
+
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
@@ -161,6 +168,7 @@ export function MenuPopup({
         alignOffset={alignOffset}
         anchor={anchor}
         className={placement.layer}
+        onKeyDownCapture={keepInputMethodKeyOut}
       >
         <BaseMenu.Popup
           {...props}
