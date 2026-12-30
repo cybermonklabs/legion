@@ -191,25 +191,27 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 		{"incomplete earlier group cannot be replaced", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "501", []uint64{101, 201}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var runs []Check
-			for i, start := range tc.oldStarts {
-				runs = append(runs, reportingCheck(checkRunID(101+i), "501", "failure", start, 1))
-			}
-			for i, start := range tc.newStarts {
-				runs = append(runs, reportingCheck(checkRunID(201+i), "502", tc.newConclusions[i], start, 1))
-			}
-			st := reportingState(runs...)
-			facts := st.SuiteFacts["502"]
-			facts.Path, facts.Event = tc.path, tc.event
-			st.SuiteFacts["502"] = facts
-			if tc.incomplete != "" {
-				suite := st.Suites[tc.incomplete]
-				suite.LatestRuns++
-				st.Suites[tc.incomplete] = suite
-			}
-			current, unresolved := reportingIDs(t, st)
-			if !slices.Equal(current, tc.want) || len(unresolved) != 0 {
-				t.Fatalf("current %v unresolved %v, want %v", current, unresolved, tc.want)
+			for _, oldConclusion := range []string{"failure", "cancelled"} {
+				var runs []Check
+				for i, start := range tc.oldStarts {
+					runs = append(runs, reportingCheck(checkRunID(101+i), "501", oldConclusion, start, 1))
+				}
+				for i, start := range tc.newStarts {
+					runs = append(runs, reportingCheck(checkRunID(201+i), "502", tc.newConclusions[i], start, 1))
+				}
+				st := reportingState(runs...)
+				facts := st.SuiteFacts["502"]
+				facts.Path, facts.Event = tc.path, tc.event
+				st.SuiteFacts["502"] = facts
+				if tc.incomplete != "" {
+					suite := st.Suites[tc.incomplete]
+					suite.LatestRuns++
+					st.Suites[tc.incomplete] = suite
+				}
+				current, unresolved := reportingIDs(t, st)
+				if !slices.Equal(current, tc.want) || len(unresolved) != 0 {
+					t.Errorf("with the earlier runs' conclusion %q: current %v unresolved %v, want %v", oldConclusion, current, unresolved, tc.want)
+				}
 			}
 		})
 	}
@@ -1415,7 +1417,7 @@ func requireIncompleteReport(t *testing.T, sum Summary, observed []contracts.CIO
 			strconv.FormatUint(detail.AppID, 10) != run.AppID || detail.Disposition != dispositionUnresolved {
 			t.Fatalf("detail %d = %+v, want run %+v unresolved", i, detail, run)
 		}
-		if run.Conclusion == "failure" && !strings.Contains(headline, "failing: "+run.CheckName) {
+		if run.Conclusion == "failure" && !strings.Contains(headline, "; observed failing: "+run.CheckName) {
 			t.Fatalf("the headline hides the observed failure: %q", headline)
 		}
 	}
@@ -1972,7 +1974,7 @@ func TestAnIncompleteCensusReportsTheFailureASkippedRunHides(t *testing.T) {
 	sum := r.settled()
 	if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 101 || sum.CheckRunDetails[0].Conclusion != "failure" ||
 		sum.CheckRunDetails[0].URL != failed.URL || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 2}) ||
-		!strings.Contains(r.pub.last().PayloadSummary, "failing: test") {
+		!strings.Contains(r.pub.last().PayloadSummary, "; observed failing: test") {
 		t.Fatalf("the skipped run hides the failure below it: %+v %s", sum.CheckRunDetails, r.pub.last().PayloadSummary)
 	}
 }

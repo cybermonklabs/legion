@@ -595,6 +595,7 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.awaitAnsweredByTheListener(t, second.seq)
@@ -616,6 +617,7 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 	rig.failWrites(2)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	rig.expire(t, first.seq)
 	rig.fake.Advance(2 * bus.SessionConsumerAckWait)
 	second := answerPaths[0].handOver(t, rig)
@@ -635,6 +637,7 @@ func TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWrite(t 
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.requireHeld(t, 1, first.seq)
@@ -657,6 +660,7 @@ func TestARelayThatStartsAgainAnswersTheMessageWhoseAcknowledgementIsHeld(t *tes
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, frame.seq)
 	if answer := expiryAnswerOf(t, rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))); answer.gap {
 		t.Fatalf("UNKNOWN: the registration that starts the relay again tells a gap: %s", answer.raw)
 	}

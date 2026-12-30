@@ -408,8 +408,8 @@ func TestTheHeadlineNamesTheCurrentFailureBeforeTheUnresolvedOnes(t *testing.T) 
 	}
 	r.record(suiteObservation(h, "502", contracts.GithubActionsAppID, "completed", "cancelled", "2026-11-19T15:06:00Z"))
 	r.wantSettled(h, 1, RunCounts{Failed: 1, Unresolved: 12}, "a current failure beside the runs before a rerun with no job")
-	if headline := r.pub.last().PayloadSummary; !strings.Contains(headline, "deploy") || !strings.Contains(headline, "incomplete") {
-		t.Fatalf("the headline %q lost the failure that stands or the word that the result is incomplete", headline)
+	if headline := r.pub.last().PayloadSummary; !strings.Contains(headline, ": incomplete, 12 unresolved; ") || !strings.Contains(headline, "; failing: deploy; observed ") {
+		t.Fatalf("the headline %q does not say that the result is incomplete and name the failure that stands before the unresolved ones", headline)
 	}
 }
 

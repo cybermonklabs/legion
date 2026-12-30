@@ -45,7 +45,7 @@ const (
 	orderedRun          uint64    = 101
 	replacingRun        uint64    = 111
 	replacingActionsRun uint64    = 201
-	longestReportOrder            = 4
+	longestReportOrder            = 3
 )
 
 var orderSteps = []orderStep{stepNewRun, stepNewResult, stepListing, stepShortListing, stepEarlierBuild, stepClaim, stepPublish, stepRestart, stepExpiry,
@@ -131,15 +131,15 @@ func orderStarts() (otherApps, actions []orderStart) {
 		return run
 	}
 	otherApps = []orderStart{
-		{"run 101 passed", "test", longestReportOrder - 1, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"run 101 still runs", "test", longestReportOrder - 1, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
-		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder - 1, false, runs(first(reportedApp, "", ended), windowsRun)},
+		{"run 101 passed", "test", longestReportOrder, false, runs(first(reportedApp, "", ended), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"run 101 still runs", "test", longestReportOrder, true, runs(first(reportedApp, "", ""), second(102, "cancelled", "2026-11-19T15:30:00Z"))},
+		{"a merge-window run 101 of another App below the window's own", checknames.MergeWindowCheck, longestReportOrder, false, runs(first(reportedApp, "", ended), windowsRun)},
 	}
 	actions = []orderStart{
-		{"Actions run 101 below a skipped run", "test", longestReportOrder - 1, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
-		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder - 1, true, runs(cancelledWhileQueued)},
-		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
-		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 2, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 below a skipped run", "test", longestReportOrder, true, runs(passed, second(102, "skipped", "2026-11-19T15:30:00Z"))},
+		{"Actions run 101 alone, cancelled while it was queued", "test", longestReportOrder, true, runs(cancelledWhileQueued)},
+		{"Actions run 101 beside an earlier run that began while it was queued", "test", longestReportOrder, true, runs(passed, second(99, "success", "2026-11-19T15:15:00Z"))},
+		{"Actions run 101 beside a later run that began while it was queued", "test", longestReportOrder - 1, true, runs(passed, second(102, "success", "2026-11-19T15:15:00Z"))},
 	}
 	return otherApps, actions
 }
@@ -407,9 +407,7 @@ func hasNoNewestResult(steps []orderStep) bool {
 
 func (start orderStart) covers(steps []orderStep) bool {
 	return !hasNoNewestResult(steps) && !slices.ContainsFunc(steps, func(step orderStep) bool {
-		overlaps := strings.HasPrefix(string(step), publishedDuring)
-		short := overlaps || step == stepOlderListing || step == stepQueuedListing || step == stepSameTime
-		return start.plain && overlaps || short && len(steps) == longestReportOrder
+		return start.plain && strings.HasPrefix(string(step), publishedDuring)
 	})
 }
 
