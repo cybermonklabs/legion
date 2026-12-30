@@ -13,9 +13,6 @@ The Go, Python and TypeScript ones refuse any raw `?` in the user name, since a 
 
 ## Block text compaction
 
-Deploy a release that will apply the migration `20261229071433` outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
-If that migration's column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
-
 ### Start and pause the pass
 
 The pass starts paused and reads `public.document_block_text_compaction.paused` before each batch.

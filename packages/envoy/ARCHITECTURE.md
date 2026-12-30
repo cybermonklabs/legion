@@ -1310,7 +1310,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A long past untyped text or plan task stands only in its version: its row holds the byte range, SHA-256, opening and version number instead.
   The view cuts that range through `artifact_version_text` and refuses a read whose SHA-256 differs.
   Every write of `kept_text`, a removal included, clears the mark in the same transaction, so a save or second indexing can replace a shortened text.
-  The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old because the nightly export copies the two tables hours apart.
+  The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old, so a copy that takes one table after another within twelve hours holds each text whole.
   Every six hours it reads only the documents with a block text written after the last such pass began, less those twelve hours and one more for a write that was still open: a text becomes past when a later version arrives, when its own version turns old enough, or when an indexing writes a text at a version that is old already, and each of the three follows a write.
   Each indexing that writes a text, and each new version, records the time in `document_block_versions.texts_written_at`, so a new writer of block texts goes through `BlockIndexing.Queue` or records it too.
   Every seven days it reads the whole table, which finds the texts of a writer that records no such time and tries again what it skipped.
