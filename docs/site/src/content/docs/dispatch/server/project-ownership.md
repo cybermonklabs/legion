@@ -17,7 +17,9 @@ To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWN
 A hand-written `UPDATE` of `projects.visibility` also raises the delivery-rank revision of the switched project and of each project whose order counts its issues while it is public.
 Run it at READ COMMITTED: at any other isolation the database refuses it with SQLSTATE `55000` and stores nothing, because a fixed snapshot can miss a link that another write committed while the switch waited.
 Switch one project in a transaction, or several with one `UPDATE`.
-A transaction that goes on after a switch can meet a deadlock with another write, which can be a request to Dispatch, and PostgreSQL then rolls back one of the two transactions whole with SQLSTATE `40P01`.
+A switch can meet a deadlock with another write, which can be a request to Dispatch, and PostgreSQL then rolls back one of the two transactions whole with SQLSTATE `40P01`.
+One `UPDATE` alone can meet it beside a write of the same project, and a transaction that goes on after a switch can meet it beside more writes.
+A refused switch stored nothing, so run it again.
 An `UPDATE` alone cannot make a project public, because [Dispatch makes it private again](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#restoring-dispatchs-database).
 
 ### The person a session acts for

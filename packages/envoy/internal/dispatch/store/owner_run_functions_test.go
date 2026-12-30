@@ -24,6 +24,9 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"delivery_rank_commit_inputs",
+	"delivery_rank_queue_inputs",
+	"delivery_rank_visibility_revision",
 	"priority_members_recompute",
 }
 

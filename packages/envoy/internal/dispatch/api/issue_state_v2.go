@@ -586,7 +586,7 @@ func (run *issueStateRun) apply(
 			adapter.moved = append(adapter.moved, move)
 		}
 	}
-	ranks, err := s.LockRankOrders(ctx, tx, planned.joined.RankInputs, run.writer.Actor)
+	ranks, err := core.LockRankOrders(ctx, tx, planned.joined.RankInputs)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}

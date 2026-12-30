@@ -11,19 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var queueAndRankTables = []string{
-	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
-	"delivery_rank_issue_revisions", "delivery_rank_project_revisions",
-}
+var rankRevisionTables = []string{"delivery_rank_issue_revisions", "delivery_rank_project_revisions"}
 
-const queueAndRankRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
-	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
-	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
-	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed
-	union all select issue_key || '=' || revision from delivery_rank_issue_revisions
+const rankRevisionsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
+	select issue_key || '=' || revision as entry from delivery_rank_issue_revisions
 	union all select project_key || '=' || revision from delivery_rank_project_revisions) stored`
 
 const rankInputProbe = `
@@ -34,11 +29,7 @@ const rankInputProbe = `
 	create trigger rank_input_probe after insert on rank_input_probe
 		for each row execute function delivery_rank_queue_inputs()`
 
-func queueAndRankSQL(statement string) string {
-	return strings.NewReplacer("'@alice'", `'{"kind":"user","id":"alice"}'`, "'@", "'00000000-0000-4000-8000-0000000000").Replace(statement)
-}
-
-func inQueueAndRankTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
+func inRankTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -49,42 +40,42 @@ func inQueueAndRankTx(t *testing.T, database *Store, before string, run func(pgx
 	if before != "" {
 		statements = append(statements, before)
 	}
-	for _, table := range queueAndRankTables {
+	for _, table := range rankRevisionTables {
 		statements = append(statements, "delete from "+table)
 	}
 	for _, statement := range statements {
-		queueAndRankExec(t, tx, statement)
+		rankExec(t, tx, statement)
 	}
 	run(tx)
 }
 
-func queueAndRankExec(t *testing.T, tx pgx.Tx, statement string) {
+func rankExec(t *testing.T, tx pgx.Tx, statement string) {
 	t.Helper()
-	if _, err := tx.Exec(t.Context(), queueAndRankSQL(statement)); err != nil {
+	if _, err := tx.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
-func queueAndRankRows(t *testing.T, tx pgx.Tx) string {
+func rankRevisions(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	var stored string
-	if err := tx.QueryRow(t.Context(), queueAndRankRowsSQL).Scan(&stored); err != nil {
+	if err := tx.QueryRow(t.Context(), rankRevisionsSQL).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	return stored
 }
 
-func closeQueueAndRankTables(t *testing.T, tx pgx.Tx) {
+func closeRankRevisionTables(t *testing.T, tx pgx.Tx) {
 	t.Helper()
-	for _, table := range queueAndRankTables {
-		queueAndRankExec(t, tx, "alter table "+table+" enable row level security")
+	for _, table := range rankRevisionTables {
+		rankExec(t, tx, "alter table "+table+" enable row level security")
 	}
 }
 
-func queueAndRankRequest(t *testing.T, tx pgx.Tx) {
+func rankRequest(t *testing.T, tx pgx.Tx) {
 	t.Helper()
-	queueAndRankExec(t, tx, `select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)`)
-	queueAndRankExec(t, tx, "set local role dispatch_app")
+	rankExec(t, tx, `select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)`)
+	rankExec(t, tx, "set local role dispatch_app")
 }
 
 func seedReadableOrders(t *testing.T, database *Store) {
@@ -149,6 +140,12 @@ func TestARequestsWriteWakesEveryOrderThatCountsIt(t *testing.T) {
 			"PRIV:t", "CORE=0 PRIV=1"},
 		{"two deliveries, the second of a public issue", rankInputProbe, `insert into rank_input_probe values ('PRIV-2'), ('CORE-1')`,
 			"CORE:t PRIV:t SIDE:t VAULT:t", "CORE=1 PRIV=1 SIDE=1 VAULT=1"},
+		{"a delivery after the wakes of an earlier one were raised", rankInputProbe, `insert into rank_input_probe values ('CORE-1');
+			set constraints delivery_rank_commit_inputs immediate; insert into rank_input_probe values ('CORE-1')`,
+			"CORE:t PRIV:t SIDE:t VAULT:t", "CORE=2 PRIV=2 SIDE=2 VAULT=2"},
+		{"a delivery of an issue after another one of its project was raised", rankInputProbe, `insert into rank_input_probe values ('PRIV-2');
+			set constraints delivery_rank_commit_inputs immediate; insert into rank_input_probe values ('PRIV-3')`,
+			"PRIV:t", "CORE=0 PRIV=2 SIDE=0"},
 		{"a project that a statement of the release before names", "",
 			`insert into delivery_rank_order_wakes (project_key) values ('SIDE')`, "SIDE:t", "SIDE=1"},
 		{"a switch to private", "", `update projects set visibility = 'private' where key = 'CORE'`,
@@ -156,16 +153,16 @@ func TestARequestsWriteWakesEveryOrderThatCountsIt(t *testing.T) {
 		{"a write of the visibility that stands", "", `update projects set visibility = 'public' where key = 'CORE'`, "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			inQueueAndRankTx(t, database, test.before, func(tx pgx.Tx) {
-				closeQueueAndRankTables(t, tx)
-				queueAndRankRequest(t, tx)
+			inRankTx(t, database, test.before, func(tx pgx.Tx) {
+				closeRankRevisionTables(t, tx)
+				rankRequest(t, tx)
 				for _, statement := range []string{test.write, "set constraints delivery_rank_commit_inputs immediate", "reset role"} {
-					queueAndRankExec(t, tx, statement)
+					rankExec(t, tx, statement)
 				}
 				if wakes := rankOrderWakes(t, tx); wakes != test.wakes {
 					t.Errorf("the write leaves the wakes %q, want %q", wakes, test.wakes)
 				}
-				if revisions := queueAndRankRows(t, tx); revisions != test.revisions {
+				if revisions := rankRevisions(t, tx); revisions != test.revisions {
 					t.Errorf("the write counts %q, want %q", revisions, test.revisions)
 				}
 			})
@@ -206,8 +203,8 @@ func TestADeliveryRaisesTheOrdersThatCountItAtItsCommit(t *testing.T) {
 			seedReadableOrders(t, database)
 			execFixture(t, t.Context(), database, "deliver through a probe", rankInputProbe+`; delete from delivery_rank_project_revisions`)
 			delivering, switching := beginRankWrite(t, database), beginRankWrite(t, database)
-			queueAndRankExec(t, delivering, `insert into rank_input_probe values ('`+test.issue+`')`)
-			queueAndRankExec(t, switching, test.change)
+			rankExec(t, delivering, `insert into rank_input_probe values ('`+test.issue+`')`)
+			rankExec(t, switching, test.change)
 
 			backend := delivering.Conn().PgConn().PID()
 			delivered := make(chan error, 1)
@@ -240,7 +237,7 @@ func TestASwitchRaisesTheOrdersThatLinksReachWhileItWaits(t *testing.T) {
 		{`insert into issue_links (issue_key, kind, target_key) values ('EDGE-1', 'blocked_by', 'FAR-1')`, `select delivery_rank_advance_project('EDGE')`},
 	} {
 		for _, statement := range statements {
-			queueAndRankExec(t, links[index], statement)
+			rankExec(t, links[index], statement)
 		}
 	}
 
@@ -296,10 +293,10 @@ func TestARaiseWaitsForNoRevisionBelowOneItHolds(t *testing.T) {
 				insert into delivery_rank_project_revisions (project_key, revision) values ('CORE', 0)`)
 			linking, other, raising := beginRankWrite(t, database), beginRankWrite(t, database), beginRankWrite(t, database)
 			if test.linked {
-				queueAndRankExec(t, linking, `insert into issue_links (issue_key, kind, target_key) values ('SIDE-1', 'blocked_by', 'ABLE-1')`)
-				queueAndRankExec(t, linking, `select delivery_rank_advance_project('SIDE')`)
+				rankExec(t, linking, `insert into issue_links (issue_key, kind, target_key) values ('SIDE-1', 'blocked_by', 'ABLE-1')`)
+				rankExec(t, linking, `select delivery_rank_advance_project('SIDE')`)
 			}
-			queueAndRankExec(t, other, `select delivery_rank_advance_project('`+test.first+`')`)
+			rankExec(t, other, `select delivery_rank_advance_project('`+test.first+`')`)
 
 			backend := raising.Conn().PgConn().PID()
 			raised := make(chan error, 1)
@@ -345,12 +342,12 @@ func TestOneStatementRaisesOnceForEveryProjectItSwitches(t *testing.T) {
 			"CORE:t PRIV:t SIDE:t VAULT:t", "CORE=1 PRIV=1 SIDE=1 VAULT=1"},
 		{"another column written beside the visibility that stands", `update projects set visibility = visibility, name = name || '!'`, "", ""},
 	} {
-		inQueueAndRankTx(t, database, "", func(tx pgx.Tx) {
-			queueAndRankExec(t, tx, test.write)
+		inRankTx(t, database, "", func(tx pgx.Tx) {
+			rankExec(t, tx, test.write)
 			if wakes := rankOrderWakes(t, tx); wakes != test.wakes {
 				t.Errorf("%s: the statement leaves the wakes %q, want %q", test.name, wakes, test.wakes)
 			}
-			if revisions := queueAndRankRows(t, tx); revisions != test.revisions {
+			if revisions := rankRevisions(t, tx); revisions != test.revisions {
 				t.Errorf("%s: the statement counts %q, want %q", test.name, revisions, test.revisions)
 			}
 		})
@@ -381,9 +378,9 @@ func TestASwitchWaitsForARevisionThatAnotherWriteHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			queueAndRankExec(t, other, `select delivery_rank_advance_project('`+test.holds+`')`)
+			rankExec(t, other, `select delivery_rank_advance_project('`+test.holds+`')`)
 			if test.earlier != "" {
-				queueAndRankExec(t, switching, show+`'`+test.earlier+`'`)
+				rankExec(t, switching, show+`'`+test.earlier+`'`)
 			}
 
 			backend := switching.Conn().PgConn().PID()
@@ -407,6 +404,98 @@ func TestASwitchWaitsForARevisionThatAnotherWriteHolds(t *testing.T) {
 	}
 }
 
+func TestASwitchThatADeadlockRefusesSucceedsAgain(t *testing.T) {
+	t.Parallel()
+	const show = `update projects set visibility = 'public' where key = 'PRIV'`
+	database := openTestStore(t)
+	seedReadableOrders(t, database)
+	execFixture(t, t.Context(), database, "no revision", `delete from delivery_rank_project_revisions`)
+	writing, switching := beginRankWrite(t, database), beginRankWrite(t, database)
+	rankExec(t, writing, `set local deadlock_timeout = '1h'`)
+	rankExec(t, writing, `select delivery_rank_advance_project('PRIV')`)
+	backend, switched := switching.Conn().PgConn().PID(), make(chan error, 1)
+	go func() {
+		_, err := switching.Exec(context.WithoutCancel(t.Context()), `set local deadlock_timeout = '2s'; `+show)
+		switched <- err
+	}()
+	testwait.Eventually(t, "the switch to wait for the writer's revision", func() bool { return lockWaitQueued(t, writing, backend) })
+	rankExec(t, writing, `update projects set last_seq = last_seq + 1 where key = 'PRIV'`)
+	if err := testwait.Receive(t, "the switch", switched); !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		t.Fatalf("the switch that waits for the writer of its project's event: %v, want SQLSTATE %s", err, pgerrcode.DeadlockDetected)
+	}
+	if err := writing.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireProjectRevisions(t, database, "CORE=0 PRIV=1 SIDE=0 VAULT=0")
+	execFixture(t, t.Context(), database, "the switch again", show)
+	requireProjectRevisions(t, database, "CORE=1 PRIV=2 SIDE=1 VAULT=0")
+}
+
+const (
+	readableOrdersVersion = 20261229193920
+	readableOrdersUp      = "20261229193920_delivery_rank_readable_orders.up.sql"
+)
+
+func TestTheReadableOrdersMigrationRefusesARoleThatCouldRunItsCodeAsTheOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, readableOrdersVersion))
+	execFixture(t, ctx, database, "a schema of the reader", `create schema theirs authorization dispatch_reader`)
+	migration, holder := readMigrationText(t, readableOrdersUp), connectForTest(t, ctx, database)
+	const functions = `public.delivery_rank_commit_inputs(), public.delivery_rank_queue_inputs(), public.delivery_rank_visibility_revision()`
+	for _, row := range []struct {
+		name, code   string
+		change, undo string
+		names        []string
+	}{
+		{"every role may run them", pgerrcode.ObjectNotInPrerequisiteState,
+			`grant execute on function ` + functions + ` to public`, `revoke execute on function ` + functions + ` from public`,
+			[]string{"PUBLIC may execute public.delivery_rank_commit_inputs()", "PUBLIC may execute public.delivery_rank_queue_inputs()",
+				"PUBLIC may execute public.delivery_rank_visibility_revision()"}},
+		{"one role may run one by name", pgerrcode.ObjectNotInPrerequisiteState,
+			`grant execute on function public.delivery_rank_queue_inputs() to dispatch_reader`,
+			`revoke execute on function public.delivery_rank_queue_inputs() from dispatch_reader`,
+			[]string{"dispatch_reader may execute public.delivery_rank_queue_inputs()"}},
+		{"a role's table has a trigger on one", pgerrcode.ObjectNotInPrerequisiteState,
+			`create table theirs.bound (writer bigint);
+			create trigger bound_wake after insert on theirs.bound for each row execute function public.delivery_rank_commit_inputs();
+			alter table theirs.bound owner to dispatch_reader`, `drop table theirs.bound`,
+			[]string{"bound_wake on theirs.bound", "public.delivery_rank_commit_inputs()"}},
+		{"an open transaction can have made such a trigger", pgerrcode.LockNotAvailable,
+			`create table theirs.held (writer bigint); alter table theirs.held owner to dispatch_reader`, `drop table theirs.held`,
+			[]string{fmt.Sprintf("process %d", holder.PgConn().PID()), "theirs.held"}},
+	} {
+		execFixture(t, ctx, database, row.name, row.change)
+		tx, err := holder.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.code == pgerrcode.LockNotAvailable {
+			rankExec(t, tx, `lock table theirs.held in share row exclusive mode`)
+		}
+		before := publicFunctionRights(t, database, `true`)
+		_, err = database.Pool.Exec(ctx, migration)
+		if !ReadSQLState(err).Is(row.code) {
+			t.Fatalf("the migration where %s: %v, want SQLSTATE %s", row.name, err, row.code)
+		}
+		for _, name := range row.names {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("the refusal where %s does not name %q: %v", row.name, name, err)
+			}
+		}
+		if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, `true`)); diff != "" {
+			t.Errorf("the migration refused where %s changed functions:\n%s", row.name, diff)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		execFixture(t, ctx, database, "undo: "+row.name, row.undo)
+	}
+	if err := database.MigrateThrough(ctx, readableOrdersVersion); err != nil {
+		t.Errorf("the migration once each refusal's cause is gone: %v", err)
+	}
+}
+
 func TestASwitchOutlastsEveryLinkThatReachesFurther(t *testing.T) {
 	t.Parallel()
 	const steps = 7
@@ -423,8 +512,8 @@ func TestASwitchOutlastsEveryLinkThatReachesFurther(t *testing.T) {
 			project = fmt.Sprintf("STEP%d", step-1)
 		}
 		tx := beginRankWrite(t, database)
-		queueAndRankExec(t, tx, fmt.Sprintf(`insert into issue_links (issue_key, kind, target_key) values ('%s-1', 'blocked_by', 'STEP%d-1')`, project, step))
-		queueAndRankExec(t, tx, `select delivery_rank_advance_project('`+project+`')`)
+		rankExec(t, tx, fmt.Sprintf(`insert into issue_links (issue_key, kind, target_key) values ('%s-1', 'blocked_by', 'STEP%d-1')`, project, step))
+		rankExec(t, tx, `select delivery_rank_advance_project('`+project+`')`)
 		return tx
 	}
 

@@ -14,8 +14,8 @@ body: |-
   `rank_order`, and its `withheld` names the field.
   The database now refuses a switch by SQL at any isolation but READ COMMITTED with SQLSTATE `55000`, also
   where no other write competes. Switch one project in a transaction, or several with one `UPDATE`.
-  A transaction that goes on after a switch can meet a deadlock with another write, and PostgreSQL then
-  rolls back one of the two transactions whole with SQLSTATE `40P01`.
+  A switch by SQL can meet a deadlock with another write, and PostgreSQL then rolls back one of the two
+  transactions whole with SQLSTATE `40P01`. Run a refused switch again.
 time: 2026-12-30T00:15:00Z
 custom:
   Issue: INFRA-10020

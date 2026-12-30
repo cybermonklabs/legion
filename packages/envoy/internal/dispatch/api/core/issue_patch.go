@@ -1100,7 +1100,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 		inputs.add(before.Project, issues, slices.Concat(before.BlockedBy, targets.targets))
 		if joined == nil {
-			if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, *inputs, actor); err != nil {
+			if rankOrdersBefore, err = LockRankOrders(ctx, tx, *inputs); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}

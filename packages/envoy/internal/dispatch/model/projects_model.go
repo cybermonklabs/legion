@@ -58,6 +58,9 @@ func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+// ProjectUpdatedEventType names the event of a change to a project, its stored delivery-rank order among them.
+const ProjectUpdatedEventType = "project.updated"
+
 const ProjectRankOrderField = "rank_order"
 
 // ProjectRankOrder is the committed order of issues that wait for a slot.

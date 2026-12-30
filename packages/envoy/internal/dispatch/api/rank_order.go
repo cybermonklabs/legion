@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -66,8 +66,7 @@ func (s *server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 			return err
 		}
 		if order.Unread != nil {
-			var private bool
-			if err := tx.QueryRow(ctx, `select exists (select from projects where visibility = $1)`, model.ProjectPrivate).Scan(&private); err != nil || !private {
+			if private, err := access.AnyProjectPrivate(ctx, tx); err != nil || !private {
 				return err
 			}
 		}

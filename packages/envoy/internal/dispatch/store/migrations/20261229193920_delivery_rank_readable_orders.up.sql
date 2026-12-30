@@ -34,13 +34,88 @@
 --
 -- A wake without seeds comes from a statement of the release before, which names the project itself.
 --
+-- The claim of the staged wakes fires on an insert. A transaction that makes that constraint immediate has already
+-- raised its earlier wakes when it stages the next input. So delivery_rank_stage_inputs deletes the raised wake of the
+-- project first, and the claim that follows writes it again.
+--
 -- The trigger functions run as their owner, since the login whose write fires them can see too few issues to find the
--- projects and has no right to raise a revision. Each has a fixed search_path and is closed to PUBLIC.
+-- projects and has no right to raise a revision. Each has a fixed search_path and is closed to PUBLIC. A trigger that
+-- another role made on one of them would then run that role's code with the owner's rights. So the migration first takes
+-- the three looks of 20261229060001_check_scope_trigger_owners, which says why each is needed and why they stand in this
+-- order, and refuses beside what it finds.
 --
 -- The new column takes ACCESS EXCLUSIVE on delivery_rank_order_wakes for the catalog write. Only the publisher and the
 -- staging writes, all short, hold that table. `create or replace trigger` takes SHARE ROW EXCLUSIVE on projects, which
 -- blocks the writers of projects for the catalog write and no reader. The rest changes functions alone.
 set local lock_timeout = '500ms';
+
+do $bindings$
+declare
+  open_rights text;
+  unfinished text;
+  foreign_triggers text;
+begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = format('this migration needs read committed: under %s it would miss a trigger that is committed while it runs',
+        current_setting('transaction_isolation'));
+  end if;
+
+  select string_agg(format('%s may execute public.%I()',
+           case held.grantee when 0 then 'PUBLIC' else held.grantee::regrole::text end, p.proname),
+           '; ' order by p.proname, held.grantee)
+    into open_rights
+    from pg_catalog.pg_proc p
+    cross join lateral pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) held
+   where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype
+     and held.privilege_type = 'EXECUTE' and held.grantee <> p.proowner
+     and (held.grantee <> 0 or p.proname in (
+       'delivery_rank_commit_inputs', 'delivery_rank_queue_inputs', 'delivery_rank_visibility_revision'));
+  if open_rights is not null then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = format('a role that may execute a trigger function can make a trigger that runs the role''s own code as %I: %s; revoke each such right, then migrate again',
+        current_user, open_rights);
+  end if;
+
+  select string_agg(format('%s holds a lock on table %s',
+           case when session.pid is not null then format('process %s of %s', session.pid, quote_ident(session.usename))
+             when prepared.gid is not null then format('the prepared transaction %L of %s', prepared.gid, quote_ident(prepared.owner))
+             else 'an unknown transaction' end,
+           held.relation::regclass), '; ' order by held.pid, held.virtualtransaction, held.relation)
+    into unfinished
+    from pg_catalog.pg_locks held
+    left join pg_catalog.pg_class locked on locked.oid = held.relation
+    left join pg_catalog.pg_stat_activity session on session.pid = held.pid
+    left join lateral (
+      select p.gid, p.owner from pg_catalog.pg_prepared_xacts p
+        join pg_catalog.pg_locks own on own.locktype = 'transactionid' and own.transactionid = p.transaction
+       where held.pid is null and own.virtualtransaction = held.virtualtransaction) prepared on true
+   where held.locktype = 'relation' and held.mode = 'ShareRowExclusiveLock' and held.granted
+     and held.database = (select oid from pg_catalog.pg_database where datname = current_database())
+     and held.pid is distinct from pg_backend_pid()
+     and pg_catalog.pg_get_userbyid(locked.relowner) is distinct from current_user;
+  if unfinished is not null then
+    raise exception using errcode = 'lock_not_available',
+      message = format('an open transaction can have made a trigger that would run its owner''s code as %I: %s; if one does not end by itself, end its session or roll the prepared transaction back, then migrate again',
+        current_user, unfinished);
+  end if;
+
+  select string_agg(format('%I on %I.%I, which %I owns, runs public.%I()',
+           t.tgname, n.nspname, c.relname, pg_catalog.pg_get_userbyid(c.relowner), p.proname),
+           '; ' order by n.nspname, c.relname, t.tgname)
+    into foreign_triggers
+    from pg_catalog.pg_trigger t
+    join pg_catalog.pg_class c on c.oid = t.tgrelid
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    join pg_catalog.pg_proc p on p.oid = t.tgfoid
+   where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_get_userbyid(c.relowner) <> current_user;
+  if foreign_triggers is not null then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = format('a trigger on a table that %I does not own could run its owner''s code as %I: %s; remove each such trigger, then migrate again',
+        current_user, current_user, foreign_triggers);
+  end if;
+end
+$bindings$;
 
 alter table public.delivery_rank_order_wakes add column seeds text[];
 do $$
@@ -61,22 +136,6 @@ begin
       p_function, v_isolation
       using errcode = 'object_not_in_prerequisite_state';
   end if;
-end $$;
-
-create function public.delivery_rank_linked_projects(seeds text[]) returns setof text language plpgsql stable as $$
-begin
-  perform delivery_rank_read_committed('delivery_rank_linked_projects');
-  return query
-    with recursive reached(key) as (
-      select unnest(seeds)
-      union
-      select l.target_key from reached r join issue_links l on l.issue_key = r.key and l.kind = 'blocked_by'
-    ), affected(key) as (
-      select r.key from reached r
-      union
-      select l.issue_key from issue_links l where l.kind = 'blocked_by' and l.target_key = any(seeds)
-    )
-    select distinct i.project_key from affected a join issues i on i.key = a.key;
 end $$;
 
 create function public.delivery_rank_order_projects(seeds text[], shown text[]) returns setof text language sql stable as $$
@@ -103,6 +162,12 @@ create function public.delivery_rank_order_projects(seeds text[], shown text[]) 
   join issues i on i.key = l.issue_key
   where s.key = any(seeds) and (c.private_key is null or c.private_key = i.project_key)
 $$;
+
+create function public.delivery_rank_linked_projects(seeds text[]) returns setof text language plpgsql stable as $$
+begin
+  perform delivery_rank_read_committed('delivery_rank_linked_projects');
+  return query select * from delivery_rank_order_projects(seeds, array(select key from projects where visibility = 'private'));
+end $$;
 
 create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text language plpgsql stable as $$
 begin
@@ -149,10 +214,12 @@ end $$;
 revoke execute on function public.delivery_rank_raise_orders(text[], text[], text[]) from public;
 
 create function public.delivery_rank_stage_inputs(changed text[]) returns void language sql as $$
+  delete from delivery_rank_order_wakes w using issues i
+    where w.writer = txid_current() and w.advanced and i.key = any(changed) and w.project_key = i.project_key;
   insert into delivery_rank_order_wakes as staged (project_key, seeds)
     select project_key, array_agg(key order by key) from issues where key = any(changed) group by project_key order by project_key
     on conflict (writer, project_key) do update
-      set seeds = coalesce(staged.seeds, '{}') || excluded.seeds, advanced = false
+      set seeds = coalesce(staged.seeds, '{}') || excluded.seeds
       where staged.seeds is null or not staged.seeds @> excluded.seeds
 $$;
 

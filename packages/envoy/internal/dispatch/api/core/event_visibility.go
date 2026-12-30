@@ -45,7 +45,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 }
 
 func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
-	if event.Type == ProjectUpdatedEventType {
+	if event.Type == model.ProjectUpdatedEventType {
 		return projectRankOrderEvent(event, viewer)
 	}
 	actorHidden := hideWorkflowEventActor(event, viewer)
@@ -228,9 +228,6 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 	fields[key] = retained
 	return nil
 }
-
-// ProjectUpdatedEventType names the event of a change to a project, its stored delivery-rank order among them.
-const ProjectUpdatedEventType = "project.updated"
 
 func projectRankOrderEvent(event *model.Event, viewer model.Viewer) (bool, error) {
 	payload, ok := event.Payload.(json.RawMessage)

@@ -397,10 +397,12 @@ The three share one module, which pins their dependency versions, and one image;
   That rule only reads: a second one (`store.OwnerRecordsProjectOrder`) covers the write of the revision and of the project's event.
   A write locks the revision of each project that its search of the links found, whatever the project's visibility, in key order, because a visibility switch that commits while the write waits changes which of them count the issue.
   A switch or a delivery searches again once it holds them, and where the set grew it gives back every revision before it waits for the larger set, so it holds none while it waits for a lower one.
+  An issue write does the same with the owner locks of those projects, and after them the set stands, because a write of a link holds the owners of the projects at both its ends.
+  It judges the order by the revision it read as well as by the keys, since a switch takes no owner lock and can commit during the write.
   The search refuses every isolation but READ COMMITTED with SQLSTATE `55000`, also where nothing competes, because a fixed snapshot misses a link that another write commits meanwhile.
   The trigger on `projects` raises, in the switch's own transaction, the revision of each project that counts the switched issues while they are public, so a switch by SQL cannot change an order that keeps its revision.
   It runs once for a statement, so one `UPDATE` of several projects takes one set of locks.
-  A hand-written transaction that goes on after a switch still holds those revisions and can meet a deadlock (`40P01`), and PostgreSQL then rolls back one of the two transactions whole.
+  A switch by SQL holds the project's row while it waits for those revisions, and a hand-written transaction that goes on after one still holds them, so each can meet a deadlock (`40P01`), and PostgreSQL then rolls back one of the two transactions whole.
   The publisher decides by revision and not by keys: an order that is back at its earlier keys goes out again at its newer revision, since a reader can have read another order in between.
 
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.

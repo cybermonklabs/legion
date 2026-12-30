@@ -270,17 +270,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
-	var ranks rankOrderInputs
-	ranks.add(input.Project, nil, blockers)
-	rankOrdersBefore, err := selectRankOrders(r.Context(), tx, ranks)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
-	for _, project := range rankOrdersBefore.projects {
-		projectOwners = append(projectOwners, store.ProjectOwner(project))
-	}
 	// Board moves take this lock before the project owners whose order they publish.
 	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -288,15 +277,19 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}
 	// Take the project owner lock before authorizing against its controller row. A
 	// publication or clear takes these locks in the same order.
-	var number int
-	var artifactID string
-	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+	projectOwner := store.ProjectOwner(input.Project)
+	var ranks rankOrderInputs
+	ranks.add(input.Project, nil, blockers)
+	rankOrdersBefore, err := LockRankOrders(r.Context(), tx, ranks, projectOwner)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := rankOrdersBefore.readBefore(r.Context(), tx); err != nil {
+	var number int
+	var artifactID string
+	if err := store.LockOwnerAndRead(r.Context(), tx, projectOwner, `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

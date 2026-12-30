@@ -192,6 +192,12 @@ func NewUndeliveredEventForTest(f UndeliveredEventFieldsForTest) *UndeliveredEve
 	return &UndeliveredEvent{ArtifactID: f.ArtifactID, Document: f.Document, EventType: f.EventType, IssueKey: f.IssueKey, PostID: f.PostID, WrittenAt: f.WrittenAt}
 }
 
+func LockRankOrdersForTest(ctx context.Context, tx pgx.Tx, project string, issues []string) (rankOrders, error) {
+	var inputs rankOrderInputs
+	inputs.add(project, issues, nil)
+	return LockRankOrders(ctx, tx, inputs)
+}
+
 var NextExpiryForTest = nextExpiry
 
 var OptionalDeployJobTimingForTest = optionalDeployJobTiming
@@ -209,21 +215,9 @@ var ProjectOwnerForTest = ProjectOwner
 
 var ProvesServiceAloneForTest = provesServiceAlone
 
-func RankOrdersOwnersForTest(orders rankOrders, actor model.Actor) []model.Event {
-	return rankOrderOwners(orders.projects, actor)
-}
-
-var RankOrdersReadBeforeForTest = (*rankOrders).readBefore
-
 func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
 
 func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
-
-func SelectRankOrdersForTest(ctx context.Context, tx pgx.Tx, project string, issues []string) (rankOrders, error) {
-	var inputs rankOrderInputs
-	inputs.add(project, issues, nil)
-	return selectRankOrders(ctx, tx, inputs)
-}
 
 var ServerQueueMovedRankOrdersForTest = (*Server).queueMovedRankOrders
 
