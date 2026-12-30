@@ -471,7 +471,7 @@ export async function askDryRun(context: DryRunContext): Promise<DryRunVerdict> 
 }
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, linkBase, uploadPictures, pictures, issue } = context;
+  const { args, client, actor, input, linkBase, uploadPictures, pictures, issue } = context;
   const { owner, resolved, target, planned, askInput } = await prepareAsk(
     client,
     context,
@@ -487,9 +487,11 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   ).catch((error: unknown) => {
     if (uploaded.length === 0) throw error;
     const files = `Dispatch uploaded these picture versions: ${uploaded.map(({ ref }) => ref).join(", ")}.`;
-    if (!(error instanceof Error)) throw new Error(`${messageFor(error)}\n${files}`, { cause: error });
-    error.message = `${error.message}\n${files}`;
-    throw error;
+    if (error instanceof Error && Object.getOwnPropertyDescriptor(error, "message")?.writable) {
+      error.message = `${error.message}\n${files}`;
+      throw error;
+    }
+    throw new Error(`${messageFor(error)}\n${files}`, { cause: error });
   });
   const askOwner =
     ask.issue_key !== null

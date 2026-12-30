@@ -154,6 +154,11 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/asks/preflight", Status: http.StatusNoContent,
+			Setup:   onProjectDocument(nil, map[string]any{"question": "Which way does the document go?"}),
+			Missing: documentMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

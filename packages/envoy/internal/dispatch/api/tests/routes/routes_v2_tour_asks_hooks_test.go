@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -95,3 +96,54 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 }
 
 type questionRow struct{ block, ask, ref string }
+
+func TestAskPreflightDoesNotClaimOrReplayARequestKey(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	for _, owner := range []struct {
+		name, path string
+		values     map[string]string
+	}{
+		{"issue", "/issues/{key}/asks", map[string]string{"key": tour.Issue(t).Key}},
+		{"document", "/artifacts/{id}/asks", map[string]string{"id": tour.Document(t)}},
+	} {
+		t.Run(owner.name, func(t *testing.T) {
+			create := tour.RequireMounted(t, http.MethodPost, owner.path)
+			request := testserver.TourRequest{Path: owner.values, As: testserver.TourPerson("alice"),
+				Body: map[string]string{"question": "Which route keeps a request key?"}}
+			used := uuid.NewString()
+			recorded := tour.Send(t, create, request, used)
+			apitest.RequireTaken(t, "create the ask under a request key", recorded, http.StatusCreated)
+			kept := apitest.RequestKeysNaming(t, tour.Database, used)[used]
+			if kept == "" || recorded.Header().Get(contracts.IdempotencyKeyHeader) != used {
+				t.Fatalf("the keyed create did not echo and store %q: headers=%v row=%s", used, recorded.Header(), kept)
+			}
+			countAsks := func() int64 {
+				return apitest.CountRows(t, tour.Database, `select count(*) from asks where issue_key = $1 or artifact_id::text = $2`,
+					owner.values["key"], owner.values["id"])
+			}
+			if count := countAsks(); count != 1 {
+				t.Fatalf("the keyed create left %d asks on the %s, want one", count, owner.name)
+			}
+
+			preflight := tour.RequireMounted(t, http.MethodPost, owner.path+"/preflight")
+			request.Body = map[string]string{"question": "Which way should the next ask go?"}
+			fresh := uuid.NewString()
+			for _, key := range []string{"", used, fresh} {
+				response := tour.Send(t, preflight, request, key)
+				if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+					len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
+					len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
+					t.Errorf("preflight with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
+						key, response.Code, response.Header(), response.Body.String())
+				}
+			}
+			if keys := apitest.RequestKeysNaming(t, tour.Database, used, fresh); len(keys) != 1 || keys[used] != kept {
+				t.Errorf("preflight changed the request key store: rows=%v, want only the create's existing row", keys)
+			}
+			if count := countAsks(); count != 1 {
+				t.Errorf("preflight left %d asks on the %s, want only the existing ask", count, owner.name)
+			}
+		})
+	}
+}
