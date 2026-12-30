@@ -868,6 +868,61 @@ test("a cut note leaves the session's calls unknown in the model's words, and it
   expect([model_calls, unpriced, uncosted, calls_unknown]).toEqual([null, null, null, detail]);
 });
 
+/** The status of the label's item, and its `measured` row's hour count and that count's reason. */
+async function measuredHours(model: Model) {
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  const row = served.body.sessions.find(
+    ({ session_id }: { session_id: string }) => session_id === "measured"
+  );
+  return [served.status, row?.hours, row?.hours_unknown];
+}
+
+test.each([
+  [
+    "held",
+    "loading",
+    day.from + 2 * hour,
+    "1 session on box-1 was loading; the page shows its data of 26 Dec, 02:00 UTC.",
+  ],
+  [
+    "approximate",
+    "approximate",
+    null,
+    "On box-1, the store could not prove the session row at the cut for 1 session. When both endpoints are recorded, the page shows the newest times clipped to the cut as approximate: measured.",
+  ],
+] as const)(
+  "a %p cut note leaves the session's hours unknown, in the model's words",
+  async (state, reason, dataAt, detail) => {
+    using model = experimentModel();
+    withProject(model);
+    workHour(model, measured, day.from);
+    model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'g', ?, ?, ?)", [
+      ...measured,
+      state,
+      reason,
+      dataAt,
+    ]);
+    expect(await measuredHours(model)).toEqual([200, null, detail]);
+  }
+);
+
+test("a cut note of another generation leaves the session's hours as published", async () => {
+  using model = experimentModel();
+  withProject(model);
+  workHour(model, measured, day.from);
+  model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'older', 'unknown', 'rowless', NULL)", [
+    ...measured,
+  ]);
+  expect(await measuredHours(model)).toEqual([200, 24, null]);
+  // The control: the same note of the read's own generation leaves the hours unknown.
+  model.db.run("UPDATE session_cut_notes SET generation_id = 'g'");
+  expect(await measuredHours(model)).toEqual([
+    200,
+    null,
+    "On box-1, a batch the cut committed names 1 session, but the store holds no session row of it, so its span at the cut is unknown: measured.",
+  ]);
+});
+
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
   using model = experimentModel();
   withProject(model);
@@ -1071,7 +1126,7 @@ test("the v2 reader reads the cut notes whenever the read model holds them", () 
   expect(cutNoteVerdict(scratch.db, seam)).toBe(noCutNotes);
   // The read model that the production migrations build.
   using model = experimentModel();
-  expect(cutNoteVerdict(model.db, seam)).toBeOneOf([noCutNotes, cutNotesRead]);
+  expect(cutNoteVerdict(model.db, seam)).toBe(cutNotesRead);
 });
 
 /**
