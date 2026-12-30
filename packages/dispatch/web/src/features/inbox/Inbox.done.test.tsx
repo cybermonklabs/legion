@@ -1081,6 +1081,7 @@ function donePages(list: "answers" | "dismissed threads") {
     return answersPage(answers, 51, 0);
   });
   spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+    if (input?.state !== "dismissed") return dismissedPage([]);
     if (list === "answers") {
       return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
     }
