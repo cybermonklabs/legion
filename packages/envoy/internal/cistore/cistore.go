@@ -2003,7 +2003,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 					keptDecision = decided
 				}
 			}
-			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
+			stored := st.Runs[key][slices.IndexFunc(st.Runs[key], func(row Check) bool { return row.CheckRunID == run.CheckRunID })]
+			older := current.Concluded
+			if !concludes(current) && (older.CheckRunID == stored.CheckRunID || concludes(stored) && concludedMayReplace(stored, older)) {
+				older = st.newestResultBefore(key, current.CheckRunID)
+			}
+			if older == current.Concluded {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)
 				if folded == current {
@@ -2020,7 +2025,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				return true, DecisionTransition
 			}
 			next = current
-			next.Concluded = run.concludedRun()
+			next.Concluded = older
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
 				placed := current.placedBy(next)
@@ -2028,6 +2033,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 				return placed != current, DecisionRepeat
 			}
 			next.Concluded = current.Concluded
+			if concludes(current) {
+				next.Concluded = st.newestResultBefore(key, current.CheckRunID)
+			}
 		case concludes(current):
 			next.Concluded = current.concludedRun()
 			st.keepRun(key, current)
@@ -2224,6 +2232,15 @@ func beforeCIOKEndOrder(a, b CIOKRun) int {
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.StartedAt, b.StartedAt))
+}
+
+func (st *State) newestResultBefore(name string, id checkRunID) (newest ConcludedRun) {
+	for _, run := range st.Runs[name] {
+		if run.CheckRunID < id && concludes(run) && concludedMayReplace(run, newest) {
+			newest = run.concludedRun()
+		}
+	}
+	return newest
 }
 
 func concludedMayReplace(run Check, kept ConcludedRun) bool {

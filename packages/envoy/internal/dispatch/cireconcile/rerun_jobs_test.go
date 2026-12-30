@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -275,7 +276,7 @@ func (h *harness) rerunHarnessSettled(verify bool, attempt rerunAttempt) *nats.S
 	return settlements
 }
 
-func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cistore.Summary, time.Duration, bool) {
+func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cirecord.Summary, time.Duration, bool) {
 	h.t.Helper()
 	began, step := h.ciClock.Now(), max(listenerTick, within/120)
 	for h.ciClock.Now().Before(began.Add(within)) {
@@ -289,7 +290,7 @@ func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Du
 			h.ciClock.Advance(step)
 		}
 	}
-	return cistore.Summary{}, within, false
+	return cirecord.Summary{}, within, false
 }
 
 func (h *harness) wantRerunSettled(settlements *nats.Subscription, within time.Duration, passed, failed, skipped int) {
@@ -310,7 +311,7 @@ func (h *harness) wantRerunToldRunning(settlements *nats.Subscription, within ti
 	if !published {
 		h.t.Fatalf("nothing was published within %s, want the ended re-run told with %s still running", within, name)
 	}
-	var told []cistore.CheckRunRef
+	var told []cirecord.CheckRunRef
 	for _, run := range sum.CheckRuns {
 		if run.Name == name {
 			told = append(told, run)
@@ -323,7 +324,7 @@ func (h *harness) wantRerunToldRunning(settlements *nats.Subscription, within ti
 	}
 }
 
-func (h *harness) rerunSettledAfterToldRunning(settlements *nats.Subscription, within time.Duration, times int, name string) (cistore.Summary, time.Duration) {
+func (h *harness) rerunSettledAfterToldRunning(settlements *nats.Subscription, within time.Duration, times int, name string) (cirecord.Summary, time.Duration) {
 	h.t.Helper()
 	began := h.ciClock.Now()
 	for range times {
