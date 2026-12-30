@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 94,
     "production_recordings": 249,
-    "additional_recordings": 173,
-    "total_recordings": 422
+    "additional_recordings": 174,
+    "total_recordings": 423
   },
   "copied_recordings": [
     {
@@ -3263,6 +3263,15 @@
       ]
     },
     {
+      "file": "project.updated-retired-shape.json",
+      "event_type": "project.updated",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/model/projects_model.go",
+      "source_symbol": "Project.RankOrder",
+      "notes": "No production writer remains at base. 47a8e01774c wrote the project's rank setting, a string, under rank_order; 889f9038870 removed it.",
+      "source_commit": "47a8e01774c"
+    },
+    {
       "file": "project.updated-writer.json",
       "event_type": "project.updated",
       "construction": "manually_constructed_from_writer",
@@ -5490,6 +5499,7 @@
       "event_type": "project.updated",
       "files": [
         "project.updated-318415.json",
+        "project.updated-retired-shape.json",
         "project.updated-writer.json"
       ],
       "payload_members": [

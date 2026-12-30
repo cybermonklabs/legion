@@ -175,8 +175,8 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	const hidden = "PRIV-2"
 	body := "Dispatch reopened this issue because " + hidden + " is open."
 	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-	event := issueEvent("ALPHA", "comment.created", map[string]any{
-		"id": commentID, "author": author, "body": body,
+	event := issueEvent("ALPHA", "comment.created", model.CommentEventPayload{
+		Comment: model.Comment{ID: commentID, Author: author, Body: body},
 	})
 	event.Actor = author
 	item, _, err := outbox.Envelope(event, "")
