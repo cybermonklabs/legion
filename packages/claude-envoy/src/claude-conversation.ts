@@ -2,6 +2,8 @@ import { createReadStream } from "node:fs"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
+import { writtenRow } from "./claude-rows"
 import { claudeTimelineRow } from "./claude-transcript-events"
 
 const ROW_POLL_MS = 50
@@ -52,6 +54,52 @@ export async function conversationHolds(
     at = parent
   }
   return false
+}
+
+interface ConversationLink {
+  readonly parent: unknown
+  readonly kind: "model" | "beside" | "other"
+}
+
+export interface ClaudeConversation {
+  add(line: Readonly<Record<string, unknown>>): void
+  holds(row: string): boolean
+}
+
+export function claudeConversation(sessionId: string): ClaudeConversation {
+  const links = new Map<unknown, ConversationLink>()
+  let newest: unknown
+  let current: ReadonlySet<unknown> | undefined
+  const above = (row: unknown): unknown => links.get(row)?.parent
+  const answerAbove = (row: string): unknown => {
+    let at = above(row)
+    for (let left = links.size; left > 0 && links.get(at)?.kind === "beside"; left -= 1) {
+      at = above(at)
+    }
+    return links.get(at)?.kind === "model" ? at : row
+  }
+  const fromNewest = (): ReadonlySet<unknown> => {
+    const rows = new Set<unknown>()
+    for (let at = newest; links.has(at) && !rows.has(at); at = above(at)) rows.add(at)
+    return rows
+  }
+  return {
+    add(line) {
+      const { type, uuid } = line
+      if (typeof uuid !== "string") return
+      const isBeside = type === "attachment" || writtenRow(line)?.plugin === MOD_PLUGIN_NAME
+      links.set(uuid, {
+        parent: line["parentUuid"] ?? line["logicalParentUuid"],
+        kind: type === "assistant" ? "model" : isBeside ? "beside" : "other",
+      })
+      if (claudeTimelineRow(line, sessionId) !== undefined) newest = uuid
+      current = undefined
+    },
+    holds(row) {
+      current ??= fromNewest()
+      return current.has(row) || current.has(answerAbove(row))
+    },
+  }
 }
 
 function isRowOf(line: Buffer, rows: readonly string[]): boolean {
