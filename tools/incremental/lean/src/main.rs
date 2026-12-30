@@ -148,9 +148,6 @@ fn run(options: Options) -> Result<u8> {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    profile::note("tools_looked_at", leanplug::native::looks_at_tools());
-    profile::note("tools_found_again", leanplug::native::tools_found_again());
-    profile::note("steps_asked_for_scripts", leanplug::native::steps_asked());
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
