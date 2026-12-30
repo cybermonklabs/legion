@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import {
+  notifyManager,
   onlineManager,
   QueryClient,
   QueryClientProvider,
@@ -42,6 +43,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -4449,24 +4451,80 @@ test.each(HISTORY_PARTS)(
   }
 );
 
-test.each(HISTORY_PARTS.filter(({ list }) => list !== "listComments"))(
-  "a history that holds its $what while the comments are still being read says at once that they could not be refreshed",
+test.each(HISTORY_PARTS)(
+  "a history whose $what did not read never says that they could not be refreshed, told in one task as in the app",
   async (part) => {
-    const { draw, end, fails, read } = drawHistoryPart(part);
+    const { draw, end, read } = drawHistoryPart(part);
+    const first = Promise.withResolvers<unknown[]>();
+    read.mockReturnValue(first.promise);
+    const said = new Set<string>();
+    const watch = new MutationObserver(() => {
+      for (const alert of screen.queryAllByRole("alert")) said.add(alert.textContent ?? "");
+    });
+    notifyManager.setScheduler(oneTaskNotifications());
+    try {
+      const { history } = await draw();
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      watch.observe(document.body, { characterData: true, childList: true, subtree: true });
+      first.reject(new Error("the read is down"));
+      await history.findByText(part.unread);
+      expect([...said]).toEqual([part.unread]);
+    } finally {
+      watch.disconnect();
+      notifyManager.setScheduler((tell) => tell());
+      end();
+    }
+  }
+);
+
+test.each(
+  HISTORY_PARTS.filter(({ list }) => list !== "listComments").flatMap((part) => [
+    { ...part, lands: "nothing else", logLands: false },
+    { ...part, lands: "a newer log", logLands: true },
+  ])
+)(
+  "a history that holds its $what while the comments are still being read says at once that they could not be refreshed when $lands lands during the refresh, and its Retry hands the focus on",
+  async ({ logLands, ...part }) => {
+    const { draw, end, read } = drawHistoryPart(part);
     const comments = Promise.withResolvers<Comment[]>();
     (api.listComments as unknown as Mock<typeof api.listComments>).mockReturnValue(
       comments.promise
     );
     try {
-      const { history, queryClient, refresh } = await draw({ cached: true });
+      const { history, queryClient, retry } = await draw({ cached: true });
       await waitFor(() => expect(api.listComments).toHaveBeenCalled());
       expect(read).not.toHaveBeenCalled();
       expect(history.queryByRole("alert")).toBeNull();
 
-      fails();
-      await refresh();
+      const refresh = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(refresh.promise);
+      act(() => void queryClient.invalidateQueries({ queryKey: part.key }));
+      if (logLands) {
+        (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
+          claim(4),
+          FOLLOWED_APPROVAL,
+          claim(2),
+          claim(1),
+        ]);
+        await act(() => queryClient.refetchQueries({ queryKey: historyLogKey(KEY) }));
+        expect(drawnIds()).toContain("event:4");
+      }
+      await act(async () => refresh.reject(new Error("the read is down")));
       expect(queryClient.getQueryState(["comments", KEY])?.status).toBe("pending");
       expect(history.getByRole("alert").textContent).toContain(part.notRefreshed);
+      const pressed = retry();
+      expect(pressed.getAttribute("aria-disabled")).toBeNull();
+
+      const again = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(again.promise);
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      expect(pressed.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => again.resolve(part.own()));
+      expect(history.queryByRole("alert")).toBeNull();
+      expect(document.activeElement).toBe(
+        history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
     } finally {
       await act(async () => comments.resolve([]));
       end();

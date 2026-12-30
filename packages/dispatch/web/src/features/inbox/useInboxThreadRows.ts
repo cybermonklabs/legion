@@ -27,15 +27,27 @@ export interface DoneMarks {
 
 const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
 
-const NO_RETRY: ReadRetry = { onRetry: () => {}, retrying: false };
+interface RetriedRead {
+  readonly fetchStatus: string;
+  readonly refetch: () => Promise<unknown>;
+}
+
+function retryOf(reads: readonly RetriedRead[]): ReadRetry {
+  return {
+    onRetry: () => {
+      for (const read of reads) void read.refetch();
+    },
+    retrying: reads.some((read) => read.fetchStatus !== "idle"),
+  };
+}
+
+const NO_RETRY = retryOf([]);
 
 function marksByAnswer(
-  results: readonly {
+  results: readonly (RetriedRead & {
     readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
     readonly error: Error | null;
-    readonly fetchStatus: string;
-    readonly refetch: () => Promise<unknown>;
-  }[]
+  })[]
 ): { readonly marks: DoneMarks; readonly marksRetry: ReadRetry } {
   if (results.length === 0) return { marks: NO_MARKS, marksRetry: NO_RETRY };
   const byEvent = new Map<number, MyAgreementRow>();
@@ -50,15 +62,9 @@ function marksByAnswer(
       known = false;
     }
   }
-  const failed = results.filter((result) => result.error !== null);
   return {
     marks: { byEvent, error, known },
-    marksRetry: {
-      onRetry: () => {
-        for (const result of failed) void result.refetch();
-      },
-      retrying: failed.some((result) => result.fetchStatus !== "idle"),
-    },
+    marksRetry: retryOf(results.filter((result) => result.error !== null)),
   };
 }
 
@@ -212,15 +218,9 @@ export function useInboxThreadRows({
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done ? answersError : undefined,
-    answersRetry: {
-      onRetry: () => void answers.refetch(),
-      retrying: answers.fetchStatus !== "idle",
-    },
+    answersRetry: retryOf([answers]),
     dismissedError: done ? dismissedError : undefined,
-    dismissedRetry: {
-      onRetry: () => void dismissed.refetch(),
-      retrying: dismissed.fetchStatus !== "idle",
-    },
+    dismissedRetry: retryOf([dismissed]),
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,

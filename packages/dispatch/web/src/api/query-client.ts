@@ -359,7 +359,7 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
-export interface FailedRead {
+interface FailedRead {
   readonly error: Error;
   readonly nextPage: boolean;
 }
@@ -375,7 +375,7 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   else failedReads.delete(query);
 }
 
-export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   return query === undefined ? undefined : failedReads.get(query);
 }

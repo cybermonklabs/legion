@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -1167,7 +1167,19 @@ test.each(["answers", "dismissed threads"] as const)(
   }
 );
 
-async function retryWithoutConnection(line: () => HTMLElement | null): Promise<void> {
+async function retryWithoutConnection(
+  line: () => HTMLElement | null,
+  queryClient: QueryClient,
+  queryKey: QueryKey
+): Promise<void> {
+  const cache = queryClient.getQueryCache();
+  const failed = new Set(cache.findAll({ queryKey }));
+  let asked = 0;
+  const stop = cache.subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "fetch" && failed.has(event.query)) {
+      asked += 1;
+    }
+  });
   const retry = within(line() as HTMLElement).getByRole("button", { name: "Retry" });
   act(() => {
     onlineManager.setOnline(false);
@@ -1178,11 +1190,16 @@ async function retryWithoutConnection(line: () => HTMLElement | null): Promise<v
   expect(retry).toBeInTheDocument();
   expect(retry).toHaveAttribute("aria-disabled", "true");
   expect(document.activeElement).toBe(retry);
+  await userEvent.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(asked).toBe(1);
 
   act(() => onlineManager.setOnline(true));
   await waitFor(() => expect(line()).toBeNull());
   await afterFrameAndTasks();
-  expect(document.activeElement).not.toBe(document.body);
+  expect(asked).toBe(1);
+  stop();
+  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
 }
 
 test.each(
@@ -1205,7 +1222,7 @@ test.each(
       }
       await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
       pages.state.first = "loads";
-      await retryWithoutConnection(pages.line);
+      await retryWithoutConnection(pages.line, queryClient, pages.queryKey);
       expect(pages.listed()).toBe("51");
     } finally {
       onlineManager.setOnline(true);
@@ -1226,7 +1243,7 @@ test("Retry of a failed refresh of the Agree marks, pressed without a connection
     await act(() => queryClient.invalidateQueries({ queryKey: myAgreementsKey }));
     await waitFor(() => expect(line()).toHaveTextContent("Dispatch is down"));
     marks.mockResolvedValue(NO_MARKS);
-    await retryWithoutConnection(line);
+    await retryWithoutConnection(line, queryClient, myAgreementsKey);
   } finally {
     onlineManager.setOnline(true);
     unmount();

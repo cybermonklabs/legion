@@ -1,5 +1,4 @@
 import {
-  type QueryKey,
   replaceEqualDeep,
   type UseQueryResult,
   useInfiniteQuery,
@@ -75,22 +74,21 @@ const PAGE = 200;
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
 
 function HistoryReadLine({
+  failed,
   heading,
   notRefreshed,
-  queryKey,
   read,
   unread,
 }: {
+  failed: boolean;
   heading: RefObject<HTMLElement | null>;
   notRefreshed: string;
-  queryKey: QueryKey;
   read: UseQueryResult<unknown>;
   unread: string;
 }): ReactNode {
   const handOff = useRetryHandOff(() => heading.current);
-  const failed = useFailedRead(queryKey);
   const neverRead = standsFailed(read);
-  if (!neverRead && failed === undefined) return null;
+  if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
       failure={read.errorUpdateCount}
@@ -147,10 +145,13 @@ export function IssueHistory({
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const commentsQuery = issueCommentsQuery(issueKey);
   const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
+  const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
   const messagesQuery = issueMessagesQuery(issueKey);
   const messages = useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY });
+  const messagesFailed = useFailedRead(messagesQuery.queryKey) !== undefined;
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
+  const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
@@ -476,20 +477,20 @@ export function IssueHistory({
   const logFailed = standsFailed(log);
   const parts = [
     {
+      failed: commentsFailed,
       notRefreshed: STATE_LINES.comments_not_refreshed,
-      queryKey: commentsQuery.queryKey,
       read: comments,
       unread: STATE_LINES.comments_unreadable,
     },
     {
+      failed: messagesFailed,
       notRefreshed: STATE_LINES.messages_not_refreshed,
-      queryKey: messagesQuery.queryKey,
       read: messages,
       unread: STATE_LINES.messages_unreadable,
     },
     {
+      failed: asksFailed,
       notRefreshed: STATE_LINES.asks_not_refreshed,
-      queryKey: asksQuery.queryKey,
       read: asks,
       unread: STATE_LINES.asks_unreadable,
     },

@@ -4,16 +4,19 @@ import {
   focusManager,
   InfiniteQueryObserver,
   onlineManager,
+  QueryClientProvider,
+  type QueryKey,
   QueryObserver,
   skipToken,
 } from "@tanstack/react-query";
+import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
 import {
   askSignInAgain,
   DispatchQueryClient,
-  failedRead,
   hearLiveEvent,
   holdBackReads,
   invalidateWaitingForPaused,
@@ -21,6 +24,7 @@ import {
   queryRetry,
   queryRetryDelay,
   replaceQueryData,
+  useFailedRead,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
@@ -1139,6 +1143,15 @@ test("a history read the session did not answer is not asked again, since each a
 
 const commentsRead = ["comments", "CORE-1"];
 const serverDown = { error: new Error("the server is down"), nextPage: false };
+
+function failedRead(client: DispatchQueryClient, queryKey: QueryKey) {
+  const { result, unmount } = renderHook(() => useFailedRead(queryKey), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  unmount();
+  return result.current;
+}
 
 async function failedThenWritten(): Promise<DispatchQueryClient> {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
