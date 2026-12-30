@@ -410,9 +410,8 @@ func awaitRelaying(t *testing.T, listener *listenertest.Listener, want []bool) {
 }
 
 type pullTap struct {
-	conn    *natsgo.Conn
-	sub     *natsgo.Subscription
-	batches []int
+	conn *natsgo.Conn
+	sub  *natsgo.Subscription
 }
 
 func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {

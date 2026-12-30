@@ -182,16 +182,16 @@ type sessionPullRequest struct {
 // PullOption changes how a pull starts (SessionConsumers.Pull).
 type PullOption func(*SessionPull)
 
-// PullRequeued has the pull's first request ask for exactly the n messages that the restart before
-// it had the server put back (SessionConsumerStart.Requeued). The server delivers those without a
-// search of the stream, and a request for more would start one behind them.
+// PullRequeued has the pull's first request ask for exactly n messages: those that the restart
+// before it had the server put back (SessionConsumerStart.Requeued). The server delivers those
+// without a search of the stream, and a request for more would start one behind them.
 func PullRequeued(n int) PullOption {
 	return func(p *SessionPull) { p.request.Batch = max(n, 1) }
 }
 
 // Pull starts a pull of sessionID's consumer name. Its first request asks for one message, or for
-// what PullRequeued names, so a session that answers nothing costs the server no search past its
-// first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
+// what PullRequeued names, so a session that answers nothing normally costs the server no search past
+// its first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
 // each request asks for sessionPullBatch messages. Until then the pull sends no request while a
 // frame waits for its answer, asks for twice as many after a request that was filled, and for as
 // many again after one that ran out.
@@ -259,7 +259,9 @@ func (p *SessionPull) wakeNext() {
 	}
 }
 
-// FrameSent tells the pull that the session is sent a frame of a message the pull handed on.
+// FrameSent tells the pull that the session is sent a frame of a message the pull handed on. The
+// pull then holds its next request until the frame's answer (FrameAnswered) or its own end, and sets
+// no limit to that wait: a relay ends the pull at its receipt deadline.
 func (p *SessionPull) FrameSent() {
 	p.mu.Lock()
 	p.waiting++

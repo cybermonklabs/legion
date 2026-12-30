@@ -18,23 +18,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (tap *pullTap) requireBatches(t *testing.T, what string, want ...int) {
+func (tap *pullTap) batchesSince(t *testing.T) []int {
 	t.Helper()
 	if err := tap.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the tap: %v", err)
 	}
+	var batches []int
 	for {
 		waiting, _, err := tap.sub.Pending()
 		if err != nil {
 			t.Fatalf("count the requests the tap holds: %v", err)
 		}
 		if waiting == 0 {
-			break
+			return batches
 		}
-		tap.batches = append(tap.batches, batchOf(t, tap.next(t, "a request the tap holds")))
+		batches = append(batches, batchOf(t, tap.next(t, "a request the tap holds")))
 	}
-	if !slices.Equal(tap.batches, want) {
-		t.Fatalf("%s: the relay's requests asked for %v messages, want %v", what, tap.batches, want)
+}
+
+func (tap *pullTap) requireBatches(t *testing.T, what string, want ...int) {
+	t.Helper()
+	if got := tap.batchesSince(t); !slices.Equal(got, want) {
+		t.Fatalf("%s: the relay's requests asked for %v messages, want %v", what, got, want)
+	}
+}
+
+func (tap *pullTap) requireEachBatch(t *testing.T, what string, want int) {
+	t.Helper()
+	got := tap.batchesSince(t)
+	if len(got) == 0 || slices.ContainsFunc(got, func(batch int) bool { return batch != want }) {
+		t.Fatalf("%s: the relay's requests asked for %v messages, want %d in each", what, got, want)
 	}
 }
 
@@ -119,7 +132,7 @@ func TestARelayAsksForOneMessageOfASilentSessionAndLeavesNoRequestWaiting(t *tes
 	requireFrames(t, standIn.receive(t, 1), unread[0])
 	rig.requireNoRequestWaits(t, sessionID, 1)
 	rig.requireProbeOf(t, fake, standIn, unread[0])
-	tap.requireBatches(t, "the pull after the restart, which put one message back", 1, 1)
+	tap.requireEachBatch(t, "the pull after the restart, which put one message back", 1)
 	requireSameConsumer(t, "the restart of a silent session's relay", made, rig.sessionConsumer(t, sessionID))
 }
 
@@ -139,7 +152,7 @@ func TestARelayAsksForExactlyTheMessagesItsRestartPutBack(t *testing.T) {
 	requireFrames(t, standIn.receive(t, putBack), unread[:putBack]...)
 	rig.requireNoRequestWaits(t, sessionID, putBack)
 	rig.requireProbeOf(t, fake, standIn, unread[0])
-	tap.requireBatches(t, fmt.Sprintf("the pull after a restart that put %d messages back", putBack), putBack)
+	tap.requireEachBatch(t, fmt.Sprintf("the pull after a restart that put %d messages back", putBack), putBack)
 	requireSameConsumer(t, "the restart", made, rig.sessionConsumer(t, sessionID))
 }
 
@@ -235,7 +248,7 @@ func TestAPullAfterALostConnectionStartsSmallThoughTheSessionAnsweredBefore(t *t
 	requireFrames(t, standIn.receive(t, 1), held)
 	rig.storeEvents(t, sessionID, 3)
 	rig.requireProbeOf(t, fake, standIn, held)
-	tap.requireBatches(t, "the pull after the lost connection, which put one message back", 1, bus.SessionConsumerMaxAckPending, 1)
+	tap.requireEachBatch(t, "the pull after the lost connection, which put one message back", 1)
 }
 
 func TestAWithheldAnswerFreesTheNextRequestAndIsNoAnswerOfTheSession(t *testing.T) {

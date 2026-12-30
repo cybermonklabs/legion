@@ -24,7 +24,7 @@ func ensuredSession(t *testing.T, consumers *SessionConsumers, sessionID string)
 func (tap *requestTap) requireBatches(t *testing.T, want ...int) {
 	t.Helper()
 	for i, batch := range want {
-		what := fmt.Sprintf("request %d of the pull", i+1)
+		what := fmt.Sprintf("the pull's next request, %d of %d,", i+1, len(want))
 		if got := pullRequestOf(t, tap.next(t, what)).Batch; got != batch {
 			t.Fatalf("%s asked for %d messages, want %d", what, got, batch)
 		}

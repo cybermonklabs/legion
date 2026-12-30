@@ -2019,13 +2019,6 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"paused-probe"}`)
-	first, _ := rig.storeEvent(t, agent)
-	barrier := listenerTestEnvelope(agent, "relay-test-"+id.New())
-	barrier.Role = "paused-probe"
-	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, barrier)); err != nil {
-		t.Fatal(err)
-	}
-	hidden, hiddenSeq := rig.storeEvent(t, agent)
 	reached, release := make(chan struct{}, 1), make(chan struct{})
 	var once sync.Once
 	letGo := func() { once.Do(func() { close(release) }) }
@@ -2041,6 +2034,14 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		},
 	})
 	rig.relays.setOwned(true)
+	rig.answerFirst(t, standIn, sessionID)
+	first, _ := rig.storeEvent(t, agent)
+	barrier := listenerTestEnvelope(agent, "relay-test-"+id.New())
+	barrier.Role = "paused-probe"
+	if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, barrier)); err != nil {
+		t.Fatal(err)
+	}
+	hidden, hiddenSeq := rig.storeEvent(t, agent)
 	original := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, first)
 	testwait.Receive(t, "the relay to stop before publishing the role frame", reached)
@@ -2095,13 +2096,14 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		answer = bus.RelayReplyReceived
 	}
 	standIn.reply(probe, answer)
-	frames := standIn.receive(t, 3)
-	if answer != bus.RelayReplyDone || frames[0].item.EventID == first.EventID {
-		frames = append(frames, standIn.receive(t, 1)...)
-		requireFrames(t, frames, first, barrier, hidden, later)
-	} else {
-		requireFrames(t, frames, barrier, hidden, later)
+	frames := standIn.receive(t, 1)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
+	again := []contracts.Envelope{first, barrier, hidden, later}
+	if answer == bus.RelayReplyDone && frames[0].item.EventID != first.EventID {
+		again = again[1:]
 	}
+	frames = append(frames, standIn.receive(t, len(again)-1)...)
+	requireFrames(t, frames, again...)
 	requireSameConsumer(t, "the rewind that brought the unseen prefetched message", before, readConsumer())
 	for _, frame := range frames {
 		standIn.reply(frame, bus.RelayReplyDone)
@@ -2172,6 +2174,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		if got := replayed.msg.Header.Get(bus.RelayHeaderStreamID); got != "probe-replacement" {
 			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
 		}
+		standIn.reply(replayed, bus.RelayReplyReceived)
 		standIn.noneBefore(t, marker)
 	case "consumer replaced":
 		replayed := standIn.receive(t, 1)[0]
@@ -2179,6 +2182,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		if replayed.msg.Reply == frame.msg.Reply {
 			t.Fatal("the probe reused a reply token and acker from the replaced consumer")
 		}
+		standIn.reply(replayed, bus.RelayReplyReceived)
 		standIn.noneBefore(t, marker)
 	case "admission", "consumer removed":
 		if change == "consumer removed" {
@@ -2274,6 +2278,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	if got := first.msg.Header.Get(bus.RelayHeaderStreamID); got != newStreamID {
 		t.Fatalf("replayed msgB carried stream id %q, want %q", got, newStreamID)
 	}
+	standIn.reply(first, bus.RelayReplyReceived)
 	second := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{first, second}, msgB, markerB)
 	standIn.reply(second, bus.RelayReplyDone)
