@@ -786,14 +786,13 @@ for (const width of [390, 1280]) {
       const rowOf = (key: string) =>
         page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
       const [one, two] = [rowOf(first.key), rowOf(second.key)];
-      const tapBeside = async (box: Locator, x: number, y: number) => {
-        const mark = await box.boundingBox();
-        if (mark === null) throw new Error("the box is not drawn");
-        expect(mark).toMatchObject({ height: 16, width: 16 });
-        await page.touchscreen.tap(mark.x + 8 + x, mark.y + 8 + y);
-      };
+      const tapBeside = (box: Locator, x: number, y: number) =>
+        box.tap({ position: { x: 7 + x, y: 7 + y } });
       await expect(one).toBeVisible();
       expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+      for (const box of [every, one, two]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+      }
       for (const [box, other] of [
         [one, two],
         [two, one],
@@ -805,6 +804,7 @@ for (const width of [390, 1280]) {
         await expect(box).not.toBeChecked();
       }
       await tapBeside(every, -21, 0);
+      await expect(every).toBeChecked();
       await expect(one).toBeChecked();
       await expect(two).toBeChecked();
       await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(

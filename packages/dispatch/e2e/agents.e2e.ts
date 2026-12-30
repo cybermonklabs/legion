@@ -818,15 +818,11 @@ for (const width of [390, 1280]) {
       const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
       const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
       const bea = agents.getByRole("checkbox", { name: "Select Bea for broadcast" });
-      const tapBeside = async (box: Locator, side: -1 | 1) => {
-        await box.scrollIntoViewIfNeeded();
-        const mark = await box.boundingBox();
-        if (mark === null) throw new Error("the box is not drawn");
-        expect(mark).toMatchObject({ height: 16, width: 16 });
-        await page.touchscreen.tap(mark.x + 8 + side * 21, mark.y + 8 + side * 21);
-      };
+      const tapBeside = (box: Locator, side: -1 | 1) =>
+        box.tap({ position: { x: 7 + side * 21, y: 7 + side * 21 } });
       await expect(ada).toBeVisible();
       for (const box of [ada, bea, every]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
         await tapBeside(box, -1);
         await expect(box).toBeChecked();
         for (const other of [ada, bea]) {
@@ -838,9 +834,7 @@ for (const width of [390, 1280]) {
 
       const name = agentRow(page, "ada-session").locator("[data-agent-toggle]");
       await expect(name).toHaveAttribute("aria-expanded", "false");
-      const face = await name.boundingBox();
-      if (face === null) throw new Error("the name is not drawn");
-      await page.touchscreen.tap(face.x + 1, face.y + face.height / 2);
+      await name.tap({ position: { x: 1, y: 16 } });
       await expect(name).toHaveAttribute("aria-expanded", "true");
       await expect(ada).not.toBeChecked();
     } finally {
