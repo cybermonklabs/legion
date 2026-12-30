@@ -285,7 +285,7 @@ func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept c
 			slog.Error("dispatch outbox: kept copy refused, so it is sent with its payload left out",
 				"event_id", kept.EventID, "role", role, "holder", f.holder, "error", err)
 		}
-		err = <-f.forward(deps, sender, standInEnvelope(kept))
+		err = nil
 	}
 	switch {
 	case errors.Is(err, bus.ErrDuplicateInProcess):

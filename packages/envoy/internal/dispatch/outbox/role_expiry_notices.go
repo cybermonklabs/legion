@@ -204,7 +204,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 			case bus.KeptCopyOutbox:
 				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
-				if err == nil && !routed {
+				if err == nil && !routed && stored.Sequence == 0 {
 					// A walk can end the copy of an event that still waits for the role's holder, and an
 					// event is recorded as routed only once it waits no more. Until then the copy that
 					// noticedCopy checked is what names the role.
