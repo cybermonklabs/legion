@@ -128,7 +128,9 @@ core.EditArtifactInput precondition.document none
 core.EditArtifactInput summary none
 core.FileRoundTripInput file none
 core.FileRoundTripInput new_document none
+api.forceCompactionInput hold_ms none
 api.holdPersistenceInput duration none
+api.holdPersistenceInput release none
 api.holdPersistenceInput until_flush none
 core.JsonAgentArtifactUpload actor.act.agent none
 core.JsonAgentArtifactUpload actor.act.run none
@@ -223,8 +225,15 @@ api.storedVersionInput yjs_update_v1_b64 none
 path artifacts/{id} none
 path artifacts/{slug} none
 path blocks/{block_id} none
+path compaction-pauses/{point} none
 path documents/{id} none
 path live-write-pauses/{point} none
 path socket-pauses/{point} none
 path versions/{number} none
 path write-pauses/{point} none
+roombus.FaultSettings drop_legacy[] none
+roombus.FaultSettings drop_received[] none
+roombus.FaultSettings drop_sent[] none
+roombus.FaultSettings hold[] none
+roombus.FaultSettings owner_closed none
+roombus.FaultSettings reread_off none

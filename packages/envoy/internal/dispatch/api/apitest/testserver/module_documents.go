@@ -9,6 +9,10 @@ import (
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
+		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
+	"GET /api/v1/artifacts/_test/room-faults": {Target: "/api/v1/artifacts/_test/room-faults",
+		FromMemory: apitest.TestHookRead},
 	"GET /api/v1/artifacts/_test/rooms": {Target: "/api/v1/artifacts/_test/rooms", FromMemory: apitest.TestHookRead},
 	"GET /api/v1/artifacts/_test/schema-rechecks": {Target: "/api/v1/artifacts/_test/schema-rechecks",
 		FromMemory: apitest.TestHookRead, Status: http.StatusNotFound},
@@ -60,5 +64,7 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}": {From: "GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", Target: "/api/v2/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms"},
 	"GET /api/v2/_test/artifacts/{id}/socket-pauses/{point}":     {From: "GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}", Target: "/api/v2/_test/artifacts/$spec/socket-pauses/before-token?wait=100ms"},
 	"GET /api/v2/_test/artifacts/{id}/write-pauses/{point}":      {From: "GET /api/v1/artifacts/{id}/_test/write-pauses/{point}", Target: "/api/v2/_test/artifacts/$spec/write-pauses/after-read?wait=100ms"},
+	"GET /api/v2/_test/artifacts/room-faults":                    {From: "GET /api/v1/artifacts/_test/room-faults", Target: "/api/v2/_test/artifacts/room-faults"},
+	"GET /api/v2/_test/artifacts/{id}/compaction-pauses/{point}": {From: "GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", Target: "/api/v2/_test/artifacts/$spec/compaction-pauses/after-fold?wait=100ms"},
 	"GET /api/v2/_test/issues/task-progress-worker":              {From: "GET /api/v1/issues/_test/task-progress-worker", Target: "/api/v2/_test/issues/task-progress-worker"},
 })
