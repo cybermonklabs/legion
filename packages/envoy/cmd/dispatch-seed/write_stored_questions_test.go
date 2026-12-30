@@ -33,7 +33,7 @@ func TestRunStoredQuestionsRefusesTheSeedsFlags(t *testing.T) {
 	}{
 		{[]string{"--database-url-file", urlFile, "--scale", "2"}, "dispatch-seed: --scale cannot be used with --stored-questions\n"},
 		{[]string{"--database-url-file", urlFile, "--profile", "expert-press"}, "dispatch-seed: --profile cannot be used with --stored-questions\n"},
-		{[]string{"--database-url-file", urlFile, "--plan"}, "dispatch-seed: --plan cannot be used with --stored-questions\n"},
+		{[]string{"--database-url-file", urlFile, "--no-migrate"}, "dispatch-seed: --no-migrate cannot be used with --stored-questions\n"},
 		{[]string{"--database-url-file", urlFile, "--database-url", "postgres://seed@db.invalid/dispatch"}, "dispatch-seed: give the database as --database-url or --database-url-file, not both\n"},
 		{[]string{"--database-url-file", "postgres://seed:zqsecret0123" + at + "db.invalid/dispatch"}, "dispatch-seed: --database-url-file names no file this command can read; the value is not printed, since it can be a database URL and its password\n"},
 	} {

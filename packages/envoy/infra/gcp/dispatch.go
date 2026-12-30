@@ -159,6 +159,11 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
+	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
+	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
+	GitHubReadBrokerService          string `pulumi:"githubReadBrokerService,optional"`
+	MergeWindowContentsBrokerProfile string `pulumi:"mergeWindowContentsBrokerProfile,optional"`
+
 	BrokerUrl            string  `pulumi:"brokerUrl,optional"`
 	BrokerProxyUrl       string  `pulumi:"brokerProxyUrl,optional"`
 	BrokerCaConfigMap    string  `pulumi:"brokerCaConfigMap,optional"`
@@ -201,6 +206,8 @@ type DispatchArgs struct {
 	RbacSecurityGroup                    *string              `pulumi:"rbacSecurityGroup,optional"`
 	CallerOwnsNetworkAdmissionAndSeedIam bool                 `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
 	NatsSeedGrantsByUid                  *bool                `pulumi:"natsSeedGrantsByUid,optional"`
+
+	AdoptedNetwork *DispatchAdoptedNetworkArgs `pulumi:"adoptedNetwork,optional"`
 
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
@@ -279,6 +286,15 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.GitHubReadBrokerProfile,
+		"Broker profile that releases a GitHub App installation token directly for githubReadRepository. "+
+			"Set with githubReadRepository, githubReadBrokerService, agentSecretsUrl and agentSecretsAudience. "+
+			"Leave the primary GitHub App's appPrivateKeySecretName and appPrivateKeySecretKey unset. "+
+			"Merge-group cancellation uses a separate App and still needs the primary App's key for event intake.")
+	an.Describe(&a.GitHubReadRepository, "The one GitHub repository (owner/name) the broker reader may read.")
+	an.Describe(&a.GitHubReadBrokerService, "Broker service already assigned to Dispatch's projected account for GitHub reads.")
+	an.Describe(&a.MergeWindowContentsBrokerProfile, "Separate broker profile restricted to Contents read for the named repository. Required when the broker-backed GitHub reader runs a merge window. The conflict worker uses this profile to fetch commits.")
+	an.Describe(&a.VerdictAppId, "ID of the App that writes legion-verdict. Use with the primary GitHub App or a broker-backed GitHub reader. Give a decimal ID from 1 through 9223372036854775807 with no leading zero.")
 	an.Describe(&a.BrokerServiceAccount,
 		"Google service account already served by the broker as dispatch-writer. "+
 			"Set with brokerUrl, brokerProxyUrl and brokerCaConfigMap. "+
@@ -300,6 +316,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+	an.Describe(&a.AdoptedNetwork, "An externally owned VPC and subnet used by the cluster and Cloud SQL instance managed by this component.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -312,6 +329,19 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchAdoptedNetworkArgs names the external network used by the resources Dispatch manages.
+type DispatchAdoptedNetworkArgs struct {
+	Network    string `pulumi:"network"`
+	Subnetwork string `pulumi:"subnetwork"`
+}
+
+// Annotate describes the adopted network paths in the schema.
+func (n *DispatchAdoptedNetworkArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchAdoptedNetwork")
+	a.Describe(&n.Network, "The VPC network's project-qualified resource path or Compute self link.")
+	a.Describe(&n.Subnetwork, "The subnet's project- and region-qualified resource path or Compute self link.")
+}
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
 // role's budget, the other processes that hold some of the instance's connections, and, under each
@@ -412,6 +442,10 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile},
+		{"githubReadRepository", args.GitHubReadRepository},
+		{"githubReadBrokerService", args.GitHubReadBrokerService},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile},
 		{"brokerUrl", args.BrokerUrl},
 		{"brokerProxyUrl", args.BrokerProxyUrl},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap},
@@ -643,6 +677,14 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
+	if network := args.AdoptedNetwork; network != nil {
+		if bus.HoldsSeed(network.Network) {
+			return "adoptedNetwork.network", true
+		}
+		if bus.HoldsSeed(network.Subnetwork) {
+			return "adoptedNetwork.subnetwork", true
+		}
+	}
 	return "", false
 }
 
@@ -688,6 +730,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
@@ -725,6 +768,7 @@ type dispatchSettings struct {
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
 	existingNetwork                             string
+	adoptedNetwork                              *DispatchAdoptedNetworkArgs
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
@@ -1023,6 +1067,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
+		{"githubReadRepository", args.GitHubReadRepository != ""},
+		{"githubReadBrokerService", args.GitHubReadBrokerService != ""},
+		{"mergeWindowContentsBrokerProfile", args.MergeWindowContentsBrokerProfile != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
 		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
@@ -1053,6 +1101,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"existingNetwork", args.ExistingNetwork != nil},
+		{"adoptedNetwork", args.AdoptedNetwork != nil},
 		{"replicas", args.Replicas != nil},
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
@@ -1621,6 +1670,29 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
+func resolveDispatchAdoptedNetwork(args *DispatchArgs) (*DispatchAdoptedNetworkArgs, error) {
+	adopted := args.AdoptedNetwork
+	if adopted == nil {
+		return nil, nil
+	}
+	if args.ExistingNetwork != nil || args.ExistingCluster != nil || args.ExistingDatabaseInstance != nil || args.RegionalNetwork != nil {
+		return nil, core.InputErrorf("adoptedNetwork",
+			"adoptedNetwork requires the component's own cluster and database: unset existingNetwork, existingCluster, existingDatabaseInstance and regionalNetwork")
+	}
+	match := existingNetworkRule.FindStringSubmatch(adopted.Network)
+	if match == nil || match[1] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.network must be a VPC's project-qualified network path or Compute self link")
+	}
+	project, _, _ := strings.Cut(match[1], "/global/networks/")
+	subnet := strings.TrimPrefix(adopted.Subnetwork, computeAPIPrefix)
+	name, ok := strings.CutPrefix(subnet, project+"/regions/"+args.Region+"/subnetworks/")
+	subnetMatch := existingNetworkRule.FindStringSubmatch(name)
+	if !ok || subnetMatch == nil || subnetMatch[2] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.subnetwork must be a subnet path or Compute self link in the network's project and the cluster's region")
+	}
+	return &DispatchAdoptedNetworkArgs{Network: match[1], Subnetwork: subnet}, nil
+}
+
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -1781,6 +1853,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
 		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
+	githubRead, err := resolveDispatchGitHubRead(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -1800,6 +1876,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
+		return dispatchSettings{}, err
+	}
+	adoptedNetwork, err := resolveDispatchAdoptedNetwork(args)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	existingCluster, err := resolveDispatchExistingCluster(args)
@@ -1854,6 +1934,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		if urlCarriesExtras(agentSecretsURL, parsed) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
+		}
+		if githubRead.profile != "" {
+			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL, parsed); err != nil {
+				return dispatchSettings{}, err
+			}
 		}
 	}
 	broker, err := resolveDispatchBroker(args)
@@ -1920,13 +2005,15 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	if args.VerdictAppId != nil {
-		switch {
-		case len(appSet) == 0:
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is given without the GitHub App (appClientId, appId, appPrivateKeySecretName and appPrivateKeySecretKey), whose key alone runs the CI reconcile pass that reads it: set the App, or leave verdictAppId out")
-		case strings.TrimSpace(*args.VerdictAppId) == "":
+		if len(appSet) == 0 && githubRead.profile == "" {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId requires the primary GitHub App or a broker-backed GitHub reader")
+		}
+		id := *args.VerdictAppId
+		if strings.TrimSpace(id) == "" {
 			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId is blank: give the verdict App's id, or leave it out")
-		case !contracts.IsGithubAppID(*args.VerdictAppId):
-			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId %q is not a GitHub App id: a whole number above 0, with no leading zero", *args.VerdictAppId)
+		}
+		if _, err := strconv.ParseInt(id, 10, 64); err != nil || !contracts.IsGithubAppID(id) {
+			return dispatchSettings{}, core.InputErrorf("verdictAppId", "verdictAppId must be a GitHub App id from 1 through 9223372036854775807 with no leading zero")
 		}
 	}
 	mergeGroupCancel, err := resolveDispatchMergeGroupCancel(args)
@@ -1964,6 +2051,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.existingDatabaseInstance = existingDatabaseInstance
 	s.databaseName, s.databaseUser = databaseName, databaseUser
 	s.existingNetwork = existingNetwork
+	s.adoptedNetwork = adoptedNetwork
 	s.regionalNetwork = regionalNetwork
 	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
@@ -1999,6 +2087,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.githubRead = githubRead
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
@@ -2273,7 +2362,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 		preStop = *args.PreStopSeconds
 		switch {
 		case preStop < 1:
-			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there finds the server gone; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there gets 503 NOT_READY, or no answer once the server has exited; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
 		case preStop > math.MaxInt-dispatchStopGraceSeconds:
 			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d overflows a count of seconds once the %d seconds envoy-dispatch's shutdown takes are added to it, so no grace period could hold it; leave it unset for %d", preStop, dispatchStopGraceSeconds, defaultDispatchPreStopSeconds)
 		}
@@ -2549,9 +2638,10 @@ func mebibytes(bytes *big.Rat) string {
 // looking up the cluster existingCluster names, when it names one. The cluster is then that one,
 // which the component registers nothing for, or else the component's own; and the Cloud SQL
 // instance is the one existingDatabaseInstance names, for which the component registers no
-// DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network, unless existingNetwork names the network both run on, for which
-// it registers nothing (newDispatchNetwork).
+// DatabaseInstance, Database or User, or else the component's own. The component registers its
+// network by default. With adoptedNetwork it uses a caller-owned network and subnet while keeping
+// its own cluster and Cloud SQL instance. With existingNetwork it uses the network that the
+// externally managed cluster and database run on.
 //
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:
