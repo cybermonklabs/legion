@@ -446,6 +446,7 @@ Stopped-session followed wakes use the last recorded projects without the refuse
 Deploy Cipher and every listener with this contract before enabling private-project switching.
 The listener opts into the shorter answer with `envoy_projects=current`; an old listener gets the old issued-project answer from a new Cipher.
 A new listener against an old or rolled-back Cipher waits on private mail because the answer has no original check time.
+For the same reason it refuses the reads and role claims that `packages/envoy/ARCHITECTURE.md`, "Invariants", ties to a check that counts.
 Rolling a listener back restores its older mail behavior, so keep private-project switching off until all listeners enforce this contract.
 The edge listener has no private list and closes a socket on the next check that changes its effective projects.
 Its accepted outage bound is 25 minutes; repair that freshness rule before deploying an edge listener.

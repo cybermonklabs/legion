@@ -458,11 +458,27 @@ var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion m
 type privateHold struct {
 	allowed []string
 	issued  []string
+	doubted []string
 	session string
 	source  *privateProjects
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
+	if r.Method == http.MethodGet {
+		return p.readingHoldOf(r)
+	}
+	return p.actingHoldOf(r)
+}
+
+func (p *privateProjects) readingHoldOf(r *http.Request) *privateHold {
+	hold := p.actingHoldOf(r)
+	if caller, _ := brokerCaller(r); hold != nil && !projectCheckCounts(caller.ProjectsCheckedAt, p.now()) {
+		hold.doubted = hold.issued
+	}
+	return hold
+}
+
+func (p *privateProjects) actingHoldOf(r *http.Request) *privateHold {
 	if p == nil {
 		return nil
 	}
@@ -490,18 +506,56 @@ func (h *privateHold) over(sessionID string) *privateHold {
 	return h.asIssued()
 }
 
+func (h *privateHold) own(sessionID string) *privateHold {
+	if h == nil || sessionID == "" || h.session != sessionID {
+		return h
+	}
+	return &privateHold{allowed: h.allowed, issued: h.issued, session: h.session, source: h.source}
+}
+
 func (h *privateHold) refuses(project string) (bool, error) {
-	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.allowed, project) {
+	if h == nil || project == "" || project == contracts.NoProject {
+		return false, nil
+	}
+	doubted := slices.Contains(h.doubted, project)
+	if !doubted && slices.Contains(h.allowed, project) {
 		return false, nil
 	}
 	private, readable := h.source.current()
-	if !readable {
+	switch {
+	case !readable:
+		return false, errPrivateProjectsUnknown
+	case !slices.Contains(private, project):
+		return false, nil
+	case doubted:
 		return false, errPrivateProjectsUnknown
 	}
-	return slices.Contains(private, project), nil
+	return true, nil
+}
+
+func (h *privateHold) unchecked(projects []string) error {
+	for _, project := range projects {
+		if !slices.Contains(h.doubted, project) {
+			continue
+		}
+		if _, err := h.refuses(project); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *privateHold) listRefusal() error {
+	if h == nil {
+		return nil
+	}
+	return h.unchecked(h.doubted)
 }
 
 func (h *privateHold) unnamed() ([]string, error) {
+	if err := h.unchecked(h.doubted); err != nil {
+		return nil, err
+	}
 	private, readable := h.source.current()
 	if !readable {
 		return nil, errPrivateProjectsUnknown
@@ -604,7 +658,13 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {
-	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
+	if h == nil {
+		return false, nil
+	}
+	if err := h.unchecked(projects); err != nil {
+		return false, err
+	}
+	if len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
 		return false, nil
 	}
 	private, readable := h.source.current()
@@ -898,7 +958,7 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
 	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
+		"this listener cannot check now what this request may see or do in a private project: it holds no list of the private projects recent enough to act on, or Dispatch's last answer about the access token's person is too old; try again shortly")
 	refusal.retryAfter = 1
 	return refusal
 }

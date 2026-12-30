@@ -79,8 +79,8 @@ func (h *privateHold) slackTopicRefused(topic string) (bool, error) {
 	}
 	named, _ := contracts.SubjectProjectsWithSlack(topic, view.slack)
 	for _, project := range named {
-		if !slices.Contains(h.allowed, project) {
-			return true, nil
+		if refused, err := h.refuses(project); err != nil || refused {
+			return refused, err
 		}
 	}
 	return false, nil
