@@ -52,6 +52,18 @@ func TaskRunNames(ctx context.Context, q store.Queryer, issueKey, repo string, n
 	return named, err
 }
 
+// LegionPRAmong reports whether the pull request is a Legion pull request, given runs, one read of
+// the issue's step records (IssueSteps): its head branch is the issue's Legion branch or a proven
+// daemon run names it (LegionPROf), or else a task run of the issue names it (TaskRunNames). It
+// reads the task runs only where runs and the head branch do not make it one. q may be a pool or a
+// read transaction.
+func LegionPRAmong(ctx context.Context, q store.Queryer, runs []StepRead, issueKey, repo string, number int, headBranch string) (bool, error) {
+	if LegionPROf(runs, issueKey, repo, number, headBranch) {
+		return true, nil
+	}
+	return TaskRunNames(ctx, q, issueKey, repo, number)
+}
+
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
 func IsLegionBranch(issueKey, headBranch string) bool {
 	branch, ok := strings.CutPrefix(headBranch, "legion/")

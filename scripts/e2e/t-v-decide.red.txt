@@ -23,6 +23,7 @@ go packages/envoy/internal/dispatch/verification ^TestDecideListsAMissingNamedAt
 go packages/envoy/internal/dispatch/verification ^TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideTakesAPRThatATaskRunNamesAsLegion$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideReadsTheStepRecordsOnce$ packages/envoy/internal/dispatch/verification/decide_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestLegionPRAmongReadsNoTaskRunWhereTheStepRecordsDecide$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/verification ^TestDecideReadsTheTaskEvidenceUnderATaskPlan$ packages/envoy/internal/dispatch/verification/decide_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteIsOffUntilTheSettingIsOn$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersADecision$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go

@@ -89,25 +89,26 @@ type Reader interface {
 	DesignGateOpen(ctx context.Context, issueKey string) (bool, error)
 	Checks(ctx context.Context, issueKey string, pr PR) ([]Check, error)
 	Steps(ctx context.Context, issueKey string) ([]workflowstore.StepRead, error)
-	TaskRunNames(ctx context.Context, issueKey, repo string, number int) (bool, error)
+	LegionPR(ctx context.Context, issueKey string, pr PR, steps []workflowstore.StepRead) (bool, error)
 	Attestations(ctx context.Context, issueKey string) ([]workflowstore.Attestation, error)
 	TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error)
 }
 
-// Decide decides pr at pr.Head for the issue (spec R25). pr is a Legion pull request where its head
-// branch is the issue's Legion branch, a proven daemon run names it (workflowstore.LegionPROf), or a
-// task run names it (workflowstore.TaskRunNames): a launch placed on it or a report, in any state,
-// whose result names it. On a Legion pull request Decide reads the task workflow once and decides
-// from its plan; the design gate must stand open. Under a task plan it reads the task evidence the
-// merge gate reads (TaskWorkflow.MergeEvidence), with no carry, so a report counts only at the
-// head. It counts a report only where the report's attempt was made for the role and type its task
-// has now, refuses a testing or review report whose launch names another pull request, and counts
-// an acceptance only from an acceptance task's report whose launch names pr. A work task that no
-// testing or review task attests is missing, and an acceptance task's report must accept the head.
-// Under a plan of steps each task the pull request carries must hold a passing attestation of each
-// of its attesters, and the daemon's acceptance must name the head. On any other pull request the
-// assignee's acceptance must. Each applicable before-merge check must hold a standing pass at the
-// head. A record at another commit counts nothing. Each counted record names its source (spec R31).
+// Decide decides pr at pr.Head for the issue (spec R25). pr is a Legion pull request where the
+// reader's LegionPR, workflowstore.LegionPRAmong over the issue's step records, answers so: its
+// head branch is the issue's Legion branch, a proven daemon run names it, or a task run names it (a
+// launch placed on it or a report, in any state, whose result names it). On a Legion pull request
+// Decide reads the task workflow once and decides from its plan; the design gate must stand open.
+// Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
+// with no carry, so a report counts only at the head. It counts a report only where the report's
+// attempt was made for the role and type its task has now, refuses a testing or review report whose
+// launch names another pull request, and counts an acceptance only from an acceptance task's report
+// whose launch names pr. A work task that no testing or review task attests is missing, and an
+// acceptance task's report must accept the head. Under a plan of steps each task the pull request
+// carries must hold a passing attestation of each of its attesters, and the daemon's acceptance must
+// name the head. On any other pull request the assignee's acceptance must. Each applicable
+// before-merge check must hold a standing pass at the head. A record at another commit counts
+// nothing. Each counted record names its source (spec R31).
 func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, error) {
 	d := decider{ctx: ctx, r: r, issue: issueKey, pr: pr}
 	if err := d.classify(); err != nil {
@@ -148,11 +149,9 @@ func (d *decider) classify() error {
 		return err
 	}
 	d.steps = steps
-	legion := workflowstore.LegionPROf(steps, d.issue, d.pr.Repo, d.pr.Number, d.pr.HeadRef)
-	if !legion {
-		if legion, err = d.r.TaskRunNames(d.ctx, d.issue, d.pr.Repo, d.pr.Number); err != nil {
-			return err
-		}
+	legion, err := d.r.LegionPR(d.ctx, d.issue, d.pr, steps)
+	if err != nil {
+		return err
 	}
 	if d.decision.LegionPR = legion; legion {
 		d.workflow, err = d.r.TaskWorkflow(d.ctx, d.issue)

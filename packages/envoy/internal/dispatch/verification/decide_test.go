@@ -58,8 +58,8 @@ func (f *fakeReader) Checks(context.Context, string, PR) ([]Check, error) {
 	return f.checks, f.err("checks")
 }
 
-func (f *fakeReader) TaskRunNames(context.Context, string, string, int) (bool, error) {
-	return f.taskRuns, f.err("task runs")
+func (f *fakeReader) LegionPR(_ context.Context, issueKey string, pr PR, steps []workflowstore.StepRead) (bool, error) {
+	return f.taskRuns || workflowstore.LegionPROf(steps, issueKey, pr.Repo, pr.Number, pr.HeadRef), f.err("legion")
 }
 
 func (f *fakeReader) Steps(context.Context, string) ([]workflowstore.StepRead, error) {
@@ -389,10 +389,10 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 }
 
 // TestDecideTakesAPRThatATaskRunNamesAsLegion decides #7, on no Legion branch and named by no step
-// record, with the assignee's acceptance at the head: where a task run names #7
-// (workflowstore.TaskRunNames), #7 is a Legion pull request, so the design gate and a plan are
-// required and the assignee's acceptance counts for nothing. Where none does, #7 stays off Legion
-// and passes.
+// record, with the assignee's acceptance at the head: where a task run names #7 (the reader's
+// LegionPR, workflowstore.LegionPRAmong), #7 is a Legion pull request, so the design gate and a plan
+// are required and the assignee's acceptance counts for nothing. Where none does, #7 stays off
+// Legion and passes.
 func TestDecideTakesAPRThatATaskRunNamesAsLegion(t *testing.T) {
 	t.Parallel()
 	owner := model.Actor{Kind: "user", ID: "owner@example.com"}
@@ -410,20 +410,20 @@ func TestDecideTakesAPRThatATaskRunNamesAsLegion(t *testing.T) {
 }
 
 // TestDecideReadsTheStepRecordsOnce decides a Legion pull request from one read of its step records
-// and one of its task workflow, whose plan it decides from: whether it is Legion's and which
-// acceptance it needs come from the same read of the steps. Off Legion it reads the steps and the
-// task runs once each, and no task workflow.
+// and one of its task workflow, whose plan it decides from: whether it is Legion's (one LegionPR
+// over those step records) and which acceptance it needs come from the same read of the steps. Off
+// Legion it reads the steps and LegionPR once each, and no task workflow.
 func TestDecideReadsTheStepRecordsOnce(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
 	wantMissing(t, decide(t, r, headA))
-	if r.reads["steps"] != 1 || r.reads["task workflow"] != 1 || r.reads["task runs"] != 0 {
-		t.Fatalf("Decide on a Legion branch read %v, want the steps and the task workflow once each and no task runs", r.reads)
+	if r.reads["steps"] != 1 || r.reads["legion"] != 1 || r.reads["task workflow"] != 1 {
+		t.Fatalf("Decide on a Legion branch read %v, want the steps, LegionPR and the task workflow once each", r.reads)
 	}
 	off := &fakeReader{checks: []Check{agentPass("k1", headA)}, steps: []workflowstore.StepRead{accepted(headA, model.Actor{Kind: "user", ID: "owner@example.com"})}}
 	wantMissing(t, decideOn(t, off, headA, "feature/widgets"))
-	if off.reads["steps"] != 1 || off.reads["task runs"] != 1 || off.reads["task workflow"] != 0 {
-		t.Fatalf("Decide off Legion read %v, want the steps and the task runs once each and no task workflow", off.reads)
+	if off.reads["steps"] != 1 || off.reads["legion"] != 1 || off.reads["task workflow"] != 0 {
+		t.Fatalf("Decide off Legion read %v, want the steps and LegionPR once each and no task workflow", off.reads)
 	}
 }
 
@@ -449,14 +449,10 @@ func TestDecideReadsTheTaskEvidenceUnderATaskPlan(t *testing.T) {
 
 func TestDecideAnswersAFailedReadAsItsError(t *testing.T) {
 	t.Parallel()
-	for _, read := range []string{"steps", "task runs", "task workflow", "design gate", "checks", "attestations"} {
+	for _, read := range []string{"steps", "legion", "task workflow", "design gate", "checks", "attestations"} {
 		r := legionReader()
 		r.fail = read
-		headRef := "legion/" + issue
-		if read == "task runs" {
-			r.steps, headRef = nil, "feature/widgets"
-		}
-		d, err := Decide(t.Context(), r, issue, PR{Repo: repo, Number: number, Head: headA, HeadRef: headRef})
+		d, err := Decide(t.Context(), r, issue, PR{Repo: repo, Number: number, Head: headA, HeadRef: "legion/" + issue})
 		if err == nil || !strings.Contains(err.Error(), read) || !reflect.DeepEqual(d, Decision{}) {
 			t.Errorf("Decide with the %s read failing = %+v, %v; want no decision and its error", read, d, err)
 		}

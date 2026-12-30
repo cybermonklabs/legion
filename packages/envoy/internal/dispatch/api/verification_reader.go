@@ -120,10 +120,10 @@ func ciResultSource(block displaymodel.CheckBlock, result displaymodel.CheckResu
 	return source
 }
 
-// TaskRunNames reports whether a task run of the issue names the pull request
-// (workflowstore.TaskRunNames).
-func (v *VerificationReader) TaskRunNames(ctx context.Context, issueKey, repo string, number int) (bool, error) {
-	return workflowstore.TaskRunNames(ctx, v.gate.s.Deps.Store.Pool, issueKey, repo, number)
+// LegionPR reports whether pr is a Legion pull request, given steps, the issue's step records
+// (workflowstore.LegionPRAmong).
+func (v *VerificationReader) LegionPR(ctx context.Context, issueKey string, pr verification.PR, steps []workflowstore.StepRead) (bool, error) {
+	return workflowstore.LegionPRAmong(ctx, v.gate.s.Deps.Store.Pool, steps, issueKey, pr.Repo, pr.Number, pr.HeadRef)
 }
 
 // Steps answers the issue's step records.
