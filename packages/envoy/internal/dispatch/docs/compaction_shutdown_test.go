@@ -28,7 +28,6 @@ func TestShutdownWaitsForACompactionsLateOwnershipGiveUp(t *testing.T) {
 	})
 	fake := clocktest.New(time.Now())
 	service := newShutdownTestServiceWithDeps(t, Deps{Store: traced, Clock: fake})
-	service.releaseLimit = time.Hour
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	untouched := storedRows(t, database, compacting)
 	owned := createDocument(t, database, "owned")
@@ -91,8 +90,9 @@ func TestShutdownWaitsForACompactionsLateOwnershipGiveUp(t *testing.T) {
 			}
 		}
 		header, frames, _ := strings.Cut(trace, "\n")
-		firstFrame, _, _ := strings.Cut(frames, "\n")
-		return trace, strings.Contains(header, " [select") && strings.Contains(firstFrame, "(*Service).giveUpRooms(")
+		calls := append(strings.Split(frames, "\n"), "", "")
+		return trace, strings.Contains(header, " [select") && strings.Contains(calls[0], "(*compactionQueue).awaitStopped(") &&
+			strings.Contains(calls[2], "(*Service).giveUpRooms(")
 	})
 
 	release()
