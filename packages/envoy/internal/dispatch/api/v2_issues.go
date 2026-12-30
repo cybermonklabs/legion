@@ -534,6 +534,20 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if core.ViewerHidesRows(r.Context()) {
+			keys := make([]string, 0, len(answer.BlockerEvidence.Dependents))
+			for _, dependent := range answer.BlockerEvidence.Dependents {
+				keys = append(keys, dependent.Key)
+			}
+			hidden, err := core.HiddenIssueKeys(r.Context(), s.Deps.Store.Pool, keys)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			answer.BlockerEvidence.Dependents = slices.DeleteFunc(answer.BlockerEvidence.Dependents, func(dependent issueBlockerDependent) bool {
+				return hidden[dependent.Key]
+			})
+		}
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))

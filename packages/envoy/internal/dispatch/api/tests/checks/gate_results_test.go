@@ -112,11 +112,11 @@ func (r gateRig) Pass(t *testing.T, check, commit string) string {
 func (r gateRig) holdCIOKCheck(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
-	artifact, held, err := api.ServerVerificationDocumentForTest(r.served, ctx, api.ServerDepsForTest(r.served).Store.Pool, r.issue, "")
+	artifact, held, err := api.ServerVerificationDocumentForTest(r.served, ctx, api.ServerDepsForTest(r.served).System.Pool, r.issue, "")
 	if err != nil || !held {
 		t.Fatalf("read the Verification document of %s: held=%t, %v", r.issue, held, err)
 	}
-	tag, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(ctx, `
+	tag, err := api.ServerDepsForTest(r.served).System.Pool.Exec(ctx, `
 		update artifact_versions set markdown = replace(markdown, 'ci_check="go-checks"', 'ci_check="ci-ok"'), created_at = $2
 		where artifact_id = $1 and markdown like '%ci_check="go-checks"%'`, artifact.ID, contracts.CIOKEvidenceEnd.Add(-24*time.Hour))
 	if err != nil || tag.RowsAffected() != 1 {
@@ -125,7 +125,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	documents := testserver.RoutedDocuments(t, r.served)
 	apitest.WriteBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	apitest.SettleIssue(t, documents, r.issue)
-	checks, err := core.LiveCheckBlocksForTest(ctx, api.ServerDepsForTest(r.served).Store.Pool, api.ServerDepsForTest(r.served).Docs, artifact.ID, nil)
+	checks, err := core.LiveCheckBlocksForTest(ctx, api.ServerDepsForTest(r.served).System.Pool, api.ServerDepsForTest(r.served).Docs, artifact.ID, nil)
 	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
 		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
 	}
@@ -145,10 +145,10 @@ func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit st
 	if mergedAt != nil {
 		head.State, head.MergedAt = "merged", mergedAt
 	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).Store.Pool, nil, head); err != nil {
+	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(r.served).System.Pool, nil, head); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 	}
-	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `
+	if _, err := api.ServerDepsForTest(r.served).System.Pool.Exec(t.Context(), `
 		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url') on conflict do nothing
 	`, r.issue, head.URL); err != nil {
 		t.Fatalf("link the head of %s#%d: %v", repo, number, err)
@@ -211,7 +211,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) {
 				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.Pass(t, "k1", apitest.HeadCommit)
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
 			}},
 		{name: "a retracted pass", verification: gateBranchCheck, head: apitest.HeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
@@ -285,18 +285,18 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push", verification: ciEachHeadVerification, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: apitest.NewHeadCommit, Asked: apitest.HeadCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
 			}},
 		{name: "a check that names no branch, with no result at a head that is not the pull request's stored open head", verification: gateCheck, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"k1"}, stale: &mergebot.StaleHead{Stored: apitest.NewHeadCommit, Asked: apitest.HeadCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
 			}},
 		{name: "a check CI proves that names no branch, of an issue the gate reads no head of", verification: ciEachHeadVerification, head: apitest.HeadCommit,
 			errorNames: "acme/widgets#70",
 			arrange: func(t *testing.T, r gateRig) {
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.HeadCommit, "open", "")
-				if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/widgets/pull/70'`, r.issue); err != nil {
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, apitest.HeadCommit, "open", "")
+				if _, err := api.ServerDepsForTest(r.served).System.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/widgets/pull/70'`, r.issue); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -412,7 +412,7 @@ func TestTheGateAnswerAtASHA256Head(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("c7", 32)
 	r := newGateRig(t, gateCheck)
-	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, head, "open", r.issue)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, head, "open", r.issue)
 	r.Pass(t, "k1", head)
 	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
 	passOwnerAcceptance(t, r, head)
@@ -511,7 +511,7 @@ func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testin
 func TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges(t *testing.T) {
 	// Not parallel: it compares successive changes to the same stored heads.
 	r := newGateRig(t, gateBranchVerification)
-	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), "delete from pull_request_heads where repo = $1 and number = $2", r.repo, 70); err != nil {
+	if _, err := api.ServerDepsForTest(r.served).System.Pool.Exec(t.Context(), "delete from pull_request_heads where repo = $1 and number = $2", r.repo, 70); err != nil {
 		t.Fatalf("remove initial fixture head: %v", err)
 	}
 	r.Head(t, 71, "legion/GATE-1", apitest.NewHeadCommit, nil)
@@ -549,7 +549,8 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.issue, apitest.HeadCommit, false, api.NewCIGateForTest(r.repo, 70), nil)
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(r.served, t.Context()), model.BrowserActor("alice"))
+	body, _, err := api.ServerReadIssueChecksForTest(r.served, ctx, r.issue, apitest.HeadCommit, false, api.NewCIGateForTest(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
@@ -601,7 +602,7 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 	const number = 70
 	var pulls gatePulls
 	r := newGateRigServing(t, "# Verification\n", pulls.routes())
-	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
 	branch := "legion/" + r.issue
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, r.issue); err != nil {
 		t.Fatal(err)
@@ -782,7 +783,7 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
 	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil), issue: issue.Key, repo: "acme/widgets"}
-	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(served).Store.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(served).System.Pool, nil, delivery.PullRequestHead{
 		Repo: r.repo, Number: 70, HeadRef: "part", HeadSHA: apitest.HeadCommit, BaseRef: "main",
 		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
 	}); err != nil {
@@ -819,7 +820,7 @@ func recordAssigneeGateAcceptance(t *testing.T, r gateRig, head string) {
 
 func recordAssigneeGateAcceptanceOf(t *testing.T, r gateRig, number int, head string) {
 	t.Helper()
-	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+	if _, err := api.ServerDepsForTest(r.served).System.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 		t.Fatal(err)
 	}
 	id := workflowstore.AcceptanceStepID(r.issue, r.repo, number, head)
@@ -1054,7 +1055,7 @@ func TestTheGateAnswerAtAHeadInLegacyMode(t *testing.T) {
 		{name: "a check CI proves that names no branch, at a head the gate reads no run at, after a push past the asked head", verification: ciEachHeadVerification, head: apitest.HeadCommit,
 			want: resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: apitest.NewHeadCommit, Asked: apitest.HeadCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).System, "acme/widgets", 70, apitest.NewHeadCommit, "open", r.issue)
 			}},
 		{name: "a check naming ci-ok that names no branch, whose passing ci-ok run at the head proves no check", verification: gateCIJobCheck, head: apitest.HeadCommit,
 			want: ready, failing: []string{"k1"},
@@ -1100,7 +1101,7 @@ func testGateServingSwitch(t *testing.T) {
 	r := newLegacyGateRig(t, gateCIJobCheck)
 	acceptancePlan(t, r, []string{"implementer"}, 1)
 	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, apitest.HeadCommit, apitest.At(15))
-	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).System.Pool
 	event := apitest.NewCIRecordRig(t)
 	event.Attach(pool)
 	var results mergebot.IssueResults

@@ -218,11 +218,11 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerTakesWorkOutOfALegionTree(t
 	}
 }
 
-func statusManagementWrites(shape apitest.TreeShape, what string, target func(apitest.ManagedTree) string, status string, after func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute)) []managementWrite {
-	writes := make([]managementWrite, 0, len(childStatusRoutes))
-	for _, route := range childStatusRoutes {
+func statusManagementWrites(shape apitest.TreeShape, what string, target func(apitest.ManagedTree) string, status string, after func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route testserver.ChildStatusRoute)) []managementWrite {
+	writes := make([]managementWrite, 0, len(testserver.ChildStatusRoutes))
+	for _, route := range testserver.ChildStatusRoutes {
 		writes = append(writes, managementWrite{
-			name:  status + " of " + what + " on the " + route.name,
+			name:  status + " of " + what + " on the " + route.Name,
 			shape: shape,
 			send: func(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
 				return route.Write(t, rig, as, target(tree), status, false)
@@ -233,15 +233,15 @@ func statusManagementWrites(shape apitest.TreeShape, what string, target func(ap
 	return writes
 }
 
-func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
+func childStatusRouteNamed(t *testing.T, name string) testserver.ChildStatusRoute {
 	t.Helper()
-	for _, route := range childStatusRoutes {
-		if route.name == name {
+	for _, route := range testserver.ChildStatusRoutes {
+		if route.Name == name {
 			return route
 		}
 	}
 	t.Fatalf("no status route is named %q", name)
-	return childStatusRoute{}
+	return testserver.ChildStatusRoute{}
 }
 
 // TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork (R38, v-boundaries): in a project
@@ -254,24 +254,24 @@ func childStatusRouteNamed(t *testing.T, name string) childStatusRoute {
 // project's proven controller make each move.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing.T) {
 	t.Parallel()
-	moved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
-		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	moved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, testserver.ChildStatusRoute) {
+		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ testserver.ChildStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
 		}
 	}
-	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
-		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, testserver.ChildStatusRoute) {
+		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ testserver.ChildStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
 		}
 	}
-	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {
+	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route testserver.ChildStatusRoute) {
 		t.Helper()
 		read.RequireIssue(t, tree.Root, "backlog", "")
 		child := "in_progress"
-		if route.cascade {
+		if route.Cascade {
 			child = "backlog"
 		}
 		read.RequireIssue(t, tree.Child, child, tree.Root)
@@ -295,11 +295,11 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 // marked write still writes.
 func TestWithProvenSessionsOnlyAPersonOrTheControllerMarksUnfinishedLegionWorkDone(t *testing.T) {
 	t.Parallel()
-	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	closed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ testserver.ChildStatusRoute) {
 		t.Helper()
 		read.RequireIssue(t, tree.Child, "done", tree.Root)
 	}
-	rootClosed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
+	rootClosed := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ testserver.ChildStatusRoute) {
 		t.Helper()
 		read.RequireIssue(t, tree.Root, "done", "")
 	}
@@ -774,9 +774,9 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 
 			t.Run("legacy-publication", func(t *testing.T) {
 				legacyDaemon := rig.Credential(t, "the shared token naming the daemon's session")
-				for _, route := range childStatusRoutes[:2] {
+				for _, route := range testserver.ChildStatusRoutes[:2] {
 					for _, stage := range []string{"testing", "needs_review"} {
-						t.Run(route.version+"/"+stage, func(t *testing.T) {
+						t.Run(route.Version+"/"+stage, func(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 							holders := []api.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
@@ -804,8 +804,8 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 			rig.PublishRoles(t, unrelatedTree, testserver.ArchitectOf(unrelated))
 			requireDisplayHolder(t, rig, unrelatedTree, unrelated, "architect", true)
 
-			for _, route := range childStatusRoutes[:2] {
-				t.Run(route.version, func(t *testing.T) {
+			for _, route := range testserver.ChildStatusRoutes[:2] {
+				t.Run(route.Version, func(t *testing.T) {
 					for _, stage := range []string{"testing", "needs_review"} {
 						t.Run(stage, func(t *testing.T) {
 							newRoot := func(t *testing.T) string {
@@ -845,7 +845,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 									root := newRoot(t)
 									if plan.tasks != nil {
 										apitest.RequireTaken(t, "the daemon selects the "+plan.name, daemon.Send(t, http.MethodPut,
-											"/api/"+route.version+"/issues/"+root+"/plans/"+uuid.NewString(),
+											"/api/"+route.Version+"/issues/"+root+"/plans/"+uuid.NewString(),
 											map[string]any{"source": "default", "generation": 1, "tasks": plan.tasks}), http.StatusOK)
 									}
 									if plan.held {
@@ -873,7 +873,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 								const title = "A worker edits a displayed root"
 								seq = apitest.IssueLastSeq(t, rig.Database, root)
 								apitest.RequireTaken(t, "a worker can edit the title during "+stage, worker.Send(t, http.MethodPatch,
-									"/api/"+route.version+"/issues/"+root, map[string]any{"title": title}), http.StatusOK)
+									"/api/"+route.Version+"/issues/"+root, map[string]any{"title": title}), http.StatusOK)
 								requireRootDisplayPatchRecord(t, rig, root, seq, stage, "title", title, workerEvent)
 							})
 							t.Run("non-legion", func(t *testing.T) {
@@ -919,7 +919,7 @@ func requireDisplayHolder(t *testing.T, rig *testserver.LegionStatusRig, issue, 
 	}
 }
 
-func requireRootDisplayRefused(t *testing.T, rig *testserver.LegionStatusRig, root string, route childStatusRoute, as apitest.LegionCredential, stage string) {
+func requireRootDisplayRefused(t *testing.T, rig *testserver.LegionStatusRig, root string, route testserver.ChildStatusRoute, as apitest.LegionCredential, stage string) {
 	t.Helper()
 	before := childStatusSnapshotOf(t, rig, root)
 	requireChildStatusRefusal(t, route.Write(t, rig, as, root, stage, false), "STATUS_WRITE_NOT_PERMITTED", "only the issue architect")

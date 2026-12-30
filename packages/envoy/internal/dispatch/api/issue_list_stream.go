@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -44,6 +45,7 @@ type issueStream struct {
 	keys                   []string
 	ended                  bool
 	keyed                  issueRun
+	sight                  issueKeySight
 	read                   int
 	roster                 core.RouteRoster
 	now                    time.Time
@@ -80,35 +82,33 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 }
 
 func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string, error) {
-	ctx, read, err := stream.s.takeIssueListRead(ctx)
-	if err != nil {
-		return accesslog.StreamEndDatabase, fmt.Errorf("take the connection of a streamed issue listing: %w", err)
-	}
-	stream.line.Hold()
-	release := sync.OnceFunc(func() {
-		read.release(ctx)
-		stream.line.Release()
-	})
-	defer release()
-
 	statementBound := cmp.Or(stream.s.IssueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
 	first := max(cmp.Or(stream.s.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.IssueStreamBlockCap, defaultIssueStreamBlockCap))
-	if err := read.begin(ctx, func(batch *pgx.Batch) {
+	ctx, read, err := stream.s.openIssueListRead(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
 			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
 		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
-	}); err != nil {
-		return accesslog.StreamEndDatabase, err
+	})
+	if err != nil {
+		return accesslog.StreamEndDatabase, fmt.Errorf("open the snapshot of a streamed issue listing: %w", err)
 	}
+	stream.line.Hold()
+	release := sync.OnceFunc(func() {
+		read.Rollback(ctx)
+		stream.line.Release()
+	})
+	defer release()
 	stream.ended = len(stream.keys) < first
 
-	shapingRequest := stream.r.WithContext(ctx)
+	withoutAConnection, shaped := poolguard.HoldsConnection(poolguard.ForConcurrentWorker(ctx))
+	defer shaped()
+	shapingRequest := stream.r.WithContext(withoutAConnection)
 	for blocks := 1; ; blocks++ {
 		if hook := stream.s.IssueStreamBeforeFetch; hook != nil {
-			if err := hook(ctx, blocks, read.tx); err != nil {
+			if err := hook(ctx, blocks, read.Tx()); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
 		}
@@ -120,7 +120,6 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if len(issues) > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
-		projectIssueSummaries(ctx, issues)
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
@@ -144,22 +143,28 @@ func issueStreamFetch(keys int) string {
 	return fmt.Sprintf("fetch forward %d from %s", keys, issueStreamCursor)
 }
 
-func (stream *issueStream) next(ctx context.Context, read *issueListRead) (issues []displaymodel.IssueSummary, last bool, err error) {
+func (stream *issueStream) next(ctx context.Context, read *store.ReadSnapshot) (issues []displaymodel.IssueSummary, last bool, err error) {
 	batch := &pgx.Batch{}
 	if stream.read == len(stream.keyed.keys) {
-		if err := stream.nextRun(ctx, read.tx); err != nil {
+		if err := stream.nextRun(ctx, read.Tx()); err != nil {
 			return nil, false, err
 		}
 		if len(stream.keyed.keys) == 0 {
-			return nil, true, read.send(ctx, batch, true)
+			return nil, true, sendIssueListRead(ctx, read, batch, true)
 		}
 		stream.keyed.queue(batch)
 	}
 	to := min(stream.read+cmp.Or(stream.s.IssueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
 	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
 	stream.reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
-	if err := read.send(ctx, batch, last); err != nil {
+	hides := core.ViewerHidesRows(ctx)
+	if err := sendIssueListRead(ctx, read, batch, last && !hides); err != nil {
 		return nil, false, err
+	}
+	if hides {
+		if err := stream.sight.hide(ctx, read, stream.issues, last); err != nil {
+			return nil, false, err
+		}
 	}
 	stream.read = to
 	for index := range stream.issues {
@@ -183,7 +188,7 @@ func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	}
 	size = min(size, len(stream.keys))
 	clear(stream.issues[:cap(stream.issues)])
-	stream.keyed, stream.read, stream.keys = newIssueRun(stream.keys[:size:size]), 0, stream.keys[size:]
+	stream.keyed, stream.read, stream.keys, stream.sight = newIssueRun(stream.keys[:size:size]), 0, stream.keys[size:], issueKeySight{}
 	return nil
 }
 

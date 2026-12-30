@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,6 +38,7 @@ func sreReach(roster core.RouteRosterForTest) string {
 
 func readRoster(t *testing.T, served *api.ServerForTest, ctx context.Context) core.RouteRosterForTest {
 	t.Helper()
+	ctx = core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
 	roster, err := api.ServerReadRouteRosterForTest(served, ctx)
 	if err != nil {
 		t.Errorf("read the route roster: %v", err)
@@ -52,7 +54,8 @@ type rosterRead struct {
 func startRosterRead(served *api.ServerForTest) <-chan rosterRead {
 	answer := make(chan rosterRead, 1)
 	go func() {
-		roster, err := api.ServerReadRouteRosterForTest(served, context.Background())
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, context.Background()), model.BrowserActor("alice"))
+		roster, err := api.ServerReadRouteRosterForTest(served, ctx)
 		answer <- rosterRead{roster: roster, err: err}
 	}()
 	return answer
@@ -95,7 +98,7 @@ func awaitRosterWaits(t *testing.T, served *api.ServerForTest, calls *atomic.Int
 
 func storedRosterTimes(t *testing.T, served *api.ServerForTest) (sent, expires time.Time) {
 	t.Helper()
-	if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
+	if err := api.ServerDepsForTest(served).System.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return sent, expires
@@ -143,7 +146,7 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 	var batch pgx.Batch
 	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
 	read := served.QueueRouteRoster(&batch)
-	if err := served.Deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+	if err := served.Deps.Store.Pool.SendBatchInOneTrip(store.WithSystemWork(t.Context()), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
 	}
 	if !core.QueuedRouteRosterNowForTest(read).After(began) {
@@ -322,7 +325,7 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	served, calls, release := heldRosterServer(t)
 	answer := startRosterRead(served)
 	apitest.AwaitCalls(t, calls, 1)
-	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
+	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).System.Pool)
 	release()
 	if !core.RouteRosterAnsweredOfForTest(receiveRoster(t, "the first read's answer once the listener was released", answer)) {
 		t.Fatal("the first read did not answer")
@@ -401,7 +404,7 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	apitest.AwaitCalls(t, calls, 1)
-	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
+	held := testserver.DatabaseNow(t, api.ServerDepsForTest(served).System.Pool)
 	fake.Set(bound)
 	if core.RouteRosterAnsweredOfForTest(receiveRoster(t, "the first read's answer once its fetch's bound ran out", answer)) {
 		t.Fatal("a listener that hangs answered")
@@ -475,7 +478,8 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan core.RouteRosterForTest {
 		answer := make(chan core.RouteRosterForTest, 1)
 		go func() {
-			roster, _ := api.ServerReadRouteRosterForTest(served, ctx)
+			call := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
+			roster, _ := api.ServerReadRouteRosterForTest(served, call)
 			answer <- roster
 		}()
 		return answer

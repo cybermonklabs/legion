@@ -107,6 +107,9 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
+	if err := redactVisiblePlans(ctx, pool, versions); err != nil {
+		return nil, err
+	}
 	plans := make([]issueBlockerPlan, len(versions))
 	for i, version := range versions {
 		tasks := make([]issueBlockerTask, len(version.Plan.Tasks))

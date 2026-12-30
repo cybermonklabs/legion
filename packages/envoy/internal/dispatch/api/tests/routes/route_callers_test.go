@@ -883,8 +883,8 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	}
 	api.ServerGateCallerRuleForTest(s, route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
-		if _, read := core.ViewerFromForTest(r.Context()); !read && api.ServerDepsForTest(s).Store != nil {
-			r = core.RequestWithViewerForTest(r, actor)
+		if _, resolved := core.ResolvedViewerForTest(r.Context(), true); !resolved && api.ServerDepsForTest(s).Store != nil {
+			r = core.RequestWithViewerForTest(r.WithContext(api.ServerRequestContextForTest(s, r.Context())), actor)
 			_, _ = api.ServerRequestViewerForTest(s, r.Context())
 		}
 		lateParts(w, r)

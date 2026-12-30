@@ -12,15 +12,15 @@ import (
 
 func RequireStoredTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
-	requireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
+	RequireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
 }
 
 func RequireStoredBodyTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
-	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
+	RequireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
 }
 
-func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
+func RequireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)

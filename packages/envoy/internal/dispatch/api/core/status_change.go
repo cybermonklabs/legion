@@ -54,7 +54,6 @@ func AnsweredStatusChangeEntry(issue model.Issue, previousLastSeq int) StatusCha
 	return StatusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type StatusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -117,6 +116,7 @@ type StatusChangeRead struct {
 }
 
 func ReadStatusChange(ctx context.Context, q Queryer, key string, change StatusChange) (StatusChangeRead, error) {
+	ctx = WithAdmittedReads(ctx)
 	read := StatusChangeRead{named: ruleIssue{key: key}}
 	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
 		return StatusChangeRead{}, err
@@ -200,8 +200,8 @@ type StatusChangeMove struct {
 	To     string `json:"to,omitempty"`
 }
 
-func (move StatusChangeMove) Line(named string) string {
-	key := IssueBelowForComment(LegionProjectOf(named), move.Key)
+func (move StatusChangeMove) Line(named string, projects map[string]string) string {
+	key := IssueBelowForComment(projects[named], projects[move.Key], move.Key)
 	if move.Option == OptionUnlinkChildren {
 		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
 	}

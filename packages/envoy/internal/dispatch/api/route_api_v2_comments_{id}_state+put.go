@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerReadsIssueEligibility, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPut, Pattern: "/comments/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +

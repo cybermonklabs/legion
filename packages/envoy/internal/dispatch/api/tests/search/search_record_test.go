@@ -533,7 +533,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	(*core.SearchTraceHttpStatusForTest(trace)), (*core.SearchTraceTotalUSForTest(trace)) = &status503, math.MaxInt64
-	api.ServerStoreSearchRecordForTest(served, context.Background(), trace)
+	api.ServerStoreSearchRecordForTest(served, api.ServerRequestContextForTest(served, context.Background()), trace)
 	api.ServerDetachedForTest(served).Wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", core.SearchTraceRecordIDForTest(trace))
 	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
@@ -581,7 +581,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
+	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(api.ServerRequestContextForTest(served, context.Background()), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	api.ServerDetachedForTest(served).Wait()
@@ -736,7 +736,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		{"a U+0000", "egret", "\x00"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := search(context.Background(), row.start+row.rest)
+			_, err := search(api.ServerRequestContextForTest(served, t.Context()), row.start+row.rest)
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {

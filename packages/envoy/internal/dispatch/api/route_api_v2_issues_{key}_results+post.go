@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +

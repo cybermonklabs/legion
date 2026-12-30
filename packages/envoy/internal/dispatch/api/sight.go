@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"fmt"
+
 	"net/http"
 	"slices"
 	"strings"
@@ -25,8 +26,7 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 }
 
 func seenReferences(ctx context.Context, read refs.References) refs.References {
-	viewer, held := core.ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
+	if !core.ViewerHidesRows(ctx) {
 		return read
 	}
 	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
@@ -54,7 +54,6 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 	return kind == model.MemberRestricted, err
 }
 
-// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
@@ -185,7 +184,7 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 
 func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.Deps.Store == nil {
+	if !judged || s.Deps.System == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	epoch := s.SocketAccess.Epoch()

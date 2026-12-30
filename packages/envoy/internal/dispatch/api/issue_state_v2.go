@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -260,7 +259,7 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
+	if err := core.LockIssueWriteOwners(ctx, tx, held); err != nil {
 		return nil, nil, err
 	}
 	again, err := core.ReadStatusChange(ctx, tx, run.key, change)
@@ -286,6 +285,10 @@ func (run *issueStateRun) plan(
 		}
 	}
 	named, err := s.LoadIssue(ctx, tx, run.key)
+	if err != nil {
+		return nil, nil, err
+	}
+	named, err = s.OwnerIssueRead(ctx, tx, named)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -561,7 +564,7 @@ func (run *issueStateRun) apply(
 	var applies []core.PreparedIssueWrite
 	opened := core.OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
 	adapter := &statusChangeRun{
-		server: s, key: run.key, writer: run.writer, change: run.change, callerName: run.callerName,
+		server: s, key: run.key, project: planned.plan.named.Project, writer: run.writer, change: run.change, callerName: run.callerName,
 		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*core.CloseCheckRead),
 	}
 	for _, step := range planned.plan.steps {
@@ -599,9 +602,16 @@ func (run *issueStateRun) apply(
 			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if body := adapter.namedComment(); body != "" {
-		var err error
-		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
+	if len(adapter.moved) > 0 {
+		keys := []string{run.key}
+		for _, move := range adapter.moved {
+			keys = append(keys, move.Key)
+		}
+		projects, err := core.ReadIssueProjects(ctx, tx, keys)
+		if err != nil {
+			return core.StatusChangeAnswer{}, err
+		}
+		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, adapter.namedComment(projects))
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
@@ -625,7 +635,7 @@ func (run *issueStateRun) apply(
 			})
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, core.IssueEligibilityActor)
+	eligibility, err := core.ReadEligibilityNotices(ctx, tx, planned.joined.Unblocked)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -633,12 +643,12 @@ func (run *issueStateRun) apply(
 		if !planned.joined.HoldsOwner(*notice.IssueKey) {
 			return core.StatusChangeAnswer{}, core.ErrIssueStatePlanMoved
 		}
-		event, err := s.QueueEvent(ledger, notice)
-		if err != nil {
-			return core.StatusChangeAnswer{}, err
-		}
-		planned.appended = append(planned.appended, event)
 	}
+	noticed, err := s.QueueEligibilityNotices(ctx, tx, ledger, eligibility)
+	if err != nil {
+		return core.StatusChangeAnswer{}, err
+	}
+	planned.appended = append(planned.appended, noticed...)
 	if planned.summary != nil {
 		event, body, err := s.QueuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
 		if err != nil {
@@ -692,19 +702,26 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 	}
 	keys := slices.Sorted(maps.Keys(issues))
 	form := core.IssueRowFormAt(ctx, true)
-	for _, key := range keys {
-		targets := issues[key]
-		b.Queue("read final atomic issue state", core.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
-			final, _, err := form.Scan(row)
-			if err != nil {
-				return err
-			}
-			for _, issue := range targets {
-				final.ExternalLinks = issue.ExternalLinks
-				*issue = final
-			}
-			return nil
-		})
+	read := func(b *store.WriteBatch) {
+		for _, key := range keys {
+			targets := issues[key]
+			b.Queue("read final atomic issue state", core.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
+				final, _, err := form.Scan(row)
+				if err != nil {
+					return err
+				}
+				for _, issue := range targets {
+					final.ExternalLinks = issue.ExternalLinks
+					*issue = final
+				}
+				return nil
+			})
+		}
+	}
+	if core.ViewerHidesRows(ctx) {
+		store.QueueAsOwner(b, store.OwnerRecordsIssueWrites, read)
+	} else {
+		read(b)
 	}
 	return nil
 }

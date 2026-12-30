@@ -538,7 +538,8 @@ func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) 
 func secondRouteStatusServer(t *testing.T, served *api.ServerForTest) (http.Handler, *api.ServerForTest) {
 	t.Helper()
 	deps := (*api.ServerDepsForTest(served))
-	deps.Store = storetest.SecondProcess(t, api.ServerDepsForTest(served).Store)
+	deps.System = storetest.SecondProcess(t, api.ServerDepsForTest(served).System)
+	deps.Store = storetest.Request(t, deps.System)
 	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(served)), deps)

@@ -73,7 +73,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			if ctx.Err() != nil {
 				return nil
 			}
-			hold, err := duty.TryHold(acquiring, s.Deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
+			hold, err := duty.TryHold(acquiring, s.Deps.System.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
 				if acquiring.Err() == nil {

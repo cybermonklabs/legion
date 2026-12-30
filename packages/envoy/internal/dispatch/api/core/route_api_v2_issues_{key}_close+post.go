@@ -19,7 +19,7 @@ type AdmittedIssueClose struct {
 }
 
 func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {
-	ctx := r.Context()
+	ctx := WithAdmittedReads(r.Context())
 	if access.HidesIssue(ctx, key) {
 		WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return nil

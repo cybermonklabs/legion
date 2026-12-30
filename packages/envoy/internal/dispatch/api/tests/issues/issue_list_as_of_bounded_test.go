@@ -49,9 +49,9 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`
 	}
-	reads := api.ListingReadsAtCutForTest(seed)
+	reads := api.ListingReadsAtCutForTest(seed, "issues", projectFilter, false)
 	(*api.ListingReadsWalkForTest(&reads)) = refs.IssueChainTerm("subjects_chain", seed) + `, `
-	priorities := strings.Replace(api.IssuePriorityFilterTermsAtCutForTest("issues", projectFilter), api.IssueListOpenFilterAtCutForTest, core.IssueListOpenFilterForTest, 1)
+	priorities := core.IssuePriorityFilterTermsOverForTest("issues", projectFilter, core.IssueListOpenFilterForTest, false)
 	return `with recursive ` + api.ListingReadsFilterTermsForTest(&reads) + `, ` + priorities + `, filtered as (
 		select ` + rowColumns + `
 		from issues i
@@ -197,8 +197,8 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, apitest.BoundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, apitest.BoundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
-						head, main = listingTotals(head), listingTotals(main)
+					if paged {
+						head, main = withTotalsPastTheEnd(head), withTotalsPastTheEnd(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)
 					reached[filter.name] = reached[filter.name] || len(main) > 0
@@ -213,14 +213,14 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	}
 }
 
-// listingTotals keeps of each row of a page the total and whether the row is of the page. The one row
-// of a page past the last issue holds an issue only to carry the total, whichever comes first.
-func listingTotals(rows []string) []string {
-	totals := make([]string, len(rows))
-	for index, row := range rows {
-		totals[index] = strings.Join(strings.Fields(row)[:2], " ")
+func withTotalsPastTheEnd(rows []string) []string {
+	answers := slices.Clone(rows)
+	for index, row := range answers {
+		if total := strings.Fields(row)[:2]; total[1] == "false" {
+			answers[index] = strings.Join(total, " ")
+		}
 	}
-	return totals
+	return answers
 }
 
 func listFieldsIn(alone bool, fields map[string]any) map[string]any {

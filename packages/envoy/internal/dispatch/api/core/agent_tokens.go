@@ -69,7 +69,7 @@ type CreateAgentTokenResponse struct {
 // runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
 // began before the expiry and answered after it is refused too.
 func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
-	if s.Deps.Store == nil {
+	if s.Deps.System == nil {
 		return model.Actor{}, nil
 	}
 	hash := sha256.Sum256([]byte(plaintext))
@@ -125,7 +125,7 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
-	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
+	conn, err := s.Deps.System.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
 	}

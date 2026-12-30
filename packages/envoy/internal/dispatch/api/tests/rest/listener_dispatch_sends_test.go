@@ -187,6 +187,7 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 
 func relayIntentsBeside(t *testing.T, deps core.Deps, background api.Background) {
 	t.Helper()
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

@@ -28,11 +28,11 @@ import (
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select a.author->>'id', count(*)::int
-		from `+askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen)+` a
+		from `+askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen, askrows.ProjectKey)+` a
 		where a.row_open
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
-			and a.issue_open
+			and a.issue_open and a.project_key is not null
 		group by a.author->>'id'
 	`, sessionIDs)
 	if err != nil {

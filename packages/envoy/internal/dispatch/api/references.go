@@ -368,7 +368,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer snapshot.Rollback(ctx)
-	ctx, viewer, err := core.SnapshotViewerOf(ctx, snapshot)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, snapshot.Tx())
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -624,6 +624,8 @@ type oneTripTx struct {
 	pgx.Tx
 	pool *store.Pool
 }
+
+func (t oneTripTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)

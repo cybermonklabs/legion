@@ -47,6 +47,11 @@ type Settings struct {
 	// the read of whom they may see. What it returns says so of a person that an ask waits on, once
 	// the batch has closed. For any other request it returns nil.
 	QueueNamed func(ctx context.Context, b *pgx.Batch, ids []string) func(askID, person string) bool
+	// HidesRows says that the request's reader may not see every issue, so that the database shows no
+	// row of an issue that is hidden from them.
+	HidesRows func(ctx context.Context) bool
+	// InSnapshot gives a request of caller that reads in a snapshot what caller may see there.
+	InSnapshot func(ctx context.Context, tx store.Tx, caller model.Actor) (context.Context, model.Viewer, error)
 }
 
 // NewReads returns the reads of a server's pool.
@@ -66,9 +71,15 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 	}}
 }
 
-// Snapshot runs read over one snapshot of the database, which its first statement takes.
-func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
-	return r.pool.InSnapshot(ctx, read)
+// Snapshot runs read over one snapshot of the database, with what caller may see there.
+func (r *Reads) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer) error) error {
+	return r.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		inside, viewer, err := r.InSnapshot(ctx, tx, caller)
+		if err != nil {
+			return err
+		}
+		return read(inside, tx, viewer)
+	})
 }
 
 // SnapshotTime is the statement that QueueSnapshotTime queues.
@@ -565,6 +576,9 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	}
 	_, atCut := asof.CutFrom(ctx)
 	statement := s.list(reader, c, atCut)
+	if s.resolved && r.HidesRows(ctx) {
+		statement = refs.ReadPastHiddenParents(statement)
+	}
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string

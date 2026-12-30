@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -18,7 +19,7 @@ import (
 func ReopenWithoutRestoring(t *testing.T, f RepairFixture, issue, status string, actor model.Actor) {
 	t.Helper()
 	handled := HandledIssueWakes(t, f, issue)
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
 	if _, err := f.Database.Pool.Exec(ctx, `update issues set status = $2, closed_at = null, updated_at = now() where key = $1`, issue, status); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
@@ -28,7 +29,7 @@ func ReopenWithoutRestoring(t *testing.T, f RepairFixture, issue, status string,
 
 func HandledIssueWakes(t *testing.T, f RepairFixture, issue string) map[string]int64 {
 	t.Helper()
-	rows, err := f.Database.Pool.Query(poolguard.WithTransactionTracking(context.Background()),
+	rows, err := f.Database.Pool.Query(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())),
 		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, issue)
 	if err != nil {
 		t.Fatalf("list the documents of %s: %v", issue, err)
@@ -72,7 +73,7 @@ func AwaitIssueWake(t *testing.T, f RepairFixture, issue string, before map[stri
 
 func AppendIssueEvent(t *testing.T, f RepairFixture, issue, eventType, status string, actor model.Actor) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
 	tx, err := f.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the %s event: %v", eventType, err)

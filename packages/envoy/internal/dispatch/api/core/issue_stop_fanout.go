@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A stop of an issue reaches its open descendants at every depth, across projects (R36). Each
@@ -91,33 +92,42 @@ func isBacklogStatus(status string) bool {
 // stopFanoutRecipients reads the keys in the same order before and after locking
 // so the patch can compare the lists directly.
 func StopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	rows, err := tx.Query(ctx, stopFanoutWalkStatement, key)
-	if err != nil {
-		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)
-	}
-	recipients, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var recipients []string
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, stopFanoutWalkStatement, key)
+		if err != nil {
+			return err
+		}
+		recipients, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)
 	}
 	return recipients, nil
 }
 
 // queueDescendantStops uses the stopping event's ledger so the notices commit
-// with the stop or roll back with it.
+// with the stop or roll back with it. It returns the notices on the descendants the caller sees.
 func (s *Server) queueDescendantStops(
-	ledger *docs.Ledger, actor model.Actor, stopped, cause string, recipients []string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, stopped, cause string, recipients []string,
 ) ([]*model.Event, error) {
 	if !contracts.IsDispatchStopCause(cause) {
 		return nil, fmt.Errorf("queue the stop of %s: unknown cause %q", stopped, cause)
 	}
+	seen, err := SeenIssues(ctx, tx, recipients)
+	if err != nil {
+		return nil, err
+	}
 	queued := make([]*model.Event, 0, len(recipients))
 	for _, recipient := range recipients {
-		event, err := s.QueueEvent(ledger, IssueOwner(recipient).Event(contracts.DispatchIssueStopped, actor,
+		event, err := s.queueOwnerEvent(ledger, IssueOwner(recipient).Event(contracts.DispatchIssueStopped, actor,
 			stopNotice{By: stopped, Cause: cause}))
 		if err != nil {
 			return nil, fmt.Errorf("queue the stop of %s on %s: %w", stopped, recipient, err)
 		}
-		queued = append(queued, event)
+		if seen[recipient] {
+			queued = append(queued, event)
+		}
 	}
 	return queued, nil
 }

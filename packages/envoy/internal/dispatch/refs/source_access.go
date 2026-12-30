@@ -76,7 +76,8 @@ func heldAccessFor(viewer func() string, kind, idExpr string, byRefKey bool) str
 func everyReader(string, bool, func() string) string { return everyRowTrue }
 
 func issueSourceReadable(id string, _ bool, viewer func() string) string {
-	return access.IssueProjectClause(id, viewer())
+	return `exists (select 1 from (select ` + id + ` as key offset 0) source_issue
+			where ` + access.IssueProjectClause("source_issue.key", viewer()) + `)`
 }
 
 func artifactSourceReadable(id string, byRefKey bool, viewer func() string) string {

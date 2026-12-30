@@ -415,7 +415,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 // The event of a system author wakes nobody.
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := core.AsServerForTest(context.Background())
 	rig := newRuleRig(t, true)
 	parent := rig.File(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.File(t, "Child that holds the close", "todo", parent)

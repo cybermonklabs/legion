@@ -74,16 +74,16 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 			total, keptKeysEnds(firstKeys), expires, keptKeysListSize, keptKeysEnds(list[:continuation.ChunkSize]))
 	}
 
-	stored := readStoredContinuation(t, database, id)
-	if stored.total != keptKeysListSize || !slices.Equal(stored.projects, []string{"KEEP"}) {
-		t.Errorf("the continuation keeps total %d of projects %v, want %d of [KEEP]", stored.total, stored.projects, keptKeysListSize)
+	stored := apitest.ReadStoredContinuation(t, database, id)
+	if stored.Total != keptKeysListSize || !slices.Equal(stored.Projects, []string{"KEEP"}) {
+		t.Errorf("the continuation keeps total %d of projects %v, want %d of [KEEP]", stored.Total, stored.Projects, keptKeysListSize)
 	}
 	chunks := (keptKeysListSize + continuation.ChunkSize - 1) / continuation.ChunkSize
-	if len(stored.chunks) != chunks {
-		t.Errorf("the continuation keeps %d key rows, want %d", len(stored.chunks), chunks)
+	if len(stored.Chunks) != chunks {
+		t.Errorf("the continuation keeps %d key rows, want %d", len(stored.Chunks), chunks)
 	}
 	var wrong []int
-	for chunk, keys := range stored.chunks {
+	for chunk, keys := range stored.Chunks {
 		from := chunk * continuation.ChunkSize
 		want := list[min(from, len(list)):min(from+continuation.ChunkSize, len(list))]
 		if slices.Equal(keys, want) {
@@ -95,7 +95,7 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 		}
 	}
 	if len(wrong) > 0 {
-		t.Errorf("%d of the %d key rows hold other keys than their places of the list: %v", len(wrong), len(stored.chunks), wrong)
+		t.Errorf("%d of the %d key rows hold other keys than their places of the list: %v", len(wrong), len(stored.Chunks), wrong)
 	}
 
 	for _, place := range []int{2375, 19875, 39875, keptKeysListSize - 130} {
@@ -204,8 +204,8 @@ func TestAFirstPageOfExactlyItsLimitKeepsNothingAndOneMoreKeepsTheList(t *testin
 			if token.Place != uint32(count-1) {
 				t.Errorf("the first page at limit=%d links place %d, want %d", count-1, token.Place, count-1)
 			}
-			if stored := readStoredContinuation(t, database, token.ID); stored.total != count || !slices.Equal(stored.keptKeys(), list) {
-				t.Errorf("the first page at limit=%d keeps total %d and keys %v, want %d and the whole list %v", count-1, stored.total, stored.keptKeys(), count, list)
+			if stored := apitest.ReadStoredContinuation(t, database, token.ID); stored.Total != count || !slices.Equal(stored.KeptKeys(), list) {
+				t.Errorf("the first page at limit=%d keeps total %d and keys %v, want %d and the whole list %v", count-1, stored.Total, stored.KeptKeys(), count, list)
 			}
 			var after int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from issue_continuations`).Scan(&after); err != nil {

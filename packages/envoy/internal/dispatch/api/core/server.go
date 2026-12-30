@@ -100,6 +100,7 @@ type Deps struct {
 	ProcessRoles roles.Set
 
 	Store    *store.Store
+	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -350,6 +351,12 @@ type Deps struct {
 // the page's pong deadline is two of them (serveLiveSocket). It is not how often a socket resolves
 // its caller again, which is Deps.CredentialCheck.
 const DefaultStreamHeartbeat = 15 * time.Second
+
+func (d Deps) SystemWork() Deps {
+	d.System = cmp.Or(d.System, d.Store)
+	d.Store = d.System
+	return d
+}
 
 // server holds the construction fields used by named composite literals and one embedded state
 // value for each handler concern. New fields belong to the state file for their concern, so
@@ -1244,7 +1251,7 @@ func CutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *Server) ResolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.Store == nil {
+	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.System == nil {
 		return r
 	}
 	if presented, _ := s.CredentialOf(r); presented != credentialPersonalToken {

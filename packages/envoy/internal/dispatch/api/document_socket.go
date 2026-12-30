@@ -28,7 +28,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 		s.seenDocumentSocket(planDocumentSocket{documentSocket: socket, server: s}))
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(core.DocumentSocketPattern, observeUpgradeAuth(checks)))
-	decide := s.decideBrokerToken(trackTransactions(s.socketGate(core.DocumentSocketPattern, caller)))
+	decide := s.decideBrokerToken(s.trackTransactions(s.socketGate(core.DocumentSocketPattern, caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares)
 }
@@ -103,11 +103,11 @@ func managedPlanRoom(ctx context.Context, q store.Queryer, room string) (bool, e
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.Deps.Store == nil {
+	if !judged || s.Deps.System == nil {
 		return errSocketNotAdmitted
 	}
 	room := r.PathValue("room")
-	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.Store.Pool, room)
+	allowed, err := reader.credential.canReadRoom(r.Context(), s.Deps.System.Pool, room)
 	if err != nil {
 		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 		return err

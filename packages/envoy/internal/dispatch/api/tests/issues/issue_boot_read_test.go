@@ -77,7 +77,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 
 	compareOK := func(t *testing.T, key string) (boot, full map[string]json.RawMessage, lastSeq int) {
 		t.Helper()
-		bootResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, issueRowReadPath(key), nil, "alice")
+		bootResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.IssueRowReadPath(key), nil, "alice")
 		fullResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
 		if bootResp.Code != http.StatusOK || fullResp.Code != http.StatusOK {
 			t.Fatalf("%s: boot=%d (%s) full=%d (%s), want 200 in both",
@@ -150,7 +150,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 
 	t.Run("no credential", func(t *testing.T) {
 		bootResp := httptest.NewRecorder()
-		rig.Handler.ServeHTTP(bootResp, httptest.NewRequest(http.MethodGet, issueRowReadPath(child.Key), nil))
+		rig.Handler.ServeHTTP(bootResp, httptest.NewRequest(http.MethodGet, apitest.IssueRowReadPath(child.Key), nil))
 		fullResp := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(fullResp, httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+child.Key, nil))
 		bootCode, _ := testserver.RefusalOf(t, bootResp)
@@ -166,7 +166,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		cut := asof.CutAt(time.Now().Add(-time.Minute).UTC())
 		const cutToken = "boot-read-cut-token"
 		testserver.SayCutToken(t, rig, caller, cutToken, cut)
-		bootResp := rig.Serve(caller.Presenting(t, http.MethodGet, issueRowReadPath(child.Key), cutToken, nil))
+		bootResp := rig.Serve(caller.Presenting(t, http.MethodGet, apitest.IssueRowReadPath(child.Key), cutToken, nil))
 		fullResp := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+child.Key, cutToken, nil))
 		bootCode := apitest.GateRefusalOf(bootResp).Code
 		fullCode := apitest.GateRefusalOf(fullResp).Code
@@ -179,7 +179,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	})
 
 	t.Run("unknown key", func(t *testing.T) {
-		bootResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, issueRowReadPath("BOOT-9999"), nil, "alice")
+		bootResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.IssueRowReadPath("BOOT-9999"), nil, "alice")
 		fullResp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/BOOT-9999", nil, "alice")
 		bootCode, _ := testserver.RefusalOf(t, bootResp)
 		fullCode, _ := testserver.RefusalOf(t, fullResp)

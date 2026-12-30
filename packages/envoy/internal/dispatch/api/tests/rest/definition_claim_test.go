@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -128,7 +129,7 @@ func TestADefinitionAttemptIsNotCountedAfterItsCallerOrTheServerEnded(t *testing
 		{what: "the server had stopped", caller: live, lifetime: ended},
 	} {
 		served := testserver.DirectServer((*api.ServerDepsForTest(rig.Served)))
-		(*api.ServerLifetimeForTest(served)) = end.lifetime
+		(*api.ServerLifetimeForTest(served)) = store.WithSystemWork(end.lifetime)
 		err := api.ServerResumeDefinitionForTest(served, end.caller, id, "alice")
 		testwait.Returns(t, "a run that should not have started", api.ServerDetachedForTest(served).Wait)
 		if attempts := rig.DefinitionAttempts(id); attempts != 1 {

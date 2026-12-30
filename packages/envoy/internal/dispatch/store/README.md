@@ -338,7 +338,7 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `ImportSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
@@ -549,8 +549,11 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 ## Row security
 
-No server runs a statement as `dispatch_app` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
-`Open` gives that pool the whole of `DISPATCH_POOL_SIZE_SHARED`, so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
+A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables.
+The two pools divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), so that a deployment counts one shared pool.
+A process with the role `worker` alone opens a request pool of two connections too, so that its start checks the role and nothing in it can answer a reader from the owner's pool.
+A write that a token's listed project admits keeps that project in view inside its own read-committed transaction, and nowhere else by itself.
+A check that it makes before that transaction reads through `core.ReadIssueWritePreflight` (`api/core/issue_patch_rank.go`), or under `core.WithAdmittedReads` (`api/core/graph_reader.go`) where GitHub answers in between, or it finds no row and the admitted write answers as for a missing issue.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
@@ -574,7 +577,8 @@ Without the inner `select`, the planner also runs the function while it plans, a
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
-A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
+A text match (`search @@ query`) is not leakproof in any form, so no statement of a request pool can search `issues_search`: a search finds issues by text in `search_items`, which has no policy, and then reads their rows by key.
+A request asks `dispatch_issue_has_unmet_blocker()` whether a blocker that the viewer cannot read holds an issue: it takes the waiting issue alone, decides as the owner on all of its blockers at once, and returns null for an issue that the viewer cannot read, so that no caller learns which blocker holds it or whether a link to a key exists.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
@@ -616,8 +620,8 @@ Its savepoints keep those refusals.
 `ImportSnapshot` opens a Snapshot of the view that another transaction exported, and imports it in the message of the begin.
 `ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
 Its middle batches and rows have the same refusals.
-`TakeReadSnapshot` takes the checked connection first, `Begin` sends the opening batch, and `Commit` ends only the transaction.
-`Release` returns the connection, so a streamed issue list shapes its final display trees under its connection hold and gives the connection back before writing its final block.
+Where a request's viewer is resolved in the snapshot, the first batch takes a round trip of its own.
+`Commit` and `Rollback` return the connection.
 `InSnapshot` commits a read callback only when it succeeds.
 `ConnectSnapshots` owns a dedicated connection that exposes only Snapshot transactions.
 `Pool.Rooms` and `Pool.Compaction` return a `SeparatePool`, which gives document work judged single reads, Snapshots and background transactions without the shared pool's nested-acquire guard.

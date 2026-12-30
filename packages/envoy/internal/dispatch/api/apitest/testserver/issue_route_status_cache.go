@@ -11,7 +11,7 @@ import (
 
 func ExpireStoredRoster(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
-	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
+	if _, err := api.ServerDepsForTest(served).System.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatalf("expire the stored listener answer: %v", err)
 	}
 }

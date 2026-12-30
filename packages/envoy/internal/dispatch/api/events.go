@@ -35,7 +35,7 @@ func workflowRecordVisibilitySQL(parameter string) string {
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+	access.IssueProjectClause(`(select coalesce(e.issue_key, e.payload->>'issue'))`, `(select arg from record_visibility)`) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
@@ -205,7 +205,7 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 // (directConversationEventVisibleSQL). A caller neither judges adds nothing.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	args = arguments
-	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
+	if caller.Credential != nil || !core.ViewerFrom(ctx).All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
 			return "", "", nil, err
@@ -304,7 +304,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.System.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select min(n) - 1 from (select id, row_number() over (order by id) as n from events) numbered where id <> n),
 			(select max(id) from events),
