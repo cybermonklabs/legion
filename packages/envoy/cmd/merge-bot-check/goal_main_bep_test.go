@@ -110,6 +110,55 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 	}
 }
 
+func TestGoalBindsAMainCachePartToItsOwnReport(t *testing.T) {
+	const repo = "cybermonklabs/legion"
+	const target = "//tools/tagged-tests:ci_acceptance_failure"
+	const configuration = "575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"
+	const unbound = "does not belong to this job and attempt"
+	stream := strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, oneJobFixtureSHA, 1)
+	artifacts := strings.Replace(oneJobFixtureArtifacts, `"bazel-bep"`, `"bazel-bep-rest"`, 1)
+	for _, tc := range []struct{ name, job, want string }{
+		// main-cache.yaml uploads part rest as bazel-bep-rest and records its report as
+		// $GITHUB_JOB$LEGION_REPORT_SUFFIX, main-cache-rest.
+		{"the part's own report", "main-cache-rest", ""},
+		{"a report named for the whole workflow", "main-cache", unbound},
+		{"another part's report", "main-cache-web", unbound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			summary := fmt.Sprintf(`{"version":1,"producer":"github-actions","run_id":"%s/%s/1/%s","head_sha":%q,"termination":"exited","event_file":"complete","command":"test","exit_code":3,`+
+				`"test_summaries":[{"label":%q,"configuration":%q,"status":"FAILED"}],"failed_targets":[{"label":%q,"configuration":%q,"kind":"test_failure","status":"FAILED"}]}`,
+				repo, oneJobFixtureRun, tc.job, oneJobFixtureSHA, target, configuration, target, configuration)
+			archive := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, artifacts,
+				[2]string{"bep.json", stream}, [2]string{"ci-failed-targets.json", summary},
+				[2]string{"oom-kills.json", `{"vmstat":{"before":4,"after":4}}`})
+			defer archive.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/"+repo+"/actions/runs/"+oneJobFixtureRun {
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, oneJobFixtureRun, oneJobFixtureSHA)
+					return
+				}
+				archive.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			run := workflowRun{ID: 50944622511, Attempt: 1, Event: "push", Path: mainCacheWorkflowPath, HeadSHA: oneJobFixtureSHA}
+			file, err := c.goalBazelEvidence(t.Context(), repo, run, "bazel-bep-rest", stagingRead{})
+			if err != nil || file == nil {
+				t.Fatalf("read part rest: %+v, %v", file, err)
+			}
+			if tc.want != "" {
+				if !strings.Contains(file.Infrastructure, tc.want) {
+					t.Fatalf("bound a report of %s to part rest: %+v", tc.job, file)
+				}
+				return
+			}
+			if strings.Contains(file.Infrastructure, unbound) || len(file.Targets) != 1 || file.Targets[0].Label != target || file.Targets[0].Status != "FAILED" {
+				t.Fatalf("part rest lost its own report: %+v", file)
+			}
+		})
+	}
+}
+
 func TestGoalReadsBothBazelCommands(t *testing.T) {
 	const repo = "cybermonklabs/legion"
 	const build = `{"id":{"started":{}},"started":{"command":"build"}}
