@@ -13,7 +13,7 @@
  	if err == nil {
  		var current string
 @@ -237,7 +234,6 @@
- 		return claimedNotice{}, fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
+ 		return claimedNotice{}, errors.New("the notice's issued_at is no time in milliseconds")
  	}
  	header := maps.Clone(msg.Header)
 -	delete(header, bus.RelayHeaderProjects)

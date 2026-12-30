@@ -234,7 +234,7 @@ func (socket *relaySocket) readNotice(msg *nats.Msg, subject, streamID string, s
 	}
 	issuedAt, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil {
-		return claimedNotice{}, fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
+		return claimedNotice{}, errors.New("the notice's issued_at is no time in milliseconds")
 	}
 	header := maps.Clone(msg.Header)
 	delete(header, bus.RelayHeaderProjects)
