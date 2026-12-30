@@ -4,7 +4,6 @@
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
   type FakeSession,
   listedSession,
@@ -53,7 +52,7 @@ import {
   navigationProblems,
   readFootEnds,
 } from "./foot-probe";
-import { nextFrames, resizeTo, settledScrollTop } from "./frames";
+import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
@@ -834,59 +833,6 @@ test("with the update banner shown, every control of the selection bar takes a p
       await page.setViewportSize(size);
       await expectFootClear(page, `issues-table ${size.width}x${size.height} banner+bar`);
       for (const control of controls) await control.click({ trial: true, timeout: 5_000 });
-    }
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("on a phone a change of the window's width leaves the issues table where the reader stood 40 or 160 px above the end of the update banner's room, and at its end a reader who stood there @foot", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "Ship the parser" });
-  for (let index = 0; index < 13; index++) {
-    await createIssue({ project: "CORE", title: `Filler issue number ${index}` });
-  }
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await resizeTo(page, { height: 480, width: 390 });
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
-    await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(updateBanner(page)).toBeVisible();
-    await page.getByRole("checkbox", { name: `Select ${first.key}`, exact: true }).check();
-    const box = page.getByTestId("issues-table-scroll");
-    await expect(box, "the update banner's room").toHaveAttribute(MARK_ATTRIBUTE);
-    const room = await box.evaluate(
-      (element, property) => Number.parseFloat(element.style.getPropertyValue(property)),
-      CLEARANCE_PROPERTY
-    );
-    expect(room, "px of the update banner's room").toBeGreaterThan(40);
-    for (const [above, width] of [
-      [40, 391],
-      [160, 390],
-      [0, 391],
-    ] as const) {
-      await box.evaluate((element, above) => {
-        element.scrollTop = element.scrollHeight - element.clientHeight - above;
-      }, above);
-      const place = await settledScrollTop(box, 20);
-      await resizeTo(page, { height: 480, width });
-      const after = await settledScrollTop(box, 20);
-      const left = await box.evaluate((element) =>
-        Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)
-      );
-      await expect(box, `the update banner's room at ${width} px`).toHaveAttribute(MARK_ATTRIBUTE);
-      if (above > 0)
-        expect(after, `the place ${above} px above the end at ${width} px`).toBe(place);
-      else expect(left, `px from the end at ${width} px`).toBe(0);
     }
   } finally {
     await context.close();

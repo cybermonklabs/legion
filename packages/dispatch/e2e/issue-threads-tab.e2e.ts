@@ -8,7 +8,6 @@ import type { Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { MARK_ATTRIBUTE, SCROLL_SETTLE_MS } from "../web/src/hooks/useFootInset";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
@@ -711,69 +710,92 @@ test("with the browser's scroll anchoring off, a jump to the end or the middle o
   }
 });
 
-function fromTheEnd(scroller: Locator): Promise<number> {
-  return scroller.evaluate((box) =>
-    Math.round(box.scrollHeight - box.clientHeight - box.scrollTop)
-  );
+async function endOfList(page: Page): Promise<{ readonly below: number; readonly top: number }> {
+  return page.locator("[data-issue-threads-scroller]").evaluate(async (element) => {
+    for (let frame = 0; frame < 30; frame += 1) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      await drawn.promise;
+    }
+    return {
+      below: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop),
+      top: Math.round(element.scrollTop),
+    };
+  });
 }
 
-// SLOW(>=2s): it seeds 14 threads.
-test("on a phone Home and then End land on the end of the Threads list, below the room the Jump to latest control takes when End brings it back", async ({
+// SLOW(>=2s): it seeds fifteen threads and reads the list at four widths.
+test("End and End after Home reach the end of the Threads list at once at every width, Jump to latest stands hidden in a wide list and adds nothing to its height, and the reader's own scroll after End stays @webkit @firefox", async ({
   browser,
 }) => {
-  const { key } = await seedMirrors(14);
+  const { key } = await seedMirrors(15);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.goto(threadsAt(key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(14);
     const scroller = page.locator("[data-issue-threads-scroller]");
-    const jump = page.locator("[data-issue-threads-jump]");
-    await list(page).focus();
-    await page.keyboard.press("End");
-    await expect(scroller, "the Jump control's room").toHaveAttribute(MARK_ATTRIBUTE);
-    await page.keyboard.press("Home");
-    await expect(jump, "the Jump control at the top").toHaveCount(0);
-    await page.keyboard.press("End");
-    await expect(jump, "the Jump control away from the top").toBeVisible();
-    await expect(scroller, "the Jump control's room").toHaveAttribute(MARK_ATTRIBUTE);
-    expect(await fromTheEnd(scroller), "px from the end after Home and End").toBe(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): it seeds 14 threads.
-test("on a phone a reader who scrolls up between End and the room of the Jump to latest control keeps the place in the Threads list", async ({
-  browser,
-}) => {
-  const { key } = await seedMirrors(14);
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    await page.clock.install();
-    await page.goto(threadsAt(key));
-    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(14);
-    const scroller = page.locator("[data-issue-threads-scroller]");
-    const jump = page.locator("[data-issue-threads-jump]");
-    await list(page).focus();
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
-    await page.keyboard.press("End");
-    await expect(jump, "the Jump control away from the top").toBeVisible();
-    await expect(scroller, "no room before the foot pass").not.toHaveAttribute(MARK_ATTRIBUTE);
-    expect(await fromTheEnd(scroller), "px from the end before the foot pass").toBe(0);
-    const left = await scroller.evaluate(async (box) => {
-      const moved = Promise.withResolvers<void>();
-      box.addEventListener("scroll", () => moved.resolve(), { once: true });
-      box.scrollTop -= 80;
-      await moved.promise;
-      return box.scrollTop;
-    });
-    await page.clock.runFor(SCROLL_SETTLE_MS * 2);
-    await expect(scroller, "the Jump control's room").toHaveAttribute(MARK_ATTRIBUTE);
-    expect(await scroller.evaluate((box) => box.scrollTop), "the reader's place").toBe(left);
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    const jumpBox = page.locator("[data-issue-threads-jump]");
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1024, 600],
+      [1440, 600],
+    ] as const) {
+      const wide = width >= 1024;
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(15);
+      const tall = await scroller.evaluate((box) => box.scrollHeight);
+      if (wide) {
+        await expect
+          .soft(jumpBox, `${width} px: Jump to latest in the list at its top`)
+          .toHaveCount(1);
+        await expect(jumpTo, `${width} px: Jump to latest read out at the top`).toHaveCount(0);
+        expect(
+          await jumpBox.evaluateAll((buttons) =>
+            buttons.some((button) => {
+              button.focus();
+              return document.activeElement === button;
+            })
+          ),
+          `${width} px: the hidden Jump to latest takes the focus`
+        ).toBe(false);
+      }
+      await list(page).evaluate((element) => element.focus({ preventScroll: true }));
+      for (const press of ["the first End", "End after Home"]) {
+        await page.keyboard.press("End");
+        const landed = await scroller.evaluate((box) => Math.round(box.scrollTop));
+        await expect(jumpTo, `${width} px, ${press}`).toBeInViewport({ ratio: 1 });
+        const end = await endOfList(page);
+        expect.soft(end.below, `${width} px, ${press}: px left below`).toBe(0);
+        expect.soft(end.top, `${width} px, ${press}: the list's place after End`).toBe(landed);
+        if (wide) {
+          expect
+            .soft(await scroller.evaluate((box) => box.scrollHeight), `${width} px: the height`)
+            .toBe(tall);
+        }
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      if (wide) {
+        await scroller.evaluate((box) => {
+          box.scrollTop = box.scrollHeight;
+        });
+        expect
+          .soft((await endOfList(page)).below, `${width} px: px left below the scroll bar's end`)
+          .toBe(0);
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      await page.keyboard.press("End");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await scroller.hover();
+      const { top } = await endOfList(page);
+      await page.mouse.wheel(0, -60);
+      await expect.poll(async () => (await endOfList(page)).top).toBeLessThan(top);
+      const moved = await endOfList(page);
+      expect((await endOfList(page)).top, `${width} px: the reader's own place`).toBe(moved.top);
+    }
   } finally {
     await alice.close();
   }

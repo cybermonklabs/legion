@@ -230,6 +230,8 @@ const scrolledBoxes = new Set<Element>();
 
 let scrollAskedPass = false;
 
+const NO_BOXES: ReadonlySet<Element> = new Set();
+
 function contentFoot(parent: Element, lowest: number): number | undefined {
   let foot = lowest;
   for (const node of parent.childNodes) {
@@ -453,20 +455,9 @@ function refindScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   return found;
 }
 
-function standingAtEnd(found: ReadonlyMap<HTMLElement, FoundUnder>): Set<HTMLElement> {
-  const atEnd = new Set<HTMLElement>();
-  for (const [scroller, { byDocument }] of found) {
-    if (byDocument || scroller.scrollTop <= 0) continue;
-    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1)
-      atEnd.add(scroller);
-  }
-  return atEnd;
-}
-
 function giveRoom(
   found: ReadonlyMap<HTMLElement, FoundUnder>,
-  scrolled: ReadonlySet<Element> | undefined,
-  atEnd: ReadonlySet<HTMLElement>
+  scrolled: ReadonlySet<Element>
 ): void {
   const gap = remPixels();
   const next = new Map<HTMLElement, Mark>();
@@ -490,8 +481,10 @@ function giveRoom(
   }
   const toEnd: HTMLElement[] = [];
   for (const [scroller, taken] of next) {
-    if (scrolled?.has(scroller) === false || !atEnd.has(scroller)) continue;
-    if (taken.room > (marks.get(scroller)?.room ?? 0)) toEnd.push(scroller);
+    if (!scrolled.has(scroller) || found.get(scroller)?.byDocument) continue;
+    if (taken.room <= (marks.get(scroller)?.room ?? 0) || scroller.scrollTop <= 0) continue;
+    const left = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (left <= 1) toEnd.push(scroller);
   }
   for (const scroller of marks.keys()) {
     if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
@@ -515,10 +508,9 @@ function clearScrollers(): void {
   measureHeldFloats();
   const found = findScrollers(window.innerHeight);
   watchLayout();
-  const atEnd = standingAtEnd(found);
   if (resized) for (const scroller of marks.keys()) unmark(scroller);
   resized = false;
-  giveRoom(found, forScroll ? scrolledBoxes : undefined, atEnd);
+  giveRoom(found, forScroll ? scrolledBoxes : NO_BOXES);
   scrolledBoxes.clear();
   listenWhileNeeded();
   for (const waiting of afterPass.splice(0)) waiting();
@@ -535,8 +527,7 @@ function followScroll(): void {
     passNow();
     return;
   }
-  const found = refindScrollers(window.innerHeight);
-  giveRoom(found, scrolledBoxes, standingAtEnd(found));
+  giveRoom(refindScrollers(window.innerHeight), scrolledBoxes);
   listenWhileNeeded();
 }
 
