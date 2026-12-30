@@ -238,3 +238,22 @@ func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 		})
 	}
 }
+
+func TestWeeklyRedFromTheMergeAppDoesNotHoldStaging(t *testing.T) {
+	pr := pull(1, issueAt("ACME", 1))
+	pr.Mergeable = mergewindow.MergeableYes
+	pr.SuccessfulChecks = []string{"ci-ok"}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: checknames.WeeklyRedCheck, App: mergewindow.MergeBotApp, Conclusion: "failure", Failed: true}}
+	rules := []string{"ci-ok", checknames.WeeklyRedCheck}
+	for _, app := range []int64{mergewindow.MergeBotApp, 15368} {
+		apps := map[string][]int64{checknames.WeeklyRedCheck: {app}}
+		checked := mergewindow.RequiredHeadChecks(rules)
+		got := mergewindow.ReadyWithChecks(pr, rules, checked, apps, mergewindow.ApprovalCheck{})
+		if want := app == mergewindow.MergeBotApp; got.Ready != want {
+			t.Errorf("required weekly-red pinned to App %d: readiness %+v, want %t", app, got, want)
+		}
+		if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, checked, apps); failed == (app == mergewindow.MergeBotApp) {
+			t.Errorf("strict readiness pinned to App %d: name %q, failed %v", app, name, failed)
+		}
+	}
+}

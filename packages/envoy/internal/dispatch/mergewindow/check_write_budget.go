@@ -16,6 +16,31 @@ func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation strin
 	return id, due, err
 }
 
+const checkAttempts = `with attempts as (
+		select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
+		union all
+		select attempted_at from check_run_post_attempts where installation=$1 and attempted_at>$2
+	)`
+
+// CheckWritesFit reports whether a future batch would fit the current budget.
+// Each actual post still reserves its own slot.
+func CheckWritesFit(ctx context.Context, pool *store.Pool, installation string, posts int) (bool, error) {
+	if posts > PostsPerMinute {
+		return false, nil
+	}
+	if pool == nil || installation == "" || posts < 1 {
+		return false, errors.New("check-write budget has no database, installation or posts")
+	}
+	var now time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return false, err
+	}
+	var spent attemptsSpent
+	err := pool.QueryRow(ctx, checkAttempts+` select count(*) filter (where attempted_at>$3), count(*) from attempts`,
+		installation, now.Add(-time.Hour), now.Add(-time.Minute)).Scan(&spent.minute, &spent.hour)
+	return err == nil && posts+spent.minute <= PostsPerMinute && posts+spent.hour <= PostsPerHour, err
+}
+
 type attemptsSpent struct{ minute, hour int }
 
 func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation string, at *time.Time, perMinute, perHour int) (int64, time.Time, attemptsSpent, error) {
@@ -44,11 +69,7 @@ func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.P
 		return 0, time.Time{}, spent, err
 	}
 	var hour, minute *time.Time
-	err = tx.QueryRow(ctx, `with attempts as (
-		select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$2
-		union all
-		select attempted_at from check_run_post_attempts where installation=$1 and attempted_at>$2
-	) select
+	err = tx.QueryRow(ctx, checkAttempts+` select
 		(select attempted_at from attempts order by attempted_at desc offset $4 limit 1),
 		(select attempted_at from attempts where attempted_at>$3 order by attempted_at desc offset $5 limit 1),
 		(select count(*) from attempts where attempted_at>$3),

@@ -42,6 +42,12 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"id":501}`)
 			})
 			writer := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
+			if fits, err := writer.CheckWritesFit(t.Context(), mergewindow.PostsPerMinute); err != nil || fits != (quota == "free") {
+				t.Fatalf("%s quota, full minute batch fits = %t, %v", quota, fits, err)
+			}
+			if fits, err := writer.CheckWritesFit(t.Context(), mergewindow.PostsPerMinute+2); err != nil || fits {
+				t.Fatalf("%s quota, oversized stack batch fits = %t, %v", quota, fits, err)
+			}
 			_, err := writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
 			if quota == "free" {
 				if err != nil || writes != 1 {

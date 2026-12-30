@@ -37,7 +37,7 @@ func RequiredHeadChecks(rules []string) []string {
 // merge-bot from any App but one other than the bot's own (MergeBotApp) that pins name, as
 // otherAppsMergeBot keeps them. A run of merge-bot from such an App is an input of readiness.
 func IsMergeOutputRun(name string, app int64, pins []int64) bool {
-	if name == checknames.MergeBotCheck {
+	if checknames.MergeAdmissionCheck(name) {
 		return app == MergeBotApp || !slices.Contains(pins, app)
 	}
 	return IsMergeOutputCheck(name)
@@ -46,7 +46,7 @@ func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 // IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
 // Treating these outputs as inputs to the readiness decision would make that decision circular.
 func IsMergeOutputCheck(name string) bool {
-	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || checknames.MergeAdmissionCheck(name)
 }
 
 // MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's
@@ -67,7 +67,7 @@ func otherAppsMergeBot(pins []int64) []int64 {
 func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
 		pins := apps[name]
-		if name == checknames.MergeBotCheck {
+		if checknames.MergeAdmissionCheck(name) {
 			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
 				continue
 			}
@@ -129,7 +129,7 @@ func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]
 	for _, name := range required {
 		pins := apps[name]
 		switch {
-		case name == checknames.MergeBotCheck:
+		case checknames.MergeAdmissionCheck(name):
 			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
 				continue
 			}
@@ -310,7 +310,7 @@ func RequiredCheckStartedAt(repo string, reads CheckReads, required []string, ap
 	for _, name := range required {
 		pins := apps[name]
 		switch {
-		case name == checknames.MergeBotCheck:
+		case checknames.MergeAdmissionCheck(name):
 			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
 				continue
 			}

@@ -981,6 +981,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_staging_claims":             {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_staging_prefixes":           {Class: RowSecurityServer, Holds: "a repository and the pull requests of a staging, until the table is dropped", Requests: true},
 	"merge_bot_tree_claims":                {Class: RowSecurityServer, Holds: "a repository"},
+	"merge_bot_weekly_reds":                {Class: RowSecurityServer, Holds: "a repository, test receipts and one pending merge"},
 	"merge_group_cancel_calls":             {Class: RowSecurityServer, Holds: "a repository and a CI run"},
 	"merge_group_cancel_events":            {Class: RowSecurityServer, Holds: "a repository, a branch and a commit"},
 	"merge_group_cancel_runs":              {Class: RowSecurityServer, Holds: "a repository, a branch and a CI run"},

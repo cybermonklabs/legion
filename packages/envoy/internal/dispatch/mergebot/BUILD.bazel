@@ -42,6 +42,8 @@ go_library(
         "staging_selection.go",
         "tree_check_record.go",
         "types.go",
+        "weekly_external.go",
+        "weekly_observe.go",
         "weekly_red.go",
         "window_ci_serving.go",
     ],

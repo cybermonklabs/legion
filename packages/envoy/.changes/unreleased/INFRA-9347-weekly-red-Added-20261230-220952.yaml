@@ -1,0 +1,7 @@
+kind: Added
+body: |
+  Dispatch can read weekly uncached test results and report which merges it
+  would hold. Enforcement is off by default.
+time: 2026-12-30T22:09:52Z
+custom:
+  Issue: INFRA-9347

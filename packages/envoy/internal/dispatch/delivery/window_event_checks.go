@@ -25,7 +25,7 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 		maps.DeleteFunc(set, func(name, _ string) bool { return mergewindow.IsMergeOutputCheck(name) })
 	}
 	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool {
-		if run.Name == checknames.MergeBotCheck && run.AppID != mergewindow.MergeBotApp {
+		if checknames.MergeAdmissionCheck(run.Name) && run.AppID != mergewindow.MergeBotApp {
 			_, unread := head.Touched(run.Name)
 			return unread
 		}

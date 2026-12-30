@@ -43,6 +43,10 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 
 const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 
+func (w LandWrites) CheckWritesFit(ctx context.Context, posts int) (bool, error) {
+	return mergewindow.CheckWritesFit(ctx, w.pool, checksScope, posts)
+}
+
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, error) {
 	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {

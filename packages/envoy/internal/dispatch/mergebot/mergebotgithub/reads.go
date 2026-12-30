@@ -527,7 +527,7 @@ func (r Reads) checkApp() (int64, error) {
 	return app, nil
 }
 
-func (r Reads) mergeBotCheckRuns(ctx context.Context, repo, head string) (int64, []githubapp.CheckRun, error) {
+func (r Reads) mergeBotCheckRuns(ctx context.Context, repo, head, check string) (int64, []githubapp.CheckRun, error) {
 	app, err := r.checkApp()
 	if err != nil {
 		return 0, nil, err
@@ -540,13 +540,13 @@ func (r Reads) mergeBotCheckRuns(ctx context.Context, repo, head string) (int64,
 	if err != nil {
 		return 0, nil, err
 	}
-	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, checknames.MergeBotCheck)
+	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, check)
 	return app, runs, err
 }
 
 // MergeBotCheck reads the conclusion of the latest merge-bot check posted by the writer App.
 func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
-	app, runs, err := r.mergeBotCheckRuns(ctx, repo, head)
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, head, checknames.MergeBotCheck)
 	if err != nil {
 		return "", err
 	}
@@ -561,7 +561,7 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 
 // CheckRunForPost finds the writer App's completed check for this exact post.
 func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	app, runs, err := r.mergeBotCheckRuns(ctx, repo, post.HeadSHA)
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, post.HeadSHA, post.Name)
 	if err != nil {
 		return 0, err
 	}

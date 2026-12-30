@@ -16,25 +16,32 @@ func healthyState() State {
 	return State{Version: 1, Latest: fixtureTime, Reds: map[Key]Red{redCase: observedRed}}
 }
 
+const passingXML = `<testsuite><testcase classname="service" name="TestRed"/></testsuite>`
+const failingXML = `<testsuite><testcase classname="service" name="TestRed"><failure/></testcase></testsuite>`
+
 func verifiedFix() Proof {
-	return Proof{Candidate: candidate, Version: 1, Fixes: []Fix{{
+	return Proof{Candidate: candidate, Version: 1, Complete: true, Fixes: []Fix{{
 		Red: observedRed, At: redCase,
-		Base: []Execution{{Uncached: true, Executed: true, Status: "FAILED"}},
-		Tree: []Execution{{Uncached: true, Executed: true, Status: "PASSED"}},
+		Base: []Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: failingXML}},
+		Tree: []Execution{{Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML}},
 	}}}
 }
 
 func TestAdmissionHoldsWithoutVerifiedFix(t *testing.T) {
-	for _, name := range []string{"missing", "skipped", "retry passed after failure", "wrong base", "wrong tree", "new red"} {
+	for _, name := range []string{"missing", "skipped", "no case XML", "incomplete attempt list", "retry passed after failure", "wrong base", "wrong tree", "new red"} {
 		t.Run(name, func(t *testing.T) {
 			state, proof := healthyState(), verifiedFix()
 			switch name {
 			case "missing":
 				proof.Fixes = nil
 			case "skipped":
-				proof.Fixes[0].Tree[0].Executed = false
+				proof.Fixes[0].Tree[0].TestXML = `<testsuite><testcase classname="service" name="TestRed"><skipped/></testcase></testsuite>`
+			case "no case XML":
+				proof.Fixes[0].Tree[0].TestXML = ""
+			case "incomplete attempt list":
+				proof.Complete = false
 			case "retry passed after failure":
-				proof.Fixes[0].Tree = append([]Execution{{Uncached: true, Executed: true, Status: "FAILED"}}, proof.Fixes[0].Tree...)
+				proof.Fixes[0].Tree = append([]Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: failingXML}}, proof.Fixes[0].Tree...)
 			case "wrong base":
 				proof.Base = "other-base"
 			case "wrong tree":

@@ -195,6 +195,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err := l.store.ConfirmMerge(ctx, id, layers, found); err != nil {
 		return unitOpen, "", nil, err
 	}
+	l.weeklyConfirmed(ctx, l.b.latest[l.s.Repo].snapshot.DefaultBranch)
 	l.b.noteMissingTrailers(l.s, layers, commits)
 	return unitLanded, layers[len(layers)-1].Commit, nil, nil
 }
@@ -385,8 +386,15 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
+	weekly, admitted := l.weeklyAdmission(ctx, seen.snapshot.DefaultBranch, mainAt, unit, stack)
+	if !admitted {
+		return false, "", nil
+	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
+		return false, "", err
+	}
+	if err := l.reserveWeekly(ctx, weekly, id, unit); err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {
@@ -396,6 +404,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
+		}
+	}
+	if weekly.gate != nil && weekly.gate.Enforce {
+		if err := currentWeeklyBase(ctx, l.reads, l.s.Repo, seen.snapshot.DefaultBranch, mainAt); err != nil {
+			return false, "", l.revokeAfter(ctx, id, "the base changed before submission", err)
+		}
+		if err := weekly.state.Current(l.b.now(), weekly.gate.MaxAge); err != nil {
+			return false, "", l.revokeAfter(ctx, id, "the weekly receipt no longer authorizes submission", err)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
@@ -428,6 +444,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err := l.store.ConfirmMerge(ctx, id, layers, false); err != nil {
 		return false, "", err
 	}
+	l.weeklyConfirmed(ctx, seen.snapshot.DefaultBranch)
 	l.b.noteMissingTrailers(l.s, layers, []Commit{squash})
 	return true, commit, nil
 }

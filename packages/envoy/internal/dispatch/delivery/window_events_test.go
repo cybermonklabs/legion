@@ -271,7 +271,7 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	window := CIWindow{Repos: []string{"acme/widgets"}}
-	required := []string{"ci-ok", "lint", "e2e", "merge-bot", "merge-window", "Legion merge order"}
+	required := []string{"ci-ok", "lint", "e2e", "merge-bot", "merge-window", "Legion merge order", "weekly-red"}
 	open := func(t *testing.T, number int, head string) {
 		t.Helper()
 		seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", number, head, required...)
@@ -318,20 +318,25 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 		{name: "a run whose record holds no completed_at", setup: func(t *testing.T) { open(t, 23, headG) }, head: headG,
 			runs: []laneRun{{"ci-ok", 931, "success", ""}},
 			want: []string{"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded"}},
-		{name: "only the other pinned App's merge-bot is journaled",
+		{name: "only the other pinned App's merge admission checks are journaled",
 			setup: func(t *testing.T) { open(t, 25, headH) }, head: headH,
 			runs: []laneRun{
 				{"merge-bot", 941, "failure", "2026-12-19T05:51:00Z"},
 				{"merge-bot", 951, "failure", "2026-12-19T05:52:00Z"},
 				{"merge-bot", 961, "success", "2026-12-19T05:53:00Z"},
+				{"weekly-red", 971, "failure", "2026-12-19T05:54:00Z"},
+				{"weekly-red", 981, "success", "2026-12-19T05:55:00Z"},
 			},
-			appIDs: map[int64]int64{941: 15368, 951: 5341240, 961: 12345},
-			want:   []string{"acme/widgets #25 check_run head=" + headH + " github:941 at=2026-12-19T05:51:00Z"}},
+			appIDs: map[int64]int64{941: 15368, 951: 5341240, 961: 12345, 971: 5341240, 981: 15368},
+			want: []string{
+				"acme/widgets #25 check_run head=" + headH + " github:941 at=2026-12-19T05:51:00Z",
+				"acme/widgets #25 check_run head=" + headH + " github:981 at=2026-12-19T05:55:00Z",
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.setup(t)
 			if tc.appIDs != nil {
-				if _, err := pool.Exec(ctx, `update merge_window_repositories set required_check_apps = '{"merge-bot":[15368,5341240]}' where repo = 'acme/widgets'`); err != nil {
+				if _, err := pool.Exec(ctx, `update merge_window_repositories set required_check_apps = '{"merge-bot":[15368,5341240],"weekly-red":[15368,5341240]}' where repo = 'acme/widgets'`); err != nil {
 					t.Fatal(err)
 				}
 			}

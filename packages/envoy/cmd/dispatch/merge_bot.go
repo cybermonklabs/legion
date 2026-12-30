@@ -55,6 +55,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
 	stagingReads := reads.ForStaging(slog.Default())
+	writes := mergebotgithub.NewLandWrites(writer.gitHub, pool, writer)
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
@@ -67,7 +68,8 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        api.NewMergeBotTeller(deps),
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
+		Writes:        writes,
+		WeeklyRed:     mergeBotWeeklyRedGates(boot.MergeBotWeeklyRed, records, writes),
 	}
 	if boot.MergeBotFast {
 		bot.Intervals = mergebot.FastIntervals()

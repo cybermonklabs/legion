@@ -271,7 +271,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]
 	for _, name := range required {
 		pins := apps[name]
 		switch {
-		case name == checknames.MergeBotCheck:
+		case checknames.MergeAdmissionCheck(name):
 			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
 				continue
 			}

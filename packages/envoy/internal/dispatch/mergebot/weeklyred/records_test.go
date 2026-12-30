@@ -9,10 +9,10 @@ import (
 const (
 	label          = "//service:service_test"
 	configuration  = "linux-amd64"
-	failureDigest  = "166b44cbc9e210973616d15bee764a467ea62db31a7a95dfce5da101cd29caefc"
+	failureDigest  = "66b44cbc9e210973616d15bee764a467ea62db31a7a95dfce5da101cd29caefc"
 	failureAttempt = `{"configuration":"linux-amd64","run":1,"shard":1,"attempt":1,"status":"FAILED","case_counts":{"executed":1,"skipped":0,"passed":0},"failed_cases":[["service","TestRed","` + failureDigest + `"]]}`
 	passingAttempt = `{"configuration":"linux-amd64","run":1,"shard":1,"attempt":2,"status":"PASSED","case_counts":{"executed":1,"skipped":0,"passed":1},"failed_cases":[]}`
-	fixtureStart   = `{"uncached":true,"local_cached_test_attempts":0,"remote_cached_test_attempts":0,"completeness":{"by_hand":[]},"tests":{`
+	fixtureStart   = `{"uncached":true,"local_cached_test_attempts":0,"remote_cached_test_attempts":0,"completeness":{"complete":true,"by_hand":[]},"tests":{`
 )
 
 var fixtureTime = time.Date(2026, 12, 28, 20, 0, 0, 0, time.UTC)
@@ -39,7 +39,7 @@ func TestWeeklyRecordRetainsFailedFirstAttempt(t *testing.T) {
 func TestPartialWeeklyRecordKeepsEarlierRedAndAddsItsOwn(t *testing.T) {
 	state := State{}
 	state.Apply(fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+failureAttempt+`]}}}`))
-	partial := fixtureStart + `"//service:shell_test":{"attempts":[{"configuration":"linux-amd64","run":1,"shard":2,"attempt":1,"status":"FAILED","case_counts":{"executed":0,"skipped":0,"passed":0},"failed_cases":[]}]}}}`
+	partial := strings.Replace(fixtureStart, `"complete":true`, `"complete":false`, 1) + `"//service:shell_test":{"attempts":[{"configuration":"linux-amd64","run":1,"shard":2,"attempt":1,"status":"FAILED","case_counts":{"executed":0,"skipped":0,"passed":0},"failed_cases":[]}]}}}`
 	state.Apply(fixtureRecord(t, "partial-week-2", partial))
 	if got := state.Reds[redCase]; got.RunID != "week-1" {
 		t.Fatalf("earlier red after partial run = %+v, want week-1", got)
@@ -86,5 +86,70 @@ func TestClearOnlyClearsVerifiedEntryAtItsVersion(t *testing.T) {
 	otherCase := Key{Target: label, Configuration: configuration, Shard: 1, Classname: "service", Name: "TestOther"}
 	if got := state.Reds[otherCase]; len(state.Reds) != 1 || got.RunID != "week-1" {
 		t.Fatalf("clear erased the unrelated red: %+v", state.Reds)
+	}
+}
+
+func TestPartialWeeklyRecordCannotRenewCompleteRunFreshness(t *testing.T) {
+	healthy := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+passingAttempt+`]}}}`)
+	created := fixtureTime.Add(8 * 24 * time.Hour)
+	partial, err := ReadRecord("week-2", created, strings.NewReader(`{"uncached":true,"local_cached_test_attempts":0,"remote_cached_test_attempts":0,"completeness":{"by_hand":[]},"tests":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state State
+	state.Apply(healthy)
+	state.Apply(partial)
+	if !state.Latest.Equal(fixtureTime) || state.Current(created, 8*24*time.Hour) == nil {
+		t.Fatalf("the partial run renewed the gate's freshness: %+v", state)
+	}
+}
+
+func TestIncompleteFailureInventoryKeepsTheReportedCase(t *testing.T) {
+	missing := strings.Replace(failureAttempt, `"executed":1`, `"executed":2`, 1)
+	record := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+missing+`]}}}`)
+	if record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("missing failure identities must hold admission and preserve the reported red: %+v", record)
+	}
+}
+
+func TestBuildFailureBlocksAsIncompleteEvidence(t *testing.T) {
+	noBuild := `{"configuration":"linux-amd64","run":1,"shard":1,"attempt":1,"status":"FAILED_TO_BUILD","case_counts":{"executed":0,"skipped":0,"passed":0},"failed_cases":[]}`
+	record := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+noBuild+`]}}}`)
+	if record.Complete || len(record.Reds) != 0 {
+		t.Fatalf("a build failure must hold admission without inventing a test case: %+v", record)
+	}
+}
+
+func TestMalformedWeeklyAttemptKeepsEarlierValidRed(t *testing.T) {
+	malformed := strings.Replace(passingAttempt, `"PASSED"`, `"DONE"`, 1)
+	data := fixtureStart + `"` + label + `":{"attempts":[` + failureAttempt + `,` + malformed + `]}}}`
+	record, err := ReadRecord("week-1", fixtureTime, strings.NewReader(data))
+	if err == nil || record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("malformed attempt must hold admission and preserve the earlier red: %+v, %v", record, err)
+	}
+}
+
+func TestWeeklyRecordAcceptsMultipleFailureDetailsForOneCase(t *testing.T) {
+	withDetails := strings.Replace(failureAttempt, `]]`, `],["service","TestRed","`+strings.Repeat("0", 64)+`"]]`, 1)
+	record := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+withDetails+`]}}}`)
+	if !record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("two failure details for one case: %+v", record)
+	}
+}
+
+func TestWeeklyRecordRetainsFailuresWithoutNamedCases(t *testing.T) {
+	for name, fields := range map[string]string{
+		"process failed without case counts": `,"process_status":"FAILED"`,
+		"all reported cases were skipped":    `,"case_counts":{"executed":0,"skipped":1,"passed":0},"failed_cases":[]`,
+		"process failed after its last case": `,"case_counts":{"executed":2,"skipped":0,"passed":2},"failed_cases":[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			attempt := `{"configuration":"linux-amd64","run":1,"shard":1,"attempt":1,"status":"FAILED"` + fields + `}`
+			record := fixtureRecord(t, "week-1", fixtureStart+`"`+label+`":{"attempts":[`+attempt+`]}}}`)
+			target := Key{Target: label, Configuration: configuration, Shard: 1}
+			if !record.Complete || len(record.Reds) != 1 || record.Reds[0] != target {
+				t.Fatalf("failed target without a named case: %+v", record)
+			}
+		})
 	}
 }

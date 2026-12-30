@@ -1,8 +1,12 @@
 package weeklyred
 
 import (
-	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -17,37 +21,171 @@ type Red struct {
 	RunID string
 }
 
-type Record struct{}
-
-type State struct {
-	Version int64
-	Latest  time.Time
-	Problem string
-	Reds    map[Key]Red
+// Record holds observations from one immutable weekly object.
+type Record struct {
+	ID       string
+	Created  time.Time
+	Complete bool
+	Reds     []Key
 }
 
-func ReadRecord(string, time.Time, io.Reader) (Record, error) { return Record{}, nil }
-func (*State) Apply(Record)                                   {}
-func (*State) Clear(int64, []Red) bool                        { return false }
+type caseCounts struct {
+	Executed *int `json:"executed"`
+	Skipped  *int `json:"skipped"`
+	Passed   *int `json:"passed"`
+}
 
-type Candidate struct{ Repo, Base, Tree string }
-type Execution struct {
-	Uncached, Executed bool
-	Status             string
+type attempt struct {
+	Configuration string      `json:"configuration"`
+	Run           *int        `json:"run"`
+	Shard         *int        `json:"shard"`
+	Number        *int        `json:"attempt"`
+	Status        string      `json:"status"`
+	Counts        *caseCounts `json:"case_counts"`
+	Failures      [][]string  `json:"failed_cases"`
 }
-type Fix struct {
-	Red        Red
-	At         Key
-	Base, Tree []Execution
-}
-type Proof struct {
-	Candidate
-	Version int64
-	Fixes   []Fix
-}
-type Permit struct{ Fixes []Red }
-type ReadFix func(context.Context, Candidate, int64) (Proof, error)
 
-func Admit(context.Context, State, Candidate, time.Time, time.Duration, ReadFix) (Permit, error) {
-	return Permit{}, nil
+type receipt struct {
+	Uncached     bool `json:"uncached"`
+	LocalCached  *int `json:"local_cached_test_attempts"`
+	RemoteCached *int `json:"remote_cached_test_attempts"`
+	Tests        map[string]struct {
+		Attempts []attempt `json:"attempts"`
+	} `json:"tests"`
+	Completeness struct {
+		Complete bool      `json:"complete"`
+		ByHand   *[]string `json:"by_hand"`
+	} `json:"completeness"`
+}
+
+// ReadRecord decodes a receipt. The object store supplies its identity and creation time.
+func ReadRecord(id string, created time.Time, r io.Reader) (Record, error) {
+	var raw receipt
+	if err := decode(r, &raw); err != nil {
+		return Record{}, fmt.Errorf("weekly receipt %s: %w", id, err)
+	}
+	if id == "" || created.IsZero() || raw.Tests == nil || raw.Completeness.ByHand == nil ||
+		!raw.Uncached || !zeroCount(raw.LocalCached) || !zeroCount(raw.RemoteCached) {
+		return Record{}, fmt.Errorf("weekly receipt %s does not establish its identity, inventory and zero cached attempts", id)
+	}
+	result := Record{ID: id, Created: created, Complete: raw.Completeness.Complete}
+	var problems []error
+	executed := 0
+	byHand := make(map[string]bool, len(*raw.Completeness.ByHand))
+	for _, label := range *raw.Completeness.ByHand {
+		byHand[label] = true
+	}
+	for label, test := range raw.Tests {
+		if !validLabel(label) || test.Attempts == nil {
+			problems = append(problems, fmt.Errorf("weekly receipt %s: invalid target %q or missing attempts", id, label))
+			continue
+		}
+		if len(test.Attempts) == 0 && !byHand[label] {
+			result.Complete = false
+		}
+		executed += len(test.Attempts)
+		seen := make(map[attemptIdentity]bool)
+		for _, attempt := range test.Attempts {
+			reds, err := attempt.reds(label, seen)
+			result.Reds = append(result.Reds, reds...)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("weekly receipt %s target %s: %w", id, label, err))
+				continue
+			}
+			switch attempt.Status {
+			case "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING", "NO_STATUS":
+				result.Complete = false
+			}
+			if attempt.Counts != nil && len(attempt.Failures) < *attempt.Counts.Executed-*attempt.Counts.Passed {
+				result.Complete = false
+			}
+		}
+	}
+	result.Complete = result.Complete && executed > 0 && len(problems) == 0
+	return result, errors.Join(problems...)
+}
+
+func zeroCount(count *int) bool { return count != nil && *count == 0 }
+
+func validLabel(label string) bool {
+	return (strings.HasPrefix(label, "//") || strings.HasPrefix(label, "@") && strings.Contains(label, "//")) &&
+		!strings.ContainsAny(label, " \t\r\n")
+}
+
+type attemptIdentity struct {
+	configuration       string
+	run, shard, attempt int
+}
+
+func (a attempt) reds(label string, seen map[attemptIdentity]bool) ([]Key, error) {
+	if a.Configuration == "" || a.Run == nil || *a.Run < 0 || a.Shard == nil || *a.Shard < 0 ||
+		a.Number == nil || *a.Number < 0 || a.Counts != nil && !a.Counts.valid() {
+		return nil, errors.New("attempt identity or case counts are invalid")
+	}
+	id := attemptIdentity{a.Configuration, *a.Run, *a.Shard, *a.Number}
+	if seen[id] {
+		return nil, errors.New("receipt repeats an attempt")
+	}
+	seen[id] = true
+	key := Key{Target: label, Configuration: a.Configuration, Shard: *a.Shard}
+	switch a.Status {
+	case "PASSED":
+		if len(a.Failures) != 0 || a.Counts != nil && *a.Counts.Passed != *a.Counts.Executed {
+			return nil, errors.New("passing attempt includes a failed case")
+		}
+		return nil, nil
+	case "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING", "NO_STATUS":
+		if len(a.Failures) == 0 {
+			return nil, nil
+		}
+		return a.caseReds(key)
+	case "FAILED", "FLAKY", "TIMEOUT":
+		if len(a.Failures) == 0 {
+			return []Key{key}, nil
+		}
+		return a.caseReds(key)
+	default:
+		return nil, fmt.Errorf("unknown attempt status %q", a.Status)
+	}
+}
+
+func (a attempt) caseReds(key Key) ([]Key, error) {
+	reds := make([]Key, 0, len(a.Failures))
+	seen := make(map[Key]bool, len(a.Failures))
+	for _, failure := range a.Failures {
+		if len(failure) != 3 || failure[1] == "" || !validDigest(failure[2]) {
+			return nil, errors.New("invalid failed case tuple")
+		}
+		key.Classname, key.Name = failure[0], failure[1]
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		reds = append(reds, key)
+	}
+	return reds, nil
+}
+
+func (c caseCounts) valid() bool {
+	return c.Executed != nil && c.Passed != nil && c.Skipped != nil &&
+		*c.Passed >= 0 && *c.Skipped >= 0 && *c.Executed >= *c.Passed
+}
+
+func validDigest(digest string) bool {
+	if len(digest) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
+}
+
+func decode(r io.Reader, value any) error {
+	d := json.NewDecoder(r)
+	if err := d.Decode(value); err != nil {
+		return err
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return errors.New("expected exactly one JSON document")
+	}
+	return nil
 }

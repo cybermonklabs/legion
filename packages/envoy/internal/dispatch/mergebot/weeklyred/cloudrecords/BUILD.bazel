@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cloudrecords",
+    srcs = ["reader.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/weeklyred/cloudrecords",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mergebot/weeklyred",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//iterator",
+        "@org_golang_google_api//option",
+    ],
+)

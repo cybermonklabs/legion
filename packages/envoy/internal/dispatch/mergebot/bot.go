@@ -344,6 +344,7 @@ func (b *Bot) Step(ctx context.Context) {
 				b.latest[repo] = seen
 			}
 		}
+		b.observeWeekly(ctx, repo, now)
 		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: claim the outcome step", "repo", repo, "error", err)
