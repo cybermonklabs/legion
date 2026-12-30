@@ -404,7 +404,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	entry, err := kv.GetFromLeader(read, key)
+	entry, err := kv.GetListedFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}

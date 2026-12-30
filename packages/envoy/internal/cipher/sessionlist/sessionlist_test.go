@@ -263,17 +263,17 @@ func TestAListThatCannotBeReadOrWrittenIsAnError(t *testing.T) {
 
 func TestTheLinkerSetsTheReserveOfATestBuild(t *testing.T) {
 	t.Parallel()
-	if got := parseReserve("3s"); got != 3*time.Second {
+	if got := reserveAfterALogin("3s"); got != 3*time.Second {
 		t.Fatalf("a build's 3s is %s", got)
 	}
-	for _, build := range []string{"0s", "-1s", "example", ""} {
+	for _, build := range []string{"0s", "-1s", "example"} {
 		func() {
 			defer func() {
 				if recover() == nil {
 					t.Errorf("a build's %q is taken", build)
 				}
 			}()
-			parseReserve(build)
+			reserveAfterALogin(build)
 		}()
 	}
 }

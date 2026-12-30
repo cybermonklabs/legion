@@ -791,6 +791,11 @@ func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
 	}
 	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
 	s.Running, s.Queued = group(nil), group(nil)
+	for _, refs := range [][]CheckRunRef{s.CheckRuns, s.CheckRunsByApp} {
+		for i := range refs {
+			refs[i].Status = ""
+		}
+	}
 	for _, name := range s.Passed.Checks {
 		if untold[name] {
 			names = append(names, name)

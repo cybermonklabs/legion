@@ -27,6 +27,7 @@ const (
 )
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
 	deadline := s.clock.Now().Add(recordBudget)
 	var retryErr error
@@ -43,7 +44,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
-	fromLeader := false
+	fromLeader, refused := false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -66,10 +67,16 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		switch {
 		case err == nil:
 			rev = entry.Revision()
-		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader && b.hasHeldOnlyMutation():
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):
@@ -127,6 +134,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		} else if err != nil {
 			return err
 		}
+		if rev == 0 {
+			_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
+			})
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				return err
+			}
+		}
 		if s.casHook != nil {
 			s.casHook(key)
 		}
@@ -149,6 +164,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
