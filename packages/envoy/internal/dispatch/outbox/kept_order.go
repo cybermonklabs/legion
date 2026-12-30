@@ -18,7 +18,11 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-var errKeptCopiesAhead = errors.New("the role's live holder was not given every kept copy up to this one")
+var (
+	errKeptCopiesAhead   = errors.New("the role's live holder was not given every kept copy up to this one")
+	errKeptLaneClaimed   = fmt.Errorf("a walk of the role's kept lane holds a claim: %w", errKeptCopiesAhead)
+	errKeptCopyInProcess = fmt.Errorf("the stream is still storing another send of the copy: %w", errKeptCopiesAhead)
+)
 
 const keptLookBound = time.Second
 
@@ -211,7 +215,7 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 		return false, fmt.Errorf("read the drain cursor of role %s's kept lane: %w", role, err)
 	}
 	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) {
-		return false, errKeptCopiesAhead
+		return false, errKeptLaneClaimed
 	}
 	known := order.of(role)
 	after := max(cursor.Cursor.Kept, known.handedTo(holder))
@@ -226,6 +230,9 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 	switch {
 	case none:
 		return true, nil
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		err := handover.giveKept(deps, sender, role, item, keptAt)
+		return err == nil, err
 	case err != nil && searched.Through != known.searched.Through && reads.Err() == nil:
 		return false, nil
 	case err != nil:
@@ -240,7 +247,8 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 		if keptAt.Before(since) {
 			since = keptAt
 		}
-	case time.Now().After(since.Add(cmp.Or(stored.Keep.For, roleholder.KeptRoleWindow))):
+	case decoded && kept.Source != item.Source,
+		time.Now().After(since.Add(cmp.Or(stored.Keep.For, roleholder.KeptRoleWindow))):
 		order.handed(role, holder, stored.Sequence)
 		return false, nil
 	case !decoded || !keptByAnOutbox(role, stored, kept):
@@ -249,16 +257,23 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 		handover = forwardOf(role, kept, resolution, nil, resolvedAt)
 	}
 	if handover.skip == "" {
-		kept.KeptAt = new(since.UnixMilli())
-		switch err := <-handover.forward(deps, sender, kept); {
-		case errors.Is(err, bus.ErrDuplicateInProcess):
-			return false, errKeptCopiesAhead
-		case err != nil:
-			return false, fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, kept.EventID, holder, err)
+		if err := handover.giveKept(deps, sender, role, kept, since); err != nil {
+			return false, err
 		}
 	}
 	order.handed(role, holder, stored.Sequence)
 	return reached, nil
+}
+
+func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept contracts.Envelope, since time.Time) error {
+	kept.KeptAt = new(since.UnixMilli())
+	switch err := <-f.forward(deps, sender, kept); {
+	case errors.Is(err, bus.ErrDuplicateInProcess):
+		return errKeptCopyInProcess
+	case err != nil:
+		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, kept.EventID, f.holder, err)
+	}
+	return nil
 }
 
 func keptCopyStart(stored bus.StoredMessage) time.Time {

@@ -184,7 +184,8 @@ type Deps struct {
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
 	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
 	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
-	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
+	// the standby's wait for the current hold to lapse, the pauses of a handover behind a keep
+	// (keptHandoverPause), and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder

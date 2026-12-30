@@ -2517,7 +2517,10 @@ lane. The handover behind a keep goes on, slice after slice, for as long as each
 crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
 messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice and each copy, since the role can change hands meanwhile. The holder's later events wait behind it,
-so the handovers of one role in a batch end at `keptHandoverBound`, 5 seconds in all. The event whose copy
+so the handovers of one role in a batch end at `keptHandoverBound`, 5 seconds in all. A handover that
+meets a copy the stream is still storing for another sender, or a walk's claim, pauses for
+`keptHandoverPause`, 50 ms, and goes on inside that bound. Its pauses for a claim end after
+`keptClaimPauses`, half a second. The event whose copy
 they did not reach stays pending, and its next try goes on from there. The search for an
 expiry notice goes on in the outbox's next pass.
 

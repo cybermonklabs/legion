@@ -308,7 +308,11 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
 //     its key is known once it has settled: without that key its session would see the comment twice
 //     if it claims the role later. One that the relay sends only once this copy is out of the way
-//     holds nothing back (goesBeforeTheCopy);
+//     holds nothing back (goesBeforeTheCopy). A copy that the outbox itself gives to holder waits
+//     only for an attempt that can name holder (copyWaitsForIntentAttempt), as a copy sent straight
+//     to it does: any other would hold holder's later events for as long as it is retried. The
+//     session of such an attempt sees the comment twice where it claims the role before the lane's
+//     cursor has passed the copy;
 //   - otherwise the copy goes out carrying, for each session a mention of the comment named, the
 //     key of that session's settled mention (mentionAttempt.heldKey,
 //     contracts.Envelope.MentionDedupeKeys), a failed one only where it is of the copy's own event
@@ -331,7 +335,13 @@ func decideRoleIntentCopy(
 		if taken && (read.target == "role:"+role || holder != "" && read.sessionID != nil && *read.sessionID == holder) {
 			return true, nil, nil
 		}
-		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
+		if read.state == model.DeliveryStatePending {
+			if holder != "" && deps.RoleSender == nil {
+				pending = pending || read.mayNameSession(holder) && copyWaitsForIntentAttempt(ctx, deps, read, holder)
+			} else {
+				pending = pending || read.goesBeforeTheCopy() && !read.abandoned
+			}
+		}
 		if read.sessionID == nil || *read.sessionID == holder || !taken && (read.state != model.DeliveryStateFailed || !read.ofEvent) {
 			continue
 		}

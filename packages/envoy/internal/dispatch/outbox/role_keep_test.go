@@ -633,7 +633,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepFollowsTheCopiesOnItsLaneToTheHolde
 	}
 }
 
-func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(t *testing.T) {
+func TestACopyKeptForARoleClaimedUnderTheKeepPassesACallersCopyUnderItsKey(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "kept-behind-a-callers-copy", "ses_claimed_behind_a_callers_copy"
@@ -659,28 +659,13 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
-	attempts, failure, _ := eventState(t, rig.database, kept.ID)
-	if publishedAt(t, rig.database, kept.ID) != nil || attempts != 0 || failure != nil {
-		t.Fatalf("the kept event is published %t with attempt_count %d and publish_error %s, want it pending with no attempt counted: the live holder does not have it",
-			publishedAt(t, rig.database, kept.ID) != nil, attempts, publishFailure(failure))
-	}
-	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
-		t.Fatalf("the holder was handed %v, want nothing: the caller's copy under %s leads the lane, and only the role's drain hands that over", eventIDs(taken), keptKey)
+	rig.requirePublished(t, "the kept event", kept.ID)
+	if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{keptKey}) {
+		t.Fatalf("the holder was handed %v, want %s alone: the caller's copy under the same key is another message, and only the role's drain hands it over", taken, keptKey)
 	}
 	copies := keptLane(t, rig.client, role)
 	if len(copies) != 2 || envelopeOf(t, copies[0]).EventID != caller.EventID || envelopeOf(t, copies[1]).EventID != keptKey {
 		t.Fatalf("role %s's kept lane holds %d copies, want the caller's copy before Dispatch's %s", role, len(copies), keptKey)
-	}
-
-	walkedThrough(t, rig, role, copies[0])
-	dueNow(t, rig.database, kept.ID)
-	outbox.scan(context.Background(), unfenced{})
-	rig.requirePublished(t, "the kept event", kept.ID)
-	if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{keptKey}) {
-		t.Fatalf("the holder was handed %v once the role's drain had passed the caller's copy, want %s", taken, keptKey)
-	}
-	if left := keptLane(t, rig.client, role); len(left) != len(copies) {
-		t.Fatalf("role %s's kept lane holds %d copies after the event was sent again, want the same %d", role, len(left), len(copies))
 	}
 }
 

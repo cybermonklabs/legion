@@ -335,7 +335,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 
 // forward is the one request a role destination makes of its holder's agent subject, which the
 // route's own send makes and the handover behind a keep makes for each copy it hands over
-// (send, giveNextKeptCopy).
+// (send, giveKept).
 //
 // It goes to the holder as a listener's role forward carries it: its topic the role's, its event
 // id unchanged, and its dedupe key the one contracts.RoleForwardDedupeKey names for this holder -
@@ -482,9 +482,13 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // roleForward.msgID in cmd/listener/role_lane.go makes of a Dispatch envelope). Whichever of the two
 // forwards arrives second is collapsed by the stream's duplicate window and by the holder's own
 // dedupe key, so the holder takes exactly one. It leaves the lane to the listener where a walk's
-// claim is outstanding on it, or where a copy of another sender that has not expired comes next: that
-// copy's receipt and its end are the listener's to write. An expired copy is passed over, whoever
-// kept it, as the drain passes it over, and so is one whose actor is the holder.
+// claim stays outstanding on it (keptClaimPauses), or where an unexpired copy of a Dispatch message
+// that no outbox kept comes next, a takeover's copy for one: that copy has a place in the order of
+// its owner, and its receipt and its end are the listener's to write. A copy of any other source is
+// passed over and stays the listener's to give, since no event of Dispatch is ordered behind it. An
+// expired copy is passed over too, whoever kept it, as the drain passes it over, and so is one whose
+// actor is the holder. Where the lane's newest copy cannot be read, item itself is forwarded, under
+// the id that its copy's forward would carry.
 //
 // The copies stay on the lane as they are and no cursor is written for them: the cursor and the drain
 // stay the authority for a holder that claims later, which is why what this outbox's own handovers
@@ -566,14 +570,30 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // whose copy it leaves is sent again and goes on from there.
 const keptHandoverBound = 5 * time.Second
 
+// Another handover's send of a copy, and most walks, end within milliseconds, so a handover waits for
+// them here rather than leave its event to the next try (mentionPendingDelay). A walk can also hold
+// its claim until the claim's window ends (bus.KeptRoleClaimWindow), so the waits for a claim end
+// after keptClaimPauses.
+const (
+	keptHandoverPause = 50 * time.Millisecond
+	keptClaimPauses   = 500 * time.Millisecond
+)
+
 // handOverKeptCopy gives the role's holder the lane's copies one after the other, up to and including
 // item's (giveNextKeptCopy), within what is left of the role's keptHandoverBound in this batch. Only
 // the forward it is waiting for when that time ends can run past it, for its acknowledgement window
-// (roleForwardAckTimeout). handOverKept judges its failures.
+// (roleForwardAckTimeout). Where the stream is still storing another send of a copy, or a walk holds
+// a claim on the lane, it waits keptHandoverPause, reads again and goes on, inside that same bound.
+// handOverKept judges its failures.
 func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
 	if deps.KeptLanes == nil {
 		return nil
 	}
+	pauses := deps.Clock
+	if pauses == nil {
+		pauses = clock.Real()
+	}
+	forClaims := keptClaimPauses
 	for {
 		left := handed.left(role)
 		if left <= 0 {
@@ -582,9 +602,21 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 		began := time.Now()
 		reached, err := giveNextKeptCopy(ctx, left, deps, sender, role, item, keptAt, handed.order)
 		handed.spend(role, time.Since(began))
-		if reached || err != nil {
+		if err == nil && !reached {
+			continue
+		}
+		claimed := errors.Is(err, errKeptLaneClaimed)
+		pause := min(keptHandoverPause, handed.left(role))
+		if claimed && forClaims <= 0 || !claimed && !errors.Is(err, errKeptCopyInProcess) || pause <= 0 {
 			return err
 		}
+		if claimed {
+			forClaims -= pause
+		}
+		if err := pauses.Sleep(ctx, pause); err != nil {
+			return err
+		}
+		handed.spend(role, pause)
 	}
 }
 
