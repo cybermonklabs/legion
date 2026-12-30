@@ -241,6 +241,7 @@ type checkWaitResult struct {
 	summary    cistore.Summary
 	generation uint64
 	attemptIDs map[string]int64
+	evidence   checkWaitEvidence
 	merged     bool
 }
 
@@ -270,17 +271,20 @@ func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait liste
 	if json.Unmarshal([]byte(envelope.Payload), &summary) != nil {
 		return
 	}
-	order := cievidence.CompareAttemptIDs(latest.attemptIDs, settlement.CheckRuns, func(run listenerwire.CheckWaitRun) (string, int64) {
-		return run.Name, run.ID
-	})
-	if order == cievidence.AttemptSetOlder || (order == cievidence.AttemptSetEqual && settlement.Generation <= latest.generation) {
-		latest.merged = mergeCheckWaitEvidence(&latest.summary, latest.summary, summary) || latest.merged
-		return
-	}
 	if latest.payload != "" {
-		preferred := summary
+		held, incoming := latest.evidence, checkWaitEvidenceOf(summary)
+		if held.primary == nil {
+			held = checkWaitEvidenceOf(latest.summary)
+		}
+		order := cievidence.CompareAttemptIDs(latest.attemptIDs, settlement.CheckRuns, func(run listenerwire.CheckWaitRun) (string, int64) {
+			return run.Name, run.ID
+		})
+		if order == cievidence.AttemptSetOlder || (order == cievidence.AttemptSetEqual && settlement.Generation <= latest.generation) {
+			latest.merged = latest.mergeEvidence(&latest.summary, held, incoming, summary.Statuses) || latest.merged
+			return
+		}
 		primaryChanged := mergeCheckWaitSummary(latest.summary, &summary)
-		latest.merged = mergeCheckWaitEvidence(&summary, preferred, latest.summary) || primaryChanged
+		latest.merged = latest.mergeEvidence(&summary, incoming, held, latest.summary.Statuses) || primaryChanged
 	}
 	latest.payload = envelope.Payload
 	latest.summary = summary
@@ -332,24 +336,133 @@ func mergeCheckWaitSummary(held cistore.Summary, incoming *cistore.Summary) bool
 	return true
 }
 
-func mergeCheckWaitEvidence(reply *cistore.Summary, preferred, other cistore.Summary) bool {
-	appRuns := mergeCheckWaitAppRuns(reply.CheckRuns, preferred, other)
-	concluded := mergeCheckWaitConcluded(reply.CheckRuns, preferred, other)
-	statusChanged := mergeCheckWaitStatuses(other.Statuses, &reply.Statuses)
-	changed := statusChanged || !slices.Equal(reply.CheckRunsByApp, appRuns) || !slices.Equal(reply.ConcludedRuns, concluded)
-	reply.CheckRunsByApp = appRuns
+type checkWaitObservedRun struct {
+	cistore.CheckRunRef
+	group                string
+	groupGeneration      uint64
+	conclusionGeneration uint64
+}
+
+type checkWaitEvidence struct {
+	primary []checkWaitObservedRun
+	apps    []checkWaitObservedRun
+	prior   []checkWaitObservedRun
+}
+
+func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
+	groups := checkWaitReportedGroups(summary)
+	observe := func(run cistore.CheckRunRef, group string) checkWaitObservedRun {
+		if explicit := checkWaitConclusionGroup(cievidence.Conclusion(run.Conclusion)); explicit != "" {
+			group = explicit
+		}
+		return checkWaitObservedRun{
+			CheckRunRef: run, group: group, groupGeneration: summary.Generation, conclusionGeneration: summary.Generation,
+		}
+	}
+	evidence := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(summary.CheckRuns))}
+	for _, run := range summary.CheckRuns {
+		evidence.primary = append(evidence.primary, observe(run, groups[run.Name]))
+	}
+	evidence.apps = evidence.primary
+	if len(summary.CheckRunsByApp) != 0 {
+		primaryGroups := make(map[uint64]string, len(evidence.primary))
+		for _, run := range evidence.primary {
+			primaryGroups[run.ID] = run.group
+		}
+		evidence.apps = make([]checkWaitObservedRun, 0, len(summary.CheckRunsByApp))
+		for _, run := range summary.CheckRunsByApp {
+			evidence.apps = append(evidence.apps, observe(run, primaryGroups[run.ID]))
+		}
+	}
+	for _, run := range summary.ConcludedRuns {
+		evidence.prior = append(evidence.prior, observe(cistore.CheckRunRef{Name: run.Name, ID: run.ID, Conclusion: run.Conclusion}, run.Group))
+	}
+	return evidence
+}
+
+func mergeCheckWaitRun(held, incoming checkWaitObservedRun) checkWaitObservedRun {
+	if incoming.ID > held.ID {
+		return incoming
+	}
+	if incoming.ID == 0 || incoming.ID < held.ID {
+		return held
+	}
+	if held.AppID == 0 {
+		held.AppID = incoming.AppID
+	}
+	if incoming.group != "" && (held.group == "" || incoming.groupGeneration > held.groupGeneration) {
+		held.group, held.groupGeneration = incoming.group, incoming.groupGeneration
+	}
+	compatible := func(conclusion string) bool {
+		return held.group == "" || held.group == checkWaitConclusionGroup(cievidence.Conclusion(conclusion))
+	}
+	if !compatible(held.Conclusion) {
+		held.Conclusion = ""
+	}
+	if incoming.Conclusion != "" && compatible(incoming.Conclusion) && (held.Conclusion == "" || incoming.conclusionGeneration > held.conclusionGeneration) {
+		held.Conclusion, held.conclusionGeneration = incoming.Conclusion, incoming.conclusionGeneration
+	}
+	return held
+}
+
+func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef) bool {
+	primary := make(map[string]checkWaitObservedRun, len(reply.CheckRuns))
+	for _, runs := range [][]checkWaitObservedRun{preferred.primary, other.primary} {
+		for _, run := range runs {
+			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run)
+		}
+	}
+	next := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(reply.CheckRuns))}
+	for _, run := range reply.CheckRuns {
+		next.primary = append(next.primary, primary[run.Name])
+	}
+
+	next.apps = mergeCheckWaitAppRuns(primary, preferred.apps, other.apps)
+	apps := make([]cistore.CheckRunRef, 0, len(next.apps))
+	for _, run := range next.apps {
+		apps = append(apps, run.CheckRunRef)
+	}
+	if slices.Equal(apps, reply.CheckRuns) {
+		apps = nil
+	}
+
+	prior := make(map[string]checkWaitObservedRun)
+	for _, runs := range [][]checkWaitObservedRun{preferred.prior, preferred.primary, other.prior, other.primary} {
+		for _, run := range runs {
+			if run.ID >= primary[run.Name].ID || run.group == "" || cievidence.Conclusion(run.Conclusion).RanNothing() ||
+				(run.Conclusion == "" && run.group == "skipped") {
+				continue
+			}
+			prior[run.Name] = mergeCheckWaitRun(prior[run.Name], run)
+		}
+	}
+	var concluded []cistore.ConcludedRunRef
+	groups := checkWaitReportedGroups(*reply)
+	for _, run := range reply.CheckRuns {
+		previous, found := prior[run.Name]
+		if !found {
+			continue
+		}
+		next.prior = append(next.prior, previous)
+		conclusion := run.Conclusion
+		if conclusion == "" && (groups[run.Name] == "" || groups[run.Name] == "skipped") {
+			conclusion = primary[run.Name].Conclusion
+		}
+		if cievidence.Conclusion(conclusion).RanNothing() {
+			concluded = append(concluded, cistore.ConcludedRunRef{Name: run.Name, ID: previous.ID, Conclusion: previous.Conclusion, Group: previous.group})
+		}
+	}
+	slices.SortFunc(concluded, func(a, b cistore.ConcludedRunRef) int { return strings.Compare(a.Name, b.Name) })
+	statusChanged := mergeCheckWaitStatuses(otherStatuses, &reply.Statuses)
+	changed := statusChanged || !slices.Equal(reply.CheckRunsByApp, apps) || !slices.Equal(reply.ConcludedRuns, concluded)
+	reply.CheckRunsByApp = apps
 	reply.ConcludedRuns = concluded
+	latest.evidence = next
 	return changed
 }
 
-func mergeCheckWaitAppRuns(primary []cistore.CheckRunRef, preferred, other cistore.Summary) []cistore.CheckRunRef {
-	runsOf := func(summary cistore.Summary) []cistore.CheckRunRef {
-		if len(summary.CheckRunsByApp) != 0 {
-			return summary.CheckRunsByApp
-		}
-		return summary.CheckRuns
-	}
-	sets := [][]cistore.CheckRunRef{runsOf(preferred), runsOf(other)}
+func mergeCheckWaitAppRuns(primary map[string]checkWaitObservedRun, preferred, other []checkWaitObservedRun) []checkWaitObservedRun {
+	sets := [][]checkWaitObservedRun{preferred, other}
 	appOf := make(map[uint64]uint64)
 	for _, runs := range sets {
 		for _, run := range runs {
@@ -358,89 +471,26 @@ func mergeCheckWaitAppRuns(primary []cistore.CheckRunRef, preferred, other cisto
 			}
 		}
 	}
-	primaryIDs := make(map[string]uint64, len(primary))
-	for _, run := range primary {
-		primaryIDs[run.Name] = run.ID
-	}
-	preferredIDs := make(map[string]uint64, len(preferred.CheckRuns))
-	for _, run := range preferred.CheckRuns {
-		preferredIDs[run.Name] = run.ID
-	}
-	preferredGroups := checkWaitReportedGroups(preferred)
 	type key struct {
 		name string
 		app  uint64
 	}
-	latest := make(map[key]cistore.CheckRunRef)
+	latest := make(map[key]checkWaitObservedRun)
 	for _, runs := range sets {
 		for _, run := range runs {
 			if run.AppID == 0 {
 				run.AppID = appOf[run.ID]
 			}
-			if run.AppID == 0 && primaryIDs[run.Name] != run.ID {
+			if run.AppID == 0 && primary[run.Name].ID != run.ID {
 				continue
 			}
 			k := key{run.Name, run.AppID}
-			held := latest[k]
-			if run.ID > held.ID {
-				latest[k] = run
-			} else if run.ID != 0 && run.ID == held.ID && held.Conclusion == "" && run.Conclusion != "" {
-				group := preferredGroups[run.Name]
-				if preferredIDs[run.Name] == run.ID && group != "" && group != checkWaitConclusionGroup(cievidence.Conclusion(run.Conclusion)) {
-					continue
-				}
-				held.Conclusion = run.Conclusion
-				latest[k] = held
-			}
+			latest[k] = mergeCheckWaitRun(latest[k], run)
 		}
 	}
-	merged := slices.Collect(maps.Values(latest))
-	slices.SortFunc(merged, func(a, b cistore.CheckRunRef) int {
+	return slices.SortedFunc(maps.Values(latest), func(a, b checkWaitObservedRun) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
 	})
-	if slices.Equal(merged, primary) {
-		return nil
-	}
-	return merged
-}
-
-func mergeCheckWaitConcluded(primary []cistore.CheckRunRef, preferred, other cistore.Summary) []cistore.ConcludedRunRef {
-	skipped := make(map[string]uint64)
-	for _, run := range primary {
-		if cievidence.Conclusion(run.Conclusion).RanNothing() {
-			skipped[run.Name] = run.ID
-		}
-	}
-	if len(skipped) == 0 {
-		return nil
-	}
-	latest := make(map[string]cistore.ConcludedRunRef, len(skipped))
-	keep := func(run cistore.ConcludedRunRef) {
-		if run.ID < skipped[run.Name] && run.ID > latest[run.Name].ID {
-			latest[run.Name] = run
-		}
-	}
-	for _, settlement := range []cistore.Summary{preferred, other} {
-		for _, run := range settlement.ConcludedRuns {
-			keep(run)
-		}
-		groups := checkWaitReportedGroups(settlement)
-		for _, run := range settlement.CheckRuns {
-			conclusion := cievidence.Conclusion(run.Conclusion)
-			if conclusion.RanNothing() {
-				continue
-			}
-			group := checkWaitConclusionGroup(conclusion)
-			if conclusion == "" && groups[run.Name] != "skipped" {
-				group = groups[run.Name]
-			}
-			if group == "" {
-				continue
-			}
-			keep(cistore.ConcludedRunRef{Name: run.Name, ID: run.ID, Conclusion: run.Conclusion, Group: group})
-		}
-	}
-	return slices.SortedFunc(maps.Values(latest), func(a, b cistore.ConcludedRunRef) int { return strings.Compare(a.Name, b.Name) })
 }
 
 func checkWaitReportedGroups(summary cistore.Summary) map[string]string {

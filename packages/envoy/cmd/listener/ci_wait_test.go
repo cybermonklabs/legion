@@ -432,6 +432,20 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			wantApps:  []cistore.CheckRunRef{{Name: "build", ID: 20, AppID: 7}},
 		},
 		{
+			name: "same App run takes a newer conclusion from a stale check set",
+			observations: []string{
+				`"generation":8,"check_runs":[{"name":"build","id":30,"app_id":1,"conclusion":"success"}]`,
+				`"generation":3,"check_runs":[{"name":"build","id":20,"app_id":2,"conclusion":"success"}]`,
+				`"generation":4,"check_runs":[{"name":"build","id":20,"app_id":2,"conclusion":"failure"}]`,
+				`"generation":2,"check_runs":[{"name":"build","id":20,"app_id":2,"conclusion":"success"}]`,
+			},
+			wantRunID: 30,
+			wantApps: []cistore.CheckRunRef{
+				{Name: "build", ID: 30, AppID: 1, Conclusion: "success"},
+				{Name: "build", ID: 20, AppID: 2, Conclusion: "failure"},
+			},
+		},
+		{
 			name: "skipped rerun",
 			observations: []string{
 				`"generation":9,"check_runs":[{"name":"build","id":20,"conclusion":"failure"}],"failed":{"count":1,"checks":["build"]}`,
@@ -448,6 +462,35 @@ func TestCIWaitPreservesIndependentSettlementEvidence(t *testing.T) {
 			},
 			wantRunID:     21,
 			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Group: "failed"}},
+		},
+		{
+			name: "legacy observation of the skipped run keeps the prior verdict",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"skipped":{"count":1,"checks":["build"]},"concluded_runs":[{"name":"build","id":20,"conclusion":"failure","group":"failed"}]`,
+				`"generation":4,"check_runs":[{"name":"build","id":21}],"skipped":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID:     21,
+			wantApps:      []cistore.CheckRunRef{{Name: "build", ID: 21, Conclusion: "skipped"}},
+			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
+		},
+		{
+			name: "explicit neutral result replaces the same skipped run",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"skipped":{"count":1,"checks":["build"]},"concluded_runs":[{"name":"build","id":20,"conclusion":"failure","group":"failed"}]`,
+				`"generation":4,"check_runs":[{"name":"build","id":21,"conclusion":"neutral"}],"skipped":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID: 21,
+		},
+		{
+			name: "a newer observation corrects the retained prior verdict",
+			observations: []string{
+				`"generation":3,"check_runs":[{"name":"build","id":20,"conclusion":"success"}],"passed":{"count":1,"checks":["build"]}`,
+				`"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"skipped"}],"skipped":{"count":1,"checks":["build"]}`,
+				`"generation":4,"check_runs":[{"name":"build","id":20,"conclusion":"failure"}],"failed":{"count":1,"checks":["build"]}`,
+				`"generation":2,"check_runs":[{"name":"build","id":20,"conclusion":"success"}],"passed":{"count":1,"checks":["build"]}`,
+			},
+			wantRunID:     21,
+			wantConcluded: []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}},
 		},
 		{
 			name: "newer status on a stale check attempt",
