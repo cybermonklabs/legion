@@ -324,7 +324,8 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
+		if isLegionHandoffSubject(msg.Subject) || bus.ListenerOwnLaneOf(msg.Subject) != "" || bus.IsReaderOwnLane(msg.Subject) ||
+			cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
 			message.finalize(false)
 			return
 		}

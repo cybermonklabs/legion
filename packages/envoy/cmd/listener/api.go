@@ -602,7 +602,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Role = request.Role
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
-		if item.Source != "dispatch" || dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == "" {
+		dispatchRefusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source")
+		if item.Source != "dispatch" || dispatchRefusal == "" {
 			if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 				return
@@ -620,8 +621,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		switch item.Source {
 		case "dispatch":
-			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
+			if dispatchRefusal != "" {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, dispatchRefusal, "source")
 				return
 			}
 		default:

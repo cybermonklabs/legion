@@ -208,8 +208,7 @@ func handedToNoSession(subject string) bool {
 	if _, noticeLane := bus.ControllerNoticeRole(subject); noticeLane {
 		return false
 	}
-	return strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) || isExceptionsTopic(subject) ||
-		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject)
+	return strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) || isExceptionsTopic(subject)
 }
 
 func routeSourceRefusal(client *bus.Client, source, sourceSession, subject string) (refusal, field string) {
