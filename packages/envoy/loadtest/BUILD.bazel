@@ -1196,6 +1196,7 @@ go_test(
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
     },  # keep
     services = ["postgres_dispatch"],
+    shard_count = 4,
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
