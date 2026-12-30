@@ -202,8 +202,7 @@ The three share one module, which pins their dependency versions, and one image;
   A viewer that sees every row omits project and conversation predicates, but every source must still exist.
 
 - The ask, ask-list, Inbox and comment-thread reads of the API send a fixed number of round trips, whatever number of asks, replies, edits, answers or backlinks they answer with.
-  Each read sends its independent statements as one batch per stage, so a side read queues into its stage's batch and sends no statement of its own, but for two reads after the stages.
-  `GET /api/v2/comments/{id}?include=blocks` reads the comment's own blocks one statement at a time, and their number is fixed too.
+  Each read sends its independent statements as one batch per stage, so a side read queues into its stage's batch and sends no statement of its own, but for one read after the stages.
   A read of one ask or one comment asks the document service, once, for the block that its anchor stands at (`docs.PositionOf`), which can read the database; no list does.
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
   The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
@@ -213,6 +212,10 @@ The three share one module, which pins their dependency versions, and one image;
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
   A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
   At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
+
+- A references read loads the nodes at the far ends of its edges in one round trip: `internal/dispatch/refs` queues one statement for each kind of node and sends them as one batch (`nodeRead`).
+  So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
+  A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
 
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.
@@ -448,7 +451,7 @@ The three share one module, which pins their dependency versions, and one image;
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
-  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
+  Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
@@ -537,6 +540,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
@@ -724,6 +728,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
+  Those facts hold what the event asks of its reader (`session.ExpiryAsks`), because delivery waits where it cannot answer a question yet, and a record that kept only the projects would tell of a message that delivery still holds back.
+  They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
+  An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
@@ -759,6 +766,34 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
 
+- Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
+  What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
+  Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
+  A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
+  A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
+  `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
+  A session that a post's own text or address names stays.
+  The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title or directory, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
+  `dispatch` there says that the frame does not tell the agent; Dispatch's API tells it to a reader who may see it.
+  Such a frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
+  A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
+  While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and an edge listener asks for that one too.
+  Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
+  A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
+  The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
+
+- An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
+  The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.
+  The socket cuts the stored event for the projects that the header names, builds the notice of the result and compares the two byte for byte (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
+  Then it takes the header off and cuts the result again for its own token.
+  The session gets that event where its frame fits the max payload without the header, and otherwise a new notice of it, whose `size` and `frame_size` count neither what was taken out nor the header.
+  A notice of a Dispatch event without the header is from a relay whose cut the socket does not know.
+  It goes on unchanged where it is the notice of the event as the socket's own token cuts it, and the socket sends and builds nothing else from the stored event then: two different cuts can leave the same length, so the notice does not show what the relay took out.
+  A relay that is not at the edge sends to the session itself, so it names no projects.
+  The socket holds any other notice of an event that the session may get, a notice whose stored event it cannot read, and one whose `Envoy-Projects` is not one list as the relay writes it.
+  So while a relay and a socket run builds that make different notices of one event, the socket holds the notice and the message stays unacknowledged: the relay sends it again, after a delay that grows to 30 seconds, until the two run builds that agree.
+  The message is lost where `ENVOY_NOTIFICATIONS` drops it before that, at 72 hours.
+
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
@@ -779,6 +814,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Other leased writes can run without such a check.
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
+
+- Dispatch parks an event that the merge window cannot apply only after the delivery's other work has its final answer.
+  A handback required by that other work is decided before any park is attempted.
+  Parking uses a bounded context with the delivery's identity and lease fence, since the intake context can end before settlement.
+  A refused lease fence hands the message back at any delivery count; other park failures hand it back below the limit and are logged before the message ends at the limit.
+  An event already recorded as applied ends as `ack`; a malformed event or one finally parked ends as `give_up`, even when both acknowledge the message to NATS.
+  If a committed park's answer is lost, a later delivery can end as `ack` while the repair debt remains.
 
 - The daemon's intake, the listener and Dispatch's readers of events take only the messages that their own consumer delivered, and answer no other (`natsconn.OwnDeliveries`).
   A reader that acknowledges nothing does not go by that check: nats.go's watchers of a key-value bucket, the reader of the marks' owners (`markstore.Owner.Changes`), and the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`), which fails that one read on a message of another consumer.
@@ -938,6 +980,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
+
+- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
+  A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
+  `POST /api/v2/me/capability-checks` names no fence rule for a step: the check is itself a write, so a daemon's epoch is judged before any step is, and no command raises a fence.
+  Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
+  The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
+  The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline but no request values, and its renewal and release stay independent of a refused daemon write.
+  The records that a card's own run writes (its request, frame, sources and end) keep their request-derived Legion fence context.
+  A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
+  The options of the store package that add or remove another commit step leave the check on a daemon write's transaction.
+  The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
+  No raise to a higher epoch passes while any registry row of a build without the fence stands, live or not yet pruned, and a trigger of the database refuses such a build's registration while a fence is above 0.
+  A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.

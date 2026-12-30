@@ -286,6 +286,8 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -1418,7 +1420,18 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		}
 		captures = append(captures, flushCapture(flush))
 	}
+	flush := ledger.flushFor(room)
+	repaired := flush != nil && len(flush.repairs) > 0
 	ledger.flushes = nil
+	settled := ended
+	ended = func(err error) {
+		if !repaired && errors.As(err, new(*store.BeforeCommitError)) {
+			advanced = false
+		}
+		if settled != nil {
+			settled(err)
+		}
+	}
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}

@@ -590,6 +590,12 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // Commit runs the queue, commits with the written documents' rooms locked, and publishes the
 // documents and the events. A write that fails rolls back the whole transaction and publishes
 // nothing.
+//
+// A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
+// among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
+// returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
+// no room fails. When the commit itself returns any other error its outcome is taken as unknown, so
+// the rooms the transaction wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -654,6 +660,10 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
+		if errors.As(err, new(*store.BeforeCommitError)) {
+			l.Discard()
+			return err
+		}
 		l.fail(err)
 		l.flushes = nil
 		return err

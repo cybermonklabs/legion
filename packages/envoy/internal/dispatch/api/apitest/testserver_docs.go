@@ -21,6 +21,9 @@ type DocsTestOptions struct {
 	BrowserPeers          bool
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
+
+	AfterConditionalEditAdmission func(artifactID string)
+	AfterSettleVersionWrite       func(room string) error
 }
 
 func DocsTestPersistence(options DocsTestOptions, database *store.Store) docs.VersionedStore {
@@ -44,4 +47,13 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
 	return deps
+}
+
+func DocsTestServiceHooks(options DocsTestOptions, service *docs.Service) {
+	if options.AfterConditionalEditAdmission != nil {
+		service.AfterConditionalEditAdmissionForTest(options.AfterConditionalEditAdmission)
+	}
+	if options.AfterSettleVersionWrite != nil {
+		service.AfterSettleVersionWriteForTest(options.AfterSettleVersionWrite)
+	}
 }
