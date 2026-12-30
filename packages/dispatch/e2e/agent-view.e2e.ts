@@ -28,6 +28,7 @@ import {
   rebuildThroughResubscribe,
   replyToDirectPost,
   setAgentStreamResponder,
+  takeDirectPost,
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
