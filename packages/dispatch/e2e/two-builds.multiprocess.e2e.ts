@@ -589,14 +589,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
     ...(drawsMedia
-      ? [{
-          route: "/issues/:key/*" as const,
-          shows: (page: Page) => [
-            page.getByRole("heading", { name: "rollout.wav" }),
-            page.locator("audio[controls][data-file-view-drawn]"),
-          ],
-          url: `${issue}/artifacts/${seed.issueTone}`,
-        }]
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
       : []),
     {
       addsNoAsset: true,
