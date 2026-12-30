@@ -682,6 +682,25 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function rowsSince(
+  history: AgentHistory,
+  messages: readonly AgentStreamMessage[],
+  conversation: string | undefined,
+  sessionID: string
+): number | undefined {
+  if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
+  const first = conversation === `session:${sessionID}`;
+  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  let since: number | undefined =
+    first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
+  if (since === undefined) {
+    for (const { at } of messages) since = since === undefined ? at : Math.min(since, at);
+  }
+  if (since === undefined) return undefined;
+  for (const gap of history.gaps) since = Math.max(since, gap.newer.at);
+  return since;
+}
+
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
   if (top.kind === "start") return undefined;

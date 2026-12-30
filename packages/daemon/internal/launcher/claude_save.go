@@ -368,7 +368,8 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 	}
 	for {
 		if reopened := k.conn.Reopened(); reopened != k.reopened {
-			k.reopened, k.hostRecords.confirmed = reopened, confirmedPrefix{}
+			k.reopened = reopened
+			k.readAgain()
 		}
 		if err := k.confirmSaved(ctx, rows, records); err != nil || k.conn.Reopened() == k.reopened {
 			return err

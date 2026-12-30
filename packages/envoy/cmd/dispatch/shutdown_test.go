@@ -37,9 +37,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -504,7 +506,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -513,7 +515,7 @@ func (p *stallingPublisher) Connected() bool { return true }
 
 func (p *stallingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *stallingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *stallingPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	p.once.Do(func() { close(p.entered) })
@@ -523,7 +525,7 @@ func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (p *stallingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -693,7 +695,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	publisher := connectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -737,8 +739,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	app := testGitHubApp(t, githubServer.URL)
 
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -751,7 +753,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	t.Cleanup(stopIntakes)
 	consumer := func() *natsgo.ConsumerInfo {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return nil
 		}
@@ -828,11 +830,11 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
-func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
+func connectEventPublisher(t *testing.T, natsURL string) *envoybustest.Client {
 	t.Helper()
-	publisher, err := bus.Connect([]string{natsURL},
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	publisher, err := envoybustest.Connect([]string{natsURL},
+		envoybustest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("connect the event publisher: %v", err)
 	}
@@ -844,8 +846,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -855,8 +857,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -1445,6 +1447,7 @@ type dispatchProcess struct {
 	databaseURL  string
 	budget       int
 	earlierBuild bool
+	requests     context.Context
 }
 
 type outputs []labelledProcess
@@ -1505,6 +1508,7 @@ type dispatchOptions struct {
 	OwnProcessGroup bool
 	Without         []string
 	HeldStderr      *os.File
+	Stderr          *os.File
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1519,6 +1523,17 @@ func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
 
 func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settleDelay time.Duration) *dispatchProcess {
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
+}
+
+func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
+	t.Helper()
+	listed := storetest.OutsideTurn()
+	for _, line := range p.serverLines() {
+		opener, _ := line.Field("opener")
+		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		}
+	}
 }
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
@@ -1539,6 +1554,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
+	if options.Stderr != nil {
+		cmd = exec.Command("/bin/sh", "-c", `exec 2>&3 3>&-; exec "$0"`, binary)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.Stderr)
+	}
 	port := options.BindPort
 	var held *cmdtest.HeldPort
 	if port == 0 {
@@ -1566,12 +1585,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
-			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 				t.Fatalf("provision private-projects bucket: %v", err)
 			}
-			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 				t.Fatalf("provision CI evidence streams: %v", err)
 			}
 		}
@@ -1618,10 +1637,17 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	t.Cleanup(func() {
+		if process.Process != nil {
+			process.requireListedOutsideTurn(t)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	})
+	return process
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1672,11 +1698,11 @@ const exitCauseLines = 5
 
 const dispatchOutputHeading = "Dispatch's output:"
 
-func untilTheBinaryGivesUp() (context.Context, context.CancelFunc) {
+func untilTheBinaryGivesUp(ctx context.Context) (context.Context, context.CancelFunc) {
 	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		return context.WithDeadline(context.Background(), end)
+		return context.WithDeadline(ctx, end)
 	}
-	return context.Background(), func() {}
+	return ctx, func() {}
 }
 
 func (p *dispatchProcess) healthyOrGiveUp() error {
@@ -1688,7 +1714,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx, cancel := untilTheBinaryGivesUp()
+	ctx, cancel := untilTheBinaryGivesUp(context.Background())
 	defer cancel()
 	var failed error
 	listened := false
@@ -1830,7 +1856,7 @@ func (p *dispatchProcess) call(t *testing.T, method, path, body string, status i
 }
 
 func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
-	return p.tryCallWithin(context.Background(), method, path, body, status)
+	return p.tryCallWithin(p.requestContext(), method, path, body, status)
 }
 
 func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
@@ -1855,8 +1881,15 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
+func (p *dispatchProcess) requestContext() context.Context {
+	if p.requests == nil {
+		return context.Background()
+	}
+	return p.requests
+}
+
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	ctx, cancel := untilTheBinaryGivesUp()
+	ctx, cancel := untilTheBinaryGivesUp(p.requestContext())
 	defer cancel()
 	return p.trySendWithin(ctx, method, path, body, header)
 }
@@ -1896,8 +1929,23 @@ func (p *dispatchProcess) createIssue(t *testing.T) (key, artifactID string) {
 	return issue.Key, issue.PrimaryArtifactID
 }
 
+func waitForSearchUpkeepToApplyTheIssueOf(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "search upkeep to activate and apply every mark of the issue of document "+artifactID, func() (bool, bool) {
+		var applied bool
+		if err := database.Pool.QueryRow(context.Background(), `select
+			coalesce((select activated_at is not null and marking from search_upkeep_state), false)
+			and not exists (select from search_upkeep_marks where source = any($1) and key = (select issue_key from artifacts where id = $2))`,
+			upkeep.OwnSources, artifactID).Scan(&applied); err != nil {
+			t.Fatalf("read search upkeep's state and the marks of the issue of document %s: %v", artifactID, err)
+		}
+		return applied, applied
+	})
+}
+
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
+	waitForSearchUpkeepToApplyTheIssueOf(t, database, artifactID)
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if !settlementOwed(t, database, artifactID) {
@@ -2000,7 +2048,8 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 }
 
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	query := schemapage.Query()
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
 func markdown(editor *docstest.Peer) string {

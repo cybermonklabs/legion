@@ -187,7 +187,7 @@ func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, read asking.ReadBack) bool {
-	if h.refusePersonPod(w, r, "handing the ask to another person") {
+	if h.refusePersonPod(w, r, ToHandOn) {
 		return false
 	}
 	if err := RefuseNobodyAsked(named); err != nil {
