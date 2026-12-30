@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -250,14 +251,11 @@ func liveEventNeedsProjection(kind string) bool {
 	return contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-const (
-	liveEventReaderSQL  = `(select arg from record_visibility)`
-	liveEventSessionSQL = `(case when ` + directConversationEventSQL + ` then ` + directConversationSessionSQL + `
-		when e.type = 'user_agent_state.updated' then e.payload->>'session_id' end)`
-)
+const liveEventReaderSQL = `(select arg from record_visibility)`
 
 var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
-	when ` + liveEventSessionSQL + ` is not null then ` + access.SessionContentClause(liveEventSessionSQL, liveEventReaderSQL) + `
+	when e.type = '` + agentMarkEvent + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
 	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
 	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
 
@@ -271,7 +269,7 @@ func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, e
 		event := relayed.Event
 		sees, known := true, true
 		if !seesAll {
-			sees, known = seesEventProjects(d.viewer, event)
+			sees, known = seesEvent(caller, d.viewer, event)
 		}
 		switch {
 		case !sees:
@@ -318,7 +316,20 @@ func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, e
 	return hidden, nil
 }
 
-func seesEventProjects(viewer model.Viewer, event model.Event) (sees, known bool) {
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees, known bool) {
+	stored, _ := event.Payload.(json.RawMessage)
+	switch event.Type {
+	case wireevents.GitHubRepositoryInvalidatedEvent:
+		return true, true
+	case "priority.updated":
+		return viewer.Open, true
+	case model.RoleUndeliveredEventType:
+		return true, false
+	case agentMarkEvent:
+		var mark model.UserAgentStateEventPayload
+		return true, caller.Credential.Holds(model.ScopePerson) && json.Unmarshal(stored, &mark) == nil &&
+			viewer.Person != "" && model.CanonicalLogin(mark.Login) == viewer.Person
+	}
 	if event.Project == "" {
 		return true, false
 	}
@@ -329,7 +340,6 @@ func seesEventProjects(viewer model.Viewer, event model.Event) (sees, known bool
 	if field == "" {
 		return true, true
 	}
-	stored, _ := event.Payload.(json.RawMessage)
 	var payload map[string]any
 	if json.Unmarshal(stored, &payload) != nil {
 		return true, false

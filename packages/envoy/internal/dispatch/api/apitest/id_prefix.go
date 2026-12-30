@@ -32,6 +32,11 @@ func SeedExec(t testing.TB, database *store.Store, what, query string, args ...a
 	}
 }
 
+func SeedFilledSessionPairs(t testing.TB, database *store.Store) {
+	t.Helper()
+	SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+}
+
 func StoreRankOrder(t *testing.T, database *store.Store, project, setting string) {
 	t.Helper()
 	SeedExec(t, database, project+"'s delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)

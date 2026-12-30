@@ -47,6 +47,7 @@ go_library(
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/live",

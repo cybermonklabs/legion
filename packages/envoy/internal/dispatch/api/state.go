@@ -241,9 +241,11 @@ type userAgentStateInput struct {
 	Pinned        *bool    `json:"pinned"`
 }
 
+const agentMarkEvent = "user_agent_state.updated"
+
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 	return model.Event{
-		Type:    "user_agent_state.updated",
+		Type:    agentMarkEvent,
 		Actor:   actor,
 		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
 	}

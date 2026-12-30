@@ -284,6 +284,9 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive,
 	}
 	world.equip(t, service, iap)
+	apitest.SeedFilledSessionPairs(t, raw)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to a person who sees no private project",
+		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.PlannerSessionID, callerOutsider)
 	return world
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -28,6 +29,7 @@ import (
 )
 
 const (
+	dave        = "dave@example.com"
 	vaultWords  = "words that only VAULT may read"
 	vaultAgent  = "01a0e090-4848-7473-acc5-0000000000aa"
 	openAgent   = "01a0e090-4848-7473-acc5-0000000000bb"
@@ -57,8 +59,8 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer) *privacyRig {
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
 	rig.lostProjectRig = newLostProjectRigOn(t, database, false, testserver.TestServerOptions{AgentStream: rig.source}, rig.held.Listen)
-	for _, login := range []string{bob, carol} {
-		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
+	for login, kind := range map[string]string{bob: "full", carol: "full", dave: "restricted"} {
+		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, kind, "OPEN")
 	}
 	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
 		rig.place(t, agent, placed[0])
@@ -66,7 +68,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer) *privacyRig {
 		rig.source.SetReplay(agent, agentstream.Frame(vaultFrame))
 		rig.source.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[%s]}`, agent, vaultFrame)))
 	}
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedFilledSessionPairs(t, rig.Database)
 	return rig
 }
 
@@ -150,27 +152,37 @@ func directMessage(agent, body string) model.Event {
 }
 
 type writtenEvent struct {
-	name   string
-	event  model.Event
-	hidden bool
+	name          string
+	event         model.Event
+	full, limited bool
 }
 
 func (rig *privacyRig) everyKind() []writtenEvent {
 	open, vault := &rig.public, &rig.vault
+	const id = "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a11"
+	mark := func(login, agent string) model.Event {
+		return model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: login, SessionID: agent}}
+	}
 	return []writtenEvent{
-		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: map[string]any{"body": "hello"}}, false},
-		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}, true},
-		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *vault, "to": vaultWords}}, true},
-		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": vaultWords}}, true},
-		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": "done"}}, false},
-		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"to": vaultWords}}, true},
-		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *vault, "check_issue": *open, "surface": vaultWords}}, true},
-		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *open, "check_issue": *open}}, false},
-		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), true},
-		{"a conversation with a public agent", directMessage(openAgent, "hello"), false},
-		{"a mark on a hidden agent", model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: bob, SessionID: vaultAgent}}, true},
-		{"a mark on a public agent", model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: carol, SessionID: openAgent}}, false},
-		{"an event of no known project", model.Event{Type: "priority.updated", Payload: model.PriorityEventPayload{ID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a11", Change: "created"}}, true},
+		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: map[string]any{"body": "hello"}}, true, true},
+		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}, false, false},
+		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *vault, "to": vaultWords}}, false, false},
+		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": vaultWords}}, false, false},
+		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": "done"}}, true, true},
+		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"to": vaultWords}}, false, false},
+		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *vault, "check_issue": *open, "surface": vaultWords}}, false, false},
+		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *open, "check_issue": *open}}, true, true},
+		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
+		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
+		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
+		{"another person's mark on a hidden agent", mark(bob, vaultAgent), false, false},
+		{"a full member's own mark on a hidden agent", mark(carol, vaultAgent), true, false},
+		{"a limited member's own mark on a hidden agent", mark(dave, vaultAgent), false, true},
+		{"a mark on a public agent", mark(carol, openAgent), true, true},
+		{"a change of a priority", model.Event{Type: "priority.updated", Payload: model.PriorityEventPayload{ID: id, Change: "created"}}, true, false},
+		{"a repository that GitHub took away", model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Payload: wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{"1"}}}, true, true},
+		{"the references of a document", model.Event{Type: "references.published", Payload: model.ReferencesPublishedEventPayload{ArtifactID: id, Version: 1}}, false, false},
+		{"a change of a group", model.Event{Type: "access_group.changed", Payload: model.AccessGroupEventPayload{Name: vaultWords, Change: model.AccessGroupCreated}}, false, false},
 	}
 }
 
@@ -205,7 +217,7 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			statements := &apitest.PoolStatements{}
 			rig := newPrivacyRig(t, statements)
 			rig.putVaultUnderPublic(t)
-			pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol)}
+			pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol), dave: rig.open(t, dave)}
 			since := apitest.EventHead(t, rig.Database)
 			if !replayed {
 				for _, page := range pages {
@@ -217,9 +229,10 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			for _, written := range rig.everyKind() {
 				id := rig.append(t, written.event)
 				names[id] = written.name
-				want[bob] = append(want[bob], id)
-				if !written.hidden {
-					want[carol] = append(want[carol], id)
+				for login, gets := range map[string]bool{bob: true, carol: written.full, dave: written.limited} {
+					if gets {
+						want[login] = append(want[login], id)
+					}
 				}
 			}
 			retitled := rig.retitleVault(t)
@@ -229,8 +242,8 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			if replayed {
 				for login, page := range pages {
 					page.subscribe(t, &since)
-					if page.rereads != 0 {
-						t.Errorf("%s's page was told to read again, want a complete replay behind a newest event that carol may not see", login)
+					if again := page.rereads != 0; again != (login == dave) {
+						t.Errorf("%s's page was told to read again: %t, want that for the limited member alone, whatever the newest event is", login, again)
 					}
 				}
 			}
@@ -250,7 +263,7 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 				}
 			}
 			if asked := asksOfReaders(statements.Since(from)); replayed && len(asked) > 2*len(pages) {
-				t.Errorf("two replays asked %d times what their readers may see, want one statement for a page of events", len(asked))
+				t.Errorf("%d replays asked %d times what their readers may see, want one statement for a page of events", len(pages), len(asked))
 			}
 		})
 	}
@@ -419,19 +432,35 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 
 func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 	t.Parallel()
-	rig := newPrivacyRig(t, nil)
-	client := rig.DialBuild(t, "dev", apitest.AsUser(carol))
-	client.SubscribeAgent(t, "agent", vaultAgent)
-	if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
-		t.Fatalf("the view opened with %s, want %s", got, noResponder)
-	}
-	rig.list(t, carol)
-	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
-		t.Fatalf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
-	}
-	client.SubscribeAgent(t, "agent", vaultAgent)
-	if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != responding {
-		t.Errorf("the view opened again with %s, want %s", got, responding)
+	for _, tc := range []struct {
+		name, agent string
+		change      func(*testing.T, *privacyRig)
+	}{
+		{"the project lists the reader", vaultAgent, func(t *testing.T, rig *privacyRig) { rig.list(t, carol) }},
+		{"a new agent proves its person", absentAgent, func(t *testing.T, rig *privacyRig) {
+			if err := access.TieSession(t.Context(), rig.Database.Pool, absentAgent, carol); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivacyRig(t, nil)
+			rig.source.SetReplay(tc.agent, agentstream.Frame(vaultFrame))
+			client := rig.DialBuild(t, "dev", apitest.AsUser(carol))
+			client.SubscribeAgent(t, "agent", tc.agent)
+			if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
+				t.Fatalf("the view opened with %s, want %s", got, noResponder)
+			}
+			tc.change(t, rig)
+			if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
+				t.Fatalf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+			}
+			client.SubscribeAgent(t, "agent", tc.agent)
+			if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != responding {
+				t.Errorf("the view opened again with %s, want %s", got, responding)
+			}
+		})
 	}
 }
 
