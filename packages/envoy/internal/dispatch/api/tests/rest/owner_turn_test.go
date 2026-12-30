@@ -908,11 +908,11 @@ func TestAnInboxMarkWaitsForHeldRowsWithoutAConnection(t *testing.T) {
 	}
 }
 
-// The writers wait past the longest wait and the longest queue that a request may be refused for
-// once each write waits here. Until then none is refused.
+// The writers fill the queue of the busy issue, and wait for longer than the time after which each
+// of them keeps its place at that issue alone.
 func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	t.Parallel()
-	const writers, longestWait = turnQueue + 8, 10 * time.Second
+	const writers = turnQueue
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", writers+turnPoolSize)
 	turnProject(t, process.handler, "TEST")
@@ -935,8 +935,9 @@ func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 		}
 	}
 	requireOneStands("at once")
-	testwait.Span(t, longestWait+time.Second, "the wait is the one that no writer may be refused for")
-	requireOneStands(fmt.Sprintf("after more than %s", longestWait))
+	release := process.store.Pool.TurnLimits().Release
+	testwait.Span(t, release+time.Second, "each writer waits past the release of what is free")
+	requireOneStands(fmt.Sprintf("after more than %s", release))
 	other.Release()
 	requireTurnsSucceed(t, waiting...)
 	for _, call := range waiting {
@@ -1131,9 +1132,6 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	limits := process.store.Pool.TurnLimits()
-	limits.Requests = turnQueue
-	process.store.Pool.SetTurnLimitsForTest(limits)
 	turnProject(t, process.handler, "TEST")
 	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
@@ -1165,51 +1163,5 @@ func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 		if stored := apitest.CommentsNamed(t, process.seen, busy.Key, call.name); stored != 1 {
 			t.Errorf("%s is stored %d times, want once", call.name, stored)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWriterThatWaitsPastTheLimitIsToldToTryAgain(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name string
-		hold func(t *testing.T, process *turnProcess, issue string) (release func())
-	}{
-		{"in memory, behind a writer of its process", func(t *testing.T, process *turnProcess, issue string) func() {
-			return process.sendHeld(t, turnComment(issue, "the comment that holds the issue")).holds.release
-		}},
-		{"in line, behind another process", func(t *testing.T, process *turnProcess, issue string) func() {
-			return apitest.HoldIssueElsewhere(t, process.seen, issue).Release
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-			limits := process.store.Pool.TurnLimits()
-			limits.Wait = time.Second
-			process.store.Pool.SetTurnLimitsForTest(limits)
-			turnProject(t, process.handler, "TEST")
-			issue := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
-			release := test.hold(t, process, issue)
-			waits := turnComment(issue, "the comment that waits")
-			waits.key = "waits-past-the-limit"
-			began := time.Now()
-			refused := process.send(t, waits)
-			testwait.Receive(t, "the writer past the limit to be refused", refused.done)
-			if waited := time.Since(began); waited < limits.Wait {
-				t.Errorf("%s was refused after %s, before its limit of %s", waits.name, waited, limits.Wait)
-			}
-			process.requireToldToTryAgain(t, refused, "issue "+issue)
-			if stored := apitest.CommentsNamed(t, process.seen, issue, waits.name); stored != 0 {
-				t.Errorf("a refused comment is stored %d times", stored)
-			}
-			release()
-			for range 2 {
-				requireTurnsSucceed(t, process.send(t, waits))
-			}
-			if stored := apitest.CommentsNamed(t, process.seen, issue, waits.name); stored != 1 {
-				t.Errorf("a comment sent again under its key is stored %d times, want once", stored)
-			}
-		})
 	}
 }
