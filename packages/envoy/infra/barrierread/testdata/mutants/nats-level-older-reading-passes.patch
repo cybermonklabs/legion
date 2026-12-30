@@ -1,0 +1,14 @@
+# nats-level-older-reading-passes: a reading from before the last change of the hub passes, so a level that was lowered since goes unseen.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -136,7 +136,7 @@
+ 		return &Refusal{Rule: RuleOtherHub, Object: reading.Hub.String(),
+ 			message: fmt.Sprintf("the census reading is of the hub %q, and this read judges %s", reading.Hub, asked)}
+ 	}
+-	if reading.Hub.UID != sts.UID || reading.Hub.Generation != sts.Generation {
++	if false {
+ 		return &Refusal{Rule: RuleHubChanged, Object: in.HubStatefulSet,
+ 			message: fmt.Sprintf("the StatefulSet %s changed after the census read it, so its servers can be at another login level now: run the check again", in.HubStatefulSet)}
+ 	}
