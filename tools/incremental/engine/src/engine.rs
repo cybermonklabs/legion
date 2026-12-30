@@ -15,7 +15,7 @@ use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
-use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{Cleaned, Limits, Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
@@ -88,6 +88,9 @@ const OLDER: usize = 4;
 const PENDING: usize = 256;
 const WAITS: Duration = Duration::from_secs(1);
 const WAITS_TO_ASK: Duration = Duration::from_secs(60);
+
+/// So long it may take at the end of each run to remove what is beyond the limits of the host ([`Engine::clean_up`]).
+const CLEANS: Duration = Duration::from_millis(50);
 
 /// Records wait so many times as long as the plug-in took to vouch for the last ones ([`Plugin::vouch`]), so that asking takes
 /// a hundredth of the time at most.
@@ -210,6 +213,12 @@ pub struct Engine<'a> {
     later: BTreeMap<String, Later>,
     /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
     most_runs: usize,
+    /// What the host keeps of the store ([`Engine::keep_within`]).
+    limits: Option<Limits>,
+    /// When this engine was made.
+    made_at: Instant,
+    /// Whether a record was written since the store was cleaned up last.
+    has_grown: bool,
     /// What the units changed that run at the same time ([`Ran::own`]).
     races: Races,
     /// The units of this run whose records are not used, because another unit changed what they looked at.
@@ -618,6 +627,9 @@ impl<'a> Engine<'a> {
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
             most_runs: 0,
+            limits: None,
+            made_at: Instant::now(),
+            has_grown: false,
             races: Races::default(),
             struck: BTreeSet::new(),
             raced: HashMap::new(),
@@ -659,6 +671,33 @@ impl<'a> Engine<'a> {
             self.store.keep_stamps(&self.world.seen())?;
         }
         self.today.close(&self.store, &self.maker)
+    }
+
+    /// Keeps the store within these limits from now on. Without them nothing ever goes but by [`Store::collect`].
+    pub fn keep_within(&mut self, limits: Limits) {
+        self.limits = Some(limits);
+    }
+
+    /// Removes what is beyond the limits of the host ([`Engine::keep_within`]), after a run that wrote records: a hundredth of the
+    /// time of the run at most, or [`CLEANS`] where that is more. What is left then is for the next one. The run has its results
+    /// whatever goes wrong here, so that is only told.
+    pub fn clean_up(&mut self) {
+        let Some(limits) = self.limits.filter(|_| std::mem::take(&mut self.has_grown)) else { return };
+        let (began, time) = (Instant::now(), CLEANS.max(self.made_at.elapsed() / 100));
+        let cleaned = self.store.clean_up(limits, time);
+        let all = cleaned.and_then(|cleaned| {
+            self.clean_lists(time.saturating_sub(began.elapsed()))?;
+            Ok(cleaned)
+        });
+        match all {
+            Ok(Cleaned { gone, anew, left }) => {
+                profile::note("files_of_records_gone", gone as u64);
+                profile::note("files_of_records_written_anew", anew as u64);
+                profile::note("files_of_records_left", left as u64);
+                profile::note("cleaned_up_in_us", began.elapsed().as_micros() as u64);
+            }
+            Err(error) => crate::aside::tell(&format!("the store stays as large as it is: {error}")),
+        }
     }
 
     /// For each unit that makes others, the text that the plug-in gave beside the answer to which units those are.
@@ -4354,6 +4393,7 @@ impl<'a> Engine<'a> {
                 None => of_maker.push((record.maker.clone(), vec![record])),
             }
         }
+        self.has_grown |= !of_maker.is_empty();
         if self.most_runs > 0 && !of_maker.is_empty() {
             self.store.rests_on_runs(self.most_runs)?;
         }

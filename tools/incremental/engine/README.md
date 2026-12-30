@@ -569,6 +569,7 @@ Each question of such a record keeps the meaning that it had there, and one that
 A unit that is kept by such a record gets one in this version, and records that are older still are not read.
 `objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
 `views` holds the lists of what units saw, each once.
+`runs` holds one small file for each setting of `"older"`: on how many of its last runs a unit rests.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
@@ -577,6 +578,10 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+With `--newest 4` a run that wrote a record keeps the store small itself, for a twentieth of a second or a hundredth of its own time.
+Of each unit it leaves the four records that were used last, those that were used within a day, and those that `"older"` needs.
+When a record was used is known for its whole file, and written once a day, so "a day" is up to two days there.
+It removes no object: only `collect` does.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.

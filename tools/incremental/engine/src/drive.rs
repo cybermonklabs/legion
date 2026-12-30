@@ -49,6 +49,7 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     engine.share_looks();
     engine.note_loaded()?;
     let ends = settle(engine, wanted, jobs)?;
+    engine.clean_up();
     match wanted.iter().find(|unit| !ends.contains_key(*unit)) {
         None => Ok(ends),
         Some(unit) => Err(Error::new(format!("there is no unit {unit}"))),

@@ -26,6 +26,10 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+#[path = "clean.rs"]
+mod clean;
+pub use clean::{Cleaned, Limits};
+
 /// A name of this process that no other has, also none on another machine that uses the same store.
 fn engine() -> String {
     static SINCE: LazyLock<u128> =
@@ -235,6 +239,8 @@ pub struct Store {
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
+    /// The files of lists of this store that were read or written, each with the lists in it.
+    view_files: RefCell<HashMap<String, Vec<Digest>>>,
     /// What [`Store::most_runs`] found.
     runs: Cell<Option<usize>>,
     /// The questions and notes of all that was read.
@@ -300,6 +306,7 @@ impl Store {
             checked: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
+            view_files: RefCell::default(),
             runs: Cell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
@@ -676,13 +683,18 @@ impl Store {
     /// Keeps these lists, and gives the name of their file. A list that they name and that is not among them is kept already.
     pub fn keep_views(&self, views: &Views, which: &[ViewNo]) -> Result<()> {
         let (name, bytes) = file::write_views(&self.facts, views, which);
-        self.replace(&self.dir.join("views").join(name), &bytes)
+        self.replace(&self.dir.join("views").join(&name), &bytes)?;
+        self.view_files.borrow_mut().insert(name, which.iter().map(|view| views.digest(*view)).collect());
+        Ok(())
     }
 
     /// Reads all lists that were kept, here and in the stores whose results serve here too. Gives the digests of those that
     /// this store has.
     pub fn views(&mut self, views: &mut Views) -> Result<Vec<Digest>> {
-        let mut written: Vec<views::Written> = self.written_views(&self.dir.clone())?.into_values().flatten().collect();
+        let files = self.written_views(&self.dir.clone())?;
+        let of_file = |all: &Vec<views::Written>| all.iter().map(|one| one.digest).collect();
+        *self.view_files.borrow_mut() = files.iter().map(|(name, all)| (name.clone(), of_file(all))).collect();
+        let mut written: Vec<views::Written> = files.into_values().flatten().collect();
         let digests = written.iter().map(|one| one.digest).collect();
         for other in self.others.clone() {
             written.extend(self.written_views(&other)?.into_values().flatten());
@@ -1366,7 +1378,7 @@ impl Store {
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
-        let records = self.take_out(&goes)?;
+        let records = self.take_out(&goes, None)?;
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })
@@ -1375,12 +1387,22 @@ impl Store {
     /// Removes the records with these names. A file goes when none of its records stays. Else those that stay are written into a
     /// new file, and then the old one goes. Gives how many files went with all that was in them.
     ///
+    /// Where `may` is given, it says of each file whether that is done, by its name, by how many of its records go or count no
+    /// more, and by how many stay. What a file still has that was stated anew elsewhere would count again without the later
+    /// statement. So that one goes only when no file has an earlier one any more.
+    ///
     /// The oldest go first. So one that reads the store meanwhile ([`Store::read_all`]), or after this process was stopped,
     /// never has an earlier record of a unit without a later one that was there. A record that two files have counts once
     /// ([`Store::add`]), and goes from both. A file that another engine wrote since this store was read stays.
-    fn take_out(&mut self, goes: &HashSet<String>) -> Result<usize> {
-        let mut files: HashMap<String, Vec<Rc<Record>>> =
-            self.files.iter().map(|name| (name.clone(), Vec::new())).collect();
+    fn take_out(
+        &mut self,
+        goes: &HashSet<String>,
+        mut may: Option<&mut dyn FnMut(&str, usize, usize) -> bool>,
+    ) -> Result<usize> {
+        // Nobody knows here what is in a file that was not taken in.
+        let waits: HashSet<&String> = self.waiting.iter().map(|one| &one.file.name).collect();
+        let known = self.files.iter().filter(|name| !waits.contains(*name));
+        let mut files: HashMap<String, Vec<Rc<Record>>> = known.map(|name| (name.clone(), Vec::new())).collect();
         for record in self.records.values().flatten() {
             files.entry(file_of(record).to_owned()).and_modify(|all| all.push(record.clone()));
         }
@@ -1389,11 +1411,25 @@ impl Store {
         let all = self.records.values().flatten();
         let first: HashSet<String> =
             all.filter(|record| goes.contains(&record.id)).map(|record| record.first().to_owned()).collect();
+        // In how many files each of them was stated before.
+        let mut before: HashMap<String, usize> = HashMap::new();
+        for one in self.stated_again.values().flatten().filter(|one| may.is_some() && first.contains(*one)) {
+            *before.entry(one.clone()).or_default() += 1;
+        }
         let mut count = 0;
         for (name, all) in files {
-            let has_one = self.stated_again.get(&name).is_some_and(|all| !all.is_disjoint(&first));
-            let (go, mut stay): (Vec<_>, Vec<_>) = all.into_iter().partition(|record| goes.contains(&record.id));
-            if go.is_empty() && !stay.is_empty() && !has_one {
+            let again = self.stated_again.get(&name);
+            let is_last = |record: &Record| before.get(record.first()).is_none_or(|count| *count == 0);
+            let (go, mut stay): (Vec<_>, Vec<_>) =
+                all.into_iter().partition(|record| goes.contains(&record.id) && is_last(record));
+            let is_done = match &mut may {
+                None => !go.is_empty() || stay.is_empty() || again.is_some_and(|all| !all.is_disjoint(&first)),
+                Some(may) => {
+                    let go = go.len() + again.map_or(0, HashSet::len);
+                    (go > 0 || stay.is_empty()) && may(&name, go, stay.len())
+                }
+            };
+            if !is_done {
                 continue;
             }
             for record in go.iter().chain(&stay) {
@@ -1406,7 +1442,9 @@ impl Store {
             }
             remove(&self.dir.join("records").join(&name))?;
             self.files.remove(&name);
-            self.stated_again.remove(&name);
+            for one in self.stated_again.remove(&name).into_iter().flatten() {
+                before.entry(one).and_modify(|count| *count -= 1);
+            }
         }
         self.records.retain(|_, all| !all.is_empty());
         Ok(count)

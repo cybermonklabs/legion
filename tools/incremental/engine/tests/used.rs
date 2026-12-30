@@ -10,12 +10,14 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Given, Group, Output, Question, Ran, Seen, Two, Unit, Used, Why};
+use incremental::store::Limits;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 const NAMES: u64 = 1;
 
@@ -647,8 +649,11 @@ impl Dice {
 }
 
 /// Changes a project at random many times. Gives how many units were kept over another list, and the first that was kept and
-/// whose output is not what a run gives now.
-fn at_random(seed: u64, language: &Language) -> (usize, Option<String>) {
+/// whose output is not what a run gives now. Where it counts what goes, the store is kept small ([`Engine::keep_within`]), and its
+/// files were used last at random times: it counts the files of records and those of lists that went.
+///
+/// [`Engine::keep_within`]: incremental::engine::Engine::keep_within
+fn at_random(seed: u64, language: &Language, mut gone: Option<&mut [usize; 2]>) -> (usize, Option<String>) {
     const MODULES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
     const NAMES: [&str; 8] = ["m", "n", "o", "p", "q", "r", "s", "t"];
     let mut dice = Dice(seed);
@@ -701,8 +706,27 @@ fn at_random(seed: u64, language: &Language) -> (usize, Option<String>) {
                 .filter(|name| name.starts_with("keeps-") || name.starts_with("differs-"));
             notes.for_each(|name| fs::remove_file(scratch.store_dir().join(name)).unwrap());
         }
+        let parts = ["records", "views"].map(|part| scratch.store_dir().join(part));
+        let there = || parts.each_ref().map(|dir| if dir.exists() { names(dir) } else { Vec::new() });
+        for (dir, names) in parts.iter().zip(there()).filter(|_| gone.is_some()) {
+            for name in names {
+                let used = SystemTime::now() - Duration::from_secs([0, 3, 40][dice.roll(3)] * 24 * 60 * 60);
+                fs::File::options().append(true).open(dir.join(name)).unwrap().set_modified(used).unwrap();
+            }
+        }
+        let before = there();
         let mut engine = scratch.engine(&mut plugin);
+        if gone.is_some() {
+            engine.keep_within(Limits { newest: 1, days: 30 });
+        }
         let ends = drive(&mut engine, &[], 4).unwrap();
+        if let Some(gone) = &mut gone {
+            let went = before
+                .into_iter()
+                .zip(there())
+                .map(|(before, now)| before.iter().filter(|one| !now.contains(one)).count());
+            gone.iter_mut().zip(went).for_each(|(gone, went)| *gone += went);
+        }
         for user in 0..4 {
             let user = format!("u{user}");
             let found = Language::look(&scratch, &user);
@@ -726,7 +750,7 @@ fn whatever_changes_a_kept_output_is_what_a_run_gives() {
         std::thread::scope(|scope| {
             let one = |seed| {
                 let language = Language { forgets: Cell::new(forgets), ..Language::default() };
-                at_random(seed, &language)
+                at_random(seed, &language, None)
             };
             let threads: Vec<_> = (0..16).map(|seed| scope.spawn(move || one(seed))).collect();
             threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>()
@@ -738,6 +762,24 @@ fn whatever_changes_a_kept_output_is_what_a_run_gives() {
     assert!(kept > 500, "only {kept} were kept, so this shows little");
     // One that says nothing of what is lost is found.
     assert!(all(true).iter().any(|(_, wrong)| wrong.is_some()));
+}
+
+/// The same where each run takes old records out of the store, and the lists that none names any more.
+#[test]
+fn whatever_changes_a_kept_output_is_right_also_where_the_store_is_kept_small() {
+    let one = |seed| {
+        let mut gone = [0; 2];
+        let (kept, wrong) = at_random(seed, &Language::default(), Some(&mut gone));
+        (kept, gone, wrong)
+    };
+    let ends: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..16).map(|seed| scope.spawn(move || one(seed))).collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert!(ends.iter().all(|(.., wrong)| wrong.is_none()), "{ends:?}");
+    let sum = |of: fn(&(usize, [usize; 2], Option<String>)) -> usize| ends.iter().map(of).sum::<usize>();
+    let seen = [sum(|one| one.0), sum(|one| one.1[0]), sum(|one| one.1[1])];
+    assert!(seen.iter().zip([400, 100, 100]).all(|(count, least)| *count >= least), "this shows little: {seen:?}");
 }
 
 #[test]

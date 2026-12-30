@@ -8,7 +8,7 @@ use incremental::memory;
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
-use incremental::store::{Maker, Store};
+use incremental::store::{Limits, Maker, Store};
 use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
@@ -23,7 +23,7 @@ use std::time::Instant;
 
 const USAGE: &str = "\
 usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--check] [--from-runs]
-                    [--taken <dir>] [<module>...]
+                    [--taken <dir>] [--days <n>] [<module>...]
 
 Builds these modules of the Lake project in the root, or those of its default targets, with all that they import, and says of
 each what became of it.
@@ -34,6 +34,8 @@ each what became of it.
 --check      a check: each compile also writes down every answer that it got, and at the end those of every module that has a
              result are compared with the answers of now, so that a change is found that the decision did not see
 --from-runs  compares each module with the records of its own last compile alone, whatever later runs found: a check
+--days       a result goes from the store that nobody used for so many days: 30 where it is not given. Of each module the four
+             that were used last stay until then, and beside them those that were used within a day
 --taken      a test: takes the files of each module that has to compile from the build of the same project in this directory
 
 The program `lakeside` has to be in the directory of this one, or at the path that LAKESIDE names. With --check so has the
@@ -43,6 +45,9 @@ Exit status 0: every module has a result. 1: one has none. 2: it could not do it
 another one than a module's result rests on, whatever else is so. 4: every module has a result, and one was not checked, or not
 all of it.";
 
+/// So many results of a module stay in the store. Another one costs a compile.
+const NEWEST: usize = 4;
+
 struct Options {
     store: PathBuf,
     root: PathBuf,
@@ -51,6 +56,7 @@ struct Options {
     is_check: bool,
     is_from_runs: bool,
     taken: Option<PathBuf>,
+    days: u32,
     modules: Vec<String>,
 }
 
@@ -61,6 +67,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
     }
     let (mut store, mut root, mut cache, mut taken) = (None, PathBuf::from("."), None, None);
     let mut jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut days = 30;
     let (mut is_check, mut is_from_runs, mut modules) = (false, false, Vec::new());
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| usage(format!("{option} needs a value")));
@@ -69,6 +76,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
             "--root" => root = value()?.into(),
             "--cache" => cache = Some(PathBuf::from(value()?)),
             "--jobs" => jobs = value()?.parse().map_err(|_| usage("--jobs needs a number".to_owned()))?,
+            "--days" => days = value()?.parse().map_err(|_| usage("--days needs a number".to_owned()))?,
             "--check" => is_check = true,
             "--from-runs" => is_from_runs = true,
             "--taken" => taken = Some(PathBuf::from(value()?)),
@@ -81,7 +89,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
     }
     let store = store.ok_or_else(|| usage("--store is missing".to_owned()))?;
     let cache = cache.unwrap_or_else(|| store.join("cache"));
-    Ok(Options { store, root, cache, jobs, is_check, is_from_runs, taken, modules })
+    Ok(Options { store, root, cache, jobs, is_check, is_from_runs, taken, days, modules })
 }
 
 /// A program beside this one, or at the path that a variable names.
@@ -142,6 +150,7 @@ fn run(options: Options) -> Result<u8> {
     if options.is_from_runs {
         engine.compare_with_runs();
     }
+    engine.keep_within(Limits { newest: NEWEST, days: options.days });
     // Lean looks for a module in the build directories too, and would find one that the project does not have any more.
     engine.clear_gone(&gone)?;
     let ends = drive(&mut engine, &options.modules, options.jobs)?;

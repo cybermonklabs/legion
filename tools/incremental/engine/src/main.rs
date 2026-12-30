@@ -10,7 +10,7 @@ use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
-use incremental::store::{self, Maker, Store, Withdrawal};
+use incremental::store::{self, Limits, Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--newest <n> [--days <n>]] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -59,6 +59,10 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
+--newest  after a run that wrote a record, so many records of each unit stay for each version of the plug-in: those used last,
+          and beside them up to 16 that were used within a day. The others go, and with --days those that nobody used for so
+          many days, or for 30. Without --newest a run removes nothing
+
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
 
@@ -71,6 +75,7 @@ struct Options {
     withdrawal: Option<Withdrawal>,
     why: String,
     days: u64,
+    newest: Option<usize>,
     rerun: usize,
     drop_refused: bool,
     units: Vec<String>,
@@ -102,6 +107,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--days") => {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
+            }
+            Some("--newest") => {
+                options.newest = Some(text(value()?)?.parse().map_err(|_| Error::new("--newest needs a number"))?);
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
@@ -235,6 +243,9 @@ fn run(options: &Options) -> Result<bool> {
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
+    }
+    if let Some(newest) = options.newest {
+        engine.keep_within(Limits { newest, days: u32::try_from(options.days).unwrap_or(u32::MAX) });
     }
     if let Some(load) = &load {
         start_load(options, &mut engine, load, root)?;

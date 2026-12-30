@@ -30,7 +30,9 @@ pub fn serve(engine: &mut Engine, from: impl Read + Send + 'static, mut to: impl
             return Err(error);
         }
     }
-    engine.close()
+    engine.close()?;
+    engine.clean_up();
+    Ok(())
 }
 
 fn answer(engine: &mut Engine, said: Host, Said { names, running }: &mut Said, to: &mut impl Write) -> Result<()> {

@@ -19,6 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{ErrorKind, Read as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -566,4 +568,50 @@ pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
     let second = scratch.drive(plugin);
     assert!(second.values().all(|end| *end == KEPT), "{second:?}");
+}
+
+/// What `work` does in `records/`, in its order: the name of each file that comes, with true, or goes, with false.
+pub fn steps(scratch: &Scratch, work: impl FnOnce()) -> Vec<(bool, String)> {
+    let text = std::ffi::CString::new(scratch.store_dir().join("records").to_str().unwrap()).unwrap();
+    // SAFETY: it takes no memory of this process.
+    let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    assert!(events >= 0);
+    // SAFETY: nobody else has this descriptor.
+    let mut events = unsafe { fs::File::from_raw_fd(events) };
+    let kinds = libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_CREATE;
+    // SAFETY: the text ends with its zero and lives until the call returns.
+    assert!(unsafe { libc::inotify_add_watch(events.as_raw_fd(), text.as_ptr(), kinds) } >= 0);
+    work();
+    let mut told = [0; 1 << 14];
+    let length = match events.read(&mut told) {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => 0,
+        length => length.unwrap(),
+    };
+    // Each event is four numbers, the second says its kind and the last how long the name after it is, with zeros at its end.
+    let (mut rest, mut steps) = (&told[..length], Vec::new());
+    while let Some((head, after)) = rest.split_at_checked(size_of::<libc::inotify_event>()) {
+        let number = |place: usize| u32::from_ne_bytes(head[4 * place..][..4].try_into().unwrap());
+        let (named, next) = after.split_at(number(3) as usize);
+        let name = named.iter().copied().take_while(|byte| *byte != 0).collect();
+        steps.push((number(1) & libc::IN_DELETE == 0, String::from_utf8(name).unwrap()));
+        rest = next;
+    }
+    steps
+}
+
+pub fn name_of(file: &Path) -> String {
+    file.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+/// Makes a copy of a directory, with its times.
+pub fn copy_dir(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+}
+
+/// Says that these files were written or used last 40 days ago.
+pub fn long_ago(files: &[&PathBuf]) {
+    for file in files {
+        let then = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        fs::File::options().append(true).open(file).unwrap().set_modified(then).unwrap();
+    }
 }

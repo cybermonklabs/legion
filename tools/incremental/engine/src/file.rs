@@ -595,8 +595,17 @@ pub struct Unread {
     bytes: Vec<u8>,
     /// Where in the bytes it says who made it.
     at: usize,
+    /// What its records say at a glance.
+    made: OnceCell<Made>,
+}
+
+/// What a file of records says without its questions and notes.
+#[derive(Default)]
+struct Made {
     /// Where the outputs of each record begin in the bytes, by unit.
-    made: OnceCell<HashMap<String, Vec<usize>>>,
+    outputs: HashMap<String, Vec<usize>>,
+    /// The lists that its records name.
+    views: Vec<Digest>,
 }
 
 /// Why a file of records is not used.
@@ -627,8 +636,11 @@ impl Unread {
 
     /// Whether [`Unread::find_made`] found the units and the outputs of these records, which are all that it has.
     fn says_the_same(&self, records: &[Record]) -> bool {
-        let count: usize = self.made().values().map(Vec::len).sum();
-        count == records.len() && records.iter().all(|record| self.outputs(&record.unit).contains(&record.outputs))
+        let count: usize = self.made().outputs.values().map(Vec::len).sum();
+        let views = records.iter().filter_map(|record| record.sees.as_ref()).map(|sees| &sees.view);
+        count == records.len()
+            && records.iter().all(|record| self.outputs(&record.unit).contains(&record.outputs))
+            && views.eq(self.views())
     }
 
     /// Whether the version before wrote it.
@@ -638,27 +650,38 @@ impl Unread {
 
     /// The units of its records.
     pub fn units(&self) -> impl Iterator<Item = &String> {
-        self.made().keys()
+        self.made().outputs.keys()
+    }
+
+    /// The lists that its records name ([`Sees::view`](crate::store::Sees::view)).
+    pub fn views(&self) -> impl Iterator<Item = &Digest> {
+        self.made().views.iter()
+    }
+
+    /// When it was written, in milliseconds since 1970.
+    pub fn at_ms(&self) -> u64 {
+        let mut from = Reader(&self.bytes[self.at..]);
+        from.maker().and_then(|_| from.number()).unwrap_or(0)
     }
 
     /// Whether it has a record of this unit.
     pub fn has(&self, unit: &str) -> bool {
-        self.made().contains_key(unit)
+        self.made().outputs.contains_key(unit)
     }
 
     /// The outputs of its records of this unit.
     pub fn outputs(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
-        let places = self.made().get(unit).into_iter().flatten();
+        let places = self.made().outputs.get(unit).into_iter().flatten();
         places.filter_map(|at| Reader(self.bytes.get(*at..)?).outputs()).collect()
     }
 
     /// One that is not written as this version says has none here, and is refused where its records are taken in.
-    fn made(&self) -> &HashMap<String, Vec<usize>> {
+    fn made(&self) -> &Made {
         self.made.get_or_init(|| self.find_made().unwrap_or_default())
     }
 
-    /// Goes past all that [`records`] reads, and stops only at the unit and the outputs of each.
-    fn find_made(&self) -> Option<HashMap<String, Vec<usize>>> {
+    /// Goes past all that [`records`] reads, and stops only at the unit, the outputs and the list of each.
+    fn find_made(&self) -> Option<Made> {
         let mut from = Reader(&self.bytes[self.at..]);
         from.maker()?;
         from.number()?;
@@ -669,7 +692,7 @@ impl Unread {
             from.maybe(Reader::pass_answer)
         })?;
         from.pass(|from| from.pass(Reader::number))?;
-        let mut made: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut made = Made::default();
         from.pass(|from| {
             let unit = from.string()?;
             from.maybe(Reader::bytes)?;
@@ -683,7 +706,7 @@ impl Unread {
                 from.bytes()?;
             }
             from.byte()?;
-            made.entry(unit).or_default().push(self.bytes.len() - from.0.len());
+            made.outputs.entry(unit).or_default().push(self.bytes.len() - from.0.len());
             from.pass(|from| {
                 from.bytes()?;
                 from.maybe(Reader::bytes)?;
@@ -691,7 +714,7 @@ impl Unread {
             })?;
             if self.form == Form::This {
                 from.maybe(|from| {
-                    from.digest()?;
+                    made.views.push(from.digest()?);
                     from.maybe(Reader::bytes)?;
                     from.byte()
                 })?;

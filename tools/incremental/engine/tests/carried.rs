@@ -15,8 +15,7 @@ use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs;
-use std::io::{Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, FromRawFd as _};
+use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -825,49 +824,6 @@ fn a_store_that_looks_again_has_what_is_there() {
         assert_eq!((store.records("u").len(), store.units().count()), (0, 0));
     }
     assert!(orders.iter().all(|count| *count > 0), "{orders:?}");
-}
-
-/// What `work` does in `records/`, in its order: the name of each file that comes, with true, or goes, with false.
-fn steps(scratch: &Scratch, work: impl FnOnce()) -> Vec<(bool, String)> {
-    let text = std::ffi::CString::new(scratch.store_dir().join("records").to_str().unwrap()).unwrap();
-    // SAFETY: it takes no memory of this process.
-    let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    assert!(events >= 0);
-    // SAFETY: nobody else has this descriptor.
-    let mut events = unsafe { fs::File::from_raw_fd(events) };
-    let kinds = libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_CREATE;
-    // SAFETY: the text ends with its zero and lives until the call returns.
-    assert!(unsafe { libc::inotify_add_watch(events.as_raw_fd(), text.as_ptr(), kinds) } >= 0);
-    work();
-    let mut told = [0; 1 << 14];
-    let length = events.read(&mut told).unwrap();
-    // Each event is four numbers, the second says its kind and the last how long the name after it is, with zeros at its end.
-    let (mut rest, mut steps) = (&told[..length], Vec::new());
-    while let Some((head, after)) = rest.split_at_checked(size_of::<libc::inotify_event>()) {
-        let number = |place: usize| u32::from_ne_bytes(head[4 * place..][..4].try_into().unwrap());
-        let (named, next) = after.split_at(number(3) as usize);
-        let name = named.iter().copied().take_while(|byte| *byte != 0).collect();
-        steps.push((number(1) & libc::IN_DELETE == 0, String::from_utf8(name).unwrap()));
-        rest = next;
-    }
-    steps
-}
-
-fn name_of(file: &Path) -> String {
-    file.file_name().unwrap().to_str().unwrap().to_owned()
-}
-
-/// Makes a copy of a directory, with its times.
-fn copy_dir(from: &Path, to: &Path) {
-    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
-}
-
-/// Says that these files were written or used last 40 days ago.
-fn long_ago(files: &[&PathBuf]) {
-    for file in files {
-        let then = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
-        fs::File::options().append(true).open(file).unwrap().set_modified(then).unwrap();
-    }
 }
 
 /// Collecting removes the oldest records first: another process can read the store at any moment of it, or this one can be

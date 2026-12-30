@@ -23,6 +23,7 @@ use crate::world::{Moment, Since, World};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// So many numbers at most are kept in the file of what the plug-in said of two answers.
 const KEPT_WORDS: usize = 1 << 22;
@@ -735,6 +736,24 @@ impl Engine<'_> {
         if !new.is_empty() {
             self.store.keep_views(&self.lists.views, &new)?;
             stored.extend(new);
+        }
+        Ok(())
+    }
+
+    /// Removes the files of lists that nothing names any more, where this run has read them.
+    pub(super) fn clean_lists(&mut self, time: Duration) -> Result<()> {
+        if self.lists.stored.is_none() {
+            return Ok(());
+        }
+        let Some(named) = self.store.named_views()? else { return Ok(()) };
+        let named: Vec<ViewNo> = named.iter().filter_map(|digest| self.lists.views.find(digest)).collect();
+        let live = self.lists.views.below(named);
+        let live = live.into_iter().map(|view| self.lists.views.digest(view)).collect();
+        let gone = self.store.take_out_views(&live, time)?;
+        let views = &self.lists.views;
+        if let Some(stored) = &mut self.lists.stored {
+            let gone: Set<ViewNo> = gone.iter().filter_map(|digest| views.find(digest)).collect();
+            stored.retain(|view| !gone.contains(view));
         }
         Ok(())
     }

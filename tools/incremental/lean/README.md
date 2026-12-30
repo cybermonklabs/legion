@@ -67,6 +67,16 @@ A `lean` that still runs then writes into its own directory only, and the next p
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
 
+## What stays in the store
+
+`leanplug run` keeps its store small itself.
+Of each module it leaves the results that nobody used for 30 days out (`--days`), and beyond four also those that nobody used within a day.
+The result that it used or made last stays for the 30 days in any case.
+A result that went costs one compile where somebody goes back to that state of the project.
+
+It does so only after a run that wrote a new result, and for a twentieth of a second or a hundredth of the run, so a large store takes several runs.
+The files of outputs stay until `incremental-engine collect` removes them.
+
 ## When a file of the toolchain changes
 
 Lake trusts the toolchain while each file has the stamp (its place on disk, size and times) that it had when all files were compared with the toolchain's manifest.
