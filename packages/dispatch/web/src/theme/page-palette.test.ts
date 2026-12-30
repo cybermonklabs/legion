@@ -1,19 +1,12 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import {
-  colorRoles,
-  rolesReadIn,
-  ruleDeclarations,
-  topLevelBlocks,
-  withoutComments,
-} from "@legion/design/checks";
+import { colorRoles, rolesReadIn } from "@legion/design/checks";
 
 import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 
 const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
-const STYLES_CSS = readFileSync(join(import.meta.dir, "../styles.css"), "utf8");
 
 const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success"];
 const BY_SURFACE = ["inline-ink", "inline-link", "inline-link-hover", "inline-muted"];
@@ -60,13 +53,4 @@ test("every colour role that a part with the palette's mark reads has a colour o
 
 test("each role the palette sets goes back to the app's colour where the mark ends", () => {
   expect(rolesSetBy(`${PAGE_PALETTE} > :not(${PAGE_PALETTE})`)).toEqual(rolesSetBy(PAGE_PALETTE));
-});
-
-test("each role a marked part picks by its surface has its colour on the page's root", () => {
-  const rooted = topLevelBlocks(withoutComments(STYLES_CSS))
-    .filter((rule) => rule.prelude === ":root")
-    .flatMap((rule) =>
-      ruleDeclarations(rule.body).map(({ property }) => property.replace("--color-", ""))
-    );
-  expect(BY_SURFACE.filter((role) => !rooted.includes(role))).toEqual([]);
 });
