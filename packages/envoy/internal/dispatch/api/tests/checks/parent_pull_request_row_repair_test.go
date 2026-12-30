@@ -226,8 +226,9 @@ func TestTheSettlersForkScopedWholeReadRepairsOnlyTheFork(t *testing.T) {
 // head is the fork's commit H1 and whose CI repair names the fork beside the parent (only_fork
 // false), holds two checks, one scoped to the fork and one to the parent, and both repositories'
 // records are partial. Main kept two rows for #70, the parent's and the fork's, and each asked its
-// own whole read. This branch keeps one row: its own whole read repairs the parent, and a scoped read
-// repairs the fork. One settlement asks both. The next pass lists each repository's check runs once
+// own whole read. This branch keeps one row, and one settlement asks a scoped read of each
+// repository (the row's own whole read is not standing). The next pass answers the parent's scoped
+// read with the row's own read and the fork's on its own: it lists each repository's check runs once
 // and completes both records. The repair's completion mark settles with no request, and a later fork
 // webhook on the fork's whole record asks GitHub nothing.
 func TestTwoCIScopesAskEachRepositorysWholeReadInOneSettlement(t *testing.T) {

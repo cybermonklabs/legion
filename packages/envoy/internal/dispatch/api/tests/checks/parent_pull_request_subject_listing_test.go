@@ -132,8 +132,9 @@ func assertCreditedAtH1(t *testing.T, r *parentMatrixRig, want int) {
 // it lists the fork once with or without the record, as main did. The control is the same read
 // without #70, main's rows: it lists the fork once in every case.
 //
-// Mutant: no fallback (mainScopedListings returns nil), so with no record the read lists nothing
-// and answers from the absent record, not from GitHub's runs.
+// Mutant: no fallback (mainScopedListings returns nil), so the issue's results read with no record
+// lists nothing and answers from the absent record, not from GitHub's runs. The read at H1 still
+// lists the fork, as a row at the named commit (withNamedCommit), so only that one case fails.
 func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenParent(t *testing.T) {
 	t.Parallel()
 	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
@@ -188,6 +189,56 @@ func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenPar
 				}
 			})
 		}
+	}
+}
+
+// TestAReadAtANamedCommitListsNoMergedForkRowMainCouldNotOrder: a check whose ci_repo names the
+// fork, read at the named commit H1 (results?at=), where the parent's pull request
+// acme-upstream/widgets#70, keyed under the installed parent with the fork as its head's repository,
+// is open at H1, and the fork's own pull requests acme/widgets#71 (at H1) and #72 (at another
+// commit) are merged with no merge time the read may refresh. Main matched the scope by a row's own
+// repository, could not order #71 and #72, took no row at H1, and listed nothing. This branch
+// decides the check at the open #70 and takes #71 at H1 as a subject head, and lists a row main
+// matched only where main listed it (withNamedCommit): it lists the fork's check runs no more than
+// main, none. The control is the same read without #70, main's rows.
+//
+// Mutant: the read at the named commit lists every row at that commit (withNamedCommit without its
+// mainListings guard, 2ed2ee7c), which lists the fork once.
+func TestAReadAtANamedCommitListsNoMergedForkRowMainCouldNotOrder(t *testing.T) {
+	t.Parallel()
+	const forkH0 = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
+	read := func(t *testing.T, parentRow bool) (fork, parent int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+		apitest.WriteHead(t, r.Database, matrixFork, 71, apitest.EachHeadH1, "merged", r.Issue)
+		apitest.WriteHead(t, r.Database, matrixFork, 72, forkH0, "merged", r.Issue)
+		// Both rows hold the current attribution rule and no merge time, so no read refreshes them
+		// (fillMergeTimes) and neither main nor this read can order them.
+		r.Exec(t, `update pull_request_heads set merged_at = null where repo = $1 and number in (71, 72)`, matrixFork)
+		credited := 1
+		if parentRow {
+			apitest.WriteHead(t, r.Database, matrixParent, 70, apitest.EachHeadH1, "open", r.Issue)
+			r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, issue_key = $4 where repo = $1 and number = 70`,
+				matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), r.Issue)
+			credited = 2
+		}
+		assertCreditedAtH1(t, r, credited)
+		_, made := subjectLineAtH1(t, r, github, "unit", "?at="+apitest.EachHeadH1)
+		return githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
+			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	mainFork, mainParent := read(t, false)
+	if mainFork != 0 || mainParent != 0 {
+		t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 0 and 0", mainFork, mainParent)
+	}
+	if fork, parent := read(t, true); fork > mainFork || parent > mainParent {
+		t.Errorf("the read at H1 listed the fork's check runs %d times and the parent's %d times, main's rows %d and %d",
+			fork, parent, mainFork, mainParent)
 	}
 }
 

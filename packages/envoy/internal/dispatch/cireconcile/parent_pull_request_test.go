@@ -653,3 +653,125 @@ func TestACIReconcileWaitsEachRepositoryOfAParentsForkHeadApart(t *testing.T) {
 		t.Errorf("after the later pass the scoped read of %s on %s#%d is done=%q (%v), want answered", gitHubRepository, parent, pull.number, done, err)
 	}
 }
+
+// A failed read of the fork keeps the fork's wait when the row's own read moves to another
+// repository: an installed parent's pull request whose head is the fork's commit, while the CI
+// repair names the fork alone (only_fork), lists the fork in its own read; GitHub fails it. An
+// independent parent webhook then ends only_fork, so the row's own read lists the parent, and the
+// settler asks a scoped read of the fork. Main held the fork-keyed row's wait, and read the
+// parent-keyed row the webhook made at once. So the pass one second later lists the parent and not
+// the fork, and the pass past the fork's first retry (verifyRetryAfter(1)) lists the fork. The
+// control is main's two rows: the fork-keyed row asked a whole read and failed, then the
+// parent-keyed row asked one. In each pass the branch lists each repository as often as main and
+// sends GitHub no more requests than main does.
+//
+// Mutant: a row's own read keeps one wait whichever repository it lists (waits keyed by the row's
+// repo, 2ed2ee7c): the fork's wait holds the parent's read in the second pass, and the scoped read
+// of the fork misses that wait and lists the fork during its retry.
+func TestACIReconcileKeepsAForkReadsWaitWhenTheOwnReadMovesToTheParent(t *testing.T) {
+	t.Parallel()
+	const parent, parentID = "acme-upstream/widgets", 4343
+	pull := fakePull{number: 22424, sha: fmt.Sprintf("%040x", 22424)}
+	repositories := []string{parent, gitHubRepository}
+	runsPath := func(repository string) string { return "/repos/" + repository + "/commits/" + pull.sha + "/check-runs" }
+	harnessOf := func(t *testing.T) *harness {
+		h := newHarness(t, verdictAppID)
+		h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+		h.github.setRepository(parent, parent, parentID)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+		h.github.setCheckRuns(parent, pull.sha, atHead(parent, pull.sha, checkRun(2, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+		return h
+	}
+	type pass struct {
+		listed   map[string]int
+		requests int
+	}
+	passOf := func(h *harness) pass {
+		from := h.github.count()
+		h.pass()
+		p := pass{listed: map[string]int{}, requests: h.github.count() - from}
+		for _, repository := range repositories {
+			p.listed[repository] = len(h.github.sincePath(from, runsPath(repository)))
+		}
+		return p
+	}
+	if time.Second >= verifyRetryAfter(1) {
+		t.Fatalf("the first retry %v leaves no pass inside it", verifyRetryAfter(1))
+	}
+	// run fails GitHub's listing of the fork in the first pass, ends only_fork (webhook), and runs a
+	// pass one second later and one past the fork's first retry.
+	run := func(h *harness, webhook func()) [3]pass {
+		var passes [3]pass
+		h.github.answerStatus(runsPath(gitHubRepository), http.StatusInternalServerError)
+		passes[0] = passOf(h)
+		h.github.answerStatus(runsPath(gitHubRepository), 0)
+		webhook()
+		h.ciClock.Advance(time.Second)
+		passes[1] = passOf(h)
+		h.ciClock.Advance(verifyRetryAfter(1))
+		passes[2] = passOf(h)
+		return passes
+	}
+	recorded := func(h *harness) map[string]bool {
+		records := map[string]bool{}
+		for _, repository := range repositories {
+			records[repository] = h.stateAt(repository, pull.number, pull.sha) != nil
+		}
+		return records
+	}
+
+	mainH := harnessOf(t)
+	mainH.seedHead(gitHubRepository, pull.number, pull.sha, "open", mainH.databaseTime(time.Hour))
+	if err := delivery.RequestCIWholeReads(mainH.ctx, mainH.pool, []delivery.CIWholeRead{{Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha}}); err != nil {
+		t.Fatalf("control: ask a whole read of main's fork-keyed row: %v", err)
+	}
+	want := run(mainH, func() {
+		mainH.seedHead(parent, pull.number, pull.sha, "open", mainH.databaseTime(time.Hour))
+		if err := delivery.RequestCIWholeReads(mainH.ctx, mainH.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(pull.number), SHA: pull.sha}}); err != nil {
+			t.Fatalf("control: ask a whole read of main's parent-keyed row: %v", err)
+		}
+	})
+	// The third pass reads the fork past its retry; whether it reads the parent again is the pass's
+	// own choice (an open pass reads every open head), the same on both sides.
+	wantListed := [2]map[string]int{{parent: 0, gitHubRepository: 1}, {parent: 1, gitHubRepository: 0}}
+	for index := range wantListed {
+		if !reflect.DeepEqual(want[index].listed, wantListed[index]) {
+			t.Fatalf("control: main listed check runs %v in pass %d, want %v", want[index].listed, index+1, wantListed[index])
+		}
+	}
+	if want[2].listed[gitHubRepository] != 1 {
+		t.Fatalf("control: main listed check runs %v in pass 3, want the fork once", want[2].listed)
+	}
+	if records := recorded(mainH); !records[parent] || !records[gitHubRepository] {
+		t.Fatalf("control: main kept records %v, want both", records)
+	}
+
+	h := harnessOf(t)
+	h.seedHead(parent, pull.number, pull.sha, "open", h.databaseTime(time.Hour))
+	h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+			ci_fork_repair = jsonb_build_object('repo', lower($3), 'spelling', $3::text, 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', true)
+		where repo = $1 and number = $2`, parent, pull.number, gitHubRepository, repositoryID)
+	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(pull.number), SHA: pull.sha}}); err != nil {
+		t.Fatalf("ask the whole read of %s#%d: %v", parent, pull.number, err)
+	}
+	got := run(h, func() {
+		h.exec(`update pull_request_heads set ci_fork_repair = jsonb_set(ci_fork_repair, '{only_fork}', 'false'::jsonb)
+			where repo = $1 and number = $2`, parent, pull.number)
+		if err := delivery.RequestScopedCIWholeReads(h.ctx, h.pool, []delivery.ScopedCIWholeRead{{
+			CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(pull.number), SHA: pull.sha}, RecordRepo: gitHubRepository, WebhookAt: 1,
+		}}); err != nil {
+			t.Fatalf("ask a scoped whole read of %s#%d in %s: %v", parent, pull.number, gitHubRepository, err)
+		}
+	})
+	for index := range got {
+		if !reflect.DeepEqual(got[index].listed, want[index].listed) {
+			t.Errorf("pass %d: the branch listed check runs %v, main %v", index+1, got[index].listed, want[index].listed)
+		}
+		if got[index].requests > want[index].requests {
+			t.Errorf("pass %d: the branch sent GitHub %d requests, main %d", index+1, got[index].requests, want[index].requests)
+		}
+	}
+	if records := recorded(h); !records[parent] || !records[gitHubRepository] {
+		t.Errorf("the branch kept records %v, want both", records)
+	}
+}

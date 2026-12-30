@@ -61,7 +61,7 @@ func TestWorkflowListingFailuresKeepTheirGrowingWaitBesideEitherListener(t *test
 			if held := r.waitingHeads(now, marks); len(held.waitSHAs) != 0 {
 				t.Fatalf("marks=%t attempt %d holds a retry past %s: %+v", marks, attempt+1, delay, held)
 			}
-			if r.headWaits[head.key()].workflowFailures != attempt+1 {
+			if r.headWaits[head.waitKey()].workflowFailures != attempt+1 {
 				t.Fatalf("marks=%t attempt %d forgot the failure history at its retry deadline", marks, attempt+1)
 			}
 		}
@@ -81,7 +81,7 @@ func TestAWorkflowListingFailureOutlivesARoundLongerThanAnHourBesideTheOlderList
 	if held := r.waitingHeads(turn.Add(20*time.Minute-time.Second), false); len(held.waitSHAs) != 1 {
 		t.Fatalf("the second failed listing, 75 minutes after the first, waits less than 20 minutes: %+v", held)
 	}
-	if turns := r.waitingHeads(turn.Add(UnrecordedRetryMax), false); len(turns.readTimes) != 1 || r.headWaits[head.key()].workflowFailures != 2 {
+	if turns := r.waitingHeads(turn.Add(UnrecordedRetryMax), false); len(turns.readTimes) != 1 || r.headWaits[head.waitKey()].workflowFailures != 2 {
 		t.Fatalf("a short workflow wait lost its history at the 6-hour round floor: %+v %+v", turns, r.headWaits)
 	}
 	if stale := r.waitingHeads(turn.Add(UnrecordedRetryMax+time.Second), false); len(stale.readTimes) != 0 || len(r.headWaits) != 0 {
@@ -95,7 +95,7 @@ func TestAWorkflowListingFailureOutlivesARoundLongerThanAnHourBesideTheOlderList
 		now = now.Add(time.Minute)
 	}
 	lastFail := now.Add(-time.Minute)
-	if turns := capped.waitingHeads(lastFail.Add(UnrecordedRetryMax+30*time.Minute), false); len(turns.readTimes) != 1 || capped.headWaits[head.key()].workflowFailures != 7 {
+	if turns := capped.waitingHeads(lastFail.Add(UnrecordedRetryMax+30*time.Minute), false); len(turns.readTimes) != 1 || capped.headWaits[head.waitKey()].workflowFailures != 7 {
 		t.Fatalf("a capped 6-hour workflow wait lost its history within verifyForget after due: %+v %+v", turns, capped.headWaits)
 	}
 	if stale := capped.waitingHeads(lastFail.Add(UnrecordedRetryMax+verifyForget+time.Second), false); len(stale.readTimes) != 0 || len(capped.headWaits) != 0 {

@@ -40,8 +40,8 @@ type unreadHead struct {
 	// ownRead is whether the pass listed the row for its own read, where main listed the row it is
 	// keyed as (headsQuery); a row listed only for a due scoped read of another repository is not.
 	ownRead bool
-	// scopedKey, on a head taken up for one scoped read (takeUpHead), is that read's key, so the
-	// read's wait is its own (headKey).
+	// scopedKey, on a head taken up for one scoped read (takeUpHead), is that read's key, the
+	// repository its wait is keyed by (waitKey).
 	scopedKey string
 }
 
@@ -79,14 +79,16 @@ const (
 		and coalesce(h.ci_read_version, 0) > 0)`
 	wholeReadVia = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
 	// ownReadRepo is the repository the row's own read lists, lowercased: read_via for a whole read
-	// through it, else its ordinary CI record repository (unreadHead.splitScoped).
-	ownReadRepo      = `lower(case when ` + wholeReadVia + ` then h.read_via else ` + delivery.CIOrdinaryRecordRepo + ` end)`
+	// through it, else its ordinary CI record repository (unreadHead.splitScoped, waitKey).
+	ownReadRepo = `lower(coalesce(nullif(case when ` + wholeReadVia + ` then h.read_via end, ''), nullif(` +
+		delivery.CIOrdinaryRecordRepo + `, ''), h.repo))`
 	ownScopedCIEntry = `(e.key = ` + ownReadRepo + `)`
-	// A wait holds the row's own read where $2-$4 name the row's repo; it holds the row's scoped read
-	// of one repository where they name the row's repo and that read's key joined by '|'
-	// (waitingHeads), which no repository name holds, as main held each of its rows apart.
+	// A wait holds a read of one repository of a row where $2-$4 name the row's repo and that
+	// repository joined by '|' (waitKey), which no repository name holds: the row's own read by the
+	// repository it lists, a scoped read by its key. So a read of one repository keeps one wait
+	// whether it is taken up as the row's own read or as a scoped read, as main held each row apart.
 	ownReadWaits = `exists (select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
+		where w.repo = h.repo || '|' || ` + ownReadRepo + ` and w.number = h.number and w.sha = h.head_sha)`
 	scopedReadWaits = `exists (select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
 		where w.repo = h.repo || '|' || e.key and w.number = h.number and w.sha = h.head_sha)`
 	// A listed scoped read is one the row's own read answers, or one of another repository whose
@@ -198,7 +200,7 @@ const keptExpiry = `case when not $5::boolean and ci_record_expires_at <= now() 
 
 func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time, landed bool) {
 	if marks {
-		delete(r.headWaits, head.key())
+		delete(r.headWaits, head.waitKey())
 	} else {
 		r.headStamped(head, r.clock())
 	}
@@ -268,7 +270,7 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 		}
 		return pgtype.Timestamptz{}, false
 	}
-	delete(r.headWaits, head.key())
+	delete(r.headWaits, head.waitKey())
 	return expires, true
 }
 
@@ -286,7 +288,7 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 }
 
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
-	delete(r.headWaits, head.key())
+	delete(r.headWaits, head.waitKey())
 	exists := false
 	if owner, name, ok := r.recordName(head); ok {
 		var err error
@@ -652,9 +654,9 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 
 // takeUpHead reads head: its own read where the pass listed it for one (ownRead), then each due
 // scoped whole read of another repository it carries, in the same pass, as main read each of the
-// rows this row stands for. Each read keeps its own wait (headKey): a failed read of one repository
-// holds that read alone, as main held each of its rows apart. A head with no scoped read of another
-// repository is read as before (takeUpOwnHead).
+// rows this row stands for. Each read keeps the wait of the repository it lists (waitKey): a failed
+// read of one repository holds that read alone, as main held each of its rows apart. A head with
+// no scoped read of another repository is read as before (takeUpOwnHead).
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	own, others := head.splitScoped()
 	if len(others) == 0 {
@@ -997,7 +999,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
 		return nil
 	}
-	delete(r.headWaits, head.key())
+	delete(r.headWaits, head.waitKey())
 	return nil
 }
 
@@ -1124,9 +1126,7 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
 	}
-	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 {
-		delete(r.headWaits, head.key())
-	}
+	r.forgetOwnWaits(head)
 	return left, true
 }
 

@@ -1,6 +1,8 @@
 package cireconcile
 
 import (
+	"cmp"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -14,28 +16,43 @@ const (
 
 var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
-// headKey keys a head's wait: its own read where scoped is empty, else its scoped whole read of the
-// repository keyed scoped, so a failed read of one repository holds that read alone, as main held
-// the wait of each of the rows a parent-keyed row stands for apart.
 type headKey struct {
 	repo   string
 	number int
 	sha    string
-	scoped string
 }
 
 func (h unreadHead) key() headKey {
-	return headKey{repo: h.repo, number: h.number, sha: h.sha, scoped: h.scopedKey}
+	return headKey{repo: h.repo, number: h.number, sha: h.sha}
 }
 
-// waitRepo is how the pass's queries name k's wait: the row's repo for its own read, and the row's
-// repo and the scoped read's key joined by '|', which no repository name holds, for a scoped read
-// (scopedReadWaits).
-func (k headKey) waitRepo() string {
-	if k.scoped == "" {
-		return k.repo
+// waitKey keys a read's wait: the row, its head, and the repository the read lists, lowercased: a
+// scoped read's key, else the repository the row's own read lists (read_via for a whole read
+// through it, else its ordinary CI record repository; ownReadRepo). A read of one repository keeps
+// one wait whether the pass takes it up as the row's own read or as a scoped read, and a read of
+// another repository waits apart, as main held one wait on each row it read a repository as.
+// Example: a parent's pull request whose own read listed the fork while only the fork's CI was
+// repaired, and failed, keeps the fork's wait; once the parent's own read lists the parent, that
+// read is not held by the fork's wait, and a scoped read of the fork is.
+type waitKey struct {
+	repo   string
+	number int
+	sha    string
+	read   string
+}
+
+func (h unreadHead) waitKey() waitKey {
+	read := h.scopedKey
+	if read == "" {
+		read = strings.ToLower(cmp.Or(h.via, h.ordinaryRecordRepo()))
 	}
-	return k.repo + "|" + k.scoped
+	return waitKey{repo: h.repo, number: h.number, sha: h.sha, read: read}
+}
+
+// waitRepo is how the pass's queries name k's wait: the row's repo and the repository the read
+// lists joined by '|', which no repository name holds (ownReadWaits, scopedReadWaits).
+func (k waitKey) waitRepo() string {
+	return k.repo + "|" + k.read
 }
 
 type headWait struct {
@@ -45,6 +62,9 @@ type headWait struct {
 	readAt           time.Time
 	retryAt          time.Time
 	stamped          bool
+	// own is whether the wait's last read was the row's own read, not a scoped read (scopedKey):
+	// the read order joins a row by those alone.
+	own bool
 }
 
 func (w headWait) dueAt(marks bool) time.Time {
@@ -91,6 +111,7 @@ type pendingHeads struct {
 
 func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 	var pending pendingHeads
+	var order map[headKey]time.Time
 	for key, wait := range r.headWaits {
 		if wait.stamped && marks {
 			if now.Sub(wait.readAt) > UnrecordedRetryMax {
@@ -116,47 +137,55 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.waitSHAs = append(pending.waitSHAs, key.sha)
 			continue
 		}
-		// The read order joins a row by its own read's wait alone, so each row joins once.
-		if !marks && key.scoped == "" {
-			pending.readRepos = append(pending.readRepos, key.repo)
-			pending.readNumbers = append(pending.readNumbers, int64(key.number))
-			pending.readSHAs = append(pending.readSHAs, key.sha)
-			pending.readTimes = append(pending.readTimes, wait.readAt)
+		// The read order joins a row once, by the newest of its own read's waits.
+		if !marks && wait.own {
+			row := headKey{repo: key.repo, number: key.number, sha: key.sha}
+			if readAt, held := order[row]; !held || wait.readAt.After(readAt) {
+				remember(&order, row, wait.readAt)
+			}
 		}
+	}
+	for row, readAt := range order {
+		pending.readRepos = append(pending.readRepos, row.repo)
+		pending.readNumbers = append(pending.readNumbers, int64(row.number))
+		pending.readSHAs = append(pending.readSHAs, row.sha)
+		pending.readTimes = append(pending.readTimes, readAt)
 	}
 	return pending
 }
 
 func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
-	wait := r.headWaits[head.key()]
+	wait := r.headWaits[head.waitKey()]
 	wait.failures++
 	retry := verifyRetryAfter(wait.failures)
-	wait.readAt, wait.retryAt = now, now.Add(retry)
-	remember(&r.headWaits, head.key(), wait)
+	wait.readAt, wait.retryAt, wait.own = now, now.Add(retry), head.scopedKey == ""
+	remember(&r.headWaits, head.waitKey(), wait)
 	return retry
 }
 
 func (r *Reconciler) headWorkflowFailed(head unreadHead, now time.Time) {
-	wait := r.headWaits[head.key()]
+	wait := r.headWaits[head.waitKey()]
 	wait.workflowFailures++
 	wait.readAt = now
 	wait.retryAt = now.Add(unrecordedRetryAfter(wait.workflowFailures))
 	wait.stamped = false
-	remember(&r.headWaits, head.key(), wait)
+	wait.own = head.scopedKey == ""
+	remember(&r.headWaits, head.waitKey(), wait)
 }
 
 func (r *Reconciler) headRetryNextPass(head unreadHead) {
-	delete(r.headWaits, head.key())
+	delete(r.headWaits, head.waitKey())
 }
 
 func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
-	wait := r.headWaits[head.key()]
+	wait := r.headWaits[head.waitKey()]
 	wait.failures = 0
 	wait.workflowFailures = 0
 	wait.unrecorded++
 	wait.readAt = now
 	wait.stamped = false
-	remember(&r.headWaits, head.key(), wait)
+	wait.own = head.scopedKey == ""
+	remember(&r.headWaits, head.waitKey(), wait)
 	if !marks {
 		return 0
 	}
@@ -164,5 +193,16 @@ func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) 
 }
 
 func (r *Reconciler) headStamped(head unreadHead, now time.Time) {
-	remember(&r.headWaits, head.key(), headWait{readAt: now, stamped: true})
+	remember(&r.headWaits, head.waitKey(), headWait{readAt: now, stamped: true, own: head.scopedKey == ""})
+}
+
+// forgetOwnWaits drops the waits of the row's own read at head that hold no failure, whichever
+// repository it listed, as main dropped the wait of the row whose record expired.
+func (r *Reconciler) forgetOwnWaits(head unreadHead) {
+	for key, wait := range r.headWaits {
+		if wait.own && key.repo == head.repo && key.number == head.number && key.sha == head.sha &&
+			wait.failures == 0 && wait.workflowFailures == 0 {
+			delete(r.headWaits, key)
+		}
+	}
 }

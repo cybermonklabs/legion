@@ -268,7 +268,7 @@ type Reconciler struct {
 	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
 	// stamps of the open heads, which are in the database every process shares. Only Pass touches
 	// them.
-	headWaits     map[headKey]headWait
+	headWaits     map[waitKey]headWait
 	markedAt      time.Time
 	markCursor    cistore.MarksCursor
 	marksUnreadAt time.Time

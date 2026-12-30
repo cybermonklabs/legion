@@ -1316,12 +1316,21 @@ func (set *ciHeadSet) add(row delivery.AttributedHead) {
 	set.listings.add(head, ciOrdinaryRepo(row))
 }
 
-// withNamedCommit adds every row at the named commit at to the set.
-func (set ciHeadSet) withNamedCommit(attributed []delivery.AttributedHead, at string) ciHeadSet {
+// withNamedCommit adds every row at the named commit at to the set. Where a read scoped to scope
+// matches rows main did not (mainListings), a row main matched lists its repository only where main
+// listed it at that commit, as main took the rows at a named commit only where it had their order
+// (mainScopedListings); elsewhere the row is a subject head whose record is read as stored.
+func (set ciHeadSet) withNamedCommit(attributed []delivery.AttributedHead, at, scope string) ciHeadSet {
 	for _, row := range attributed {
-		if row.HeadSHA == at {
-			set.add(row)
+		if row.HeadSHA != at {
+			continue
 		}
+		if head := row.Newest(); set.mainListings != nil && strings.EqualFold(row.Repo, scope) &&
+			!set.mainListings.lists(ciHeadKeyOf(head.CommitRepo(), head.HeadSHA), ciOrdinaryRepo(row)) {
+			set.heads = withCIHead(set.heads, head)
+			continue
+		}
+		set.add(row)
 	}
 	return set
 }
@@ -1376,7 +1385,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		}
 		if len(set.heads) > 0 {
 			sortCIHeads(set.heads)
-			return set.withNamedCommit(attributed, reader.at), nil
+			return set.withNamedCommit(attributed, reader.at, scope), nil
 		}
 		ordered := reader.mergedInOrderAsMain(ctx, attributed, scope)
 		if generation != reader.fills.generation {
@@ -1389,7 +1398,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				set.add(attributed[newest])
 			}
-			return set.withNamedCommit(attributed, reader.at), nil
+			return set.withNamedCommit(attributed, reader.at, scope), nil
 		}
 		head, found, err := delivery.NewestPullRequestHead(ctx, s.Deps.Store.Pool, issueKey, reader.answers)
 		if err != nil {
@@ -1407,7 +1416,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 			set.heads = append(set.heads, head)
 			set.listings.add(head, listing)
 		}
-		return set.withNamedCommit(attributed, reader.at), nil
+		return set.withNamedCommit(attributed, reader.at, scope), nil
 	}
 }
 
