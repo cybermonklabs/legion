@@ -106,6 +106,20 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
 
+    def test_listener_with_client_and_bus(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        bus = 'packages/envoy/internal/bus'
+        self.assert_parts(tools=[f'//{client}:bun_test'],
+                          other=[f'//{listener}:test', f'//{bus}:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, bus}
+        self.assertEqual(ROUTER['plan'](packages | {''}), ROUTER['plan']({'', listener}))
+        self.assertEqual(ROUTER['plan'](packages | {'packages/dispatch'}), ['layout', 'web', 'client', 'other'])
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
@@ -138,9 +152,11 @@ class RoutingTest(unittest.TestCase):
         root = '//:ci_required_test'
         bus = '//packages/envoy/internal/bus:bus_test'
         command = f'//{listener}:listener_test'
-        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'], other=[command, bus])
-        self.assert_parts(tools=[root, '//packages/contracts:test'],
-                          other=[command, '//packages/envoy/infra/core:test', bus])
+        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'],
+                          programs=['//packages/envoy/cmd/cipherd:test', command],
+                          other=['//packages/envoy/cmdline:test', bus])
+        self.assert_parts(tools=[root, '//packages/contracts:test'], programs=[command],
+                          other=['//packages/envoy/infra/core:test', bus])
         self.assertEqual(ROUTER['plan']({listener}), [])
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
         self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
@@ -172,6 +188,15 @@ class RoutingTest(unittest.TestCase):
                           api=[API], tools=['//:root_test', '//scripts:test'], programs=[DISPATCH],
                           plugins=['//packages/claude-envoy:test', '//packages/contracts:test', '//packages/pi-envoy:test'],
                           other=['//packages/envoy/infra:go_vet_live'])
+
+    def test_cipherd_with_daemon(self):
+        cipherd = 'packages/envoy/cmd/cipherd'
+        daemon = 'packages/daemon/internal/api'
+        self.assert_parts(tools=['//:root_test', f'//{daemon}:test', '//packages/pi-legion:test'],
+                          other=[f'//{cipherd}:test', '//packages/envoy:go_vet_linux'])
+        self.assertEqual(ROUTER['plan']({cipherd, 'packages/daemon'}), ['tools', 'other'])
+        for packages in [{daemon}, {cipherd}, {cipherd, 'packages/daemon-old'}, {daemon, cipherd + '-old'}]:
+            self.assertEqual(ROUTER['plan'](packages), [])
 
     def test_small_jobs_stay_together(self):
         for packages in [set(), {'', 'scripts', 'packages/envoy-client'}, {'packages/envoy/infra'},

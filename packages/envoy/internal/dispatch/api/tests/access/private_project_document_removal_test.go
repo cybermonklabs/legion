@@ -1,6 +1,5 @@
 //go:build testhooks
 
-// document to (withinSeenDocument): a caller who does not read a private project is answered for
 package access_test
 
 import (
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -48,17 +46,6 @@ func (c hiddenDocumentCase) Name() string {
 
 func shortDocumentID(id string) string {
 	return id[:32]
-}
-
-func tableRoute(t *testing.T, name string) core.ApiRouteForTest {
-	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method+" "+route.Pattern == name {
-			return route
-		}
-	}
-	t.Fatalf("the table holds no route %s", name)
-	return core.ApiRouteForTest{}
 }
 
 func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
@@ -163,7 +150,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	compared := 0
 	for _, c := range cases {
-		route := tableRoute(t, c.route)
+		route := testserver.TableRoute(t, c.route)
 		for index, caller := range callers {
 			hiddenKey := keyOf(caller, route, "hidden-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
 			missingKey := keyOf(caller, route, "absent-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
@@ -189,7 +176,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
 		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
 	} {
-		route := tableRoute(t, name)
+		route := testserver.TableRoute(t, name)
 		for index, caller := range callers {
 			if caller.Anonymous {
 				continue
@@ -232,7 +219,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	}
 
 	for index, c := range cases {
-		route := tableRoute(t, c.route)
+		route := testserver.TableRoute(t, c.route)
 		answer := rig.Answer(owner, route.Method, c.Path(c.document), "", keyOf(owner, route, "owner-"+strconv.Itoa(index)))
 		if c.code.IsZero() {
 			if answer.Code != c.status {

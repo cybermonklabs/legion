@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -130,7 +131,7 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from asks k where k.id = `+windowItemUUID+` limit 1) k on true
+    join lateral (select * from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Author, askrows.CreatedAt, askrows.EditedAt)+` k where k.id = `+windowItemUUID+` limit 1) k on true
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
@@ -193,12 +194,12 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
+    join `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Kind, askrows.State, askrows.AnswerText)+` k on k.id = `+windowItemUUID+`
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
-     and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
-     and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
+     and k.kind = 'question' and k.state = '`+asks.StateAnswered+`'
+     and btrim(coalesce(k.answer_text, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
@@ -269,11 +270,12 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchAsOfPostWindows("ask_part", cut, "k.id", scope,
 			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen),
 			`jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)`, `
-                from public.asks k
+                from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
+				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt))+` k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
-                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
+                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
                where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
-			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
+			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, "m.id", scope,

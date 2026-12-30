@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -41,7 +43,7 @@ func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.A
 
 func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
 	credential := person.Credential
-	viewer, err := access.Resolve(ctx, q, goingVisibilityActor(person))
+	viewer, err := access.Resolve(ctx, q, person)
 	if err != nil {
 		return nil, err
 	}
@@ -50,13 +52,6 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
 		Read: b.read, Document: b.documentIDs}
 	return b, nil
-}
-
-func goingVisibilityActor(actor model.Actor) model.Actor {
-	if actor.Credential == PersonCredential && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		actor.Act = nil
-	}
-	return actor
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
@@ -188,7 +183,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 			err = ClaimBlockedBy(issue.Claim, b.Writer.Actor, rule, judge, time.Now())
 		}
 	}
-	var conflict *ClaimConflict
+	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
 	}
@@ -196,7 +191,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 }
 
 func goingPlanPermission(err error) error {
-	var refusal *ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) {
 		return goingplan.Refusal{Reason: refusal.Error()}
 	}
@@ -226,7 +221,7 @@ func (b *PlanBackend) Document(ctx context.Context, issueRef, artifactRef string
 	if issueRef == "" {
 		artifact, err = LoadLiveArtifactRowByID(ctx, b.Q, artifactRef)
 		if err != nil {
-			var refused *ApiError
+			var refused *apicode.Refused
 			if errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
 				return issue, artifact, PlanTargetRefusal()
 			}
@@ -417,7 +412,7 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		if kind == "ask" {
 			return json.Marshal(ask)
 		}
-		followers, err := asks.Followers(ctx, b.Q, ask.ID)
+		followers, err := asks.FollowersUnchecked(ctx, b.Q, ask.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -470,7 +465,7 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	if named, ok := text.ParseRef(ref, b.server.Deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey
 	}
-	keys, err := issueRefKeysOn(ctx, b.Q, ref)
+	keys, err := IssueRefKeysOn(ctx, b.Q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
@@ -505,7 +500,7 @@ type goingPlanAsk struct {
 }
 
 func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
-	id, whole := PostgresUUID(ref)
+	id, whole := access.CanonicalID(ref)
 	if !whole {
 		viewer := refs.Viewer{Human: true, Session: b.Lookups.SessionID, Origins: b.server.Deps.Origins, Projects: b.viewer}
 		candidate, err := refs.ResolvePrefix(ctx, b.Q, b.Writer.Actor.Recorded(), "ask", refs.Scope{}, ref, viewer)
@@ -519,8 +514,8 @@ func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		id = candidate.ID
 	}
 	var ask goingPlanAsk
-	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
+	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from `+askrows.Seen("$2", askrows.ID, askrows.IssueKey)+` a
+		where a.id = $1::uuid`, id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, PlanTargetRefusal()
 	}

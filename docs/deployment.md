@@ -1116,8 +1116,10 @@ Runs without it keep the default Bazel configuration.
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64`, with the comparison inputs when supplied and the requested labels as array arguments.
 Each label is first checked with an exact-label Bazel query.
 
-A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
-Run that target in its own request so the other targets can still pass.
+A case that the test itself declares as skipped is part of the verdict: each attempt line prints `skipped=<n>`, `proof.json` records `skipped_cases` for each label, and a run that passes names the labels with declared skips.
+The certified count is the cases that ran.
+The collector still refuses a report whose cases were all skipped, a report that declares failures, errors or disabled cases, a skip count that does not match the cases, and a skip or a test case outside a suite.
+A skip of a case that a `required_cases_check` declares required fails the target itself.
 
 The hosted runner builds the requested inputs and runs each test locally.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
@@ -1169,7 +1171,7 @@ The default `evidence=target-exit` proves target exit only.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
 Single-shell targets remain supported.
 For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
-That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case.
+That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, failed or unfinished case; a case the events show as skipped must be the case the XML declares as skipped.
 Every XML testcase must belong to a suite whose producer, top-level test identity and classname match the bound Go producer.
 The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
@@ -1310,7 +1312,8 @@ A job entry of the broker is how such a token names its writer's own account and
 `BROKER_EXCHANGE_JOB_ACCOUNTS` lists a pod's Kubernetes service account,
 `BROKER_EXCHANGE_JOB_WORKFLOWS` a GitHub Actions workflow of one repository on one ref, and
 `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` a machine's Google service account, each with its projects (one
-project key, or `public` and at most 16 private project keys) and, where it fixes one, a session.
+project key, or `public` and at most 16 private project keys) and, where it fixes one, a session;
+an entry of the first may fix several.
 The token the exchange mints for that identity names it as its service and no person, so Dispatch
 records a daemon's or a workflow's write under its session and its own account, and under no
 person. The token holds no OAuth scope, so a route that needs one refuses it with
@@ -1478,24 +1481,28 @@ shapes both runtimes build from those paths — the agent command, the session i
 rules, the MCP document and Claude Code's own variables — are one package,
 `packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes/configuration.md`.
 
-The daemon names no model for Claude Code under either runtime.
-In a pane its key reaches it the
-way an Oh My Pi pane's does: `provider_keys` (for example
-`ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
-environment, which Claude Code inherits, and into every Oh My Pi pane's as well. A key meant for the
-Claude Code roles alone goes in the claim's directory instead, before the claim first launches: a
-`settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
-the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
-carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
+The deployment supplies Claude Code's model route.
+Set `model_key_command` to a shell command that prints the current model gateway credential, for example `cat /path/to/key`.
+The file or program it names must be available inside the role.
+Legion checks the command at launch and resume, and Claude Code runs it again after its cached credential expires.
+The cached credential expires after five minutes by default.
+The bridge supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+The role and repository keep their other settings and hooks.
+Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
+Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
+
+For an environment key, name `ANTHROPIC_API_KEY` in `provider_keys`.
 Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
 Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
 It also ignores the variables of a settings file that it counts to a model route, a proxy, certificates, or git's TLS, proxy or configuration (such as `GIT_SSL_CAINFO` and `GIT_CONFIG_GLOBAL`), `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
 The same holds for the role's own `settings.json`; the hooks of both still load.
 Claude Code leaves its model credentials out of the environment of the commands, hooks and MCP servers it runs, so a test that expects `ANTHROPIC_API_KEY` there does not find it, and a `claude` that the role starts itself is not signed in.
 This does not keep the key from the repository's code, which runs as the role and can read what the role can.
-A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is not covered.
-A role that has a key in its environment and an `apiKeyHelper` uses the key, and the helper does not run.
+A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` when the deployment leaves both `model_key_command` and `ANTHROPIC_API_KEY` unset.
+`ANTHROPIC_API_KEY` takes precedence when both it and `model_key_command` are configured.
+
+Every Claude bridge launch defaults `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to `65536` so Claude Code can include long Model Context Protocol (MCP) tool descriptions.
+A value supplied in the role's environment takes precedence.
 
 ### How a harness plugs in
 
@@ -1668,7 +1675,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. The secrets broker's airlock proxy is no exception: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` naming it (its user `agent-secrets`), as `agent-secrets NAME -- command` sets it, carries the grant as its password, and tmux's command line would show it to every process of the host. The daemon writes each such variable to the provider-env directory beside the provider keys, and every pane's shim exports it into its agent's environment alone, so the agent's git and gh still send their placeholder through the airlock; GitHub answers the placeholder 401 anywhere else. `pane_env` refuses it as any other such value. Where the daemon's environment holds that proxy, every pane gets the host of its `ANTHROPIC_BASE_URL` (`pane_env`'s, else the daemon's) added to `NO_PROXY` and `no_proxy`, since the airlock opens no tunnel to a model endpoint its grant does not name. |
+| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. The secrets broker's airlock proxy is no exception: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` naming it carries the grant as its password, and tmux's command line would show it to every process of the host. The proxy username is `agent-secrets` or includes caller fields as `agent-secrets+<session>+<machine>+<invocation>`, as `agent-secrets NAME -- command` sets it. The daemon writes each such variable to the provider-env directory beside the provider keys, and every pane's shim exports it into its agent's environment alone, so the agent's git and gh still send their placeholder through the airlock; GitHub answers the placeholder 401 anywhere else. `pane_env` refuses it as any other such value. Where the daemon's environment holds that proxy, every pane gets the host of its `ANTHROPIC_BASE_URL` (`pane_env`'s, else the daemon's) added to `NO_PROXY` and `no_proxy`, since the airlock opens no tunnel to a model endpoint its grant does not name. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |

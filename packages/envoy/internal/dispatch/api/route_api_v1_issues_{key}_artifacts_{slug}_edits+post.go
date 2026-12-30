@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var routePostV1IssuesKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
@@ -23,7 +23,7 @@ var routePostV1IssuesKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},

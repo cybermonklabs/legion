@@ -41,13 +41,10 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			testserver.AgentEdit(t, handler, document.artifactID, 5, apitest.ReplaceOp("behind a flag and a canary.", "behind a flag."))
 			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 5, from: 3, reason: restoreCarriedSentence(1, 3), carries: 1}
 		}},
-		{name: "an answer while two builds serve, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
+		{name: "an answer, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-			apitest.RegisterTwoBuilds(t, database)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Carried by the attributes' case", "Context\n\n"+apitest.WaveAsk)
 			asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
-			testserver.AwaitVersionText(t, handler, issue.PrimaryArtifactID, "the block written in step with its open ask",
-				apitest.Contains(`:::ask{#wave urgency="med" multiple="false" state="open"}`))
 			testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 			approved := apitest.LatestVersion(t, database, issue.PrimaryArtifactID).Number
 			apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)

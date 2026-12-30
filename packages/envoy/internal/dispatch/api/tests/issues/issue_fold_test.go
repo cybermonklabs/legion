@@ -130,7 +130,7 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if answer["disposition"] != "cancelled" || answer["folded_into"] != carrier || answer["reason"] != reason || answer["close_sequence"] != float64(closeSeq) {
 				t.Fatalf("close read is %+v, want cancellation into %s with reason %q at %d", answer, carrier, reason, closeSeq)
 			}
-			setChildStatusAsPerson(t, rig, child, "testing")
+			testserver.SetChildStatusAsPerson(t, rig, child, "testing")
 			reopened := childStatusSnapshotOf(t, rig, keys...)
 			retry := owner.Send(t, http.MethodPatch, path, fold)
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, retry); retry.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {

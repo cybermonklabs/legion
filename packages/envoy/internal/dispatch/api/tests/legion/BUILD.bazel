@@ -113,6 +113,7 @@ go_test(
         "workflow_task_spec_launch_approval_test.go",
         "workflow_task_stop_after_binding_test.go",
         "workflow_task_tester_report_test.go",
+        "workflow_task_text_test.go",
         "workflow_tasks_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -151,6 +152,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",

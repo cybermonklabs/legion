@@ -399,13 +399,13 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason, known := goingEndReason(refusal.Reason, "")
+		reason, known := GoingEndReason(refusal.Reason, "")
 		if !known {
-			reason, _ = goingEndReason(refusal.Code, "")
+			reason, _ = GoingEndReason(refusal.Code, "")
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		reason, _ := goingEndReason(refusal.Code, "")
+		reason, _ := GoingEndReason(refusal.Code, "")
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
@@ -452,7 +452,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
-		viewer, err := a.S.ViewerOf(ctx, goingVisibilityActor(caller.Actor))
+		viewer, err := a.S.ViewerOf(ctx, caller.Actor)
 		if err != nil {
 			return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
 		}
@@ -498,13 +498,15 @@ const (
 
 const goingBoundContinue = "Continue starts a new run with a new budget"
 
+var GoingBoundCodes = []string{agentwire.CodeCallBudget, goingOutputTokens}
+
 func goingBoundCode(code string) bool {
-	return code == agentwire.CodeCallBudget || code == goingOutputTokens
+	return slices.Contains(GoingBoundCodes, code)
 }
 
-const goingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
+const GoingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
 
-var goingEndWords = map[string]string{
+var GoingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
 	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
@@ -516,23 +518,24 @@ var goingEndWords = map[string]string{
 	goingAgentKilled:               "the work on this run stopped",
 }
 
-func goingEndReason(code, level string) (string, bool) {
+var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
+
+func GoingEndReason(code, level string) (string, bool) {
 	if _, known := goingrun.Levels[level]; !known {
 		level = "standard"
 	}
 	bound := goingrun.LevelOf(level)
-	switch code {
-	case "":
+	switch {
+	case code == "":
 		return "", true
-	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
-		goingGrantSourceLost:
+	case slices.Contains(GoingGrantEndCodes, code), code == goingGrantSourceLost:
 		return GoingGrantEnded{Reason: code}.Error(), true
-	case agentwire.CodeCallBudget:
+	case code == agentwire.CodeCallBudget:
 		return fmt.Sprintf("%s: this run made the %d model calls a %s run may; %s", code, bound.Calls, level, goingBoundContinue), true
-	case goingOutputTokens:
+	case code == goingOutputTokens:
 		return fmt.Sprintf("%s: a model call of this run wrote the %d tokens a call of a %s run may; %s", code, bound.OutputTokens, level, goingBoundContinue), true
 	}
-	words, known := goingEndWords[code]
+	words, known := GoingEndWords[code]
 	if !known {
 		return "", false
 	}
@@ -580,9 +583,9 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			offers = append(slices.Clip(offers), agentwire.OfferContinue)
 		}
 	}
-	reason, known := goingEndReason(req.Reason, level)
+	reason, known := GoingEndReason(req.Reason, level)
 	if !known {
-		reason = goingEndUnknown
+		reason = GoingEndUnknown
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
 		State: req.State, Reason: reason, Offers: offers,

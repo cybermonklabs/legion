@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,8 +77,8 @@ func (c *credentialReads) Serve(request *http.Request) *httptest.ResponseRecorde
 	response := httptest.NewRecorder()
 	c.handler.ServeHTTP(response, request)
 	read := request.Method + " " + request.URL.String()
-	if core.WantsDisplayTreesForTest(request) {
-		read += " with " + core.DisplayTreesHeaderForTest + ": 1"
+	if texttrees.Wanted(request) {
+		read += " with " + texttrees.Header + ": 1"
 	}
 	c.t.Logf("%s: %s: status=%d body=%s", c.name, read, response.Code, response.Body.String())
 	c.bodies = append(c.bodies, response.Body.String())
@@ -131,7 +132,7 @@ func (c *credentialReads) Targets(trees bool, addresses ...string) []displaymode
 	target := apitest.ReferenceTargetsOf(addresses...)
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	response := c.Serve(request)
 	if response.Code != http.StatusOK {

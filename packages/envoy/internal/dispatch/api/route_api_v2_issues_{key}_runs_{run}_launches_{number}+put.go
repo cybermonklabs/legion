@@ -16,10 +16,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. " +
 			"The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. " +
 			"A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. " +
+			"A task confirmation can save the text of the task for the launch's worker, in task_text with the plan and the review inputs that it was written from. " +
+			"Dispatch saves it only while the launch still has these inputs, and a saved text never changes: a later confirmation answers the saved text, also when it brings another one. " +
+			"The task_text of each answer to a task confirmation is empty while the launch has no text. " +
 			"A downgrade seal consumes its exact launch number. A task can confirm the next number once every preceding number is accounted for.",
 		Handler: (&server{Server: s}).putRunLaunch, Resource: "launches", Kind: core.KindItemForAPI, Key: "{run}/{number}",
 		Query: runLaunchBindingQuery{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Binding{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Confirmation{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Binding{}}, BodyLimit: taskTextBodyLimit, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Confirmation{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-launch",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},

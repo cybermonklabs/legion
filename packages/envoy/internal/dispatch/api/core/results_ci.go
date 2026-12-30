@@ -117,11 +117,11 @@ func (s *Server) readLineWordsAndCIServing(ctx context.Context) (LineWords, bool
 	return lineWordsFor(keys, s.Deps.Origins), event, nil
 }
 
-func (d Deps) EventCIServing(ctx context.Context) (bool, error) {
+func (d Deps) EventCIServing(ctx context.Context, q Queryer) (bool, error) {
 	if !d.StagedCI {
 		return true, nil
 	}
-	return cievents.Serving(ctx, d.Store.Pool)
+	return cievents.Serving(ctx, q)
 }
 
 func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {

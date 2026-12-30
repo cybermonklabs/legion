@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) {
@@ -112,7 +113,7 @@ func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t
 		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/priorities", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		if trees {
-			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -168,7 +169,7 @@ func TestThePrioritiesReadAnswersAPrivateProjectsReferencesGoneToAReaderOutsideI
 		present := caller.Present
 		caller.Present = func(r *http.Request) {
 			present(r)
-			r.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			r.Header.Set(texttrees.Header, "1")
 		}
 		return caller
 	}
@@ -290,7 +291,7 @@ func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 			request := httptest.NewRequestWithContext(context.WithValue(context.Background(), failedCommentRead{}, true), http.MethodGet, target, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			if trees {
-				request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+				request.Header.Set(texttrees.Header, "1")
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)

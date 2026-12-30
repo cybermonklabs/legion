@@ -6,14 +6,17 @@ import (
 
 	"fmt"
 
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 const (
@@ -52,4 +55,18 @@ func (s *server) listenAgentAt(runtime string, plans bool) (*core.AgentListener,
 	s.AgentSockets.Add(1)
 	go a.Accept()
 	return a, nil
+}
+
+func goingReasonDispatchWrote(reason string) bool {
+	if reason == core.GoingEndUnknown || reason == goingStoppedByPerson || goingrun.DispatchReason(reason) {
+		return true
+	}
+	for _, code := range slices.Concat(core.GoingGrantEndCodes, core.GoingBoundCodes, slices.Collect(maps.Keys(core.GoingEndWords))) {
+		for level := range goingrun.Levels {
+			if words, _ := core.GoingEndReason(code, level); words == reason {
+				return true
+			}
+		}
+	}
+	return false
 }

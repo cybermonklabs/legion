@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const AskRewriteStopped = "the rewrite did not finish"
+
 func StreamFrames(text string) []string {
 	var frames []string
 	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {

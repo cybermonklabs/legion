@@ -267,10 +267,6 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 	}
 }
 
-const (
-	missingResult = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
-)
-
 func TestReadTokenGetsOnlyTheEffectiveBillingOwnerOfVisiblePublicIssues(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

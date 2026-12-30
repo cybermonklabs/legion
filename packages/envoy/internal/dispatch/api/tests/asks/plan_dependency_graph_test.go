@@ -865,7 +865,7 @@ func (w protectedMergeWaiters) report(t *testing.T, task string, number int, hea
 // finalize records one.
 func (w protectedMergeWaiters) Record(t *testing.T, number int, head, base, merge string) {
 	t.Helper()
-	w.writeHead(t, false, true, number, head, base, merge)
+	w.WriteHead(t, false, true, number, head, base, merge)
 }
 
 // land stores the producer's pull request number at head, merged into base at merge, through the
@@ -874,10 +874,10 @@ func (w protectedMergeWaiters) Record(t *testing.T, number int, head, base, merg
 // default branch, and withholds it while attributed is false.
 func (w protectedMergeWaiters) land(t *testing.T, number int, head, base, merge string, attributed bool) {
 	t.Helper()
-	w.writeHead(t, true, attributed, number, head, base, merge)
+	w.WriteHead(t, true, attributed, number, head, base, merge)
 }
 
-func (w protectedMergeWaiters) writeHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
+func (w protectedMergeWaiters) WriteHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
 	t.Helper()
 	now := time.Now().UTC()
 	issue := w.producer.Issue.Key

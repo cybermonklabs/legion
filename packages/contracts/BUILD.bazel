@@ -240,6 +240,7 @@ filegroup(
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
@@ -360,6 +361,7 @@ exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
+        "fixtures/dispatch-events/task-dependency-wake.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
@@ -560,7 +562,10 @@ exports_files(
         "fixtures/launcher/lines.json",
         "schemas/launcher.schema.json",
     ],
-    visibility = ["//packages/envoy/launcherwire:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentrun:__pkg__",
+        "//packages/envoy/launcherwire:__pkg__",
+    ],
 )
 
 # keep

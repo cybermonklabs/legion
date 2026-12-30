@@ -204,10 +204,10 @@ var callerValueChecks = []callerValueCheck{
 			defer v.Exec(t, bind, run, bound)
 			return v.Send(t, built.send, built.target)
 		}},
-	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (getTaskLaunch)",
+	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (authorizeTaskLaunchSession)",
 		value:   "the stored launch's worker session",
 		why:     "a proved session can receive work for a launch bound to that session",
-		mounts:  []string{apitest.TaskLaunchReadRow},
+		mounts:  []string{apitest.TaskLaunchReadRow, apitest.TaskTextReadRow},
 		witness: callerMounted{mount: apitest.TaskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
@@ -349,11 +349,6 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why:     "the route's signed-in rule admits other identities and the import handler checks the writer against the stored issue's project",
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
-		admit:   admitAsIssueDaemon},
-	{code: apicode.RunReportForbidden, check: "the prepared-pull handler's check for the issue's proven project daemon",
-		why:     "the route admits any proven session and only the handler checks that it is the issue's daemon",
-		mounts:  []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
-		witness: callerMounted{mount: "POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
 		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
@@ -551,7 +546,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := v.w.served.RecordedActor(presented, actor, human, body.Actor); err == nil {
+	if written, err := api.ServerRecordedActorForTest(v.w.served, presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,7 +92,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 		walked, ran := 0, 0
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
-			row, addressed := core.SightStatementsForTest[route.ProjectOf]
+			row, addressed := core.SightRowsForTest[route.ProjectOf]
 			spellings := []bool{false}
 			if addressed && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
 				spellings = append(spellings, true)
@@ -110,7 +111,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(core.SightRowValueForTest(&row))
 						}
-						marked = core.HidesPathTargetForTest(r)
+						marked = access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key"))
 						w.WriteHeader(http.StatusNoContent)
 					}
 					mux := http.NewServeMux()
@@ -649,7 +650,7 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 			t.Errorf("%s: ran the handler %d times and answered %d %s; want %d runs and %d",
 				c.name, ran, got.Code, strings.TrimSpace(got.Body.String()), c.ran, c.status)
 		}
-		if c.status == http.StatusNotFound && !testserver.RefusedByTheGate(tableRoute(t, c.route), got) {
+		if c.status == http.StatusNotFound && !testserver.RefusedByTheGate(testserver.TableRoute(t, c.route), got) {
 			t.Errorf("%s: answered %d %s, want the gate's own 404 of a row nobody holds", c.name, got.Code, strings.TrimSpace(got.Body.String()))
 		}
 	}
@@ -707,5 +708,44 @@ func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 		keyed(rig.Caller.Presenting(t, http.MethodPatch, issue, unlisted, rename))); takenRan != 1 {
 		t.Errorf("the same rename with its viewer read answered: ran the handler %d times and answered %d %s; want the handler once, by its list",
 			takenRan, taken.Code, strings.TrimSpace(taken.Body.String()))
+	}
+}
+
+type sightRowReads struct{ statements []string }
+
+func (reads *sightRowReads) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	reads.statements = append(reads.statements, sql)
+	return seenSightRow{}
+}
+
+func (*sightRowReads) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("a sight row is read by one row")
+}
+
+func (*sightRowReads) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return *core.NewRefusedBatchForTest(core.RefusedBatchFieldsForTest{Err: errors.New("a sight row is read by one row")})
+}
+
+type seenSightRow struct{}
+
+func (seenSightRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = true
+	return nil
+}
+
+func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
+	t.Parallel()
+	read := map[string]string{}
+	for of, row := range core.SightRowsForTest {
+		reads := &sightRowReads{}
+		found, sees, err := core.ReadSightRowForTest(context.Background(), reads, of, core.StepPathForTest{core.SightRowValueForTest(&row): "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"}, model.Viewer{})
+		if err != nil || !found || !sees || len(reads.statements) != 1 {
+			t.Errorf("the %s row: read %v, found %t, sees %t, error %v; want one statement read, found and seen", core.SightRowNounForTest(&row), reads.statements, found, sees, err)
+			continue
+		}
+		if other, shared := read[reads.statements[0]]; shared {
+			t.Errorf("the %s row reads the statement the %s row reads: %s", core.SightRowNounForTest(&row), other, reads.statements[0])
+		}
+		read[reads.statements[0]] = core.SightRowNounForTest(&row)
 	}
 }

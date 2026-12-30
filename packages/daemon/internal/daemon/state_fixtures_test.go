@@ -137,7 +137,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun, cfg.DispatchURL == "")
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
@@ -258,7 +258,7 @@ func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) err
 func (s *seeding) published(project string, at time.Time) {
 	s.t.Helper()
 	s.in("the state publication", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id) values ($1, 43, $2, $3)`,
+		_, err := tx.Exec(ctx, `insert into state_publication (project, last_seq, last_at, store_id, claims_visible_at) values ($1, 43, $2, $3, $2)`,
 			project, at, "7c1e9a4d-3b52-4f08-a6d1-2e9b0c5f8a37")
 		return err
 	})

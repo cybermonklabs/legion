@@ -42,6 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -255,7 +256,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var envoyClient *envoy.Client
+	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
 		if input.EnvoyAccountTokenFile != "" {
@@ -273,7 +274,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		envoyClient = envoy.New(envoyURL, options...)
+		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -309,7 +310,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
+		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
@@ -660,6 +661,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = approveOnlyRefusalFor(routes)
+	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
+	s.PublisherRefusal = legionPublisherRefusalFor(routes)
 	if refused := callerRuleRefusals(routes, core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
@@ -689,8 +692,9 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	registerGoingState(s, composed)
 	s.RouteIndex = routeIndexEntries(servedAt(core.ApiV1, composed))
 	v2Routes := servedAt(core.ApiV2, routes)
-	s.RouteIndexV2 = routeIndexV2Entries(servedAt(core.ApiV2, composed))
-	s.openAPI.routes = v2Routes
+	composedV2 := servedAt(core.ApiV2, composed)
+	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
+	s.openAPI.routes, s.CapabilityRoutes = v2Routes, composedV2
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -789,54 +793,62 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // that read's route and on the context the read of several made, so each record is answered by
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
-	// The route itself rides the request too, for the code behind the layers
-	// that reads a fact of it.
-	var decoder *v2Decoder
-	if route.Decoded() {
-		decoder = mustV2Decoder(route)
+	return s.throughLayers(routeLayerTable(), route)
+}
+
+func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
+	handler := s.routeOwnHandler(route)
+	for _, layer := range layers {
+		if layer.applies(route) {
+			handler = layer.wrap(s, route, handler)
+		}
 	}
-	handler := s.answerMessageIDAsMissing(route, s.withinSeenDocument(route, s.routeOwnHandler(route)))
-	if route.VariesOnAsks {
-		handler = varyOnAsks(handler)
-	}
-	if core.ReportsWriteRecipients(route) {
-		handler = s.NameWriteRecipients(handler)
-	}
-	if decoder != nil {
+	return handler
+}
+
+type routeLayer struct {
+	applies func(core.ApiRoute) bool
+	wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
+	judge   layerJudge
+}
+
+func routeLayerTable() []routeLayer {
+	return []routeLayer{
+		{applies: everyRoute, wrap: (*server).withinSeenDocument, judge: (*server).judgeStepTargets},
+		{applies: everyRoute, wrap: (*server).answerMessageIDAsMissing, judge: (*server).judgesNothing},
+		{applies: func(route core.ApiRoute) bool { return route.VariesOnAsks }, wrap: func(_ *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return varyOnAsks(next)
+		}, judge: (*server).judgesNothing},
+		{applies: core.ReportsWriteRecipients, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.NameWriteRecipients(next)
+		}, judge: (*server).judgesNothing},
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
-		handler = s.readV2Upload(decoder, handler)
-	}
-	keyedWrite := core.KeyedMethod(route)
-	if keyedWrite {
-		handler = s.keyedWrites(route, handler)
+		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Upload(mustV2Decoder(route), next)
+		}, judge: (*server).judgeV2Upload},
+		{applies: core.KeyedMethod, wrap: (*server).keyedWrites, judge: (*server).judgesNothing},
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
-		handler = s.gateApproveOnlyAskAnswer(route, handler)
-	}
-	if route.RefusesClosedOwner {
-		handler = s.refuseUploadToAClosedIssue(handler)
-	}
-	handler = s.gateCallerRuleLate(route, handler)
-	if decoder == nil {
-		handler = s.checkOwnerlessCommentAtBodyRead(route, handler)
-	}
-	if decoder != nil {
+		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
+		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
+		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
 		// After the decoder has read the body and outside the keyed layer, so a value the
 		// credential lacks the scope for is refused before the handler runs and claims no
 		// idempotency key (authorities_v2.go).
-		handler = s.gateV2Authorities(route, handler)
+		{applies: core.ApiRoute.Decoded, wrap: (*server).gateV2Authorities, judge: (*server).judgeV2Authorities},
 		// Just outside the authority gate, so an approve-only token's state is judged first, on the
 		// body the decoder read within its bound, as the authority gate always judged it
 		// (approve_policy.go).
-		handler = s.gateApproveOnlyStates(route, handler)
-		handler = s.gateCredentialCreationStates(route, handler)
-		handler = s.refuseOwnerlessCommentAfterDecoder(route, handler)
-		handler = s.readV2Body(decoder, handler)
-	}
-	if route.Method != http.MethodGet {
+		{applies: core.ApiRoute.Decoded, wrap: (*server).gateApproveOnlyStates, judge: (*server).judgeApproveOnlyStates},
+		{applies: core.ApiRoute.Decoded, wrap: (*server).gateCredentialCreationStates, judge: (*server).judgeCredentialCreationStates},
+		{applies: core.ApiRoute.Decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: (*server).judgeOwnerlessComment},
+		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Body(mustV2Decoder(route), next)
+		}, judge: (*server).judgeV2Body},
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
@@ -846,41 +858,51 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 		// handler runs a write for a run this check did not admit. Inside the keyed layer the
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
-		handler = s.withinGoingRun(handler, keyedWrite)
-		handler = s.gateDelegatedWrite(route, decoder, handler)
+		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.withinGoingRun(next, core.KeyedMethod(route))
+		}, judge: (*server).judgesNothing},
+		{applies: routeWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			var decoder *v2Decoder
+			if route.Decoded() {
+				decoder = mustV2Decoder(route)
+			}
+			return s.gateDelegatedWrite(route, decoder, next)
+		}, judge: (*server).judgeDelegatedWrite},
 		// Just inside the project check, once the project the row writes is known and a
 		// credential named for another project was refused it, and outside the keyed layer, so a
 		// row that names the controller rule admits its project's controller there, or refuses
 		// a credential that lacks the row's scopes before it claims an idempotency key
 		// (gateControllerRule).
-		handler = s.gateControllerRule(route, handler)
-		handler = s.withinProjectScope(route, handler)
-		handler = s.holdToSight(route, handler)
-	} else {
-		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
-		// whole id the handler reads (sight.go).
-		handler = s.holdToSight(route, handler)
-	}
-	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
-	// comment's create an issue, of a project its caller does not read is marked before any layer
-	// or the handler reads it, and each read of it by its name answers as for a name no row has
-	// (withinSeenTarget).
-	handler = s.withinSeenTarget(route, handler)
-	handler = s.resolveIDPrefixes(route, handler)
-	handler = s.refuseUnstorableParameters(route.Pattern, handler)
-	if decoder != nil {
-		handler = s.readV2Query(decoder, handler)
-	}
-	handler = s.asOfGate(route, handler)
-	handler = s.gateCallerRule(route, handler)
-	if route.Method != http.MethodGet {
-		handler = s.writeNeedsASignedInPerson(route, handler)
-		handler = s.refuseChangedLogin(handler)
-	}
-	handler = s.gateCallerScopes(route, handler)
-	handler = s.RefuseLimitedToken(route, handler)
-	handler = varyOnDisplayTrees(handler)
-	if route.Method != http.MethodGet {
+		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
+		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
+		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
+		// handler reads (sight.go).
+		{applies: everyRoute, wrap: (*server).holdToSight, judge: (*server).judgeSight},
+		// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+		// comment's create an issue, of a project its caller does not read is marked before any layer
+		// or the handler reads it, and each read of it by its name answers as for a name no row has
+		// (withinSeenTarget).
+		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
+		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseUnstorableParameters(route.Pattern, next)
+		}, judge: (*server).judgesNothing},
+		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Query(mustV2Decoder(route), next)
+		}, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).asOfGate, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).gateCallerRule, judge: (*server).judgeCallerRule},
+		{applies: routeWrites, wrap: (*server).writeNeedsASignedInPerson, judge: (*server).judgeSignIn},
+		{applies: routeWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseChangedLogin(next)
+		}, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).gateCallerScopes, judge: (*server).judgeCallerScopes},
+		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.RefuseLimitedToken(route, next)
+		}, judge: (*server).judgeLimitedToken},
+		{applies: everyRoute, wrap: func(_ *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return varyOnDisplayTrees(next)
+		}, judge: (*server).judgesNothing},
 		// Every layer above may answer before the body is read; the answer waits for the body.
 		//
 		// A client that asked to be told to continue before it sends its body (Expect:
@@ -894,10 +916,13 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 		// unread is the drain's guard (drainingWriter.askedContinue) and the keyed layer's
 		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
 		// pins: without either, the client is told to continue and the answer waits on its body.
-		handler = s.drainBeforeAnswer(route, handler)
+		{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
 	}
-	return handler
 }
+
+func everyRoute(core.ApiRoute) bool { return true }
+
+func routeWrites(route core.ApiRoute) bool { return route.Method != http.MethodGet }
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), trackTransactions(s.socketGate(core.LiveSocketPattern,
@@ -1330,6 +1355,11 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 // checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
 
+func refusedStatus(refused *apicode.Refused, r *http.Request) int {
+	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	return status
+}
+
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1360,9 +1390,28 @@ func pressesOnAPage(page core.PageCaller) bool {
 	return page.Human || page.Caller.Credential.TokenID != ""
 }
 
-// writeCredentialNeedsBrowser is the refusal shared by the whole-route and state gates.
-func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.BrowserSignInRequired, core.CredentialNeedsBrowserRefusal)
+func limitedGateActor(caller core.RuleCaller) model.Actor {
+	if caller.Broker || caller.Actor.Owner != nil {
+		return caller.Actor
+	}
+	return model.Actor{}
+}
+
+const (
+	legionPublisherStagingRepo = "cybermonklabs/legion"
+	legionPublisherStagingBy   = "started"
+)
+
+func legionPublisherRefusalFor(routes []core.ApiRoute) string {
+	var listed []string
+	for _, route := range routes {
+		if route.PublisherReads {
+			listed = append(listed, route.Method+" "+route.Pattern)
+		}
+	}
+	return "this credential is Legion's staging publisher token, which must be read-only and may call only " +
+		strings.Join(listed, ", ") + " (repo=" + legionPublisherStagingRepo + ", by=" + legionPublisherStagingBy + ")" +
+		callerIntrospectionRefusalSuffix(routes)
 }
 
 func deploysOnlyRefusal(routes []core.ApiRoute) string {
@@ -1373,7 +1422,7 @@ func deploysOnlyRefusal(routes []core.ApiRoute) string {
 		}
 	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		strings.Join(listed, ", ") + ")"
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
@@ -1393,10 +1442,10 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
-// GET /ws/live included.
+// callerIntrospectionRefusalSuffix is the end of the message that refuses a results-only, a
+// deploys-only, an approve-only or a read-only token, or Legion's staging publisher: the
+// caller-introspection routes the server mounts, which each of them may also call. The same
+// message names both sets of routes on every refusal, /api/v1 and GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []core.ApiRoute) string {
 	var names []string
 	for _, route := range routes {
@@ -1408,6 +1457,20 @@ func callerIntrospectionRefusalSuffix(routes []core.ApiRoute) string {
 		return ": nothing ran"
 	}
 	return " and the caller-introspection routes (" + strings.Join(names, ", ") + "): nothing ran"
+}
+
+func readOnlyRefusalFor(routes []core.ApiRoute) string {
+	var refused []string
+	for _, route := range routes {
+		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	message := "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads"
+	if len(refused) > 0 {
+		message += " (all but " + strings.Join(refused, ", ") + ")"
+	}
+	return message + callerIntrospectionRefusalSuffix(routes)
 }
 
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -1526,7 +1589,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	}
 	if !core.ActorNamesWriter(supplied) {
 		sent := core.RequestSessionSent(r)
-		core.WarnOfALoneCR(r, "session", sent)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
@@ -1544,24 +1607,31 @@ func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scop
 	if !ok {
 		return false
 	}
-	if !caller.Credential.Holds(scope) {
-		core.RefuseMissingScope(w, r, scope, fmt.Sprintf(
-			"this request's credential does not hold the %s scope, which this field requires", scope))
+	if err := fieldScopeRefusal(caller.Credential, scope); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+func fieldScopeRefusal(credential *model.Credential, scope string) error {
+	if credential.Holds(scope) {
+		return nil
+	}
+	return core.MissingScopeError(scope, fmt.Sprintf(
+		"this request's credential does not hold the %s scope, which this field requires", scope))
 }
 
 // The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
 // The ask writes are left alone by one decision: the same card is drawn for an ask block written
 // in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
 // those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check (validateAskWording,
-// asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the person answering the ask, which the rule exists to keep possible. Each
-// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
+// rather than silent; because that wording is held by the ask's own check
+// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
+// person's answer text would stop the person answering the ask, which the rule exists to keep
+// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
 const (
-	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with answerTransition, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (ask_transitions.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
+	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
+	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
 	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
 )

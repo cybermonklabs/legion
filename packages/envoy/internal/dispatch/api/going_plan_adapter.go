@@ -82,6 +82,10 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
+	if run.StopReason != nil && !goingReasonDispatchWrote(*run.StopReason) {
+		unknown := core.GoingEndUnknown
+		run.StopReason = &unknown
+	}
 	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -121,9 +125,15 @@ func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run
 	if sight.Listed && sight.Hidden && len(replies) > 0 {
 		return core.GoingWordsHidden, plan, nil
 	}
+	unread := false
+	if len(replies) > 0 {
+		if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
+			return "", nil, err
+		}
+	}
 	var told []string
 	for at, reply := range replies {
-		if sight.Listed || !hides[at] {
+		if !unread && (sight.Listed || !hides[at]) {
 			told = append(told, reply)
 		}
 	}

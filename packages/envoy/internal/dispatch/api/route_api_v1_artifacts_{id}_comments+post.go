@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var routePostV1ArtifactsIdComments = core.DeclareRoute(core.RouteDecl{
@@ -25,6 +26,6 @@ var routePostV1ArtifactsIdComments = core.DeclareRoute(core.RouteDecl{
 	Delegation: core.DelegationDocumentCommentForAPI,
 	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

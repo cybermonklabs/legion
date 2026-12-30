@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -446,22 +447,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 // issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
 // selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
-	ctx := r.Context()
-	managed, err := core.TaskPlanHasCustody(ctx, tx, issue)
-	if err != nil {
+	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
+	if err != nil || !managed {
 		return err
 	}
-	if !managed {
-		selected, err := workflowstore.NewestPlan(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		managed = selected.TaskForm()
-	}
-	if managed {
-		return s.refusePositionalPlan(r, issue, project, actor)
-	}
-	return nil
+	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
 // refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
@@ -907,7 +897,7 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 }
 
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
-	plannedOrRated, present, valid := core.ParseQueryBool(query, "planned_or_rated", false, true)
+	plannedOrRated, present, valid := apiform.QueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {
 		return workflowstore.PlansFilter{}, core.Errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
 	}

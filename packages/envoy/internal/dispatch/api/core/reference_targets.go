@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -24,13 +25,13 @@ import (
 
 const ReferenceTargetsMax = contracts.ReferenceTargetsMax
 
-func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *DisplayTreeReader) ([]displaymodel.ReferenceTarget, error) {
+func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *texttrees.Reader) ([]displaymodel.ReferenceTarget, error) {
 	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
 		return nil, Errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
 	if len(raw) > ReferenceTargetsMax {
-		return nil, CountExceededError(apicode.CapExceeded, "ref", len(raw), ReferenceTargetsMax)
+		return nil, apiform.CountExceeded(apicode.CapExceeded, "ref", len(raw), ReferenceTargetsMax)
 	}
 	parsed := make([]text.Ref, len(raw))
 	for index, value := range raw {
@@ -103,11 +104,11 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	return answers, nil
 }
 
-func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *DisplayTreeReader) error {
+func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *texttrees.Reader) error {
 	node, err := s.BlockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
 	if err != nil {
 		var deleted *ArtifactDeletedRefusal
-		var refusal *ApiError
+		var refusal *apicode.Refused
 		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.Code == apicode.NotFound) {
 			return nil
 		}
@@ -132,7 +133,7 @@ var nameTreeKinds = []string{
 }
 
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
-	ShapeBuilt(trees, func(reader *DisplayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
 				reader.TextIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
@@ -184,7 +185,7 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	return ambiguous, nil
 }
 
-func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *DisplayTreeReader) error {
+func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *texttrees.Reader) error {
 	if trees == nil {
 		return nil
 	}
@@ -271,7 +272,7 @@ func blockTextIsAPiece(target refs.Target) bool {
 		return true
 	}
 	item, _, _, ok := refs.ParseItemBlockNode(target.ID)
-	return ok && itemBodyBlock(item)
+	return ok && refs.ItemBodyBlock(item)
 }
 
 func blockTextContent(whole string, document bool, prefix string) string {

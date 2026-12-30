@@ -10,13 +10,15 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/state", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightOwnForAPI,
-		Description: "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged.",
-		Handler:     (&server{Server: s}).stopMyGoingRun, Resource: "state", Kind: core.KindStateForAPI,
-		Body:     core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
-		Scope:    core.ScopeDeploymentForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
-		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		Sight: core.SightOwnForAPI,
+		Description: "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged. " +
+			"A repeat under the same Idempotency-Key answers the run as the caller reads it now.",
+		Handler: (&server{Server: s}).stopMyGoingRun, Resource: "state", Kind: core.KindStateForAPI,
+		AuthorizeStoredSuccess: (&server{Server: s}).replayGoingStop,
+		Body:                   core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
+		Scope:                  core.ScopeDeploymentForAPI,
+		Shape:                  core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
+		IDs:                    &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:               []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
 	}
 })

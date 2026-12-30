@@ -52,12 +52,12 @@
     },
     "x-auth": "public",
     "x-refusal-codes": {
-      "DEPLOYS_ONLY_TOKEN": 403,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NUL_CHARACTER": 400,
-      "QUERY_KEY_UNKNOWN": 400
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403
     }
   }
 }

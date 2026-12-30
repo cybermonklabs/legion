@@ -823,9 +823,12 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 		if !core.AdmitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
-	}
-	if !p.DeploysScope {
-		codes = append(codes, apicode.DeploysOnlyToken)
+		if !p.DeploysScope {
+			codes = append(codes, apicode.DeploysOnlyToken)
+		}
+	} else if publisher := core.LegionPublisherService; core.LimitedServiceRefusal(model.Actor{Service: &publisher}, core.PolicyTokenFacts(p, facts.Method), "", facts.Method, nil) != nil {
+		// The gate admits the publisher's token to these routes only while it is marked read-only.
+		codes = append(codes, apicode.ReadOnlyToken)
 	}
 	if p.Caller.Kind == core.CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
@@ -869,7 +872,10 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
-		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		if !p.CallerIntrospection {
+			codes = append(codes, apicode.SignInRequired)
+		}
 		switch p.Scope {
 		case core.ScopeProject:
 			codes = append(codes, apicode.ProjectScope)
