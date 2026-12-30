@@ -903,9 +903,7 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
 
     page.reopen();
-    await waitFor(() =>
-      expect(page.queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0)
-    );
+    await waitFor(() => expect(page.queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
     const reopened = screen.getByRole("region", { name: "Recipients" });
     expect(
       within(reopened).getByRole("button", { expanded: false, name: "Recipients" }).textContent,
