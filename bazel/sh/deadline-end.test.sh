@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+own_end=${LEGION_DEADLINE_END-} own_stamp=${LEGION_ACTION_DEADLINE_MS-}
 unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET LEGION_ACTION_DEADLINE_MS
 deadline=${DEADLINE_SH:-$TEST_SRCDIR/_main/bazel/sh/deadline.sh}
 scratch=$(mktemp -d)
@@ -14,6 +15,27 @@ fail() {
   echo "deadline-end.test.sh: $*" >&2
   exit 1
 }
+
+ancestry() {
+  local pid=$$ chain='' stat comm
+  local -a fields
+  while [ "$pid" -gt 0 ] && IFS= read -r stat 2>/dev/null <"/proc/$pid/stat"; do
+    comm=${stat#*(}
+    chain+="${chain:+ < }${comm%)*}"
+    read -ra fields <<<"${stat##*) }"
+    pid=${fields[1]}
+  done
+  echo "$chain"
+}
+
+if [ -n "$own_end" ] && [ -n "$own_stamp" ]; then
+  now=$(date +%s%3N)
+  ((own_end <= own_stamp / 1000 - 4)) ||
+    fail "this test's own deadline.sh exported LEGION_DEADLINE_END $own_end, less than 4 s before its LEGION_ACTION_DEADLINE_MS $own_stamp, which is 1 s before Bazel's TERM"
+  echo "deadline-end.test.sh: ok, this test's own action ($(ancestry)) has LEGION_ACTION_DEADLINE_MS $own_stamp, $((own_stamp - now)) ms away, and LEGION_DEADLINE_END $own_end, $((own_end * 1000 - now)) ms away and $((own_stamp - own_end * 1000)) ms before that stamp"
+else
+  echo "deadline-end.test.sh: UNKNOWN, this test's own action has LEGION_DEADLINE_END '$own_end' and LEGION_ACTION_DEADLINE_MS '$own_stamp', so its end is not read against a stamp"
+fi
 
 for start in $(seq 20); do
   before=$(date +%s)
@@ -55,8 +77,9 @@ echo "deadline-end.test.sh: ok, an end already past stays past"
 before=$(date +%s)
 read -r end budget timeout <<<"$(bash "$deadline" 5 "$scratch/env-cmd")"
 after=$(date +%s)
-[ "$budget $timeout" = "1 1" ] && ((before + 1 <= end && end <= after + 1)) ||
+if [ "$budget $timeout" != "1 1" ] || ((end < before + 1 || end > after + 1)); then
   fail "deadline.sh 5 exported LEGION_DEADLINE_END $end, LEGION_DEADLINE_BUDGET $budget and TEST_TIMEOUT $timeout, not 1 s after its start, 1 and 1"
+fi
 echo "deadline-end.test.sh: ok, a deadline of 5 s or less leaves 1 s"
 
 if env LEGION_ACTION_DEADLINE_MS=0123 bash "$deadline" 60 "$scratch/env-cmd" 2>"$scratch/stamp.log"; then
