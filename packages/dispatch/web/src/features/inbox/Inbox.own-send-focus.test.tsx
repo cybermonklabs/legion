@@ -28,10 +28,8 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { AskSnooze, Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import {
@@ -688,54 +686,6 @@ test("a thread's own Send from the reading column, its thread dismissed elsewher
     unmount();
     stopWatching();
     narrow();
-    own.restore();
-  }
-});
-
-test("a thread's own Send from the reading column hands the focus to the thread's pane when the thread's read after it gets no answer, and leaves it there when a later one does", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const own = heldThreadSend();
-  const reread = Promise.withResolvers<never>();
-  const stopFixup = emulateChromiumFocusFixup();
-  const { queryClient, unmount } = renderInbox("/", {
-    client: new DispatchQueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    }),
-    main: true,
-  });
-  try {
-    await own.sendFromColumn(user);
-    const send = within(screen.getByTestId("inbox-pane")).getByRole("button", {
-      name: /^(Send|Sending…)$/,
-    });
-    const getComment = spyOn(api, "getComment");
-    const answered = await api.getComment("comment-1");
-    const reads = own.listMyReplies.mock.calls.length;
-    getComment.mockReturnValue(reread.promise);
-    await act(own.land);
-    await waitFor(() => expect(own.listMyReplies.mock.calls.length).toBeGreaterThan(reads));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(send).toHaveFocus();
-
-    await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    await waitFor(() => expect(send).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    const pane = screen.getByRole("region", { name: "Question body" });
-    expect(pane).toHaveTextContent("Could not load this thread.");
-    expect(pane).toHaveFocus();
-
-    getComment.mockResolvedValue(answered);
-    await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).not.toHaveTextContent("Could not load this thread."));
-    await afterFrameAndTasks();
-    expect(pane).toHaveFocus();
-  } finally {
-    reread.reject(new Error("closed"));
-    unmount();
-    narrow();
-    stopFixup();
     own.restore();
   }
 });

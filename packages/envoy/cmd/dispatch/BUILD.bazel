@@ -14,7 +14,6 @@ workspace_sources(name = "tree")
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
-# gazelle:build_tags failover
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
@@ -261,86 +260,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 ]
 
 # keep
-_MERGE_BOT_RUNTIME = dict(
-    size = "medium",
-    timeout = "moderate",
-    of = "dispatch_openapi_document_test",
-    data = [
-        "testdata/merge-bot-runtime/jobs.json",
-        ":checkout_builds",
-        "//packages/envoy-client:dispatch_cli_bundle",
-        "//packages/envoy/cmd/merge-bot-check",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-        "//packages/envoy/cmd/merge-window",
-    ],
-    deadline = 120,
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
-        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
-        "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
-        "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
-    },
-    shared = True,
-    tags = [
-        "cpu:2",
-        "resources:memory:2900",
-    ],
-    tools = [
-        "bun",
-        "git",
-    ],
-)
-
-# keep
-_LIVE_TESTS = {
-    "deploys_test": ["TestDeploysByGeneration"],
-    "github_counts_test": [
-        "TestGitHubCountsServerCountsResultsAndProxyCallsApart",
-        "TestGitHubCountsServerListsTheCoveredRepositoriesToAService",
-        "TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson",
-        "TestGitHubQuotaOnRunningDispatch",
-    ],
-    "results_ci_test": [
-        "TestTheResultsCommandReadsCIFromTheEventFedRecord",
-        "TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive",
-    ],
-    "results_rules_ambiguous_event_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode"],
-    "results_rules_ambiguous_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous"],
-    "results_rules_attempts_event_test": ["TestResultsRulesRecordEachWorkflowRunAttemptInEventMode"],
-    "results_rules_attempts_test": ["TestResultsRulesRecordEachWorkflowRunAttempt"],
-    "results_rules_branch_back_test": [
-        "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo",
-        "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventMode",
-    ],
-    "results_rules_captured_heads_event_test": ["TestResultsRulesReadTheCapturedHeadsInEventMode"],
-    "results_rules_captured_heads_test": ["TestResultsRulesReadTheCapturedHeads"],
-    "results_rules_ci_app_event_test": ["TestResultsRulesCountOnlyTheCIAppsRunInEventMode"],
-    "results_rules_ci_app_test": ["TestResultsRulesCountOnlyTheCIAppsRun"],
-    "results_rules_control_test": [
-        "TestResultsRulesRefuseAPassWithNoNegativeControl",
-        "TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode",
-    ],
-    "results_rules_cost_event_test": ["TestResultsRulesCostNoRequestAndOneStatementInEventMode"],
-    "results_rules_cost_test": ["TestResultsRulesCostNoRequestAndOneStatement"],
-    "results_rules_import_event_test": ["TestResultsRulesImportTheMapInEventMode"],
-    "results_rules_import_test": ["TestResultsRulesImportTheMap"],
-    "results_rules_renamed_job_event_test": ["TestResultsRulesResolveARenamedJobThroughTheMapInEventMode"],
-    "results_rules_renamed_job_test": ["TestResultsRulesResolveARenamedJobThroughTheMap"],
-    "results_rules_repository_test": [
-        "TestResultsRulesNameEachChecksRepository",
-        "TestResultsRulesNameEachChecksRepositoryInEventMode",
-    ],
-    "results_rules_unrecorded_suite_test": ["TestResultsRulesReadTheRowsWhoseRecordLacksASuite"],
-    "results_rules_whole_read_test": [
-        "TestResultsRulesReadWholeAHeadWhoseRecordLacksASuite",
-        "TestResultsRulesRepairAMarkedAliasOfARunningHead",
-    ],
-    "served_addresses_test": ["TestServedAddressesLive"],
-    "trusted_proxy_test": ["TestTrustedProxyLive"],
-}
-
-# keep
 _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
@@ -425,25 +344,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    # The parts that read little run this one's binary. bazel/test-inventory.sh has each of them set
-    # this one's env, so it holds one variable, which the merge bot parts set and never read.
-    dict(
-        cases = ["TestOpenAPIDocumentLive"],
-        rule = dict(
-            name = "dispatch_openapi_document_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = [
-                ":dispatch_test_plain",
-                "//packages/contracts:files_schemas_dispatch_openapiany_all",
-            ],
-            deadline = 60,
-            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-            gotags = ["bazel"],
-            shared_inner = True,
-        ),
-    ),
     dict(
         cases = [
             "TestAnOlderBuildServesOverANewerStoreSchema",
@@ -453,7 +353,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_checkout_builds_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_openapi_document_test",
+            of = "dispatch_test",
             data = [
                 ":checkout_builds",
                 ":dispatch_test_plain",
@@ -465,7 +365,6 @@ _DISPATCH_TEST_PARTS = [
                 "DISPATCH_CHECKOUT_BUILDS": "$(rlocationpath :checkout_builds)",
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
             },
-            shared = True,
             tags = [
                 "cpu:2",
                 "resources:memory:4300",
@@ -482,12 +381,61 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_merge_bot_runtime_test",
+            size = "medium",
+            of = "dispatch_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+            data = [
+                "testdata/merge-bot-runtime/jobs.json",
+                ":checkout_builds",
+                "//packages/envoy-client:dispatch_cli_bundle",
+                "//packages/envoy/cmd/merge-bot-check",
+                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+                "//packages/envoy/cmd/merge-window",
+            ],
+            deadline = 120,
+            env = {
+                "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
+                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+                "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
+            },
+            shared_inner = True,
+            tags = [
+                "cpu:2",
+                "resources:memory:2900",
+            ],
+            tools = [
+                "bun",
+                "git",
+            ],
+        ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
-        rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
+        rule = dict(
+            name = "dispatch_merge_bot_recovery_test",
+            of = "dispatch_merge_bot_runtime_test",
+            shared = True,
+            tools = [
+                "bun",
+                "git",
+            ],
+        ),
+    ),
+    dict(
+        cases = ["TestOpenAPIDocumentLive"],
+        rule = dict(
+            name = "dispatch_openapi_document_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                ":dispatch_test_plain",
+                "//packages/contracts:files_schemas_dispatch_openapiany_all",
+            ],
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+        ),
     ),
     dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
@@ -503,65 +451,12 @@ _DISPATCH_TEST_PARTS = [
     ),
 ] + [
     dict(
-        cases = _LIVE_TESTS["deploys_test"],
+        cases = cases,
         rule = dict(
-            name = "deploys_test",
+            name = name,
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = [
-                ":dispatch_test_plain",
-                "//packages/envoy-client:dispatch_cli_bundle",
-                "//packages/envoy/cmd/dev-oidc-issuer",
-                "//packages/envoy/cmd/listener",
-                "//packages/envoy/internal/dispatch/api:recorded_ci",
-            ],
-            deadline = 60,
-            env = {
-                "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-                "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
-                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY] + [
-                    {
-                        "binaries": [{
-                            "flags": [],
-                            "path": "$(rlocationpath %s)" % binary,
-                        }],
-                        "command": command,
-                    }
-                    for command, binary in [
-                        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
-                        ("envoy-listener", "//packages/envoy/cmd/listener"),
-                    ]
-                ]),
-            },
-            shared_inner = True,
-            tags = [
-                "cpu:2",
-                "resources:memory:2400",
-            ],
-            tools = ["bun"],
-        ),
-    ),
-] + [
-    dict(
-        cases = cases,
-        rule = dict(
-            name = name,
-            of = "deploys_test",
-            shared = True,
-            tools = ["bun"],
-        ),
-    )
-    for name, cases in _LIVE_TESTS.items()
-    if name != "deploys_test"
-] + [
-    dict(
-        cases = cases,
-        rule = dict(
-            name = name,
-            size = "small",
-            timeout = "short",
-            of = "dispatch_openapi_document_test",
             data = [
                 ":dispatch_test_plain",
                 postgres,
@@ -573,8 +468,8 @@ _DISPATCH_TEST_PARTS = [
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
                 variable: "$(rlocationpath %s)" % postgres,
             },
+            gotags = ["bazel"],
             services = ["postgres"],
-            shared = True,
             tags = tags,
         ),
     )
@@ -1013,7 +908,6 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
     shard_count = 4,
-    shared_inner = True,
     tag = "memory",
     tags = [
         "cpu:16",
@@ -1032,7 +926,6 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
-        shared = True,
     )
     for name, cases in [
         (
@@ -1057,7 +950,7 @@ go_test_part(
     ],
     deadline = 60,
     services = ["postgres_large"],
-    shared = True,
+    shared_inner = True,
 )
 
 # keep
@@ -1066,7 +959,7 @@ go_test_part(
         name = name,
         size = "small",
         timeout = "short",
-        of = "dispatch_memory_test",
+        of = "dispatch_full_margin_memory_other_test",
         args = [
             "-test.run",
             anchored([case]),
@@ -1107,19 +1000,17 @@ dispatch_test_parts([
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = ["//packages/envoy-client:dispatch_cli_bundle"],
+            data = _DISPATCH_TEST_DATA,
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-                "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
             },
             services = [
                 clickhouse,
                 "nats_event_store",
                 "postgres",
             ],
-            shared = True,
         ) | attrs,
     )
     for name, case, clickhouse, attrs in _EVENT_STORE_PARTS

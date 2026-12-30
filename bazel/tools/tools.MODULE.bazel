@@ -183,22 +183,6 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
-    name = "golangci_lint_linux_amd64",
-    build_file_content = 'exports_files(["golangci-lint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "golangci-lint",
-    strip_prefix = "golangci-lint-{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "golangci_lint_linux_arm64",
-    build_file_content = 'exports_files(["golangci-lint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "golangci-lint-aarch64",
-    strip_prefix = "golangci-lint-{version}-linux-arm64",
-)
-
-ci_tools_archive(
     name = "helm_linux_amd64",
     build_file_content = 'exports_files(["helm"])',
     ci_tools = "//:.github/ci-tools.yaml",

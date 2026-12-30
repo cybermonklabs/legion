@@ -40,13 +40,15 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // whose step rests on the issue's approval is still in the workflow, and `SIGNOFF_CHILD_OPEN`,
 // while a Dispatch child of the issue is open (`record.ChildOpen`). Each names the issues that
 // hold it; the refusal's shape is the one every refusal has.
-// `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` use the contract stated in
-// `Legion-Plugin-Contract`. This entry adds one band and two value strips, and a word to a third
-// strip, 219's
+// `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` serve a caller below this entry's contract — one
+// that states a contract below it in `Legion-Plugin-Contract`, or else one from a pod whose
+// claims record one — the shape its own contract describes, by 193's serving rule, and this
+// entry adds one band and two value strips to that serving, and a word to a third strip, 219's
 // `withoutUnadmittedHeldWords`. The band is this entry's row of `bands` (`withoutGateBasis`), which
-// the registry appends to `stateNarrowings()` (contracts.go). It omits `treeRuns` below this
-// entry, and omits `gatedSteps` on an issue with a step that carries `basis`.
-// At this entry's release the serving floor was below 193, and the bands composed as follows: a caller below 178 is served the state without `paused` and
+// the registry appends to `stateNarrowings()` (contracts.go): it follows the contract the caller states, else its
+// pod's highest, and serves every issue without `treeRuns`, and without `gatedSteps` on an
+// issue a step of which carries `basis`. The bands compose, as
+// 193's entry says of them: a caller below 178 is served the state without `paused` and
 // `lastPause` as well, the entry of 178 above (`withoutPause`), a caller below 146 the issues
 // without both entry times and `architectStalls`, the entry of 146 (`withoutEntryTimes`), and so
 // on down `stateNarrowings()`. 178's band and this one touch no key of each other's, and the bands
@@ -86,7 +88,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // caller is served no entry of that issue at all rather than a wrong one. The two words are values
 // of an enumerated field, which this entry adds to answers.go's `EnumeratedFields`
 // (`gatedStepStatuses`), so a value strip holds them back too, following the contract the caller
-// states: `withoutUnadmittedStepStatuses`, a row of this entry's
+// states, else its pod's lowest: `withoutUnadmittedStepStatuses`, a row of this entry's
 // `valueStrips`, serves an issue any step of which reads a word the caller does not admit with no
 // `gatedSteps`. Every reader from this entry's contract on takes `treeRuns` and `basis` as optional and reads the
 // six words (`packages/contracts/src/legion-api.ts`).
@@ -104,7 +106,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `admitted`, the status that names no worker's phase, and that held entry's `reason` as
 // `children_first`, the word a started parent's wait took over. Both are value strips that read
 // each word's arrival from answers.go's `EnumeratedFields`, to which this entry adds the words
-// (`phases`, `heldReasons`), and follow the contract the caller states:
+// (`phases`, `heldReasons`), and follow the contract the caller states, else its pod's lowest:
 // `withoutUnadmittedPhases`, a row of this entry's `valueStrips`, and `withoutUnadmittedHeldWords`,
 // 219's frozen row of shaping.go's `valueStrips`. `heldFrom` and
 // `pendingTask.phase` read `LEGION_WORKFLOW_PHASES` too, so the table declares the word for them
@@ -170,7 +172,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // theirs: it takes `treeRuns` and the `gatedSteps` of an issue a step of which stands on a basis,
 // which no other band takes. Which band stands right below it is the build's order, a stamp and no
 // line of this file, so this text names none; what a caller below it is served of the other bands
-// is the walk above. Every plugin from shapedAnswersContract onward states its contract.
+// is the walk above. Every caller from shapedAnswersContract up states its contract: podContracts
+// leaves out a claim at shapedAnswersContract or above, so a pod reading places no caller there.
 const gateBasisContract = 20261125161152
 
 func init() {

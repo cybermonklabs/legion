@@ -43,9 +43,6 @@ func lockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 }
 
 func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []string) error {
-	if err := refuseMissingIssue(ctx, tx, issue); err != nil {
-		return err
-	}
 	owners := events.OwnerRows{}
 	owners.Add(issue, "")
 	documents := make(map[string]struct{}, len(checks))

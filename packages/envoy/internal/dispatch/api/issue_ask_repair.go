@@ -280,13 +280,8 @@ type askRepairHookAnswer struct {
 }
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if err := s.refuseMissingIssueOnPool(r.Context(), key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), key, &opened); err != nil {
+	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

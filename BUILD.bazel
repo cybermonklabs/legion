@@ -144,7 +144,6 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
         ".github/scripts/main_cache_parts_test.py",
@@ -404,23 +403,6 @@ tool_harness_test(
         "actionlint",
         "shellcheck",
     ],
-)
-
-# keep
-tool_harness_test(
-    name = "workflow_files_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "workflow_files_test",
-    ],
-    data = [".github/scripts/workflow_files_test.py"] + glob([
-        ".github/**/action.y*ml",
-        ".github/workflows/*.y*ml",
-    ]),
-    tags = ["block-network"],
-    tools = ["pyyaml"],
 )
 
 # keep
@@ -878,6 +860,7 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = [
         "AGENTS.md",
+        "ARCHITECTURE.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",
@@ -910,11 +893,6 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
-
-workspace_sources(
-    name = "architecture_tree",
-    kind = "architecture",
-)
 
 workspace_sources(
     name = "go_sleeps_tree",

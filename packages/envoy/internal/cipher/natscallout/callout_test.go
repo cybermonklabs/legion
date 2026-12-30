@@ -116,6 +116,11 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
+	return connectSessionWithin(t, url, s, errs, 10*time.Second)
+}
+
+func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
+	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
@@ -123,7 +128,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 	options := []nats.Option{
 		nats.UserJWT(func() (string, error) { return "-", nil }, sign),
 		nats.Token(s.token),
-		nats.Timeout(testwait.UntilGiveUp(t)),
+		nats.Timeout(timeout),
 		nats.NoReconnect(),
 	}
 	if errs != nil {
@@ -147,12 +152,18 @@ func publisher(t *testing.T) (testnats.StaticUser, string) {
 	return testnats.StaticUser{NKey: key, Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}, seed
 }
 
-func awaitViolation(t *testing.T, errs <-chan error, action, subject string) {
+func awaitViolation(t *testing.T, errs <-chan error, subject string) {
 	t.Helper()
-	want := `Permissions Violation for ` + action + ` to "` + subject + `"`
+	want := `Permissions Violation for Subscription to "` + subject + `"`
+	deadline := time.After(10 * time.Second)
 	for {
-		if strings.Contains(testwait.Receive(t, "the server's "+want, errs).Error(), want) {
-			return
+		select {
+		case err := <-errs:
+			if strings.Contains(err.Error(), want) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no %s: the server served the subscription to %s", want, subject)
 		}
 	}
 }
@@ -208,7 +219,7 @@ func (w *authWire) listen(t *testing.T, url string) {
 		w.answers[msg.Subject] = msg.Data
 	})
 	require.NoError(t, err)
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, conn.Flush())
 }
 
 func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
@@ -289,19 +300,19 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	require.NoError(t, err)
 	other, err := nc.SubscribeSync(bus.DeliverSubject(b.id))
 	require.NoError(t, err)
-	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, nc.Flush())
 
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
 	require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte("for ses_a")))
 	require.NoError(t, pub.Publish(bus.DeliverSubject(b.id), []byte("for ses_b")))
-	require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, pub.Flush())
 
-	msg, err := own.NextMsgWithContext(testwait.Context(t))
+	msg, err := own.NextMsg(5 * time.Second)
 	require.NoError(t, err, "ses_a received nothing on its own channel")
 	require.Equal(t, "for ses_a", string(msg.Data))
-	awaitViolation(t, errs, "Subscription", bus.DeliverSubject(b.id))
+	awaitViolation(t, errs, bus.DeliverSubject(b.id))
 	if served, err := other.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("ses_a received %q on session ses_b's channel", served.Data)
 	}
@@ -334,7 +345,7 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 	defer watcher.Close()
 	heard, err := watcher.SubscribeSync(nats.InboxPrefix + ">")
 	require.NoError(t, err)
-	require.NoError(t, watcher.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, watcher.Flush())
 
 	errs := make(chan error, 16)
 	nc, err := connectSession(t, url, a, errs)
@@ -345,13 +356,25 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 	for _, subject := range append([]string{own}, refused...) {
 		require.NoError(t, nc.Publish(subject, []byte("done")))
 	}
-	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, nc.Flush())
 
-	msg, err := heard.NextMsgWithContext(testwait.Context(t))
+	msg, err := heard.NextMsg(5 * time.Second)
 	require.NoError(t, err, "the watcher heard nothing of ses_a's answer on its own reply subject %s", own)
 	require.Equal(t, own, msg.Subject)
 	for _, subject := range refused {
-		awaitViolation(t, errs, "Publish", subject)
+		want := `Permissions Violation for Publish to "` + subject + `"`
+		deadline := time.After(10 * time.Second)
+	wait:
+		for {
+			select {
+			case err := <-errs:
+				if strings.Contains(err.Error(), want) {
+					break wait
+				}
+			case <-deadline:
+				t.Fatalf("no %s: the server served ses_a's answer on %s", want, subject)
+			}
+		}
 	}
 	if extra, err := heard.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("the watcher heard ses_a's answer on %s, which its grant should refuse", extra.Subject)
@@ -380,7 +403,7 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 			defer eavesdropper.Close()
 			seen, err := eavesdropper.SubscribeSync(authSubject)
 			require.NoError(t, err)
-			require.NoError(t, eavesdropper.FlushWithContext(testnats.Context(t)))
+			require.NoError(t, eavesdropper.Flush())
 
 			_, err = connectSession(t, url, a, nil)
 			if row.sealed {
@@ -620,7 +643,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	for _, row := range kinds {
 		user, raw := row.user, row.name
 		admissions = append(admissions, admission{"service " + row.name, func(t *testing.T) (*nats.Conn, error) {
-			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
 			if err == nil {
 				t.Cleanup(nc.Close)
 			}

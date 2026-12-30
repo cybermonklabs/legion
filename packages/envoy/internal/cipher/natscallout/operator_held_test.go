@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,10 +30,8 @@ type streamBackup struct {
 
 const snapshotChunk = 4096
 
-func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, error) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	info, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
+	info, err := nc.Request("$JS.API.STREAM.INFO."+stream, nil, answerWait)
 	if err != nil {
 		return streamBackup{}, fmt.Errorf("load stream %s (STREAM.INFO): %w", stream, err)
 	}
@@ -65,7 +64,7 @@ func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, err
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true, "chunk_size": snapshotChunk, "window_size": snapshotChunk})
-	reply, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
+	reply, err := nc.Request("$JS.API.STREAM.SNAPSHOT."+stream, request, answerWait)
 	if err != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %w", stream, err)
 	}
@@ -77,8 +76,14 @@ func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, err
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %s", stream, reply.Data)
 	}
-	if err := testwait.Receive(t, "the end of the snapshot of "+stream, done); err != nil {
+	// The helper has no t, so it waits through ReceiveInHelper, which answers an error naming the
+	// snapshot where the shared wait gives up, and each caller fails on it.
+	ended, err := testwait.ReceiveInHelper("backupStream", "the end of the snapshot of "+stream, done)
+	if err != nil {
 		return streamBackup{}, err
+	}
+	if ended != nil {
+		return streamBackup{}, ended
 	}
 	var state struct {
 		Msgs uint64 `json:"messages"`
@@ -91,35 +96,47 @@ func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, err
 
 const restoreChunk = 64 * 1024
 
-func restoreStream(t *testing.T, nc *nats.Conn, b streamBackup) (uint64, error) {
-	t.Helper()
-	ctx := testwait.Context(t)
+const (
+	storeRetry    = 5 * time.Second
+	interestRetry = 2 * time.Second
+)
+
+func restoreStream(ctx context.Context, nc *nats.Conn, b streamBackup) (uint64, error) {
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": b.config, "state": b.state})
 	var started struct {
 		apiAnswer
 		DeliverSubject string `json:"deliver_subject"`
 	}
-	err := testwait.UntilPolling(t, 100*time.Millisecond, "the restore of "+b.stream+" to start", func() (error, bool) {
-		reply, err := nc.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+b.stream, request)
+	for first := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+		reply, err := nc.Request("$JS.API.STREAM.RESTORE."+b.stream, request, answerWait)
 		if err != nil {
-			return fmt.Errorf("restore %s (STREAM.RESTORE): %w", b.stream, err), true
+			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %w", b.stream, err)
 		}
 		started.Error = nil
-		if err := json.Unmarshal(reply.Data, &started); err == nil && started.Error == nil {
-			return nil, true
+		if err := json.Unmarshal(reply.Data, &started); err != nil {
+			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data)
 		}
-		return fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data), started.Error == nil || started.Error.ErrCode != 10049
-	})
-	if err != nil {
-		return 0, err
+		if started.Error == nil {
+			break
+		}
+		if started.Error.ErrCode != 10049 || time.Since(first) > storeRetry {
+			return 0, fmt.Errorf("restore %s (STREAM.RESTORE): %s", b.stream, reply.Data)
+		}
 	}
 	for offset := 0; offset < len(b.data); offset += restoreChunk {
+		if err := ctx.Err(); err != nil {
+			return 0, fmt.Errorf("restore %s at byte %d: %w", b.stream, offset, err)
+		}
 		var ack *nats.Msg
-		err := testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("a listener for the chunk at byte %d of %s", offset, b.stream), func() (error, bool) {
-			var err error
-			ack, err = nc.RequestWithContext(ctx, started.DeliverSubject, b.data[offset:min(offset+restoreChunk, len(b.data))])
-			return err, !errors.Is(err, nats.ErrNoResponders)
-		})
+		var err error
+		for first := time.Now(); ; time.Sleep(50 * time.Millisecond) {
+			chunkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			ack, err = nc.RequestWithContext(chunkCtx, started.DeliverSubject, b.data[offset:min(offset+restoreChunk, len(b.data))])
+			cancel()
+			if !errors.Is(err, nats.ErrNoResponders) || time.Since(first) > interestRetry || ctx.Err() != nil {
+				break
+			}
+		}
 		if err != nil {
 			return 0, fmt.Errorf("restore %s: the chunk at byte %d to %s: %w", b.stream, offset, started.DeliverSubject, err)
 		}
@@ -127,7 +144,7 @@ func restoreStream(t *testing.T, nc *nats.Conn, b streamBackup) (uint64, error) 
 			return 0, fmt.Errorf("restore %s: the chunk at byte %d: %s", b.stream, offset, ack.Data)
 		}
 	}
-	finished, err := nc.RequestWithContext(ctx, started.DeliverSubject, nil)
+	finished, err := nc.Request(started.DeliverSubject, nil, time.Minute)
 	if err != nil {
 		return 0, fmt.Errorf("restore %s: the end of the chunks: %w", b.stream, err)
 	}
@@ -177,7 +194,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.reconnect(t)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
-	backup, err := backupStream(t, operator.Conn, sessions)
+	backup, err := backupStream(operator.Conn, sessions)
 	require.NoError(t, err, "the held operator's snapshot of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, backup.messages)
 	succeeds(t, operator.Conn, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure)
@@ -187,7 +204,7 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	updated["description"] = "updated under the hold"
 	succeeds(t, operator.Conn, "$JS.API.STREAM.UPDATE."+sessions, updated)
 	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
-	restored, err := restoreStream(t, operator.Conn, backup)
+	restored, err := restoreStream(t.Context(), operator.Conn, backup)
 	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, restored)
 	r.cluster.AwaitMetaApplied(t)
@@ -247,10 +264,12 @@ func createsAfterDelete(t *testing.T, nc *nats.Conn, subject string, body any) {
 	})
 }
 
+const consumerRead = 10 * time.Second
+
 func awaitConsumerGone(t *testing.T, nc *nats.Conn, stream, consumer string) {
 	t.Helper()
 	testwait.Until(t, "the server's listing of "+stream+"'s consumers to leave out "+consumer, func() (string, bool) {
-		msg, err := nc.Request("$JS.API.CONSUMER.NAMES."+stream, nil, pollAsk)
+		msg, err := nc.Request("$JS.API.CONSUMER.NAMES."+stream, nil, consumerRead)
 		if err != nil {
 			return "no answer: " + err.Error(), false
 		}
@@ -297,22 +316,24 @@ func TestTheBarrierIsAStream(t *testing.T) {
 
 func requireStreamListed(t *testing.T, conn *nats.Conn, stream string) {
 	t.Helper()
-	testwait.Until(t, stream+" listed by STREAM.NAMES", func() (string, bool) {
-		msg, err := conn.Request("$JS.API.STREAM.NAMES", nil, pollAsk)
+	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" listed by STREAM.NAMES", func() bool {
+		msg, err := conn.Request("$JS.API.STREAM.NAMES", nil, 5*time.Second)
 		if err != nil {
-			return "no answer: " + err.Error(), false
+			return false
 		}
 		var names struct {
 			Streams []string `json:"streams"`
 		}
-		return string(msg.Data), json.Unmarshal(msg.Data, &names) == nil && slices.Contains(names.Streams, stream)
+		return json.Unmarshal(msg.Data, &names) == nil && slices.Contains(names.Streams, stream)
 	})
 }
 
+const streamGoneWait = 2 * time.Minute
+
 func requireStreamGone(t *testing.T, js nats.JetStreamContext, stream string) {
 	t.Helper()
-	testwait.Until(t, stream+" answered as not found", func() (error, bool) {
+	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
 		_, err := js.StreamInfo(stream, nats.MaxWait(pollAsk))
-		return err, errors.Is(err, nats.ErrStreamNotFound)
+		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 }

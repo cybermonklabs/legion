@@ -140,7 +140,7 @@ func TestCalloutTimeoutReloadKeepsExistingConnection(t *testing.T) {
 	require.Equal(t, initial.Start, reloaded.Start)
 	require.Equal(t, 2.0, reloaded.AuthTimeout, "the reload takes the explicit authorization timeout")
 	require.Equal(t, int64(10*time.Second), reloaded.WriteDeadline)
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)), "the connection opened before the reload, which does not reconnect, still answers")
+	require.NoError(t, conn.FlushWithContext(ctx), "the connection opened before the reload, which does not reconnect, still answers")
 }
 
 func TestCalloutTimeoutWithTLSKeepsTwoSeconds(t *testing.T) {

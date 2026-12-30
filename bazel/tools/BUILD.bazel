@@ -138,13 +138,6 @@ linux_tool(
 )
 
 linux_tool(
-    name = "golangci_lint",
-    repository = "golangci_lint",
-    row = False,
-    target = "golangci-lint",
-)
-
-linux_tool(
     name = "helm",
     repository = "helm",
     target = "helm",

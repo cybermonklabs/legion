@@ -66,7 +66,6 @@ func recordRunsPut(t *testing.T, s *Store) time.Time {
 }
 
 func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -114,7 +113,6 @@ func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -160,7 +158,6 @@ func waitCacheOverflowed(t *testing.T, s *Store) {
 }
 
 func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -209,7 +206,6 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 }
 
 func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
-	t.Parallel()
 	for _, order := range []struct {
 		name          string
 		first, second contracts.CIObservation
@@ -268,7 +264,6 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 }
 
 func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		reruns []contracts.CIObservation
@@ -334,7 +329,6 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 }
 
 func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
-	t.Parallel()
 	neutral := recordRunsCheck("go-tests", 300, "completed", "neutral", "2026-11-22T00:05:00Z")
 	for _, order := range []struct {
 		name          string
@@ -368,7 +362,6 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 }
 
 func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  contracts.CIObservation
@@ -401,7 +394,6 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 }
 
 func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -431,7 +423,6 @@ func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
 }
 
 func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
-	t.Parallel()
 	const app = "9000"
 	for _, row := range []struct {
 		name      string
@@ -476,7 +467,6 @@ func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
 }
 
 func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name                 string
 		first, second        contracts.CIObservation

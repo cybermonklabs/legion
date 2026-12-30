@@ -167,7 +167,6 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 func TestAMicroVMRoleInitTheLauncherCanNeitherHoldNorLookUnderIsKeptUntilItCan(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, HoldFails: true, LookFails: true, Grace: time.Second}})
 	if refusal := report["stage start-a"]; !strings.Contains(refusal, "end role-init and the processes it started") {
 		t.Errorf("the launcher answered role A's start %q, want a refusal saying it could not end what role-init started\n%s", refusal, output)
@@ -188,7 +187,6 @@ func TestAMicroVMRoleInitTheLauncherCanNeitherHoldNorLookUnderIsKeptUntilItCan(t
 func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true, Unreadable: true, Grace: time.Second}})
 	if left := report["stage a-left"]; left == "none" || left == "" {
 		t.Errorf("role A left %q, want processes that still run: the case needs them\n%s", left, output)
@@ -208,7 +206,6 @@ func TestAMicroVMRoleThatMayStillRunIsNotStoppedAndStartsNoOtherGeneration(t *te
 func TestAMicroVMRoleThatItsRoleInitEndedIsStoppedWhereTheLauncherCannotLook(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "stop", Launcher: true, Unreadable: true, Grace: 5 * time.Second}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -220,7 +217,6 @@ func TestAMicroVMRoleThatItsRoleInitEndedIsStoppedWhereTheLauncherCannotLook(t *
 func TestAMicroVMRoleInitWhoseNamespaceTheLauncherCannotHoldStartsNoRole(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, HoldFails: true}})
 	refusal := report["stage start-a"]
 	for _, want := range []string{"hold role-init's user namespace", failRoleAHoldError.Error()} {
@@ -1070,7 +1066,6 @@ func (r *leftRole) stop(grace time.Duration) shimwire.LauncherStopResult {
 func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	role := roleThatLeavesAProcess(t, "echo up; exec /bin/sleep 600")
 	answer := role.stop(200 * time.Millisecond)
 	if alive := role.left.alive(); alive != "yes" {
@@ -1119,7 +1114,6 @@ const unheldHelperEnv = "LEGION_TEST_UNHELD_ROLE_INIT"
 func TestARoleInitThatDiesBeforeTheLauncherHoldsItIsNotForgotten(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

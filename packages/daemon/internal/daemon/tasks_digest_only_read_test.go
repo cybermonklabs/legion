@@ -123,10 +123,10 @@ func (r *tasksRig) readQueued(task string, generation uint64) bool {
 	r.t.Helper()
 	var queued bool
 	if err := r.st.Pool().QueryRow(context.Background(),
-		`select exists (select 1 from outbox where issue = $1 and kind = $4
-			and (payload->>'generation')::bigint = $2
-			and payload->>'task' = $3)`, r.key, int64(generation), task, string(record.OutboxKindTaskAttestationRead)).Scan(&queued); err != nil {
-		r.t.Fatalf("read whether the attestation read of task %s of %s is queued: %v", task, r.key, err)
+		`select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
+			and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
+			and payload->>'task' = $3)`, r.key, int64(generation), task).Scan(&queued); err != nil {
+		r.t.Fatalf("read whether an ancestry read of task %s of %s is queued: %v", task, r.key, err)
 	}
 	return queued
 }

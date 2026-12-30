@@ -2,12 +2,12 @@ import { Database } from "bun:sqlite"
 import { closeSync, openSync, readdirSync, readSync } from "node:fs"
 import { join } from "node:path"
 
-const TRACE_READ_LIMIT = 2 * 1024 * 1024
-const RECORDS_LIMIT = 4096
+export const TRACE_READ_LIMIT = 2 * 1024 * 1024
+export const RECORDS_LIMIT = 4096
 const LINE_LIMIT = 600
 const QUOTE_LIMIT = 200
 const LIST_LIMIT = 6
-const LOGS_ROW_LIMIT = 1000
+export const LOGS_ROW_LIMIT = 1000
 const LOGS_BUSY_MS = 2000
 const DUMP_LINES = 12
 
@@ -686,7 +686,7 @@ function recordLines(close: ThreadClose): string[] {
   return lines
 }
 
-function boundedRecords(lines: readonly string[]): string {
+export function boundedRecords(lines: readonly string[]): string {
   const kept: string[] = []
   let size = 0
   for (const [index, whole] of lines.entries()) {

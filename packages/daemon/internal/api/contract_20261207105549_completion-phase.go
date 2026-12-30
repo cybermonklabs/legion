@@ -33,7 +33,7 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // No request body changes, and no pane reads these fields.
 //
 // Older strict readers receive neither key: this entry's issue band (withoutCompletionMetadata)
-// removes both fields based on the caller's stated contract.
+// removes both fields, following the caller's stated contract, else the existing pod placement.
 // completionPhase is the one enumerated field, at issues.*.completionPhase of the state and at
 // completionPhase of the record (withIssueRecordRows). Its fourteen stored-daemon phase values
 // arrive with the key, so the entire key is removed below the entry. The optional boolean has no

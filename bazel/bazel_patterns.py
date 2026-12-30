@@ -3,9 +3,9 @@
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
 ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
 tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
-test's args, named_test_args reads the one test a wrapper's `--test` names, Graph reads target
-patterns against labels already queried, values reads a rule's attribute as RuleGraph's query prints
-it, and RuleGraph reads what reaches what in the main repository from one query of every rule.
+test's args, Graph reads target patterns against labels already queried, values reads a rule's
+attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
+what in the main repository from one query of every rule.
 """
 
 import json
@@ -193,14 +193,6 @@ def flag_value(args, flag):
         elif arg.startswith(flag + "="):
             value = arg.split("=", 1)[1].replace("$$", "$")
     return value
-
-
-def named_test_args(before):
-    """The arguments a wrapper gives its inner Go test for the `--test NAME` in the words before it:
-    packages/envoy/scripts/dispatch-build-test.sh runs that one test. They go ahead of the inner's
-    own, so a -test.run of the inner replaces them. [] where the words name no test."""
-    name = flag_value(before, "--test")
-    return ["-test.run", f"^{name}$"] if name else []
 
 
 class Graph:

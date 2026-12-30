@@ -22,7 +22,6 @@ const (
 	enrollmentErrorFile  = "enrollment.error"
 	machineSessionMarker = "machine-session"
 	pendingMarker        = "enrollment.pending"
-	lostKeyMarker        = "enrollment.wait"
 	pendingMarkerLife    = 160 * time.Second
 	defaultEnrollWait    = 20 * time.Second
 	enrollPollInterval   = 100 * time.Millisecond

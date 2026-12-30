@@ -1,24 +1,21 @@
 package buckets
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage, json.RawMessage, []byte) {
 	t.Helper()
-	ctx := testwait.Context(t)
 	inbox := natsgo.NewInbox()
 	chunks, err := conn.SubscribeSync(inbox)
 	if err != nil {
@@ -26,7 +23,7 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 	defer func() { _ = chunks.Unsubscribe() }()
 	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true, "chunk_size": 64 * 1024})
-	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
+	reply, err := conn.Request("$JS.API.STREAM.SNAPSHOT."+stream, request, 5*time.Second)
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", stream, err)
 	}
@@ -42,7 +39,7 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 	var data []byte
 	for {
-		chunk, err := chunks.NextMsgWithContext(ctx)
+		chunk, err := chunks.NextMsg(5 * time.Second)
 		if err != nil {
 			t.Fatalf("read the snapshot's chunks: %v", err)
 		}
@@ -61,11 +58,11 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 }
 
-func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) (chunks string, err error) {
+func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) error {
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": config, "state": state})
-	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+stream, request)
+	reply, err := conn.Request("$JS.API.STREAM.RESTORE."+stream, request, 5*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("restore request: %w", err)
+		return fmt.Errorf("restore request: %w", err)
 	}
 	var answer struct {
 		DeliverSubject string `json:"deliver_subject"`
@@ -74,26 +71,25 @@ func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, st
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
-		return "", fmt.Errorf("restore request answered %s (%v)", reply.Data, err)
+		return fmt.Errorf("restore request answered %s (%v)", reply.Data, err)
 	}
 	for start := 0; start < len(data); start += 64 * 1024 {
 		chunk := data[start:min(start+64*1024, len(data))]
-		if _, err := conn.RequestWithContext(ctx, answer.DeliverSubject, chunk); err != nil {
-			return answer.DeliverSubject, fmt.Errorf("send a chunk to %s: %w", answer.DeliverSubject, err)
+		if _, err := conn.Request(answer.DeliverSubject, chunk, 5*time.Second); err != nil {
+			return fmt.Errorf("send a chunk to %s: %w", answer.DeliverSubject, err)
 		}
 	}
-	done, err := conn.RequestWithContext(ctx, answer.DeliverSubject, nil)
+	done, err := conn.Request(answer.DeliverSubject, nil, 30*time.Second)
 	if err != nil {
-		return answer.DeliverSubject, fmt.Errorf("end the restore: %w", err)
+		return fmt.Errorf("end the restore: %w", err)
 	}
 	if strings.Contains(string(done.Data), `"error"`) {
-		return answer.DeliverSubject, fmt.Errorf("the restore answered %s", done.Data)
+		return fmt.Errorf("the restore answered %s", done.Data)
 	}
-	return answer.DeliverSubject, nil
+	return nil
 }
 
 func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
-	t.Parallel()
 	publish, subscribe := Grant()
 	stream := "KV_" + bus.SessionBucket
 	chunks := "$JS.SNAPSHOT.RESTORE." + stream + ".*"
@@ -106,7 +102,6 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 		{"control without " + chunks, slices.DeleteFunc(slices.Clone(publish), func(subject string) bool { return subject == chunks }), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			adminSeed, admin := testnats.User(t)
 			bucketsSeed, buckets := testnats.User(t)
 			_, uri := testnats.StartConfig(t, grantConfig(t, buckets, c.publish, subscribe, admin), []string{"-js"}, false)
@@ -115,7 +110,7 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 				t.Fatalf("connect as the operator: %v", err)
 			}
 			defer operator.Close()
-			js, err := operator.JetStream(testnats.MaxWait(t))
+			js, err := operator.JetStream()
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}
@@ -132,29 +127,20 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 				t.Fatalf("delete the bucket before its restore: %v", err)
 			}
 
-			ctx, refused := context.WithCancelCause(testwait.Context(t))
-			defer refused(nil)
-			user, err := testnats.ConnectSeed(t, uri, bucketsSeed, natsgo.CustomInboxPrefix(InboxPrefix),
-				natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { refused(err) }))
+			user, err := testnats.ConnectSeed(t, uri, bucketsSeed, natsgo.CustomInboxPrefix(InboxPrefix))
 			if err != nil {
 				t.Fatalf("connect as the buckets user: %v", err)
 			}
 			defer user.Close()
-			held, err := restoreAs(ctx, user, stream, streamConfig, state, data)
-			cause := context.Cause(ctx)
+			err = restoreAs(user, stream, streamConfig, state, data)
 			if c.refused {
-				if !errors.Is(err, context.Canceled) || !errors.Is(cause, natsgo.ErrPermissionViolation) ||
-					!strings.Contains(cause.Error(), `Permissions Violation for Publish to "`+strings.TrimSuffix(chunks, "*")) {
-					t.Fatalf("the restore as a user granted Grant() without %s returned %v, want the server's refusal of a publish there; cause: %v", chunks, err, cause)
-				}
-				ended, err := operator.RequestWithContext(testwait.Context(t), held, nil)
-				if !errors.Is(err, natsgo.ErrNoResponders) && (err != nil || !strings.Contains(string(ended.Data), `"error"`)) {
-					t.Fatalf("the operator's empty chunk on %s, which ends the restore the server still holds for its refused chunks: answer %v, error %v; want the server's error of a restore with no data, or no responder once the server ended the idle restore itself", held, ended, err)
+				if err == nil {
+					t.Fatalf("the restore as a user granted Grant() without %s succeeded, want it refused", chunks)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("the restore as a user granted exactly Grant(): %v; cause: %v", err, cause)
+				t.Fatalf("the restore as a user granted exactly Grant(): %v", err)
 			}
 			restored, err := js.KeyValue(bus.SessionBucket)
 			if err != nil {

@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -156,9 +158,9 @@ type recordReadCounter struct {
 	reads int
 }
 
-func (s *recordReadCounter) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
+func (s *recordReadCounter) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	s.reads++
-	return s.source.Record(ctx, tx, key)
+	return s.source.Record(ctx, tx, key, caller)
 }
 
 func TestIssueRecordDoesNotRetryForChangingFlowReasons(t *testing.T) {

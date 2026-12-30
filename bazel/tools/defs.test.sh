@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-trap 'printf "defs_test: line %s exited %s: %s\n" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
-
-fail() {
-  printf 'defs_test: %s\n' "$1" >&2
-  exit 1
-}
 
 root=${TEST_SRCDIR:?}/_main
 host=${TEST_TMPDIR:?}/host
@@ -16,29 +10,35 @@ printf 'host tar ran\n'
 EOF
 chmod +x "$host/tar"
 
-host_tar=$(PATH="$host:/usr/bin:/bin" tar --version)
-[ "$host_tar" = 'host tar ran' ] || fail "refusal check: the host tar stub did not run, so the refusal would prove nothing; tar --version printed: $host_tar"
+[ "$(PATH="$host:/usr/bin:/bin" tar --version)" = 'host tar ran' ]
 status=0
 output=$(PATH="/__legion_ci__:$host:/usr/bin:/bin" bash "$root/bazel/sh/test-path.sh" /bin/bash -c 'tar --version' 2>&1) || status=$?
 if [ "$status" != 127 ] || [[ $output != 'tar: declare this tool in the Bazel test'* ]]; then
-  fail "refusal check: expected test-path.sh to refuse the undeclared tar (127), got $status: $output"
+  printf 'expected the undeclared tar refusal (127), got %s: %s\n' "$status" "$output" >&2
+  exit 1
 fi
 
-declared_tar=$(command -v tar) || fail 'declared tar check: no tar on PATH'
-case $declared_tar in
+case $(command -v tar) in
   "$TEST_SRCDIR"/*) ;;
-  *) fail "declared tar check: tar is $declared_tar, not a runfile under $TEST_SRCDIR" ;;
+  *)
+    echo 'declared tar did not resolve to a runfile' >&2
+    exit 1
+    ;;
 esac
 printf 'archive payload\n' >"$TEST_TMPDIR/payload"
-tar -C "$TEST_TMPDIR" -cf "$TEST_TMPDIR/check.tar" payload || fail 'declared tar check: tar did not write the archive'
-payload=$(tar -xOf "$TEST_TMPDIR/check.tar" payload) || fail 'declared tar check: tar did not read the archive back'
-[ "$payload" = 'archive payload' ] || fail "declared tar check: the archive gave back: $payload"
+tar -C "$TEST_TMPDIR" -cf "$TEST_TMPDIR/check.tar" payload
+[ "$(tar -xOf "$TEST_TMPDIR/check.tar" payload)" = 'archive payload' ]
 
-bunx=$(command -v bunx) || fail 'declared bunx check: the declared Bun put no bunx on PATH'
-case $bunx in
+bunx=$(command -v bunx) || {
+  echo 'declared Bun did not provide bunx' >&2
+  exit 1
+}
+case "$bunx" in
   "$TEST_SRCDIR"/*) ;;
-  *) fail "declared bunx check: bunx is $bunx, not a runfile under $TEST_SRCDIR" ;;
+  *)
+    echo 'declared bunx did not resolve to a runfile' >&2
+    exit 1
+    ;;
 esac
-bun=$(command -v bun) || fail 'declared bunx check: no bun on PATH'
-cmp -s -- "$bunx" "$bun" || fail "declared bunx check: $bunx is not the declared bun, $bun"
-bunx --help >/dev/null || fail 'declared bunx check: bunx --help failed'
+[ "$(readlink -f -- "$bunx")" = "$(readlink -f -- "$(command -v bun)")" ]
+bunx --help >/dev/null

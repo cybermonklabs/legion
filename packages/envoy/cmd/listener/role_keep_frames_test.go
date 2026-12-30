@@ -284,7 +284,6 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	if retry.EventID != frame.item.EventID {
 		t.Fatalf("retry answered %s, want event %s", retry.EventID, frame.item.EventID)
 	}
-	rig.idle(rig.cfg(), role)
 	if stored := rig.stored(agent); len(stored) != before {
 		t.Fatalf("retry after the frame was copied or forwarded past stored %d additional frames, want none", len(stored)-before)
 	}

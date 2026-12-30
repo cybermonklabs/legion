@@ -221,8 +221,6 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryAccount",
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
-    "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
-    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",

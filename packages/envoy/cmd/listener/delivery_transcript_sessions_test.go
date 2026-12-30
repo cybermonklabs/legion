@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -59,7 +58,7 @@ func newTranscriptDurable(t *testing.T, answering bool) transcriptDurable {
 		t.Fatalf("subscribe the durable path's handler: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := harness.client.Conn.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the durable path's subscription: %v", err)
 	}
 	const consumer = "listener-corpus-durable"

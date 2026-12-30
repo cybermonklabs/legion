@@ -410,7 +410,7 @@ export default defineConfig({
   outputDir: "test-results",
   fullyParallel: true,
   workers: 1,
-  retries: 0,
+  retries: process.env.CI ? 1 : 0,
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],

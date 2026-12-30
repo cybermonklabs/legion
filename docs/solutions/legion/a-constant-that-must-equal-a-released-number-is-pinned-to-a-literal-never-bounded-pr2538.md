@@ -64,5 +64,5 @@ either value. The test added to catch this was written with literals for that re
 was first written relatively it passed with the constant reverted — the defect reproduced inside
 the fix's own test.
 
-The incident's test, `TestPodUpdateContractIsTheContractThatIntroducedTheOp`, asserted `== 46`
-against a local `const introducedReadyForUpdate = 46` and kept the upper bound as a second check.
+The pin is `TestPodUpdateContractIsTheContractThatIntroducedTheOp`, which asserts `== 46` against a
+local `const introducedReadyForUpdate = 46` and keeps the upper bound below it.

@@ -6,7 +6,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickNamed } from "../../__tests__/list-picks";
-import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import {
   answerAskAnswers,
@@ -17,8 +16,6 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -574,55 +571,6 @@ test("a question back that lands keeps its press through the read it starts, so 
   } finally {
     await act(async () => reread.resolve([y]));
     unmount();
-    stopFixup();
-    narrow();
-    getIssue.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    createComment.mockRestore();
-  }
-});
-
-test("a question back hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
-  const y = inboxIssue("ask-b", "CORE-2", "Which format?");
-  const createComment = answerIssueComments().mockResolvedValue(
-    postedComment("CORE-1", "ask-a", "Can we wait for the freeze?")
-  );
-  const getAsk = mockAskReads([x, y]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
-  const getIssue = mockIssueReads();
-  const client = new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const stopFixup = emulateChromiumFocusFixup();
-  const { unmount } = renderInbox("/", { client, main: true });
-  try {
-    const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    await writeAnswer(user, pane, "Can we wait for the freeze?");
-    act(() => within(pane).getByRole("button", { name: "Answer" }).focus());
-    await pauseRead(client, inboxQuery().queryKey);
-    getInbox.mockResolvedValue([y]);
-    await user.keyboard("b");
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).not.toBe(document.body);
-
-    resumeReads();
-    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
-    await afterFrameAndTasks();
-    expect({ focused: focusedTarget(), selected: selectedIds() }).toEqual({
-      focused: "inbox-pane-scroller",
-      selected: ["ask-b"],
-    });
-  } finally {
-    resumeReads();
-    unmount();
-    client.clear();
     stopFixup();
     narrow();
     getIssue.mockRestore();

@@ -331,7 +331,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
-  const question = await writePictures(owner, askQuestionWithRef(args));
+  const question = await writePictures(resolved, askQuestionWithRef(args));
   const askInput = {
     question,
     ...(Array.isArray(options)

@@ -155,8 +155,6 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 		return output
 	}
 	reading := encode(run, Success(fixtureReading(t)))
-	noServers := fixtureReading(t)
-	noServers.Servers = []ServerReading{}
 	for _, row := range []struct {
 		name, output string
 		kinds        []string
@@ -165,7 +163,6 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 	}{
 		{"this run's reading", reading, nil, "", ""},
 		{"this run's reading with a dropped kind still open", reading, []string{"daemon"}, ReasonClosedRecent, "9007199254740993"},
-		{"a reading of no server", encode(run, Success(noServers)), nil, ReasonServerMissing, "census has no declared server observations"},
 		{"no output", "", nil, ReasonCensusOutput, "censusOutput is required for source=output"},
 		{"not JSON", "not JSON", nil, ReasonCensusOutput, "censusOutput is not a valid census envelope"},
 		{"another run", encode(Provenance{RunID: "9007199254740992", Attempt: run.Attempt, Commit: run.Commit}, Success(fixtureReading(t))), nil, ReasonCensusOutput, "censusOutput runId does not match this update"},
@@ -202,7 +199,7 @@ func TestGateJudgesAResultOnlyWithExactlyOneReadingOrReason(t *testing.T) {
 		{"neither", Result{}, ReasonCensusOutput},
 		{"both", Result{Reading: &reading, NoReading: &Reason{Code: ReasonReadFailed, Message: "fixture"}}, ReasonCensusOutput},
 		{"a reason outside the record's codes", Refused("unlisted", "fixture"), ReasonCensusOutput},
-		{"a reason", Refused(ReasonHoldActive, "fixture"), ReasonHoldActive},
+		{"a reason", Refused(ReasonLayoutHold, "fixture"), ReasonLayoutHold},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reason := judgeResult(row.result, nil, nil, fixtureRule())

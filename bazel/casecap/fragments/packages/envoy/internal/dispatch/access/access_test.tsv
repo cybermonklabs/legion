@@ -1,3 +1,4 @@
+["TestACredentialOfNoPersonSeesThePrivateProjectsItLists"]	900
 ["TestAGroupDeletedWhileAListNamesItLeavesNoRow"]	900
 ["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900
 ["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900

@@ -31,7 +31,10 @@ _COMPARE_TEST = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_
 
 lean_cores(
     compare_test = _COMPARE_TEST,
-    go_tests = [_COMPARE_TEST],
+    go_tests = [
+        _COMPARE_TEST,
+        "//packages/daemon/internal/core/agentsession/leancopy/leanlink:leanlink_test_inner",
+    ],
 )
 
 tool_harness_test(

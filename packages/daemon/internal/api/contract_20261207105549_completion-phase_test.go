@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -214,16 +215,16 @@ type completionRecordSource struct {
 	key    string
 }
 
-func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
+func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	issue, err := record.NewStore().Issue(ctx, tx, s.key)
 	if err != nil {
-		return State{}, err
+		return State{}, nil, err
 	}
 	state := State{Issues: map[string]Issue{}}
 	if issue != nil {
 		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
 	}
-	return state, nil
+	return state, nil, nil
 }
 
 func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {

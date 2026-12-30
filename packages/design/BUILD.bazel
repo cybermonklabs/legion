@@ -6,6 +6,32 @@ _UNIT_TESTS = [
     "**/*.test.tsx",
 ]
 
+bun_build(
+    name = "dist",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "scripts/instrument-builds.ts",
+        "dist",
+    ],
+    memory = 2300,
+    out_dir = "dist",
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -17,14 +43,22 @@ bun_test(
     data = glob(
         [
             "checks/**",
+            "consumer/**",
             "src/**",
             "test/**",
         ],
-        exclude = _UNIT_TESTS,
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
     ) + [
         "bunfig.toml",
         "package.json",
+        "scripts/instrument-builds.ts",
+        "scripts/row-lists.ts",
         "tsconfig.json",
+        ":dist",
     ],
     script = None,
 )

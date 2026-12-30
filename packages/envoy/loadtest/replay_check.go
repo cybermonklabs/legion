@@ -45,16 +45,7 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return connectWithoutStatementTimeout(ctx, u)
-}
-
-func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn, error) {
-	config, err := pgx.ParseConfig(url)
-	if err != nil {
-		return nil, err
-	}
-	config.RuntimeParams["statement_timeout"] = "0"
-	return pgx.ConnectConfig(ctx, config)
+	return pgx.Connect(ctx, u)
 }
 
 func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {

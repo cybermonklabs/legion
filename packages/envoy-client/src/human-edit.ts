@@ -15,12 +15,6 @@ export const HUMAN_EDIT_DIFF_CUT_NOTE = "(diff cut at 4,096 bytes)";
 
 export const HUMAN_EDIT_DIFF_MAX = 4096;
 
-export function fenceFor(text: string): string {
-  let longest = 2;
-  for (const [run] of text.matchAll(/`+/g)) longest = Math.max(longest, run.length);
-  return "`".repeat(longest + 1);
-}
-
 export function humanEditDiffBlock(diff: string | undefined, cut: boolean | undefined): string {
   if (diff === undefined || diff === "") return cut === true ? HUMAN_EDIT_DIFF_CUT_NOTE : "";
   const bytes = new TextEncoder();
@@ -38,7 +32,8 @@ export function humanEditDiffBlock(diff: string | undefined, cut: boolean | unde
     note = true;
   }
   if (shown === "") return HUMAN_EDIT_DIFF_CUT_NOTE;
-  const fence = fenceFor(shown);
+  const longestRun = Math.max(0, ...(shown.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
   const body = shown.endsWith("\n") ? shown : `${shown}\n`;
   return `${fence}diff\n${body}${fence}${note ? `\n${HUMAN_EDIT_DIFF_CUT_NOTE}` : ""}`;
 }

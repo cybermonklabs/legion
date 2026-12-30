@@ -53,7 +53,7 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			defer reader.Close()
 			lane, err := reader.SubscribeSync("notifications.>")
 			require.NoError(t, err)
-			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			require.NoError(t, reader.Flush())
 
 			a := newSession(t, "ses_a", 15*time.Minute)
 			startService(t, url, keys, Deps{Introspect: introspector(a)}, answering(natsgrant.Permissions{
@@ -65,7 +65,7 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, nc.Publish("notifications.dispatch.x", []byte("dispatch")))
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
-			require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
+			require.NoError(t, nc.Flush())
 
 			ctx := testwait.Context(t)
 			var got []string

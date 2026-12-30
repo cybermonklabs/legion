@@ -35,8 +35,13 @@
 -- called the op (plugin_contract below it), because the release this upgrades from gave such a
 -- claim no way to answer but the end of its turn.
 --
--- Contract 46 introduced ready_for_update. The backfill uses that fixed cutoff to classify
--- answers recorded by the release this migration upgrades.
+-- 46 is written as a literal because no SQL statement can read the Go constant that holds it
+-- (supervise.PodUpdateContract), and because this statement says what a released build did rather
+-- than what this daemon does: it runs once, against the rows that daemon left, so the number it
+-- names is the contract that introduced ready_for_update and stays 46 however the daemon's own
+-- constants are renumbered later. internal/api's
+-- TestPodUpdateContractIsTheContractThatIntroducedTheOp pins the Go constant to the same 46, so
+-- the two cannot drift apart without that test failing.
 --
 -- It carries no way back.
 alter table claims add column update_answered_by_turn_end boolean not null default false;

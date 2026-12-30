@@ -33,8 +33,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
     it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
     run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, or 10005 for a peer
-    offline, which the hub may still have made, is listed once a later run is taken.
+    each such answer with the time. A create or an update answered 10008, which the hub may still
+    have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
@@ -262,34 +262,23 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 		}
 		return slices.DeleteFunc(changes, func(change reconcile.Change) bool { return slices.Contains(tentative, change) }), err
 	}
-	list := func(change reconcile.Change, possiblyMade bool) {
-		at := len(changes)
-		if i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
-			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
-		}); i >= 0 {
-			at = slices.Index(changes, tentative[i])
-			changes = slices.Delete(changes, at, at+1)
-			tentative = slices.Delete(tentative, i, i+1)
-		}
-		if slices.Contains(changes, change) {
-			return
-		}
-		changes = slices.Insert(changes, at, change)
-		if possiblyMade {
-			tentative = append(tentative, change)
-		}
-	}
 	var end time.Time
 	var momentary error
 	for {
 		made, err := apply(ctx)
 		for _, change := range made {
-			list(change, false)
+			tentative = slices.DeleteFunc(tentative, func(held reconcile.Change) bool { return held == change })
+			if !slices.Contains(changes, change) {
+				changes = append(changes, change)
+			}
 		}
 		var unanswered *reconcile.UnansweredWrite
 		if errors.As(err, &unanswered) {
 			for _, change := range unanswered.Changes {
-				list(change, true)
+				if !slices.Contains(changes, change) {
+					changes = append(changes, change)
+					tentative = append(tentative, change)
+				}
 			}
 		}
 		if !reconcile.IsMomentary(err) {

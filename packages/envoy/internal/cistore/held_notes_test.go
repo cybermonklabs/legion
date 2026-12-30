@@ -15,7 +15,6 @@ import (
 // and the note answers no error. Each kind of note is written onto a record its job attempts fill
 // to the bound.
 func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
-	t.Parallel()
 	const bigID = 1 << 40
 	for _, tc := range []struct {
 		name  string

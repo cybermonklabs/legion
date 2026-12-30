@@ -902,11 +902,17 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	err := s.refuseMissingIssueOnPool(ctx, key)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errorf(apicode.NotFound, "issue not found")
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	return err
+	var exists bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.NotFound, "issue not found")
+		}
+		return fmt.Errorf("read issue %s: %w", key, err)
+	}
+	return nil
 }
 
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {

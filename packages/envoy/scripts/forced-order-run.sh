@@ -12,7 +12,6 @@ shift 5
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 mkdir -p "$events_dir"
-events_dir=$(mktemp -d "$events_dir/go-test-events.XXXXXX")
 
 shards=${TEST_TOTAL_SHARDS:-1}
 shard=${TEST_SHARD_INDEX:-0}
@@ -91,5 +90,4 @@ if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
   exit 1
 fi
-"$root/packages/envoy/scripts/go-test-report.sh" "$failed" "$events_dir"/*.jsonl || failed=1
 exit "$failed"

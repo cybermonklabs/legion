@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/infra/layoutstep"
 	"github.com/sjawhar/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 )
@@ -53,7 +54,7 @@ func TestCensusReadsTheHoldAnswerInTheWireTypesFieldSet(t *testing.T) {
 	}
 }
 
-func TestCensusReadsOnlyUTCTimestamps(t *testing.T) {
+func TestCensusReadsTimestampsAsLayoutStepDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		updatedAt string
@@ -68,6 +69,7 @@ func TestCensusReadsOnlyUTCTimestamps(t *testing.T) {
 	} {
 		t.Run(row.updatedAt, func(t *testing.T) {
 			t.Parallel()
+			require.Equal(t, row.reads, layoutstep.UTCTimestamp(row.updatedAt), "layoutstep's validator, the census's counterpart, disagrees with the row")
 			_, key := holdKey(t)
 			read := signedRelease(t, key, 7)
 			read.UpdatedAt, read.Effective.At = row.updatedAt, row.updatedAt
@@ -126,7 +128,6 @@ func TestCensusRequiresSnapshotAcknowledgmentOnEachSafetyRead(t *testing.T) {
 						return true
 					}
 					result := w.run(t)
-					w.requireNoJobLeft(t)
 					if acknowledgment.reads {
 						require.NotNil(t, result.Reading)
 						require.Equal(t, 2, reads)

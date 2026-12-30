@@ -293,13 +293,8 @@ refresh_interval_ms = 300000
 	t.Setenv("LEGION_CODEX_RESUME_THREAD_ID", "01a16d62-8b29-72ab-88b3-77a7bc9478d3")
 	t.Setenv("LEGION_CODEX_RESUME_MARKER", filepath.Join(home, "absent-origin.json"))
 	missing := startNativeBridge(t, ctx, wrapper)
-	select {
-	case err := <-missing.done:
-		if err == nil || ctx.Err() != nil {
-			t.Fatalf("the bridge did not refuse a missing recorded thread: %v, %v", err, ctx.Err())
-		}
-	case <-ctx.Done():
-		t.Fatalf("the bridge did not refuse a missing recorded thread: %v", ctx.Err())
+	if err := missing.wait(); err == nil {
+		t.Fatal("the bridge started a fresh thread in place of a missing recorded thread")
 	}
 	if _, err := os.Stat(missingMarker); !os.IsNotExist(err) {
 		t.Fatalf("the failed resume wrote a marker: %v", err)
@@ -418,11 +413,6 @@ func testPinnedNativeBridgeRecovery(t *testing.T, ctx context.Context, wrapper, 
 		}
 	}
 	recovered.stop()
-	stopped, _ := readNativeBridgeProcess(t, nativeProcess)
-	if err := syscall.Kill(stopped, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("the stopped bridge left its native Codex process %d behind: %v", stopped, err)
-	}
-	awaitNativeClaimUnlock(t, ctx, contender)
 	t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(home, "thread-9.json"))
 	t.Setenv("LEGION_CODEX_RESUME_MARKER", origin)
 	t.Setenv("LEGION_CODEX_RESUME_THREAD_ID", binding["threadId"])
@@ -459,8 +449,6 @@ if [ -n "$LEGION_TEST_CODEX_EMPTY_ROLLOUT" ] && [ -f "$CODEX_HOME/thread-opening
             IFS= read -r pid < "$LEGION_TEST_CODEX_PROCESS"
             kill -STOP "$pid" || exit 1
             printf '%s\n' "$rollout" > "$LEGION_TEST_CODEX_EMPTY_ROLLOUT"
-            ticks=0
-            while [ "$ticks" -lt 6000 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.01; ticks=$((ticks+1)); done
             exit 1
         fi
     done

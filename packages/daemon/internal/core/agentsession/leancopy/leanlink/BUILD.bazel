@@ -32,6 +32,6 @@ go_test(
     ),
     embed = [":leanlink"],
     package_test_files = False,  # keep
-    tools = ["lean"],  # keep
+    visibility = ["//packages/daemon/internal/core/agentsession/lean:__pkg__"],
     deps = ["//packages/daemon/internal/testwait"],
 )

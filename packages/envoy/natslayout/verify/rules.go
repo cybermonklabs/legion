@@ -95,9 +95,6 @@ func (j *judge) writerAccounts(f reviewed.Family) []string { return f.WriterAcco
 // table says the account captures, whose captures the streams' own subject lists may not carry,
 // and those a capture of the account overlaps.
 func (j *judge) capturedFamilies(account string) []reviewed.Family {
-	if families, known := j.captured[account]; known {
-		return families
-	}
 	captures := j.captures(account)
 	var out []reviewed.Family
 	for _, f := range j.rows.families {
@@ -105,7 +102,6 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 			out = append(out, f)
 		}
 	}
-	j.captured[account] = out
 	return out
 }
 

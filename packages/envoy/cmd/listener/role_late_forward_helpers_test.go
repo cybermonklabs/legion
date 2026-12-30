@@ -220,10 +220,12 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	return got[0]
 }
 
-func heardNothingMore(t *testing.T, standIn *sessionStandIn, who, message string) {
+func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message string, first relayedFrame) {
 	t.Helper()
-	if extra := framesOf(crashDrain(standIn, 2*time.Second), message); len(extra) != 0 {
-		t.Fatalf("%s was handed the message again under %v, want no frame more", who, frameEvents(extra))
+	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
+	if first.item.EventID == "" || len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != first.item.EventID) {
+		t.Fatalf("%s was handed the message under %v after %s, want at most one frame more, under %s, which its host drops",
+			who, frameEvents(extra), first.item.EventID, first.item.EventID)
 	}
 }
 

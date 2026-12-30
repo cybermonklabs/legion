@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -247,34 +246,6 @@ func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpA
 	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", string(body), asUser(dispatchTestLogin))
 }
 
-// The base release is older than every baseline, so from an empty database it and this build would
-// apply the whole migration history one file at a time. It serves this baseline's schema as well.
-const baseReleaseSchema = 20261222175100
-
-func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store, version int) {
-	t.Helper()
-	migrations, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatalf("read this build's migrations: %v", err)
-	}
-	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version && m.Baseline != nil })
-	if at < 0 {
-		t.Fatalf("this build holds no baseline %d", version)
-	}
-	var versions []int
-	for _, m := range migrations[:at+1] {
-		if m.Baseline != nil {
-			versions = append(versions, m.Version)
-		}
-	}
-	for _, covered := range migrations[at].Baseline.Covers {
-		versions = append(versions, covered.Version)
-	}
-	if _, err := database.MigrateVersions(ctx, nil, versions); err != nil {
-		t.Fatalf("apply the baseline %d: %v", version, err)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
@@ -286,13 +257,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
-	migrated, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open the run's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, migrated)
-	t.Cleanup(migrated.Pool.Close)
-	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
@@ -318,6 +282,12 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
 	}
+	migrated, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the run's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, migrated)
+	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}

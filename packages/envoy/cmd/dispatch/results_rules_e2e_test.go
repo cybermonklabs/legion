@@ -1,3 +1,5 @@
+//go:build e2e
+
 package main
 
 import (
@@ -27,12 +29,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -550,6 +550,32 @@ type rulesServer struct {
 
 func startRulesServer(t *testing.T) *rulesServer {
 	t.Helper()
+	return startRulesServerOn(t, "", "")
+}
+
+const (
+	rulesBaseDispatchBinEnv = "RESULTS_RULES_BASE_DISPATCH_BIN"
+	rulesBaseListenerBinEnv = "RESULTS_RULES_BASE_LISTENER_BIN"
+)
+
+func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
+	t.Helper()
+	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnv), os.Getenv(rulesBaseListenerBinEnv)
+	var unset []string
+	for name, value := range map[string]string{rulesBaseDispatchBinEnv: dispatch, rulesBaseListenerBinEnv: listener} {
+		if value == "" {
+			unset = append(unset, name)
+		}
+	}
+	if len(unset) > 0 {
+		slices.Sort(unset)
+		t.Fatalf("%s unset: each names a build of the pull request's base commit, which this test compares with", strings.Join(unset, " and "))
+	}
+	return dispatch, listener
+}
+
+func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
 	}
@@ -564,10 +590,10 @@ func startRulesServer(t *testing.T) *rulesServer {
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKey})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	listener := startRulesListener(t, natsURL)
+	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
@@ -607,45 +633,6 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	return lines[before]
 }
 
-func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
-	t.Helper()
-	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
-}
-
-func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
-	t.Helper()
-	key := cistore.Key(owner, name, strconv.Itoa(number), head)
-	entry, err := records.Get(key)
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return cistore.State{}, false
-	}
-	if err != nil {
-		t.Fatalf("read the CI record %s: %v", key, err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
-	}
-	return state, true
-}
-
-func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, issue string, number int, head string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the listener to settle the record of #%d at %s", number, head), func() (string, bool) {
-		state, found := attemptsRecord(t, records, number, head)
-		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
-	})
-	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
-	})
-	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
-		var due int
-		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&due)
-		return err == nil && due == 0
-	})
-}
-
 func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess {
 	t.Helper()
 	process := startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{Env: s.env, SigningKey: rulesSigningKey})
@@ -667,20 +654,21 @@ type rulesListener struct {
 	port    int
 }
 
-func startRulesListener(t *testing.T, natsURL string) *rulesListener {
+func startRulesListenerFrom(t *testing.T, natsURL, binary, machineID string) *rulesListener {
 	t.Helper()
+	if binary == "" {
+		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
+	}
 	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"}))
+	cmd := exec.Command(binary)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
-		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=results-rules",
+		"PORT=" + strconv.Itoa(held.Port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + machineID,
 		"NATS_URLS=" + natsURL, "ENVOY_API_TOKEN=" + rulesListenerAPIToken,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + rulesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
-		// The tests wait out this quiet time after the last delivery of each head whose settle they need.
-		"ENVOY_CI_DEBOUNCE=1s",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListener{process: cmdtest.Start(t, "the listener", cmd), port: held.Port}
+	listener := &rulesListener{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())

@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,13 +78,6 @@ func TestRecordTheResultsCIParityURLs(t *testing.T) {
 	}
 	if base := os.Getenv("DISPATCH_RECORD_BASE"); base != ciParityURLBase {
 		t.Fatalf("URL recording base = %q, want %s", base, ciParityURLBase)
-	}
-	// The legacy reader this records is the one at ciParityURLBase; main's reader takes each
-	// GitHub Actions suite's facts from the listener's CI record, which this scene does not build
-	// (#6932), so every case would read unread for read_failed there.
-	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD").Output()
-	if got := strings.TrimSpace(string(head)); err != nil || got != ciParityURLBase {
-		t.Fatalf("this checkout is at %q (git: %v), and the recorder records only at %s: copy it into a checkout of that commit and run it there, as the comment above it says", got, err, ciParityURLBase)
 	}
 	ctx := t.Context()
 	runsByHead := map[string][]map[string]any{}

@@ -10,7 +10,7 @@ import {
 import { CONTROL, controlIn } from "../../components/control-names";
 import {
   ARM_ON_PRESS,
-  armAcceptedHandOff,
+  armHandOff,
   causedByReader,
   focusLost,
   focusNoScroll,
@@ -374,7 +374,7 @@ export function useInboxHandOff({
 
   const dismissThread = (named: InboxDismissRow, keyTarget?: EventTarget | null) => {
     if (keyTarget instanceof Element && inboxRef.current?.contains(keyTarget)) {
-      armAcceptedHandOff(keyTarget, inboxRef.current);
+      armHandOff(keyTarget, inboxRef.current);
       keyDismiss.current = pressOfWrite();
     }
     dismissRows([named]);

@@ -507,11 +507,6 @@ A person can also message you from the Agents page:
   answer is posted back as your reply, so you write no `dispatch message` for it.
   One that arrives late, or comes back from the stream, starts no side turn: on Oh My Pi it is
   one inert notice, and a Claude Code session passes it over.
-  If a person's direct post reached you as a comment, and Dispatch does not store that answer or a
-  command's reply to it, a notice in your session holds its text and gives the
-  `dispatch comment --reply-to` command that sends it again.
-  For a direct message you get no such notice, so the lack of one does not show that your answer was
-  stored.
 - A broadcast, or any message to a session that takes no such turn, arrives as a Dispatch notice
   with a ready-made reply command.
   Answer with `dispatch message` and its `--in-reply-to`.

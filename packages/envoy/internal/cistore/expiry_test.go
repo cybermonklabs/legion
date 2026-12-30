@@ -58,7 +58,6 @@ func copyHolds(s *Store, key string) (row, fenced bool) {
 }
 
 func TestAPassDropsTheRowOfARecordTheBucketsMaxAgeExpired(t *testing.T) {
-	t.Parallel()
 	h := head{owner: "example-org", repo: "example-repo", number: "78", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
 	s, _ := expiredHead(t, h, "in_progress", "")
 	if err := s.learnMaxAge(); err != nil {
@@ -71,7 +70,6 @@ func TestAPassDropsTheRowOfARecordTheBucketsMaxAgeExpired(t *testing.T) {
 }
 
 func TestTheExpirySweepDropsAnExpiredRowAndItsFenceEntryOnceItKnowsTheMaxAge(t *testing.T) {
-	t.Parallel()
 	h := head{owner: "example-org", repo: "example-repo", number: "79", sha: "cccccccccccccccccccccccccccccccccccccccc"}
 	s, _ := expiredHead(t, h, "completed", "success")
 	s.sweepExpired()

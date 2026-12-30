@@ -808,7 +808,7 @@ func TestEntryFixtures(t *testing.T) {
 	}) {
 		return
 	}
-	served := servedShapes(t)
+	served := servedShapes(t, callerKinds[0])
 	walked := walkedRequests(t)
 	requests := requestsOfEntries(t, entries)
 	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {

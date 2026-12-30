@@ -1,3 +1,5 @@
+//go:build e2e
+
 package main
 
 import (
@@ -209,32 +211,50 @@ func ambiguousOwes(t *testing.T, server *rulesServer, issue string) bool {
 	return owes
 }
 
-// The captured heads of the check c-ambiguous-surface: through dispatch results, with each
-// check_run and workflow_run posted to the listener built from the head as GitHub posts it, the
-// server built from the head counts the runs R11d counts, passes the LINUX-3358 case from the
-// workflow the map names once it names one, and takes the copies of a partial re-run for no second
-// job. The two pull requests whose deliveries no listener recorded read unread until the test's one
-// CI reconcile pass, which every pull request's event, dated past cireconcile.UnreadGrace, lets take
+// The check c-ambiguous-surface: through dispatch results, with each check_run and workflow_run
+// posted to the listener built from the head as GitHub posts it, the server built from the head
+// counts the runs R11d counts, passes the LINUX-3358 case from the workflow the map names once it
+// names one, lets the suite of the latest run of one workflow decide, tells a re-run from a second
+// job of one name by the recorded attempts, and lets no skipped run replace a run of its name.
+// Each synthetic row has a head and an issue of its own, so no row's runs or recorded suites reach
+// another's read. The rows whose record lacks a suite's facts read unread until the test's one CI
+// reconcile pass, which every pull request's event, dated past cireconcile.UnreadGrace, lets take
 // their heads up. Before it and after it, the stored check state of each row reads as dispatch
-// results last read it.
-//
-// The heads have a test of their own because a reconcile pass pauses cireconcile.RequestPace
-// between two requests to GitHub, and one pass over these heads and the other rows is one long wait.
-func TestResultsRulesReadTheCapturedHeads(t *testing.T) {
+// results last read it, except at the two heads whose check runs GitHub could not be read for,
+// where it takes the verdict of the whole record the webhooks fed.
+func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
 	rows := &ambiguousRows{server: server, wants: map[string]rulesStateWant{}}
 	const (
 		infraWithout = "7388000000000000000000000000000000000e01"
 		infraWith    = "7388000000000000000000000000000000000e02"
+		widgetsMap   = "7388000000000000000000000000000000000e03"
 		root         = "test-tasks-root-and-lint"
 		dispatchUI   = "dispatch-ui / dispatch-ui-share"
 		superfans    = "superfans-scanners / test"
+		named        = "named / test"
+		excluded     = "excluded / test"
+		rise         = "rise / test"
+		fall         = "fall / test"
+		half         = "half / test"
+		otherApp     = "other-app / test"
+		oldJob       = "old-job"
+		mappedOne    = "m1 / test"
+		mappedTwo    = "m2 / test"
 	)
 	server.github.setMainOf(ambiguousInfra, infraWithout, "app_id: 15368\n")
 	server.project(t, "RAI", "")
 	server.importRepo(t, "RAI", ambiguousInfra, "main")
+	server.github.setMain(widgetsMap, fmt.Sprintf(
+		"app_id: 15368\napps:\n  %s: %d\nchecks:\n  %s:\n    - %s\n    - %s\nworkflows:\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n",
+		otherApp, rulesOwnCIApp, oldJob, mappedOne, mappedTwo,
+		named, ambiguousNamedYAML, excluded, ambiguousNamedYAML, rise, ambiguousNamedYAML, fall, ambiguousNamedYAML, half, ambiguousNamedYAML))
 	server.project(t, "RAW", "")
+	server.importFrom(t, "RAW")
+	t.Run("dispatch architecture-sync imports acme/widgets's map, which names workflows, an App and maps old-job to two names", func(t *testing.T) {
+		server.sync(t, "RAW", widgetsMap)
+	})
 
 	linuxRuns := rulesFixture[map[string]any](t, "check-runs-two-workflows.jsonl")
 	linuxListing := rulesFixture[rulesWorkflowRun](t, "workflow-runs-two-workflows.jsonl")
@@ -352,65 +372,6 @@ func TestResultsRulesReadTheCapturedHeads(t *testing.T) {
 		if listed := ambiguousListings(server, ambiguousLegion, ambiguousUIHead); listed != 0 {
 			t.Errorf("the results read listed the workflow runs of %s %d times, want none", ambiguousUIHead, listed)
 		}
-	})
-
-	t.Run("before the CI reconcile's pass, the stored check state of each row reads as dispatch results read it, unread where the record lacks a suite", func(t *testing.T) {
-		server.requireStoredStates(t, rows.all()...)
-	})
-
-	t.Run("the CI reconcile's one pass reads whole the two pull requests whose deliveries no listener recorded", func(t *testing.T) {
-		server.reconcileOnce(t)
-	})
-
-	t.Run("dispatch results reads LINUX-3358's check without deliveries a pass from check run 149586833002 once the reconcile listed its workflow runs", func(t *testing.T) {
-		check := rows.read(t, linuxWithheld, ambiguousInfra, ambiguousLinuxHead, "c-unit")
-		requireCI(t, check, "pass", "success", ambiguousLinuxHead, "ci-run:149586833002")
-		if listed := ambiguousListings(server, ambiguousInfra, ambiguousLinuxHead); listed != 1 {
-			t.Errorf("GitHub was asked for the workflow runs of %s %d times, want once, by the reconcile", ambiguousLinuxHead, listed)
-		}
-	})
-
-	t.Run("dispatch results gives INFRA-6274's check without deliveries no result once the reconcile listed its workflow runs", func(t *testing.T) {
-		check := rows.read(t, uiWithheld, ambiguousLegion, ambiguousUIHead, "c-ui")
-		requireCI(t, check, "no_result", "skipped", ambiguousUIHead, "")
-		ambiguousRequireNone(t, check)
-	})
-
-	t.Run("the stored check state of each row reads as dispatch results read it, from the records the webhooks fed", func(t *testing.T) {
-		server.requireStoredStates(t, rows.all()...)
-	})
-}
-
-// The rows of the check c-ambiguous-surface whose record holds each suite's facts: through dispatch
-// results, the server built from the head counts the runs R11d counts, lets the suite of the latest
-// run of one workflow decide, tells a re-run from a second job of one name by the recorded attempts,
-// and lets no skipped run replace a run of its name. Each row has a head and an issue of its own, so
-// no row's runs or recorded suites reach another's read. Before the test's one CI reconcile pass and
-// after it, the stored check state of each row reads as dispatch results last read it, except at the
-// two heads whose check runs GitHub could not be read for, where it takes the verdict of the whole
-// record the webhooks fed.
-func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
-	t.Parallel()
-	server := startRulesServer(t)
-	rows := &ambiguousRows{server: server, wants: map[string]rulesStateWant{}}
-	const (
-		widgetsMap = "7388000000000000000000000000000000000e03"
-		excluded   = "excluded / test"
-		rise       = "rise / test"
-		fall       = "fall / test"
-		otherApp   = "other-app / test"
-		oldJob     = "old-job"
-		mappedOne  = "m1 / test"
-		mappedTwo  = "m2 / test"
-	)
-	server.github.setMain(widgetsMap, fmt.Sprintf(
-		"app_id: 15368\napps:\n  %s: %d\nchecks:\n  %s:\n    - %s\n    - %s\nworkflows:\n  %s: %s\n  %s: %s\n  %s: %s\n",
-		otherApp, rulesOwnCIApp, oldJob, mappedOne, mappedTwo,
-		excluded, ambiguousNamedYAML, rise, ambiguousNamedYAML, fall, ambiguousNamedYAML))
-	server.project(t, "RAW", "")
-	server.importFrom(t, "RAW")
-	t.Run("dispatch architecture-sync imports acme/widgets's map, which names workflows, an App and maps old-job to two names", func(t *testing.T) {
-		server.sync(t, "RAW", widgetsMap)
 	})
 
 	t.Run("dispatch results reads absent, naming its event, a run of a workflow_dispatch suite alone", func(t *testing.T) {
@@ -974,35 +935,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireNone(t, check)
 	})
 
-	t.Run("before the CI reconcile's pass, the stored check state of each row reads as dispatch results read it", func(t *testing.T) {
-		server.requireStoredStates(t, rows.all()...)
-	})
-
-	t.Run("after the CI reconcile's one pass, the stored check state of each row reads as dispatch results read it, from the records the webhooks fed", func(t *testing.T) {
-		server.reconcileOnce(t)
-		server.requireStoredStates(t, rows.all()...)
-	})
-}
-
-// The rows of the check c-ambiguous-surface whose record lacks a suite's facts: through dispatch
-// results they read unread until the test's one CI reconcile pass, which every pull request's event,
-// dated past cireconcile.UnreadGrace, lets take their heads up. Before it and after it, the stored
-// check state of each row reads as dispatch results last read it.
-func TestResultsRulesReadTheRowsWhoseRecordLacksASuite(t *testing.T) {
-	t.Parallel()
-	server := startRulesServer(t)
-	rows := &ambiguousRows{server: server, wants: map[string]rulesStateWant{}}
-	const (
-		widgetsMap = "7388000000000000000000000000000000000e03"
-		named      = "named / test"
-		half       = "half / test"
-	)
-	server.github.setMain(widgetsMap, fmt.Sprintf("app_id: 15368\nworkflows:\n  %s: %s\n  %s: %s\n",
-		named, ambiguousNamedYAML, half, ambiguousNamedYAML))
-	server.project(t, "RAW", "")
-	server.importFrom(t, "RAW")
-	server.sync(t, "RAW", widgetsMap)
-
 	unknownSuite := ambiguousSceneOf(rows, rulesRepo, 38)
 	unknownKept := unknownSuite.attempt(1, ambiguousNamedYAML, "pull_request", 1, unknownSuite.at(0, 0), "success")
 	unknownOther := unknownSuite.attempt(2, ambiguousOtherYAML, "pull_request", 1, unknownSuite.at(1, 0), "success")
@@ -1051,6 +983,20 @@ func TestResultsRulesReadTheRowsWhoseRecordLacksASuite(t *testing.T) {
 			})
 		}
 		server.reconcileOnce(t)
+	})
+
+	t.Run("dispatch results reads LINUX-3358's check without deliveries a pass from check run 149586833002 once the reconcile listed its workflow runs", func(t *testing.T) {
+		check := rows.read(t, linuxWithheld, ambiguousInfra, ambiguousLinuxHead, "c-unit")
+		requireCI(t, check, "pass", "success", ambiguousLinuxHead, "ci-run:149586833002")
+		if listed := ambiguousListings(server, ambiguousInfra, ambiguousLinuxHead); listed != 1 {
+			t.Errorf("GitHub was asked for the workflow runs of %s %d times, want once, by the reconcile", ambiguousLinuxHead, listed)
+		}
+	})
+
+	t.Run("dispatch results gives INFRA-6274's check without deliveries no result once the reconcile listed its workflow runs", func(t *testing.T) {
+		check := rows.read(t, uiWithheld, ambiguousLegion, ambiguousUIHead, "c-ui")
+		requireCI(t, check, "no_result", "skipped", ambiguousUIHead, "")
+		ambiguousRequireNone(t, check)
 	})
 
 	t.Run("dispatch results reads the half-recorded head's pass from the named workflow once the reconcile listed the missing suite", func(t *testing.T) {

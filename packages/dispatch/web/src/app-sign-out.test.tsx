@@ -295,14 +295,12 @@ function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();
 }
 
-test("reloading as a different reader keeps the earlier drafts private and returns them to their owner", async () => {
+test("after another person's sign-in, a reload of the same tab brings back none of the drafts the person before kept", async () => {
   let login = "alice";
   const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
   let app = renderApp({ whoAmI });
   const tab = new BroadcastChannel("dispatch-sign-in");
   const draft = { body: "Alice's unsent reply", replacement: "" };
-  const storedDrafts = () =>
-    keptDrafts().map((key) => ({ key, value: window.sessionStorage.getItem(key) }));
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const unsent = unsentDraftsOf(app.queryClient);
@@ -320,7 +318,7 @@ test("reloading as a different reader keeps the earlier drafts private and retur
       live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
       live.startAttachments(LIVE_SESSION, 1);
     });
-    const keptForAlice = storedDrafts();
+    const keptForAlice = keptDrafts();
     expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
       login: "alice",
       text: ALICE_LIVE_DRAFT,
@@ -332,10 +330,7 @@ test("reloading as a different reader keeps the earlier drafts private and retur
     await screen.findByText(wholeText("Signed in as bob"));
     await waitFor(() => expect(unsent.read("composer")).toBeUndefined());
     expectNoLiveDraft(liveViewsOf(app.queryClient));
-    expect(answerDraft("ask-1")).toBe("");
-    expect(unsent.readAway("composer", null)).toBeUndefined();
-    expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe("");
-    expect(storedDrafts()).toEqual(keptForAlice);
+    const keptAfterBob = keptDrafts();
 
     endAsAReload(() => app.teardown());
     app = renderApp({ whoAmI });
@@ -343,15 +338,17 @@ test("reloading as a different reader keeps the earlier drafts private and retur
     expectNoLiveDraft(liveViewsOf(app.queryClient));
     const reloaded = unsentDraftsOf(app.queryClient);
     expect({
-      alice: keptForAlice.map(({ key }) => key),
+      afterBob: keptAfterBob,
+      alice: keptForAlice,
       reloaded: {
         answer: answerDraft("ask-1"),
         away: reloaded.readAway("composer", null),
         composer: reloaded.read("composer"),
-        kept: storedDrafts(),
+        kept: keptDrafts(),
         reply: renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text,
       },
     }).toEqual({
+      afterBob: [],
       alice: [
         "dispatch.draft:answer:ask-1",
         "dispatch.draft:away:composer",
@@ -359,19 +356,8 @@ test("reloading as a different reader keeps the earlier drafts private and retur
         "dispatch.draft:reply:ask-1",
         "dispatch.draft:unsent:composer",
       ],
-      reloaded: { answer: "", away: undefined, composer: undefined, kept: keptForAlice, reply: "" },
+      reloaded: { answer: "", away: undefined, composer: undefined, kept: [], reply: "" },
     });
-
-    login = "alice";
-    act(() => tab.postMessage("alice"));
-    await screen.findByText(wholeText("Signed in as alice"));
-    expect(reloaded.read("composer")).toEqual(draft);
-    expect(reloaded.readAway("composer", null)?.draft).toEqual(draft);
-    expect(answerDraft("ask-1")).toBe("Alice's unsent answer");
-    expect(renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text).toBe(
-      "Alice's unsent ask reply"
-    );
-    expect(liveViewsOf(app.queryClient).draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
   } finally {
     tab.close();
     app.teardown();

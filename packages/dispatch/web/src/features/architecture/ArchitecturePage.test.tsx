@@ -16,7 +16,6 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -681,41 +680,6 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
     read.resolve(fixture());
     stopFixup();
     pane.restore();
-  }
-});
-
-test("Refresh hands the focus to the error's Retry when an earlier read of the tree was paused at its landing", async () => {
-  const user = userEvent.setup();
-  const pane = renderPane(fixture(), "", {
-    inMain: true,
-    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
-  });
-  const read = Promise.withResolvers<ArchitectureTree>();
-  pane.syncArchitectureSource.mockResolvedValue(undefined as never);
-  const stopFixup = emulateChromiumFocusFixup();
-  try {
-    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
-    act(() => refresh.focus());
-    await pauseRead(pane.queryClient, ["architecture", "CORE"]);
-    pane.getArchitecture.mockResolvedValueOnce(fixture()).mockReturnValue(read.promise);
-    await user.keyboard("{Enter}");
-    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(refresh).toHaveFocus();
-
-    resumeReads();
-    await waitFor(() => expect(pane.getArchitecture).toHaveBeenCalledTimes(3));
-    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
-    await waitFor(() => expect(refresh).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
-  } finally {
-    resumeReads();
-    read.resolve(fixture());
-    stopFixup();
-    pane.restore();
-    pane.queryClient.clear();
   }
 });
 

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The event store's one-record tests fail when a message that was published again is answered as stored and never reaches
-  `events.bus`, and name the publish that was lost. Two of their failure messages say what was counted and how long was
-  waited. Their cases run in two Bazel targets, so that each has more
-  of its time limit left on a slow machine.
-time: 2026-12-27T21:39:19Z
-custom:
-  Issue: INFRA-9932

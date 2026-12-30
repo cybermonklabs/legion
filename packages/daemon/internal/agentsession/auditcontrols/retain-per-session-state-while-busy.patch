@@ -1,12 +1,11 @@
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -159,7 +159,8 @@ type Driver struct {
+@@ -158,6 +158,7 @@ type Driver struct {
  
- 	mu        sync.Mutex
- 	sessions  map[uuid.UUID]*entry
-+	seen      map[uuid.UUID]struct{}
- 	forgotten map[uuid.UUID]forgotten
- 	wg        sync.WaitGroup
+ 	mu       sync.Mutex
+ 	sessions map[uuid.UUID]*entry
++	seen     map[uuid.UUID]struct{}
+ 	wg       sync.WaitGroup
  }
  
 @@ -255,6 +256,10 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {

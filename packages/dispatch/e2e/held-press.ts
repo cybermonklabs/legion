@@ -36,29 +36,28 @@ export async function holdRequests(
 }
 
 export async function untilRoutesSeeRequests(page: Page): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        const path = `/__e2e-route-probe/${randomUUID()}`;
-        const probe = (url: URL) => url.pathname === path;
-        let reached = false;
-        const answer = async (route: Route) => {
-          reached = true;
-          await route.fulfill({ status: 204 });
-        };
-        await page.route(probe, answer);
-        try {
-          await page.evaluate(async (probePath) => {
-            await fetch(probePath).catch(() => undefined);
-          }, path);
-        } finally {
-          await page.unroute(probe, answer);
-        }
-        return reached;
-      },
-      { message: "no request of the page reached its routes", timeout: 0 }
-    )
-    .toBe(true);
+  const deadline = Date.now() + 5_000;
+  for (let probes = 1; ; probes += 1) {
+    const path = `/__e2e-route-probe/${randomUUID()}`;
+    const probe = (url: URL) => url.pathname === path;
+    let reached = false;
+    const answer = async (route: Route) => {
+      reached = true;
+      await route.fulfill({ status: 204 });
+    };
+    await page.route(probe, answer);
+    try {
+      await page.evaluate(async (probePath) => {
+        await fetch(probePath).catch(() => undefined);
+      }, path);
+    } finally {
+      await page.unroute(probe, answer);
+    }
+    if (reached) return;
+    if (Date.now() > deadline) {
+      throw new Error(`no request of the page reached its routes after ${probes} probes`);
+    }
+  }
 }
 
 export async function captureControl(control: Locator, label: string) {

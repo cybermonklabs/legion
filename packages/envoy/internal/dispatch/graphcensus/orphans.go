@@ -105,12 +105,11 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 }
 
 var staleLenses = `
-	select ` + graphstore.NodeColumnsOf(`stale`) + `, i.key
+	select ` + graphstore.NodeColumnsOf(`stale`) + `, split_part(split_part(placed.to_id, '#', 1), '/', 1)
 	from graph_nodes stale
 	cross join lateral (
 		` + refs.CurrentFarEndSQL(`'`+graphstore.KindLens+`'`, `stale.id`, graphstore.TuplePartOf) + `
 	) placed
-	join issues i on i.key = split_part(split_part(placed.to_id, '#', 1), '/', 1)
 	where stale.kind = '` + graphstore.KindLens + `' and stale.state <> '` + graphstore.StateGone + `'
 	  and stale.attributes->>'` + graphstore.AttributeArtifactID + `' is not null
 	  and ` + refs.StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`) + `

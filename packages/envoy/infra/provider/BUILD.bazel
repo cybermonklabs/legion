@@ -1,17 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-# gazelle:build_tags censusautomation
-# gazelle:build_tags hubruletest
-# gazelle:exclude automation_test.go
-# gazelle:exclude census_gate_hubruletest_test.go
-# gazelle:exclude census_identity_hubruletest_test.go
-
 go_library(
     name = "provider",
     srcs = [
         "census_gate.go",
-        "digest_function.go",
         "integers.go",
+        "layout_functions.go",
         "lists.go",
         "provider.go",
     ],
@@ -23,12 +17,15 @@ go_library(
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/gcp",
         "//packages/envoy/infra/host",
+        "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/infra/layoutstep",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@io_k8s_apimachinery//pkg/api/validate/content",
     ],
 )
 
@@ -39,8 +36,8 @@ go_test(
         "automation_fixtures_test.go",
         "automation_rpc_fixtures_test.go",
         "census_gate_test.go",
-        "digest_function_test.go",
         "integers_test.go",
+        "layout_functions_test.go",
         "provider_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
@@ -56,6 +53,7 @@ go_test(
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_go_provider//integration",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_stretchr_testify//require",
     ],

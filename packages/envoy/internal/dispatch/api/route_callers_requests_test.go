@@ -387,8 +387,7 @@ func callerTourWrites() map[string]tourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := readOnlyTable()
-	for _, route := range table {
+	for _, route := range readOnlyTable() {
 		if route.Version != apiV1 || route.Method == http.MethodGet {
 			continue
 		}
@@ -403,7 +402,7 @@ func callerTourWrites() map[string]tourStep {
 		if !ok || route.Successor.Deleted || !slices.Equal(patternWildcards(route.Pattern), patternWildcards(route.Successor.Pattern)) {
 			continue
 		}
-		for _, row := range table {
+		for _, row := range readOnlyTable() {
 			if row.Method+" "+row.Pattern == successor && reflect.TypeOf(row.Body.Type) == reflect.TypeOf(route.Shape.Request) {
 				steps[route.Method+" "+route.Pattern] = step
 			}

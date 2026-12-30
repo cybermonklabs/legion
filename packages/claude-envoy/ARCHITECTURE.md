@@ -43,10 +43,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
-  If Dispatch answers that request only with "already accepted", the message comes as a card, once.
-  Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the event that it was made for.
-  So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
+  An acceptance without its original response remains pending because the card and the current Dispatch record can show different words.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
@@ -82,12 +79,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
-
-- In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
-  The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
-  A second Codex can use Dispatch without taking over message delivery.
-  A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
-  The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.

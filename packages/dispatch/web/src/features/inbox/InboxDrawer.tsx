@@ -1,9 +1,10 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
 import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
+import { warmCompose } from "./ComposeDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
 
@@ -13,6 +14,9 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
   const column = useOwnColumnEdges();
   useColumnEdges(dialog.containerRef, open, column);
+  useEffect(() => {
+    if (open) warmCompose();
+  }, [open]);
 
   if (!open) {
     return null;

@@ -14,7 +14,6 @@ import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { repositoryParser, storedText } from "./dispatch-fixtures";
@@ -24,10 +23,11 @@ import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
+import { fileRowLimit } from "./test-limit";
 
 repositoryParser();
 
-fileLimit(60_000);
+const FILE_LIMIT_MS = fileRowLimit();
 setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
@@ -43,7 +43,7 @@ const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
   delete process.env.PLAYWRIGHT_BASE_URL;
-  useRowGuard(65_000);
+  useRowGuard(FILE_LIMIT_MS);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",
@@ -568,7 +568,6 @@ let dispatch: FakeDispatch;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 let logSpy: ReturnType<typeof spyOn<typeof console, "log">>;
 beforeEach(() => {
-  useRowGuard(60_000);
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
@@ -852,6 +851,7 @@ describe("spec-rewrite", () => {
     ].join("\n");
 
   test("answers each ask of the old spec as alice with the source's answer, and seeds it", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specRewrite(file, source(oldSpecWithAsk()));
@@ -872,6 +872,7 @@ describe("spec-rewrite", () => {
   });
 
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
     const error = await seed.specRewrite(path.join(dir, "fixture.json"), src).then(
@@ -1399,6 +1400,7 @@ describe("forward", () => {
   }
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
     const { dir, file } = forwardWorld([
       {
@@ -1448,6 +1450,7 @@ describe("forward", () => {
   });
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const { dir, file } = forwardWorld(
       [
         { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
@@ -1470,6 +1473,7 @@ describe("forward", () => {
   });
 
   test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const root = first.key;
     const parent = second.key;
     const issue = "FWD-3";
@@ -1565,6 +1569,7 @@ describe("owner-walk", () => {
     );
 
   test("owner-walk seeds the root's spec approved, G backlog, and E1 and the recorded plans' issues closed with their titles", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
@@ -1630,6 +1635,7 @@ describe("owner-walk", () => {
   });
 
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "child", plansAnswer(dir));

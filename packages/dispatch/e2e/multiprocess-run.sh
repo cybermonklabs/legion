@@ -25,7 +25,6 @@ case "${1:-}" in
   dashboard)
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     export DISPATCH_E2E_DASHBOARD_SHARD=1
-    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
@@ -35,19 +34,12 @@ case "${1:-}" in
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" e2e/read-marker-disk-stall.multiprocess.e2e.ts
     ;;
-  define-recovery-committed-answer|define-recovery-single-loss)
+  define-recovery|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
-    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
-    committed='Define ends \(g\): another process returns the committed definition after SIGKILL$'
-    filter=(--grep-invert "$committed|Define ends after 3 model processes stop\$")
-    if [[ $1 == define-recovery-committed-answer ]]; then filter=(--grep "$committed"); fi
+    filter=--grep-invert
+    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "${filter[@]}" e2e/define-lost-answer.multiprocess.e2e.ts
-    ;;
-  define-repeated-recovery)
-    [[ $# == 1 ]] || exit 2
-    exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" --grep 'Define ends after 3 model processes stop$' \
+      --project=chromium --output "$output" "$filter" 'Define ends after 3 model processes stop$' \
       e2e/define-lost-answer.multiprocess.e2e.ts
     ;;
   sign-in)
@@ -94,7 +86,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery-committed-answer|define-recovery-single-loss|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
     exit 2
     ;;
 esac

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,17 +56,20 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	linked := seedBlockLink(t, ctx, database)
 	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
+		mu       sync.Mutex
 		recorded = map[string]bool{}
 		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
+				t.Parallel()
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
 				}

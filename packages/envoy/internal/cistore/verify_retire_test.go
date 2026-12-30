@@ -156,7 +156,6 @@ func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 
 // If this test fails because it is brittle, delete it.
 func TestARetiredEpisodeWritesTheListenersGiveUpWithoutARetry(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
@@ -199,7 +198,6 @@ func TestARetiredEpisodeWritesTheListenersGiveUpWithoutARetry(t *testing.T) {
 }
 
 func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, h *retiring) contracts.CIVerifyRequest
@@ -298,7 +296,6 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 }
 
 func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
-	t.Parallel()
 	h := retiringHead(t, 24*time.Hour, 0)
 	const minute = time.Minute
 	for i, backoff := range []time.Duration{5 * minute, 10 * minute, 20 * minute, 30 * minute, 30 * minute} {
@@ -328,7 +325,6 @@ func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
-	t.Parallel()
 	t.Run("a refresh during the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
 		h.fake.Advance(verifyTimeout)
@@ -560,7 +556,6 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 }
 
 func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
@@ -626,7 +621,6 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 }
 
 func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
-	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	h.retire(t)
 	h.deleteRequest(t)
@@ -665,7 +659,6 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
-	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
 	stopped.Schema = 0
@@ -692,7 +685,6 @@ func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 }
 
 func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
-	t.Parallel()
 	stoppedHead := func(t *testing.T, idle time.Duration, giveUp bool) (*retiring, Carriage) {
 		t.Helper()
 		h := retiringHead(t, time.Hour, idle)
@@ -812,7 +804,6 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
-	t.Parallel()
 	for _, reader := range []struct {
 		name      string
 		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
@@ -843,7 +834,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the new stream's stopped record: %v", err)
 			}
-			js, err := h.conn.JetStream(testnats.MaxWait(t))
+			js, err := h.conn.JetStream()
 			if err != nil {
 				t.Fatalf("bind JetStream: %v", err)
 			}
@@ -909,7 +900,6 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 }
 
 func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		idle time.Duration

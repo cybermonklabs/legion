@@ -273,10 +273,9 @@ import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
-import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
-import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -301,7 +300,6 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
-const launcherFile = resolve(import.meta.dir, "../schemas/launcher.schema.json");
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
 
 const map = {
@@ -1965,6 +1963,22 @@ function blockDescription(prop: BlockProp, what: string) {
   return prop.description;
 }
 
+function blockComment(text: string, prefix: string) {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    const candidate = line === "" ? word : `${line} ${word}`;
+    if (line !== "" && prefix.length + candidate.length > 100) {
+      lines.push(prefix + line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line !== "") lines.push(prefix + line);
+  return lines;
+}
+
 function blockDoc(text: string) {
   return ["/**", ...blockComment(text, " * "), " */"];
 }
@@ -2125,8 +2139,6 @@ ${definitions.join("\n\n")}
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
-const launcher = await Bun.file(launcherFile).json();
-
 const dispatchFrameSchema = renderDispatchFrameSchema();
 const renderedTools = renderDispatchTools();
 
@@ -2208,16 +2220,6 @@ const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
     language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/launcherwire/launcher_generated.go"),
-    rendered: renderLauncherGo(launcher),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../src/launcher.generated.ts"),
-    rendered: renderLauncherTypescript(launcher),
-    language: "ts",
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),

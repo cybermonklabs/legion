@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -291,32 +289,9 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 	}
 }
 
-// podClaimsSupervisor answers every IssueClaims with one pod's claims. No caller is placed by its
-// pod any more, so the claims read is the one way a pod's recorded contract still reaches a route.
-type podClaimsSupervisor struct {
-	*testSupervisor
-	claims []supervise.Claim
-}
-
-func (s podClaimsSupervisor) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
-	s.noteRead("IssueClaims(%s)", issue)
-	return s.claims, nil
-}
-
-func podClaimsHarness(t *testing.T, claims []supervise.Claim) *harness {
-	t.Helper()
-	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: podClaimsSupervisor{testSupervisor: h.supervisor, claims: claims}, BootTokens: h.tokens, Project: testProject,
-		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Handlers: []intake.Handler{&phaseRestarter{}},
-	}).Handler
-	return h
-}
-
 func TestAPodsRecordedContractNeverDecidesTheFormOfAnOperatorClaim(t *testing.T) {
 	t.Parallel()
-	h := podClaimsHarness(t, []supervise.Claim{claimInPod(architectToken, statePodUID, DaemonAPIVersion())})
+	h := podPlacedHarness(t, []supervise.Claim{claimInPod(architectToken, statePodUID, DaemonAPIVersion())})
 	headerless := operatorReader{name: "headerless in a current pod"}
 	const route = "/legion/v1/operator/claims"
 	spawn := headerless.ask(h, http.MethodPost, route, spawnBody())

@@ -509,9 +509,6 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = nodeNotFound(key, input.Lens)
-			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

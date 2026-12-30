@@ -48,10 +48,8 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
-  connection and the saved requests, from `schemas/launcher.schema.json`),
-  and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
-  `src/launcher.generated.ts`.
+  `fixtures/envoy-native/`),
+  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

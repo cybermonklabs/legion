@@ -619,11 +619,7 @@ test("a hook that meets a locked phase database leaves the message waiting and e
         LEGION_GENERATION: String(registration.generation),
       },
       stdin: new TextEncoder().encode(
-        JSON.stringify({
-          session_id: threadId,
-          turn_id: crypto.randomUUID(),
-          transcript_path: join(home, "sessions", `rollout-2026-01-01T00-00-00-${threadId}.jsonl`),
-        }),
+        JSON.stringify({ session_id: threadId, turn_id: crypto.randomUUID() }),
       ),
       stdout: "pipe",
       stderr: "pipe",

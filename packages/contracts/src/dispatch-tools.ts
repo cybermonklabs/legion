@@ -409,9 +409,6 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const commentOwner = documentOwnerValidation(true);
-const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
-const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
@@ -445,28 +442,21 @@ function mentionProblem(mentions: unknown): string | undefined {
   return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
-export function isBareCommentReply(input: Readonly<Record<string, unknown>>): boolean {
-  return (
-    typeof input["reply_to"] === "string" &&
-    COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined)
-  );
-}
-
 function commentProblem(value: unknown): string | undefined {
-  const input = value as Readonly<Record<string, unknown>> & {
+  const input = value as {
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
-    [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
+    [commentOwner.check(value), commentOwner.message],
     [input.turn === undefined || typeof input.reply_to_ask === "string", COMMENT_TURN_RULE],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -639,19 +629,15 @@ const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
 const READ_MESSAGE_RULE =
-  "Use message without issue, project, artifact, ref or comment to read a conversation.";
-const READ_COMMENT_RULE =
-  "Use comment without issue, project, artifact, ref or message to read a conversation.";
+  "Use message without issue, project, artifact or ref to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
 const READ_VIEWS = ["plan"] as const;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+  "Use view plan with issue alone. Omit project, artifact, ref, message, history, events, all_events and as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
-  COMMENT_OWNER_RULE,
   ARTIFACT_OWNER_RULE,
   READ_OWNER_RULE,
   MESSAGE_OWNER_RULE,
@@ -660,7 +646,6 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
 function readProblem(value: unknown): string | undefined {
   const input = value as {
     readonly message?: unknown;
-    readonly comment?: unknown;
     readonly issue?: unknown;
     readonly project?: unknown;
     readonly artifact?: unknown;
@@ -679,18 +664,11 @@ function readProblem(value: unknown): string | undefined {
       input.artifact === undefined &&
       input.ref === undefined &&
       input.message === undefined &&
-      input.comment === undefined &&
       input.history === undefined &&
       input.events === undefined &&
       input.all_events === undefined &&
       input.as_of === undefined);
-  const conversation =
-    typeof input.message === "string"
-      ? { other: input.comment, rule: READ_MESSAGE_RULE }
-      : typeof input.comment === "string"
-        ? { other: input.message, rule: READ_COMMENT_RULE }
-        : undefined;
-  if (conversation === undefined) {
+  if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
@@ -701,10 +679,9 @@ function readProblem(value: unknown): string | undefined {
     input.issue === undefined &&
     input.project === undefined &&
     input.artifact === undefined &&
-    input.ref === undefined &&
-    conversation.other === undefined;
+    input.ref === undefined;
   return brokenParts([
-    [alone, conversation.rule],
+    [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
   ]);
@@ -712,8 +689,10 @@ function readProblem(value: unknown): string | undefined {
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: READ_RULE,
-  refusal: (value) => readProblem(value) ?? READ_RULE,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+  refusal: (value) =>
+    readProblem(value) ??
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -1351,7 +1330,8 @@ function configProblem(value: unknown): string | undefined {
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
-      entry.requiredStringFields?.some(
+      entry.requiredStringFields !== undefined &&
+      entry.requiredStringFields.some(
         (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
       )
     )
@@ -1664,8 +1644,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
       "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
-      "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
-      "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
+      "A reply ID selects the thread, not the owner. " +
       WRITE_REFUSAL_RETRY,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -1693,7 +1672,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Pass a comment ID to reply in its thread. Use dispatch://KEY/comment/<id>#b-<block id> to reply to a passage. " +
-            "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
             "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
         )
         .optional(),
@@ -1728,10 +1706,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
             "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
         )
         .optional(),
-      images: imagesArgument(
-        z,
-        "the issue (or the project document's project; for a reply_to in a direct conversation, your own conversation, dispatch://agent/<your session id>)"
-      ),
+      images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
     validation: commentValidation,
   },
@@ -2892,7 +2867,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
-      "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
       "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
@@ -2937,12 +2911,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Read the first message and all replies. Give a message UUID or dispatch://KEY/message/<id> without another target selector."
-        )
-        .optional(),
-      comment: z
-        .string()
-        .describe(
-          "Read a comment and all replies, including a direct conversation by its root. Give a comment UUID without issue, project, artifact, ref or message."
         )
         .optional(),
       events: z

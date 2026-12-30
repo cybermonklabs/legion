@@ -498,10 +498,6 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   };
 }
 
-export function directReplyCommand(commentId: string): string {
-  return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
-}
-
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "issue.created": IssuePayloadSchema,
   "issue.updated": IssuePayloadSchema,
@@ -1298,7 +1294,12 @@ export function renderInbound(
               ...(typeof broadcastId === "string" ? { broadcastId } : {}),
             };
             if (direct) {
-              dispatchReply = { command: directReplyCommand(requested.comment_id) };
+              dispatchReply = {
+                command: commandLine("dispatch_message", {
+                  in_reply_to: requested.comment_id,
+                  body: "...",
+                }),
+              };
             }
           }
         }

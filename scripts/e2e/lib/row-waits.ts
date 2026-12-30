@@ -1,6 +1,5 @@
 import { beforeEach, setDefaultTimeout } from "bun:test";
 import { readFileSync } from "node:fs";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { untilTrue } from "./until-true";
 
 export const rowWaitMarginMs = 20_000;
@@ -17,7 +16,6 @@ export function rowWaits(rowBoundMs: number): RowWaits {
   let start: number | undefined;
   beforeEach(() => {
     start = performance.now();
-    useRowGuard(rowBoundMs);
   });
   const end = () => {
     if (start === undefined) {

@@ -461,8 +461,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	}
-	url := source.origin.URL(issue.repository)
-	if err := configureIssueOrigin(ctx, run, cloneDir, url, configured); err != nil {
+	if err := configureIssueOrigin(ctx, run, cloneDir, source.origin.URL(issue.repository), configured); err != nil {
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
@@ -473,11 +472,13 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	settings, options, err := partialCloneFetch(ctx, run, gitDir, cloneDir, url)
-	if err != nil {
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"})
+	if half, err := halfBuiltVirtualClone(ctx, run, gitDir, cloneDir); err != nil {
 		return 0, 0, nil, err
+	} else if half {
+		argv = append(argv, "--unshallow", "--filter=blob:none")
 	}
-	argv := slices.Concat(isolatedGit, settings, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"}, options, []string{url}, fetchRefs)
+	argv = slices.Concat(argv, []string{source.origin.URL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -504,28 +505,16 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
-func asPromisor(url string) []string {
-	return []string{"-c", "remote." + url + ".promisor=true", "-c", "remote." + url + ".partialclonefilter=blob:none"}
-}
-
-func partialCloneFetch(ctx context.Context, run Runner, gitDir, cloneDir, url string) (settings, options []string, err error) {
+func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {
+	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
+		return false, err
+	}
 	read := []string{"git", "--git-dir=" + gitDir, "config", "--get", "remote.origin.promisor"}
 	result, err := runCommand(ctx, run, read, isolatedGitConfig, cloneDir)
 	if err := answered(read, result, err); err != nil {
-		return nil, nil, err
+		return false, err
 	}
-	if result.ExitCode != 0 || strings.TrimSpace(result.Stdout) != "true" {
-		return nil, nil, nil
-	}
-	options = []string{"--filter=blob:none"}
-	shallow, err := pathExists(filepath.Join(gitDir, "shallow"))
-	if err != nil {
-		return nil, nil, err
-	}
-	if shallow {
-		options = append(options, "--unshallow")
-	}
-	return asPromisor(url), options, nil
+	return result.ExitCode == 0 && strings.TrimSpace(result.Stdout) == "true", nil
 }
 
 func movedRemoteRefs(before, after map[string]string) int {

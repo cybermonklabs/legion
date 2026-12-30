@@ -512,9 +512,6 @@ func parseVwsAdd(argv []string) (vwsAdd, bool) {
 func (r *k6Runner) Run(ctx context.Context, command Command) (Result, error) {
 	add, ok := parseVwsAdd(command.Argv)
 	if !ok {
-		if command.Argv[0] == "jj" {
-			command = withLocalRemote(command, r.remote, []string{"https://github.com/acme/widgets"})
-		}
 		return r.recordingRunner.Run(ctx, command)
 	}
 	r.vws.Lock()

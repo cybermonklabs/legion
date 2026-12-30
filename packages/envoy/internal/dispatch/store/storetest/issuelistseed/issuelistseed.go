@@ -16,9 +16,9 @@
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
 // progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
 // issue_resolved and priority_members through the functions their triggers call, in batches, and
-// session_titles in one statement, and the three hold the rows the triggers would write. The
-// fixture freezes the SQL and JSON shapes shared with the base server, without importing its
-// domain packages, so the same corpus builds against both versions.
+// they hold the rows the triggers would write. The fixture freezes the SQL
+// and JSON shapes shared with the base server, without importing its domain packages, so the
+// same corpus builds against both versions.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
@@ -122,13 +122,11 @@ var (
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
-// lists Production's scaled to n (scaleLayout). For the streamed listing's tests at 7,558 issues and
-// at their large scale, 75,580 unless their target sets fewer. Its issues' ranks keep their numbers'
-// order up to maxRankedNumber (147,763) issues, and Seed refuses a larger n. Its tests read the
-// finished corpus, so Seed turns off the triggers that fill issue_resolved and priority_members an
-// issue at a time and session_titles an event at a time, and fills the three once every other row is
-// written. In Seed's one transaction each event's title would walk every version of its session's
-// row that the events before it left, so that trigger's time grows with the square of the events.
+// lists Production's scaled to n (scaleLayout). For the streamed listing's tests at 7,558 and
+// 75,580 issues. Its issues' ranks keep their numbers' order up to maxRankedNumber (147,763)
+// issues, and Seed refuses a larger n. Its tests read the finished corpus, so Seed turns off the
+// triggers that fill issue_resolved and priority_members an issue at a time, and fills both in
+// batches once every other row is written.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // String names the profile as the corpus does.
@@ -299,18 +297,7 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issues", "issues_priority_members_insert"},
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
-	{"events", "events_session_title"},
 }
-
-const sessionTitlesStatement = `
-	insert into session_titles (session_id, title, titled_at)
-	select distinct on (actor->>'id') actor->>'id', actor->'origin'->>'session_title', created_at
-	from events
-	where actor->>'kind' = 'session' and actor->>'id' is not null
-	  and nullif(actor->'origin'->>'session_title', '') is not null
-	order by actor->>'id', created_at desc, id
-	on conflict (session_id) do update set title = excluded.title, titled_at = excluded.titled_at
-	where excluded.titled_at > session_titles.titled_at`
 
 func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
@@ -337,9 +324,6 @@ func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
 	}
 	if err := setDerivedTriggers(ctx, tx, "enable"); err != nil {
 		return err
-	}
-	if _, err := tx.Exec(ctx, sessionTitlesStatement); err != nil {
-		return fmt.Errorf("write the title each session last had: %w", err)
 	}
 	keys := make([]string, len(l.issues))
 	for index := range l.issues {

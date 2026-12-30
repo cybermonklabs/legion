@@ -47,23 +47,31 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 }
 
 type watchdogRig struct {
-	t    *testing.T
-	conn *fakeConnStatus
-	logs *syncBuffer
-	stop context.CancelFunc
-	done chan struct{}
+	t     *testing.T
+	conn  *fakeConnStatus
+	logs  *syncBuffer
+	stop  context.CancelFunc
+	done  chan struct{}
+	sleep func(time.Duration)
 }
 
-func startWatchdog(t *testing.T, conn *fakeConnStatus) *watchdogRig {
+func startWatchdog(t *testing.T, conn *fakeConnStatus, sleep func(time.Duration)) *watchdogRig {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
-	r := &watchdogRig{t: t, conn: conn, logs: &syncBuffer{}, stop: stop, done: make(chan struct{})}
+	r := &watchdogRig{t: t, conn: conn, logs: &syncBuffer{}, stop: stop, done: make(chan struct{}), sleep: sleep}
 	w := &workflowRuntime{log: jsonLogger(r.logs)}
 	go func() {
 		w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE")
 		close(r.done)
 	}()
+	sleep(defaultReconnectPollInterval / 2)
 	return r
+}
+
+func (r *watchdogRig) poll(n int) {
+	for range n {
+		r.sleep(defaultReconnectPollInterval)
+	}
 }
 
 func (r *watchdogRig) end() {
@@ -76,17 +84,16 @@ func (r *watchdogRig) warns() []map[string]any {
 	return loggedMessages(r.t, r.logs.String(), "NATS has not reconnected")
 }
 
-const pollsToWarn = defaultReconnectWarnEvery / defaultReconnectPollInterval
+const pollsToWarn = int(defaultReconnectWarnEvery / defaultReconnectPollInterval)
 
 func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := startWatchdog(t, &fakeConnStatus{connected: true})
-		time.Sleep(defaultReconnectPollInterval / 2)
+		r := startWatchdog(t, &fakeConnStatus{connected: true}, time.Sleep)
 		r.conn.mu.Lock()
 		r.conn.connected, r.conn.closed = false, true
 		r.conn.mu.Unlock()
-		time.Sleep(defaultReconnectPollInterval)
+		r.poll(1)
 		select {
 		case <-r.done:
 		default:
@@ -101,15 +108,14 @@ func TestReconnectWatchdogEndsWhenItsConnectionCloses(t *testing.T) {
 func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := startWatchdog(t, &fakeConnStatus{connected: true})
-		time.Sleep(defaultReconnectPollInterval / 2)
-		time.Sleep((2 * pollsToWarn) * defaultReconnectPollInterval)
+		r := startWatchdog(t, &fakeConnStatus{connected: true}, time.Sleep)
+		r.poll(2 * pollsToWarn)
 		if warns := r.warns(); len(warns) != 0 {
 			t.Fatalf("the watchdog warned while connected: %v", warns)
 		}
 
 		r.conn.set(false, errors.New("nats: protocol exception, INFO not received"))
-		time.Sleep((1 + pollsToWarn) * defaultReconnectPollInterval)
+		r.poll(1 + pollsToWarn)
 		r.end()
 		warns := r.warns()
 		if len(warns) != 1 || warns[0]["level"] != "WARN" || warns[0]["connection"] != "legion-daemon CAPTURE" ||
@@ -122,22 +128,21 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := startWatchdog(t, &fakeConnStatus{err: nats.ErrNoServers})
-		time.Sleep(defaultReconnectPollInterval / 2)
-		time.Sleep((1 + pollsToWarn) * defaultReconnectPollInterval)
+		r := startWatchdog(t, &fakeConnStatus{err: nats.ErrNoServers}, time.Sleep)
+		r.poll(1 + pollsToWarn)
 		if warns := r.warns(); len(warns) != 1 || warns[0]["error"] != nats.ErrNoServers.Error() {
 			t.Fatalf("the warns about the first outage = %v, want one naming %q", warns, nats.ErrNoServers)
 		}
 
 		r.conn.set(true, nil)
-		time.Sleep((3 * pollsToWarn / 2) * defaultReconnectPollInterval)
+		r.poll(3 * pollsToWarn / 2)
 		r.conn.set(false, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
-		time.Sleep(pollsToWarn * defaultReconnectPollInterval)
+		r.poll(pollsToWarn)
 		if warns := r.warns(); len(warns) != 1 {
 			t.Fatalf("the watchdog warned again before the second outage's own fresh warnEvery elapsed (the reset is broken): %v", warns)
 		}
 
-		time.Sleep(defaultReconnectPollInterval)
+		r.poll(1)
 		r.end()
 		warns := r.warns()
 		if len(warns) != 2 || !strings.Contains(fmt.Sprint(warns[1]["error"]), "connection refused") || warns[1]["downtime"] != defaultReconnectWarnEvery.String() {
@@ -149,15 +154,14 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := startWatchdog(t, &fakeConnStatus{connected: true})
-		time.Sleep(defaultReconnectPollInterval / 2)
+		r := startWatchdog(t, &fakeConnStatus{connected: true}, time.Sleep)
 		r.conn.set(false, errors.New("handshake failure"))
-		time.Sleep(pollsToWarn * defaultReconnectPollInterval)
+		r.poll(pollsToWarn)
 		if warns := r.warns(); len(warns) != 0 {
 			t.Fatalf("warned before downtime reached warnEvery: %v", warns)
 		}
 
-		time.Sleep(defaultReconnectPollInterval)
+		r.poll(1)
 		r.end()
 		if warns := r.warns(); len(warns) != 1 || warns[0]["downtime"] != defaultReconnectWarnEvery.String() {
 			t.Fatalf("the warns once downtime reached warnEvery = %v, want one at a downtime of %s", warns, defaultReconnectWarnEvery)

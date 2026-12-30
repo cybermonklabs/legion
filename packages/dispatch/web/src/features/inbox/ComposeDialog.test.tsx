@@ -11,7 +11,6 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
-import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -38,7 +37,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-import { ComposeDialog } from "./ComposeDialog";
+import { ComposeDialogBody } from "./ComposeDialogBody";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
 
@@ -47,7 +46,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  knownRead = stubKnownSessions();
+  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
 });
 
 afterEach(() => {
@@ -193,7 +192,7 @@ function renderDialog(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ComposeDialog onClose={onClose} />
+          <ComposeDialogBody onClose={onClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

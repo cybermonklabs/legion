@@ -130,7 +130,7 @@ Keep a Dispatch server running while the queue worker rebuilds the rows.
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
-The worker reads current source rows when it drains each batch; do not truncate `search_items`.
+The worker reads current source rows when it drains each batch; do not truncate `search_items` or reset a retired fill marker.
 
 ```sql
 set statement_timeout = 0;

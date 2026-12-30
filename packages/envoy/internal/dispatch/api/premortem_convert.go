@@ -518,15 +518,15 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	err := lockReasoningOwners(ctx, tx, key, checks)
-	if err == nil {
-		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
+	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
+		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
 	}
+	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 	}
 	if err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
+		return PremortemReport{}, nil, fmt.Errorf("read the issue %s: %w", key, err)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {

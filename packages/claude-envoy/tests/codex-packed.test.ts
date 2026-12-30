@@ -208,15 +208,6 @@ async function runPackedHook(
         source: "startup",
         turn_id: "turn-1",
         model: "gpt-5",
-        ...(event === "PostToolUse"
-          ? {
-              transcript_path: join(
-                env["HOME"] ?? cwd,
-                ".codex/sessions/2026/12/01",
-                `rollout-2026-12-01T12-00-00-${session}.jsonl`,
-              ),
-            }
-          : {}),
       }),
     ),
     stdout: "pipe",
@@ -263,7 +254,7 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
   expect(stopEntry.command).toContain("--host codex")
 
   const now = "2026-12-01T12:00:00.000Z"
-  const codexSession = "019bff36-a138-7711-84e7-8179c9080799"
+  const codexSession = "codex-thread-99"
   const claudeToken = fixtureSecret("claude")
   const codexToken = fixtureSecret("codex")
   const claudeStandin = serveDispatch(

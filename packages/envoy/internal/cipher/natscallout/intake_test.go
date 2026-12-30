@@ -68,8 +68,8 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			client.refused(t, row.refused, []byte("not stored"))
 			_, err = client.SubscribeSync("_INBOX.>")
 			require.NoError(t, err)
-			require.NoError(t, client.FlushWithContext(testnats.Context(t)))
-			client.errs.await(t, `Permissions Violation for Subscription to "_INBOX.>"`)
+			require.NoError(t, client.Flush())
+			testwait.Eventually(t, "the other clients' inboxes are refused", func() bool { return client.errs.seen(`Permissions Violation for Subscription to "_INBOX.>"`) })
 			client.Close()
 			service.Close()
 

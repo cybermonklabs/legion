@@ -19,7 +19,7 @@ package api
 // plugin that knows it reads absence on its first registration as no topics. That older plugin
 // keeps its first list until its next process launch. The current plugin ignores even a supplied
 // list and subscribes no watched-workflow topics. No new shaping band is needed. The optional Go
-// field and its existing strip band stay to preserve the frozen shape records.
+// field, its existing strip band and placedByPod case stay to preserve the frozen shape records.
 // `packages/contracts/src/legion-api.ts` keeps the registration key optional and the secret key
 // required, and continues to parse entries when supplied.
 //

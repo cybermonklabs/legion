@@ -1532,7 +1532,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 	})
 
 	t.Run("I/the bound during an answered update round", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract)
+		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateReady)
 		doubt := restartedInDoubt(h, deliver)
 		h.openUpdate(testRound, testReasons)

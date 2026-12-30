@@ -236,9 +236,6 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
-When a direct post reached the session as a comment and Dispatch stored no try of a side question's
-answer or of a command's outcome in it, the session gets a notice with its text and the command that
-sends it again; the notice starts no turn. For a direct message only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -295,8 +292,7 @@ without a second accept.
 If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
 clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
 not returned at the deadline and Pi is still running, the original session replies that the
-command did not run. A later return does not run it. It posts that reply only if Dispatch did not
-store it before, so a reply that waits for the return brings the session no notice.
+command did not run. A later return neither runs it nor posts another reply.
 
 When the relay closes before a confirmed `/` reaches the host, the original session replies
 that it did not run, without waiting for the host or redelivery. If Dispatch confirms the `/`
@@ -566,10 +562,8 @@ reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives
 plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
 so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. Every test file that no other target
-names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
-one 60 s target does not hold them all on a busy machine. The three are `small`, with
-`--timeout 50000`. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
+three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package

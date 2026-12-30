@@ -21,6 +21,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
+	if err := r.settleDocumentSearchFill(ctx); err != nil {
+		return err
+	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
 			return err
@@ -103,6 +106,16 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
 		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
+	}
+	return nil
+}
+
+// settleDocumentSearchFill marks done the one-time document_search fill, which only a build older
+// than this one runs. The version trigger wrote each seeded document's row, and such a build
+// started on the seeded database would write every row again before it served.
+func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
+	if _, err := r.database.Pool.Exec(ctx, `update document_search_backfill set done = true`); err != nil {
+		return fmt.Errorf("mark the document_search fill done: %w", err)
 	}
 	return nil
 }

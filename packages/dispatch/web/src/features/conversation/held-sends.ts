@@ -24,7 +24,7 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -149,11 +149,7 @@ export type HeldSendOutcome =
     }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
-function refreshAfter(client: QueryClient, send: Write<ComposerSend>): Promise<void> | void {
-  return pressThroughReads(client, send.detail.focus ?? null, () => rereadAfter(client, send));
-}
-
-function rereadAfter(
+function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {
@@ -187,13 +183,14 @@ function rereadAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  if (!inInbox) return;
-  return holdReadThrough(
-    client,
-    mutationKey,
-    readInboxAfterSend(client, owner.kind !== "session"),
-    focus ?? null
-  );
+  return inInbox
+    ? holdReadThrough(
+        client,
+        mutationKey,
+        readInboxAfterSend(client, owner.kind !== "session"),
+        focus ?? null
+      )
+    : undefined;
 }
 
 export const keptAsk = shape.record({

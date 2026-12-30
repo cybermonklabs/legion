@@ -16,7 +16,6 @@ func codeQLRun(h head, id uint64, suite string) contracts.CIObservation {
 // suite the record lacks, and another App's completed suite counting more runs than the record
 // holds, hold nothing, since only an Actions suite reaches every App's webhook.
 func TestAnotherAppsSuitesHoldNoHead(t *testing.T) {
-	t.Parallel()
 	t.Run("another App's run whose suite the record lacks", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(50)
 		r.record(
@@ -61,7 +60,6 @@ func rerunOf(r *missedRig, h head, suite string, started bool) {
 // answer places a run the record keeps beside another of its name (State.Runs): attempt 2 holding
 // two runs named test settles once the listing places both.
 func TestAPlacementOutlivesALaterWrite(t *testing.T) {
-	t.Parallel()
 	t.Run("a redelivery after the listing", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(52)
 		rerunOf(r, h, "52001", true)
@@ -99,7 +97,6 @@ func TestAPlacementOutlivesALaterWrite(t *testing.T) {
 // holds run a and a dropped tester run, both placed in attempt 2, is whole; without the tester's
 // job placed, it is short of a run.
 func TestADroppedRunCountsInItsAttempt(t *testing.T) {
-	t.Parallel()
 	for _, placed := range []bool{true, false} {
 		r, h := newMissedRig(t), missedHead(54)
 		if !placed {
@@ -131,7 +128,6 @@ func TestADroppedRunCountsInItsAttempt(t *testing.T) {
 // listing of a settled head's runs and its suite's completion, folded once more, leave its
 // settlement count, generation and last event as they were.
 func TestARepeatedAnswerSettlesNothingAgain(t *testing.T) {
-	t.Parallel()
 	r, h := newMissedRig(t), missedHead(56)
 	build := actionsRun(h, "build", 5601, "56001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
 	suite := completedSuite(h, "56001", 1, "2026-11-19T15:46:00Z")
@@ -156,7 +152,6 @@ func TestARepeatedAnswerSettlesNothingAgain(t *testing.T) {
 // earlier completion as running, since that completion names an earlier attempt than the jobs do;
 // the completion GitHub sends once attempt 2 ends settles the head.
 func TestAnAttemptKnownOnlyFromItsJobsHoldsAnEarlierCompletion(t *testing.T) {
-	t.Parallel()
 	r, h := newMissedRig(t), missedHead(57)
 	rerunOf(r, h, "57001", false)
 	r.record(
@@ -178,7 +173,6 @@ func TestAnAttemptKnownOnlyFromItsJobsHoldsAnEarlierCompletion(t *testing.T) {
 // A note goes onto every record the store holds of its commit: two pull requests open at one head
 // each take a job's attempt.
 func TestANoteGoesOntoEveryRecordOfItsCommit(t *testing.T) {
-	t.Parallel()
 	r := newMissedRig(t)
 	one := missedHead(58)
 	two := head{one.owner, one.repo, "99", one.sha}
@@ -202,7 +196,6 @@ func TestANoteGoesOntoEveryRecordOfItsCommit(t *testing.T) {
 // the release before, which drops the attempts it holds, or by a note that gave way at the
 // record's bound, settles no head on a count that guesses.
 func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
-	t.Parallel()
 	st := State{
 		Owner: "example-org", Repo: "example-repo", Number: "80", SHA: "0000000000000000000000000000000000000a80",
 		Checks: map[string]Check{

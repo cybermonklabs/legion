@@ -452,15 +452,17 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	err := pgx.ErrNoRows
+	var held bool
 	if !hidesIssue(r.Context(), key) {
-		err = s.refuseMissingIssueOnPool(r.Context(), key)
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
+			return false
+		}
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-		return false
+	if !held {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 	}
-	return true
+	return held
 }
 
 func askListOrder(sort querySort) string {

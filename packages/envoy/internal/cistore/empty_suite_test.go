@@ -19,7 +19,6 @@ const actionsApp = "15368"
 
 // If this test fails because it is brittle, delete it.
 func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
-	t.Parallel()
 	if contracts.GithubActionsAppID != actionsApp {
 		t.Fatalf("contracts.GithubActionsAppID is %q, want GitHub Actions' App id %q", contracts.GithubActionsAppID, actionsApp)
 	}
@@ -76,7 +75,6 @@ func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
 }
 
 func TestASettledHeadIsNotPublishedAgainUntilALaterRun(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -114,7 +112,6 @@ func TestASettledHeadIsNotPublishedAgainUntilALaterRun(t *testing.T) {
 }
 
 func TestAHeadReArmedByASuiteRequestSettlesOnceItsRunsFinish(t *testing.T) {
-	t.Parallel()
 	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "67", "e3b7000000000000000000000000000000000067"}
 	putRecord(t, r.store, h, func(st *State) {

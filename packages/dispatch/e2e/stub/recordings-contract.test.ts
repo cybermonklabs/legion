@@ -429,8 +429,9 @@ function holdsContent(tree: unknown): boolean {
 const treesAsked = { name: "dispatch-trees", value: "1" };
 
 function asksForTrees({ request }: HarEntry): boolean {
-  const first = request.headers.find(({ name }) => name.toLowerCase() === treesAsked.name);
-  return first?.value === treesAsked.value;
+  return request.headers.some(
+    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
+  );
 }
 
 function mayAskForNoTrees({ request }: HarEntry): boolean {
@@ -975,14 +976,6 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
         "a read that asks for no display trees is answered with some"
       );
     }
-    const firstSaysNo = [
-      { name: "Dispatch-Trees", value: "0" },
-      { name: "dispatch-trees", value: "1" },
-    ];
-    expect(checkTreeAnswer(directories(), standing, plain, treeChecks, firstSaysNo)).toBe(0);
-    expect(() =>
-      checkTreeAnswer(directories(), standing, plain, treeChecks, [...firstSaysNo].reverse())
-    ).toThrow("a stored text is answered without a display tree");
     for (const [query, headers] of [
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],

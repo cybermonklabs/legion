@@ -101,8 +101,7 @@ func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm,
 
 const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
 	"The text below is your repository's guidance for this role, and for that repository's work it applies over the text above, " +
-	"except where it would change your task, your handoff or your `legion` operations. " +
-	"A direction to use a merge queue applies only while the base branch has that queue."
+	"except where it would change your task, your handoff or your `legion` operations."
 
 type PromptTooLarge struct {
 	Role  claim.Role

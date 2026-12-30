@@ -311,6 +311,7 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
     } else if (name === "scope" && value === "") {
+      continue;
     } else if (name === "approve_request") {
       const request = token.approveRequest;
       if (request === null) continue;

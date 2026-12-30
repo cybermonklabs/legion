@@ -1,3 +1,5 @@
+//go:build e2e
+
 package main
 
 import (
@@ -137,32 +139,59 @@ func ambiguousOpenEvent(t *testing.T, server *rulesServerEvent, project, title, 
 	return issue
 }
 
-// The captured heads of the check c-ambiguous-surface: through dispatch results, with each
-// check_run, workflow_run, workflow_job and check_suite delivery posted to the listener as GitHub
-// posts it, whose copy Dispatch's CI-lane intake writes into Dispatch's CI record, the server built
-// from the head counts the runs R11d counts, passes the LINUX-3358 case from the workflow the map
-// names once it names one, and takes the copies of a partial re-run for no second job. The record of
-// a head serves each pull request at that head, whichever pull request its deliveries named. At the
-// end the stored check state of each row reads as dispatch results last read it, and no process of
-// the test reads CI at GitHub: the results read and the check states settler read Dispatch's record
-// alone.
+// The check c-ambiguous-surface: through dispatch results, with each check_run, workflow_run,
+// workflow_job and check_suite delivery posted to the listener as GitHub posts it, whose copy
+// Dispatch's CI-lane intake writes into Dispatch's CI record, the server built from the head counts
+// the runs R11d counts, passes the LINUX-3358 case from the workflow the map names once it names
+// one, lets the suite of the latest run of one workflow decide, tells a re-run from a second job of
+// one name by the recorded attempts, and lets no skipped run replace a run of its name. Each
+// synthetic row has a head and an issue of its own, so no row's runs or suites reach another's
+// read; the record of a head serves each pull request at that head, whichever pull request its
+// deliveries named. A name a gap of the record touches reads unread (read_failed), with a detail
+// that names the gap, whatever its runs say: a suite that has not completed, a GitHub Actions suite
+// with no workflow run, a suite whose attempts the record holds with a hole, and a suite whose
+// check_suite counts more runs than the record holds; a head no delivery reached reads unread at
+// every name. Where a row needs a completed suite that holds a run not yet concluded, the suite's
+// check_suite completion reaches Dispatch before the run's own completion, as GitHub's deliveries
+// can arrive in any order. The missing deliveries of three rows arrive late, and their reads
+// follow. Before the late deliveries and after them, the stored check state of each row reads as
+// dispatch results last read it, and no process of the test reads CI at GitHub: the results read
+// and the check states settler read Dispatch's record alone.
 //
-// The heads have a test of their own because they post some thousand deliveries, one at a time.
-func TestResultsRulesReadTheCapturedHeadsInEventMode(t *testing.T) {
+// The mutants each changed row catches are named above it.
+func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode(t *testing.T) {
 	t.Parallel()
 	server := startRulesServerEvent(t)
 	rows := &ambiguousRowsEvent{server: server, wants: map[string]rulesStateWantEvent{}}
 	const (
 		infraWithout = "7388000000000000000000000000000000000e01"
 		infraWith    = "7388000000000000000000000000000000000e02"
+		widgetsMap   = "7388000000000000000000000000000000000e03"
 		root         = "test-tasks-root-and-lint"
 		dispatchUI   = "dispatch-ui / dispatch-ui-share"
 		superfans    = "superfans-scanners / test"
+		named        = "named / test"
+		excluded     = "excluded / test"
+		rise         = "rise / test"
+		fall         = "fall / test"
+		half         = "half / test"
+		otherApp     = "other-app / test"
+		oldJob       = "old-job"
+		mappedOne    = "m1 / test"
+		mappedTwo    = "m2 / test"
 	)
 	server.github.setMainOf(ambiguousInfraEvent, infraWithout, "app_id: 15368\n")
 	server.project(t, "RAI", "")
 	server.importRepo(t, "RAI", ambiguousInfraEvent, "main")
+	server.github.setMain(widgetsMap, fmt.Sprintf(
+		"app_id: 15368\napps:\n  %s: %d\nchecks:\n  %s:\n    - %s\n    - %s\nworkflows:\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n",
+		otherApp, rulesOwnCIAppEvent, oldJob, mappedOne, mappedTwo,
+		named, ambiguousNamedYAMLEvent, excluded, ambiguousNamedYAMLEvent, rise, ambiguousNamedYAMLEvent, fall, ambiguousNamedYAMLEvent, half, ambiguousNamedYAMLEvent))
 	server.project(t, "RAW", "")
+	server.importFrom(t, "RAW")
+	t.Run("dispatch architecture-sync imports acme/widgets's map, which names workflows, an App and maps old-job to two names", func(t *testing.T) {
+		server.sync(t, "RAW", widgetsMap)
+	})
 
 	linuxRuns := rulesFixtureEvent[map[string]any](t, "check-runs-two-workflows.jsonl")
 	linuxListing := rulesFixtureEvent[rulesWorkflowRunEvent](t, "workflow-runs-two-workflows.jsonl")
@@ -265,57 +294,6 @@ func TestResultsRulesReadTheCapturedHeadsInEventMode(t *testing.T) {
 		requireCIEvent(t, check, "no_result", "skipped", ambiguousUIHeadEvent, "")
 		ambiguousRequireNoneEvent(t, check)
 		server.github.requireAskedNothingForCI(t)
-	})
-
-	t.Run("the stored check state of each row reads as dispatch results last read it, from the record the webhooks fed", func(t *testing.T) {
-		server.requireStoredStates(t, rows.all()...)
-	})
-
-	t.Run("no process of the test read CI at GitHub: the results reads and the settles read Dispatch's CI record alone", func(t *testing.T) {
-		server.github.requireAskedNothingForCI(t)
-	})
-}
-
-// The rows of the check c-ambiguous-surface that need no captured head: through dispatch results,
-// the server built from the head counts the runs R11d counts, lets the suite of the latest run of
-// one workflow decide, tells a re-run from a second job of one name by the recorded attempts, and
-// lets no skipped run replace a run of its name. Each row has a head and an issue of its own, so no
-// row's runs or suites reach another's read. A name a gap of the record touches reads unread
-// (read_failed), with a detail that names the gap, whatever its runs say: a suite that has not
-// completed, a GitHub Actions suite with no workflow run, a suite whose attempts the record holds
-// with a hole, and a suite whose check_suite counts more runs than the record holds; a head no
-// delivery reached reads unread at every name. Where a row needs a completed suite that holds a run
-// not yet concluded, the suite's check_suite completion reaches Dispatch before the run's own
-// completion, as GitHub's deliveries can arrive in any order. The missing deliveries of three rows
-// arrive late, and their reads follow. Before the late deliveries and after them, the stored check
-// state of each row reads as dispatch results last read it, and no process of the test reads CI at
-// GitHub.
-//
-// The mutants each changed row catches are named above it.
-func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode(t *testing.T) {
-	t.Parallel()
-	server := startRulesServerEvent(t)
-	rows := &ambiguousRowsEvent{server: server, wants: map[string]rulesStateWantEvent{}}
-	const (
-		widgetsMap = "7388000000000000000000000000000000000e03"
-		named      = "named / test"
-		excluded   = "excluded / test"
-		rise       = "rise / test"
-		fall       = "fall / test"
-		half       = "half / test"
-		otherApp   = "other-app / test"
-		oldJob     = "old-job"
-		mappedOne  = "m1 / test"
-		mappedTwo  = "m2 / test"
-	)
-	server.github.setMain(widgetsMap, fmt.Sprintf(
-		"app_id: 15368\napps:\n  %s: %d\nchecks:\n  %s:\n    - %s\n    - %s\nworkflows:\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %s\n",
-		otherApp, rulesOwnCIAppEvent, oldJob, mappedOne, mappedTwo,
-		named, ambiguousNamedYAMLEvent, excluded, ambiguousNamedYAMLEvent, rise, ambiguousNamedYAMLEvent, fall, ambiguousNamedYAMLEvent, half, ambiguousNamedYAMLEvent))
-	server.project(t, "RAW", "")
-	server.importFrom(t, "RAW")
-	t.Run("dispatch architecture-sync imports acme/widgets's map, which names workflows, an App and maps old-job to two names", func(t *testing.T) {
-		server.sync(t, "RAW", widgetsMap)
 	})
 
 	t.Run("dispatch results reads unread, with no result, a check at a head no delivery reached, saying that Dispatch's CI record holds no row of it", func(t *testing.T) {

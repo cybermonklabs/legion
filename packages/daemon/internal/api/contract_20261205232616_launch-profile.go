@@ -11,8 +11,8 @@ package api
 // independently of the current catalog, and the runs of a root architect and of the
 // controller have no step record that names it (a step's record names its agent's launch profile
 // on Dispatch, record.StepRecord.Profile). The controller's claim is on no claim view of the
-// state, so the operator's claim routes are where its launch's profile is read. A caller that
-// states a contract below this entry is served each claim view
+// state, so the operator's claim routes are where its launch's profile is read. A caller whose
+// contract (the one it states, else its pod's) is below this entry is served each claim view
 // without `launchProfile` on both state routes (the entry's band, `withoutLaunchProfile`), since a
 // reader of an older contract parses the issue with a strict schema and would refuse the whole
 // body for a key it does not name. The operator routes answer the operator's own `legion` of the

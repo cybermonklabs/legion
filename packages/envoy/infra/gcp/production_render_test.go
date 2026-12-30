@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/infra/provider"
 )
 
 const (
@@ -463,7 +464,7 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	envoyInfra, err := pulumitest.Provider()
+	envoyInfra, err := provider.New()
 	require.NoError(t, err, "provider.New")
 	engineAddr, _, err := fake.StartEngineServer(ctx, fake.NewEngineServer())
 	require.NoError(t, err, "serve the fake engine")

@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -195,12 +197,11 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	err = refuseMissingIssue(ctx, tx, key)
-	if err == nil {
-		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+	if _, _, err := issueStatus(ctx, key, lockedOwnerRead(tx)); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "no issue %s", key)
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(eventType, actor, payload))

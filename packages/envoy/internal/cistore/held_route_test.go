@@ -91,7 +91,6 @@ func unread(t *testing.T, s *Store) {
 }
 
 func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -148,7 +147,6 @@ func (c *heldWaitArm) WithTimeout(ctx context.Context, d time.Duration) (context
 }
 
 func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -180,7 +178,6 @@ func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
 }
 
 func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

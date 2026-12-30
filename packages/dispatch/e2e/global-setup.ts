@@ -177,7 +177,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
       "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
     );
   }
-  console.error(`startup phase ${Date.now() / 1000} browser stacks begin`);
+  console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
   if (
     supervised &&
     (prepareLayoutAfterSharding ||
@@ -210,7 +210,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  console.error(`startup phase ${Date.now() / 1000} browser stacks ready`);
+  console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {

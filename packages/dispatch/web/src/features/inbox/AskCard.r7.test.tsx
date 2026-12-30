@@ -9,13 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRewriteAnswer,
-  Comment,
-  CreateCommentInput,
-} from "../../api/types";
+import type { AnswerAskInput, Ask, Comment, CreateCommentInput } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -163,7 +157,7 @@ const sentBack: Comment = {
   ...commentDeliveryFields(),
 };
 
-async function focusAnswerAnyway(user: UserEvent, outside = false) {
+async function focusAnswerAnyway(user: UserEvent) {
   const asked = openAsk({ options: [] });
   const { view } = renderCard(
     <KeymapProvider>
@@ -173,7 +167,6 @@ async function focusAnswerAnyway(user: UserEvent, outside = false) {
           getAskThread={async () => thread(asked)}
           initialThread={thread(asked)}
         />
-        {outside ? <button type="button">Outside</button> : null}
       </main>
     </KeymapProvider>
   );
@@ -205,53 +198,6 @@ test("`b` on Answer with it anyway hands the focus on once its question back lan
   } finally {
     landing.resolve(sentBack);
     view.unmount();
-  }
-});
-
-test("`b` after leaving a pending rewrite and returning to its held answer control starts its own question-back hand-off", async () => {
-  const user = userEvent.setup();
-  const rewriting = Promise.withResolvers<AskRewriteAnswer>();
-  const rewrite = spyOn(api, "rewriteAsk").mockReturnValue(rewriting.promise);
-  const landing = Promise.withResolvers<Comment>();
-  const posted = answerIssueComments().mockRejectedValueOnce(
-    new ApiError(400, { error: "Dispatch refused this comment." })
-  );
-  const { anyway, box, view } = await focusAnswerAnyway(user, true);
-  try {
-    await user.keyboard("b");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    await card().findByRole("alert");
-    await user.click(box);
-    act(() => anyway.focus());
-    posted.mockReturnValue(landing.promise);
-    await user.keyboard("r");
-    await waitFor(() => expect(rewrite).toHaveBeenCalledTimes(1));
-    expect(anyway).toHaveAttribute("aria-disabled", "true");
-    const outside = screen.getByRole("button", { name: "Outside" });
-    for (let i = 0; i < 12 && document.activeElement !== outside; i += 1) await user.tab();
-    expect(outside).toHaveFocus();
-    for (let i = 0; i < 12 && document.activeElement !== anyway; i += 1) {
-      await user.tab({ shift: true });
-    }
-    expect(anyway).toHaveFocus();
-
-    await user.keyboard("b");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-    expect(posted.mock.calls[1]?.[1]).toEqual({
-      ask_id: "ask-1",
-      body: QUESTION_BACK_WORDS,
-    });
-    await act(async () => landing.resolve(sentBack));
-    await waitFor(() => expect(anyway).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
-  } finally {
-    view.unmount();
-    rewriting.reject(new Error("the rewrite ended after the card closed"));
-    landing.resolve(sentBack);
-    disarm();
-    rewrite.mockRestore();
-    posted.mockRestore();
   }
 });
 
@@ -619,70 +565,6 @@ test("`r` on Rewrite failed hands the focus on at its press", async () => {
     stopFocusFixup();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
-  }
-});
-
-test("`r` after leaving a pending question back and returning hands focus on when rewriting removes the badge", async () => {
-  const user = userEvent.setup();
-  const asked = openAsk({
-    options: [],
-    rewrite: {
-      at: rewrittenAt,
-      by: "person",
-      original: { body: "Which release should we send?", options: [] },
-      reason: "The rewrite changed an option's label.",
-      state: "failed",
-    },
-  });
-  const rewriting = Promise.withResolvers<AskRewriteAnswer>();
-  const rewrite = spyOn(api, "rewriteAsk").mockReturnValue(rewriting.promise);
-  const landing = Promise.withResolvers<Comment>();
-  const posted = answerIssueComments().mockReturnValue(landing.promise);
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const { view } = renderCard(
-    <KeymapProvider>
-      <main>
-        <AskCard
-          ask={asked}
-          getAskThread={async () => thread(asked)}
-          initialThread={thread(asked)}
-        />
-        <button type="button">Outside</button>
-      </main>
-    </KeymapProvider>
-  );
-  try {
-    await user.click(await card().findByLabelText("Your answer"));
-    await user.paste(QUESTION_BACK_WORDS);
-    const badge = card().getByRole("button", { name: "Rewrite failed" });
-    act(() => badge.focus());
-    await user.keyboard("b");
-    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    expect(badge).toHaveFocus();
-    const outside = screen.getByRole("button", { name: "Outside" });
-    for (let i = 0; i < 20 && document.activeElement !== outside; i += 1) await user.tab();
-    expect(outside).toHaveFocus();
-    for (let i = 0; i < 20 && document.activeElement !== badge; i += 1) {
-      await user.tab({ shift: true });
-    }
-    expect(badge).toHaveFocus();
-
-    await user.keyboard("r");
-    await waitFor(() => expect(rewrite).toHaveBeenCalledWith(asked.id, keyedAttempt, undefined));
-    expect(badge).not.toBeInTheDocument();
-    expect(card().getByRole("status")).toHaveTextContent("Rewriting…");
-    await afterFrameAndTasks();
-    expect(
-      card().getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
-    ).toHaveFocus();
-  } finally {
-    view.unmount();
-    rewriting.reject(new Error("the rewrite ended after the card closed"));
-    landing.resolve(sentBack);
-    disarm();
-    stopFocusFixup();
-    rewrite.mockRestore();
-    posted.mockRestore();
   }
 });
 

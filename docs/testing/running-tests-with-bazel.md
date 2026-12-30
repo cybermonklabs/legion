@@ -4,7 +4,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -39,7 +39,7 @@ The daemon's PostgreSQL gate census and its tree-barrier census also run as per-
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
+`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
 On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
 Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
 It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
@@ -51,7 +51,7 @@ Without a base, the test checks against the seed alone unless the configuration 
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
-Every package calls `all_files()` in `bazel/go/all_files.bzl` to declare its own files.
+Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
 The group joins only the per-package filegroups for the files it reads.

@@ -218,20 +218,6 @@ export interface AcceptedCommentDelivery {
   readonly accepted_at?: string;
 }
 
-export interface DirectReplyInput {
-  readonly actor: Actor;
-  readonly attempt: number;
-  readonly body: string;
-}
-
-export interface DirectReplyRead {
-  readonly id: string;
-  readonly body: string;
-  readonly reply_to: string | null;
-  readonly answers?: string | null;
-  readonly duplicate?: boolean;
-}
-
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -2165,20 +2151,6 @@ export class DispatchClient {
       ["api", "v1", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
-    );
-  }
-
-  async directReply(
-    id: string,
-    input: DirectReplyInput,
-    options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<DirectReplyRead>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "direct-replies"],
-      WRITE_ROWS.directReply,
-      input,
-      { query: options.followUp === true ? { follow_up: "true" } : undefined }
     );
   }
 

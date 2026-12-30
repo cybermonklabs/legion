@@ -26,7 +26,6 @@ import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt"
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
-import { tradeFailureReason } from "./trade-failure";
 
 export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
 
@@ -189,7 +188,6 @@ export type EnvoyClientConfig = {
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
   readonly retry?: boolean;
-  readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
@@ -219,7 +217,7 @@ export function withoutCredentialOncePerSession(
 }
 
 function unmintedText(error: unknown): string {
-  return `this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`;
+  return `this machine's Envoy credential could not be minted: ${messageFor(error)}`;
 }
 
 export type Interest = z.infer<typeof InterestWireSchema>;
@@ -750,9 +748,7 @@ type AttemptOutcome =
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
-export function resolveCallTiming(
-  config: Pick<EnvoyClientConfig, "timeoutMs" | "retry" | "retryDelayMs">
-): {
+export function resolveCallTiming(config: Pick<EnvoyClientConfig, "timeoutMs" | "retry">): {
   timeoutMs: number;
   attempts: number;
   retryDelayMs: number;
@@ -760,7 +756,7 @@ export function resolveCallTiming(
   return {
     timeoutMs: config.timeoutMs ?? LISTENER_CALL_TIMEOUT_MS,
     attempts: config.retry === false ? 1 : LISTENER_CALL_ATTEMPTS,
-    retryDelayMs: config.retryDelayMs ?? LISTENER_CALL_RETRY_DELAY_MS,
+    retryDelayMs: LISTENER_CALL_RETRY_DELAY_MS,
   };
 }
 
@@ -842,10 +838,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
-      // Keep the mint error out of the cause: it can quote a setting's value.
       return {
         notSent: new Error(
-          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`
+          `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`,
+          { cause: unminted }
         ),
       };
     }

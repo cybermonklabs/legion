@@ -121,7 +121,6 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 }
 
 func TestEndToEndCheckRunToChecks(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 
@@ -199,7 +198,6 @@ func TestEndToEndCheckRunToChecks(t *testing.T) {
 }
 
 func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 
@@ -291,7 +289,6 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 }
 
 func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -468,7 +465,6 @@ func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary
 }
 
 func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t *testing.T) {
-	t.Parallel()
 	r := startHeldE2E(t)
 	const (
 		sha     = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
@@ -497,7 +493,6 @@ func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t 
 }
 
 func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *testing.T) {
-	t.Parallel()
 	r := startHeldE2E(t)
 	const (
 		held   = "abcdef1234567890abcdef1234567890abcdef12"
@@ -520,13 +515,8 @@ func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *t
 		}
 	}
 	r.c.runTo(t, posted.Add(2*loopDebounce))
-	// The loop publishes on this connection too, so a settlement of its ended passes comes before the marker.
-	const marker = "marker: published once the loop's passes ended"
-	if err := r.conn.Publish("notifications.github.example-org.example-repo.pr.42.checks", []byte(marker)); err != nil {
-		t.Fatalf("publish the marker: %v", err)
-	}
-	if msg := nextMsg(t, r.checks, "the marker published once the loop's passes ended"); string(msg.Data) != marker {
-		t.Fatalf("the loop published %s on %s after a delivery at a commit no record names, want no settlement", msg.Data, msg.Subject)
+	if msg, err := r.checks.NextMsg(10 * time.Millisecond); err == nil {
+		t.Fatalf("the loop published %s after a delivery at a commit no record names, want no settlement", msg.Subject)
 	}
 }
 

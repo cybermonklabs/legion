@@ -280,7 +280,7 @@ func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply str
 	if err := conn.PublishRequest(subject, reply, body); err != nil {
 		t.Fatalf("send %s with its reply on %s: %v", subject, reply, err)
 	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", subject, err)
 	}
 }
@@ -454,7 +454,7 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
 	consumer := "listener-lanes-" + strings.ReplaceAll(session, "_", "-")
@@ -761,7 +761,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if err != nil {
 					t.Fatalf("watch the notice's receipt: %v", err)
 				}
-				if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+				if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
 					t.Fatalf("flush the receipt's watch: %v", err)
 				}
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {

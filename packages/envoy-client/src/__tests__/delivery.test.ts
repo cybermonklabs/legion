@@ -634,7 +634,7 @@ describe("renderInbound dispatch events", () => {
       broadcastId: "66666666-6666-4666-8666-666666666666",
     });
     expect(decoded.envoy.reply_with).toEqual({
-      command: `dispatch comment --body ... --reply-to ${id}`,
+      command: `dispatch message --body ... --in-reply-to ${id}`,
     });
   });
 

@@ -10,7 +10,7 @@ _DRIFT_CASES = [
 
 _SECOND_PART_CASES = [
     "TestAConsumerUpdateDoesNotRecreateALostDurable",
-    "TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade",
+    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
     "TestApplyUnderTheTopologyGrantAloneSucceeds",
     "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
     "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",

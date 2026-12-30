@@ -61,35 +61,6 @@ an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `
 (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
-`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus` judges the static users of one stack's
-rendered `auth.conf`, and imports nothing of this module, so a caller needs no Pulumi.
-The caller also gives it a family table and the subjects the stack's streams capture.
-It judges each row of the table whose capture overlaps a captured subject, so a wider capture such as
-`notifications.envoy.>` judges a `notifications.envoy.mailbox.>` row.
-It returns each judged row's capture with each static user that can publish on it, as
-`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
-one the row does not name a writer.
-Where no row is captured, it returns no row and no error.
-It refuses an empty table and no captured subject.
-It reads an `auth.conf` only as this module's hub components write it, since nats-server reads forms
-that the census does not. It refuses a file that holds a seed or declares no user, a key that the
-components do not write in each block it reads, an account whose name is not of capital letters,
-digits and underscores, such as `$SYS`, and a value of another form, such as an import of a subject
-with a placeholder (`$1`, `{{...}}`).
-A user can publish on a subject that its publish allow reaches outside its denies, taken together,
-and on one that an import carries such a publish onto: a service import of its account, onto the
-imported subject, a stream import another account takes from its account, and chains of those.
-A user that can publish on `_R_.>` answers the service imports other accounts take from its account,
-and so can publish on every subject of those accounts.
-The census does not count an answer that the server itself stores: a JetStream API request, or an
-acknowledgement sent with a reply subject, can have the server store one on a captured reply subject,
-whatever the user's publish deny says.
-A static user whose name `auth.conf` does not give is a writer of no row. A user's name is the comment
-line of one word above it, where its line is its own JSON object and nothing else, as the components
-write it.
-`ReleasedFamilies` of the same package returns the rows of the release's own family table
-(`natsgrant.ProtectedFamilies`), to pass as that table.
-
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
 service account as `topology/-/*=google:<service account email>`. Use the audience the broker
@@ -124,9 +95,7 @@ or a read of a stream that no member answers within its bound of 5 seconds while
 It runs again until a run is taken or fails another way, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
 It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the election ends when the members choose a leader; the topology user can read neither, nor cause the STATSZ, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
 It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
-The hub can still make a create or an update it answered `temporarily unavailable` or `no suitable peers for placement, peer offline`: each member keeps the requests it takes in a queue with no age limit and checks that it leads the meta group only when it handles one, so the leader chosen next, or a paused member that runs again and wins an election, can make the request after another member answered it.
-So `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
-A later run that changes the same key of such an item prints its own line in place of the earlier one.
+A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
 "No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
 `--admit-wait <duration>` defaults to `0`.

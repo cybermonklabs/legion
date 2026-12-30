@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { dispatchEntry } from "../../test/dispatch-entry";
 
-const entry = dispatchEntry();
+const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-cli");
 const session = "config-cli-session";
 let home: string;

@@ -81,10 +81,9 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	log, _ := startWithStalledLog(t, url, keys, Deps{Metrics: NewMetrics(registry)}, replicaWaitingBound(0), replicaRefusingBound(0))
 	log.stalled.Store(true)
 
-	giveUp := testwait.UntilGiveUp(t)
 	for attempt := 1; attempt <= 2; attempt++ {
 		go func() {
-			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
+			if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
 				nc.Close()
 			}
 		}()
@@ -109,9 +108,8 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	t.Cleanup(hold.release)
 	hold.arm()
 
-	giveUp := testwait.UntilGiveUp(t)
 	connect := func() {
-		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp)); err == nil {
+		if nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(5*time.Second)); err == nil {
 			nc.Close()
 		}
 	}

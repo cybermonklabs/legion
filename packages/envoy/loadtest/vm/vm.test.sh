@@ -678,6 +678,20 @@ case ${1:-} in
       *) exit 1 ;;
     esac
     ;;
+  archive)
+    case ${2:-} in
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) source='var fill = "priority_members_fill"' ;;
+      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) source='// priority_members_fill is a build after this one'\''s.' ;;
+      *) exit 128 ;;
+    esac
+    d=$(mktemp -d)
+    mkdir -p "$d/packages/envoy/cmd/dispatch" "$d/packages/envoy/internal/dispatch/store"
+    printf 'package store\n\n%s\n' "$source" >"$d/packages/envoy/internal/dispatch/store/fill.go"
+    tar -C "$d" -cf - "${@:3}"
+    rc=$?
+    rm -rf -- "$d"
+    exit "$rc"
+    ;;
   *) exit 2 ;;
 esac
 EOF
@@ -907,7 +921,7 @@ run_vm seed --config "$config"
 ((RC == 0)) || fail 'seed refused adoption of a compatible template'
 jq -e '.adopted and .evidence.loop_ids == 891' "$(run_dir)/seed.json" >/dev/null ||
   fail 'compatible adoption did not preserve its seed proof'
-pass "reset and adoption read the template ledger before destructive work, accept current seeds and accept matching old builds"
+pass "reset and adoption read the template ledger before destructive work, accept current seeds without fill markers and accept matching old builds"
 
 }
 
@@ -1066,6 +1080,8 @@ pass "every ssh accepts a new host key into the run's own known_hosts file and r
 
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
+[[ $(grep '^seed-finish ' "$fake/loadgen.log") == *' -boot-fills priority_members_fill '* ]] ||
+  fail "seed-finish was not told the boot fill that the image runs: $(grep '^seed-finish ' "$fake/loadgen.log")"
 run_vm step --config "$config" 1x 1 --duration 10m
 ((RC == 0)) || fail "the step of the credential case failed: see the output above"
 
@@ -1164,16 +1180,10 @@ pass "both collectors read the step database over a file of mode 600 under the r
 
 rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
 : >"$fake/loadgen.log"
-while IFS=$'\t' read -r revision want; do
-  FAKE_DISPATCH_COMMIT=$revision run_vm seed --config "$config"
-  ((RC != 0)) || fail "seed took an image whose revision label is '$revision'"
-  grep -qF -- "$want" "$tmp/out" || fail "seed's refusal of an image whose revision label is '$revision' does not say '$want': $(tail -3 "$tmp/out")"
-  [ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
-done <<'EOF'
-unknown	has no full revision label
-cccccccccccccccccccccccccccccccccccccccc	cannot read Dispatch cccccccccccccccccccccccccccccccccccccccc's migrations
-EOF
-pass "seed refuses an image with no revision, or of a commit that this checkout does not hold, before it writes"
+FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
+((RC != 0)) || fail 'seed took an image with no revision, whose boot fills it cannot know'
+[ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
+pass "seed waits for the boot fill that the image's own commit runs, and refuses an image of no known commit before it writes"
 
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"

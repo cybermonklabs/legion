@@ -20,8 +20,7 @@ import (
 )
 
 func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
-	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	s := openStore(t, bustest.Connect(t, url))
 	ctx := context.Background()
 	revisions := NewRecordRevisions(bustest.Client(t, url), clock.Real())
@@ -165,8 +164,7 @@ func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 // one after them, answer one version for the same records, as two Dispatch processes must for the
 // merge window to judge an input no write changed once (merge_window_passes.completed).
 func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
-	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	ctx := context.Background()
@@ -216,13 +214,12 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // reconnect in place, while the reader can still fold under the MaxAge it read before, no fence
 // around its read stands; then a fence stands around the read of both records.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
-	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	client := bustest.Client(t, url)
-	fake, timers := clocktest.New(time.Now()), clocktest.New(time.Now())
-	at := clocktest.WithNow(timers, fake.Now)
+	fake := clocktest.New(time.Now())
+	at := clocktest.WithNow(clock.Real(), fake.Now)
 	revisions := NewRecordRevisions(client, at)
 	rescan, rescanned := make(chan chan struct{}, 1), make(chan struct{}, 1)
 	revisions.attaching = func() {
@@ -237,13 +234,13 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		}
 	}
 	runRevisions(t, revisions)
-	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(at))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}
 	pair := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	single := RevisionKey(recordRunsOwner, recordRunsRepo, "43", recordRunsSHA)
-	unwritten := untilWatch(t, timers, "the watch to attach", func() (string, bool) {
+	unwritten := testwait.Until(t, "the watch to attach", func() (string, bool) {
 		version, _, watched := revisions.Revisions([]string{single})
 		return version, watched
 	})
@@ -311,21 +308,21 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	}
 
 	setMaxAge(t, conn, 30*time.Minute)
-	probedMaxAge(t, timers, revisions, 30*time.Minute, 0)
+	probedMaxAge(t, revisions, 30*time.Minute, 0)
 	fake.Advance(revisionsProbeEvery)
-	untilWatch(t, timers, "the version of #"+recordRunsNumber+" to leave out its younger record, older than the bucket's shorter MaxAge", func() (string, bool) {
+	testwait.Until(t, "the version of #"+recordRunsNumber+" to leave out its younger record, older than the bucket's shorter MaxAge", func() (string, bool) {
 		version, _, _ := revisions.Revisions([]string{pair})
 		return version, version == nonePair
 	})
 
 	setMaxAge(t, conn, 2*time.Hour)
-	probedMaxAge(t, timers, revisions, 2*time.Hour, 0)
+	probedMaxAge(t, revisions, 2*time.Hour, 0)
 	fake.Set(newerPut.Add(time.Hour + 2*revisionsProbeEvery))
 	if _, held := read("43"); !held {
 		t.Fatal("past its old MaxAge but within the bucket's longer one the settler's read of #43 answered no record, want its record")
 	}
 	for _, back := range []struct{ key, version string }{{single, written}, {pair, both}} {
-		untilWatch(t, timers, "the version of "+back.key+" to name again the records the bucket's longer MaxAge keeps", func() (string, bool) {
+		testwait.Until(t, "the version of "+back.key+" to name again the records the bucket's longer MaxAge keeps", func() (string, bool) {
 			version, _, watched := revisions.Revisions([]string{back.key})
 			return version, watched && version == back.version
 		})
@@ -333,7 +330,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 
 	primed := fake.Now().Add(2 * revisionsProbeEvery)
 	setMaxAge(t, conn, primed.Sub(olderPut))
-	probedMaxAge(t, timers, revisions, primed.Sub(olderPut), 0)
+	probedMaxAge(t, revisions, primed.Sub(olderPut), 0)
 	fake.Set(primed)
 	if st, held := read(recordRunsNumber); !held || st.MultiKey || folded(st, "build") || !folded(st, "lint") {
 		t.Fatalf("under a MaxAge that ends at the older record's put the settler's read of #%s answered held %t, several keys %t, build %t, lint %t; want the younger record alone",
@@ -343,7 +340,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	attached := revisions.generation
 	revisions.mu.Unlock()
 	setMaxAge(t, conn, 2*time.Hour)
-	probedMaxAge(t, timers, revisions, 2*time.Hour, attached+2)
+	probedMaxAge(t, revisions, 2*time.Hour, attached+2)
 	fence := func() (State, string, bool) {
 		_, before, watched := revisions.Revisions(nil)
 		st, _ := read(recordRunsNumber)
@@ -367,7 +364,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 
 	reprimed := fake.Now().Add(2 * revisionsProbeEvery)
 	setMaxAge(t, conn, reprimed.Sub(olderPut))
-	probedMaxAge(t, timers, revisions, reprimed.Sub(olderPut), 0)
+	probedMaxAge(t, revisions, reprimed.Sub(olderPut), 0)
 	fake.Set(reprimed)
 	if st, held := read(recordRunsNumber); !held || folded(st, "build") || !folded(st, "lint") {
 		t.Fatalf("under a MaxAge that ends at the older record's put again the settler's read of #%s answered held %t, build %t, lint %t; want the younger record alone",
@@ -382,10 +379,10 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	if err := connection.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	untilWatchScans(t, timers, "the watch's scan after the reconnect", rescanned)
+	testwait.Receive(t, "the watch's scan after the reconnect", rescanned)
 	setMaxAge(t, conn, 2*time.Hour)
 	close(release)
-	probedMaxAge(t, timers, revisions, 2*time.Hour, attached+2)
+	probedMaxAge(t, revisions, 2*time.Hour, attached+2)
 	if client.Connection() != connection {
 		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
 	}
@@ -403,51 +400,12 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	}
 }
 
-func probedMaxAge(t *testing.T, timers *clocktest.Fake, revisions *RecordRevisions, maxAge time.Duration, past uint64) {
+func probedMaxAge(t *testing.T, revisions *RecordRevisions, maxAge time.Duration, past uint64) {
 	t.Helper()
-	untilWatch(t, timers, "the watch to read the bucket's MaxAge "+maxAge.String()+" at generation "+strconv.FormatUint(past, 10)+" or later", func() (uint64, bool) {
+	testwait.Until(t, "the watch to read the bucket's MaxAge "+maxAge.String()+" at generation "+strconv.FormatUint(past, 10)+" or later", func() (uint64, bool) {
 		revisions.mu.Lock()
 		defer revisions.mu.Unlock()
 		return revisions.generation, revisions.watched && revisions.maxAge == maxAge && revisions.generation >= past
-	})
-}
-
-// untilWatch ends each wait of the watches on timers, up to its longest wait between failed attempts,
-// until read holds.
-func untilWatch[T any](t *testing.T, timers *clocktest.Fake, what string, read func() (T, bool)) T {
-	t.Helper()
-	return untilWaitsEnd(t, timers, what, read, func([]time.Time) bool { return true })
-}
-
-// untilWatchScans ends only the waits between a watch's failed attempts until scans is sent to. A
-// watch that is attached has two timers armed, and the end of its probe's wait could start the scan
-// that the test expects from another cause.
-func untilWatchScans(t *testing.T, timers *clocktest.Fake, what string, scans <-chan struct{}) {
-	t.Helper()
-	untilWaitsEnd(t, timers, what, func() (struct{}, bool) {
-		select {
-		case <-scans:
-			return struct{}{}, true
-		default:
-			return struct{}{}, false
-		}
-	}, func(armed []time.Time) bool { return len(armed) == 1 })
-}
-
-func untilWaitsEnd[T any](t *testing.T, timers *clocktest.Fake, what string, read func() (T, bool), ends func(armed []time.Time) bool) T {
-	t.Helper()
-	endWait := func(now time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 || armed[0].After(now.Add(revisionsLastRetry)) || !ends(armed) {
-			return now, false
-		}
-		return armed[0], true
-	}
-	return testwait.Until(t, what, func() (T, bool) {
-		value, holds := read()
-		if !holds {
-			timers.AdvanceWhen(endWait)
-		}
-		return value, holds
 	})
 }
 
@@ -473,16 +431,14 @@ func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
 // began on the new bucket, not its version of the old one, though the record's revision is 1 in
 // both.
 func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *testing.T) {
-	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, conn), key)
-	timers := clocktest.New(time.Now())
-	revisions := NewRecordRevisions(bustest.Client(t, url), timers)
+	revisions := NewRecordRevisions(bustest.Client(t, url), clock.Real())
 	held, release := holdRescan(t, revisions)
 	runRevisions(t, revisions)
-	old := untilWatch(t, timers, "the watch to attach", func() (string, bool) {
+	old := testwait.Until(t, "the watch to attach", func() (string, bool) {
 		version, _, watched := revisions.Revisions([]string{key})
 		return version, watched
 	})
@@ -495,25 +451,25 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 		t.Fatalf("delete the CI bucket: %v", err)
 	}
 	putFirst(t, testnats.RecreateKeyValue(t, js, ciBucketConfig()), key)
-	untilWatch(t, timers, "the watch to read unwatched once its bucket is recreated", func() (struct{}, bool) {
+	testwait.Until(t, "the watch to read unwatched once its bucket is recreated", func() (struct{}, bool) {
 		_, _, watched := revisions.Revisions(nil)
 		return struct{}{}, !watched
 	})
-	untilWatchScans(t, timers, "the watch's scan of the recreated bucket", held)
+	testwait.Receive(t, "the watch's scan of the recreated bucket", held)
 	if _, _, watched := revisions.Revisions([]string{key}); watched {
 		t.Fatal("the watch read watched while its scan of the recreated bucket was held")
 	}
 	close(release)
 
-	fresh := runRevisions(t, NewRecordRevisions(bustest.Client(t, url), timers))
-	want := untilWatch(t, timers, "a watch that began on the recreated bucket to attach", func() (string, bool) {
+	fresh := runRevisions(t, NewRecordRevisions(bustest.Client(t, url), clock.Real()))
+	want := testwait.Until(t, "a watch that began on the recreated bucket to attach", func() (string, bool) {
 		version, _, watched := fresh.Revisions([]string{key})
 		return version, watched
 	})
 	if want == old {
 		t.Fatalf("the recreated bucket's record answers %s, the version of the old bucket's", old)
 	}
-	untilWatch(t, timers, "the watch to answer the recreated bucket's version", func() (string, bool) {
+	testwait.Until(t, "the watch to answer the recreated bucket's version", func() (string, bool) {
 		version, _, watched := revisions.Revisions([]string{key})
 		return version, watched && version == want
 	})
@@ -523,8 +479,7 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 // the bucket again, and then watched at a later generation with the same version, since no record
 // changed.
 func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
-	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, testnats.Connect(t, url)), key)
 	client := bustest.Client(t, url)

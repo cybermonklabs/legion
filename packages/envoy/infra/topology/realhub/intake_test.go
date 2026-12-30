@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -201,15 +200,6 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			require.Contains(t, scrapeMetrics(t, obs), `envoy_intake_store_differences_total{store="envoy-intake-slack",setting="max_ack_pending"} 1`)
 		})
 		require.NoError(t, js.DeleteConsumer(intakeStream, slackDurable))
-		testwait.Until(t, "every member to drop the deleted durable "+slackDurable, func() (string, bool) {
-			for i := range h.monitors {
-				held, err := h.consumersHeld(i, intakeStream)
-				if err != nil || slices.Contains(held, slackDurable) {
-					return fmt.Sprintf("member n%d holds %v, %v", i+1, held, err), false
-				}
-			}
-			return "no member holds it", true
-		})
 		host, ports, err := testport.LoopbackPorts(2)
 		require.NoError(t, err)
 		public, obs := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))

@@ -27,7 +27,6 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
-import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import codexPkg from "../codex/package.json" with { type: "json" }
@@ -2745,14 +2744,12 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
-  host: "claude" | "codex" = "claude",
 ): Promise<{
   readonly exitCode: number
   readonly responses: ReadonlyMap<number, Record<string, unknown>>
   readonly stderr: string
 }> {
-  const hostArguments = host === "codex" ? ["--host", host] : []
-  const server = Bun.spawn([process.execPath, channelEntry, ...hostArguments], {
+  const server = Bun.spawn([process.execPath, channelEntry], {
     cwd: env.HOME,
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: "pipe",
@@ -2829,23 +2826,6 @@ async function runChannelServer(
     server.kill("SIGKILL")
   }
 }
-
-test("Codex sees the local identity lookup as read-only and a direct message as a write", async () => {
-  const home = temporaryHome("codex-tools")
-  const { exitCode, responses, stderr } = await runChannelServer(
-    { HOME: home, CODEX_HOME: join(home, "codex"), PLUGIN_DATA: join(home, "data") },
-    [],
-    "codex",
-  )
-  expect(exitCode, stderr).toBe(0)
-  const { tools } = ListToolsResultSchema.parse(responses.get(2)?.["result"])
-  expect(tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name)).toEqual([
-    "envoy_whoami",
-  ])
-  const send = tools.find((tool) => tool.name === "envoy_send")
-  expect(send?.description).toContain("approval policy is never")
-  expect(send?.description).toContain("unsent")
-})
 
 // If this test fails because it is brittle, delete it.
 test("with CLAUDE_CONFIG_DIR holding no envoy.json the server names the unread old file, lists no tool, and exits 0 when stdin ends", async () => {

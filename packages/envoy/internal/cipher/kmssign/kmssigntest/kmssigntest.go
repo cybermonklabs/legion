@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/testgrpc"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type Fault int
@@ -84,7 +83,7 @@ func Start(t testing.TB) *Server {
 }
 
 func (s *Server) Client() *kmssign.Client {
-	client := &kmssign.Client{Timeout: testwait.PastTheRun, Options: []option.ClientOption{
+	client := &kmssign.Client{Options: []option.ClientOption{
 		option.WithEndpoint(s.addr),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),

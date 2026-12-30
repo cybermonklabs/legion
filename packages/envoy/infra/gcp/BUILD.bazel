@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-# gazelle:build_tags gcpautomation
 # gazelle:build_tags natslive
-# gazelle:exclude clusteredhub_config_automation_test.go
 
 go_library(
     name = "gcp",
@@ -152,6 +150,7 @@ go_test(
         "dispatch_merge_window_ci_gate_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_migrate_step_test.go",
+        "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
         "dispatch_own_reply_inbox_test.go",
         "dispatch_parent_status_rule_test.go",
@@ -200,7 +199,6 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -208,6 +206,7 @@ go_test(
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
+        "//packages/envoy/infra/provider",
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

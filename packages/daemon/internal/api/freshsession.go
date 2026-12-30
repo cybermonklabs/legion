@@ -117,7 +117,7 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 		s.refuseFreshSessionRefusedAsWorking(w, r, m, token, m.View())
 		return 0, "", freshStarted, false
 	case err != nil && changedBefore(before, m.View().Claim):
-		return s.refusedAfterTheStop(m, token, err)
+		return s.refusedAfterTheStop(w, r, m, token, by, err)
 	case err != nil:
 		s.operationFailure(w, r, by, "fresh session", token, err)
 		return 0, "", freshStarted, false
@@ -277,15 +277,34 @@ func notStartedAgain(token claim.Token, state supervise.ClaimState, failure erro
 		token, failure, state)
 }
 
-func (s *server) refusedAfterTheStop(m *supervise.Machine, token claim.Token, err error) (status int, notRestarted string, effect freshOutcome, ok bool) {
+func (s *server) refusedAfterTheStop(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
+	by supervise.Asker, err error) (status int, notRestarted string, effect freshOutcome, ok bool) {
 	state := m.View().State
 	s.log.Warn("api: a fresh session let the claim's agent go and the start of it in a new session failed",
 		"claim", token, "state", state, "error", err)
-	return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
+	at, servedDown := s.readsTheStopAsAFailure(r)
+	if !servedDown {
+		return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
+	}
+	s.operationFailure(w, r, by, "fresh session", token, err)
+	s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
+		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
+		"claim", token, "request", "fresh session", "served", servedTheRefusedStep)
+	return 0, "", freshStopped, false
+}
+
+const (
+	servedTheStopAsAFailure = "api: answered a fresh session to the caller's plugin contract"
+	servedTheRefusedStep    = "the failure of the refused step, which contract 103 answered, in place of the 200 with phaseNotRestarted that contract 104 answers"
+)
+
+func (s *server) readsTheStopAsAFailure(r *http.Request) (placement, bool) {
+	at := s.contractsFor(r, s.placingClaims(r))
+	return at, at.restore < processReadContract
 }
 
 func (s *server) answersAsBefore(r *http.Request) (placement, bool) {
-	at := s.contractsFor(r)
+	at := s.contractsFor(r, s.placingClaims(r))
 	return at, at.restore < entryNumber(claimStartContract)
 }
 
@@ -298,7 +317,7 @@ func (s *server) waitNamed(r *http.Request, token claim.Token, sentence string) 
 }
 
 func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token, served string) {
-	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr,
+	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr, "pod", at.pod,
 		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
 		"claim", token, "served", served)
 }

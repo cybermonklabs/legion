@@ -1,7 +1,6 @@
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
-  isBareCommentReply,
   isIdPrefix,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
@@ -220,12 +219,6 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       if (message !== undefined && messageIdOf(message) === undefined) {
         problems.push(messageArgumentProblem("message"));
       }
-      const comment = optionalString(args, "comment");
-      if (comment !== undefined && normalizeUUID(comment) === undefined) {
-        problems.push(
-          "comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref"
-        );
-      }
       const historyRef =
         optionalBoolean(args, "history") === true ? optionalString(args, "ref") : undefined;
       const historyKind = historyRef === undefined ? undefined : parseDispatchRef(historyRef)?.kind;
@@ -287,7 +280,6 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
 
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
-  if (optionalString(args, "comment") !== undefined) return "a comment's conversation";
   const ref = optionalString(args, "ref");
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
     case "ask":
@@ -589,18 +581,7 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
-  if (
-    tool === "dispatch_read" &&
-    (typeof args.message === "string" || typeof args["comment"] === "string")
-  ) {
-    return { args, ref, owner: null };
-  }
-  const { reply_to: replyTo } = args;
-  if (
-    tool === "dispatch_comment" &&
-    isBareCommentReply(args) &&
-    normalizeUUID(replyTo as string) !== undefined
-  ) {
+  if (tool === "dispatch_read" && typeof args.message === "string") {
     return { args, ref, owner: null };
   }
   if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
@@ -615,13 +596,7 @@ export async function resolveOwnerArguments(
   }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
-    problems.push(
-      tool === "dispatch_comment" &&
-        typeof replyTo === "string" &&
-        normalizeUUID(replyTo) === undefined
-        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
-        : ownerRequiredProblem
-    );
+    problems.push(ownerRequiredProblem);
     return { args, ref, owner: null, ownerMissing: true };
   }
   if (nativeIssueKeyPattern.test(legionIssue) || externalIssueRefPattern.test(legionIssue)) {

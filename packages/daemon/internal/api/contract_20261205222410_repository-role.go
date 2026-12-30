@@ -24,8 +24,9 @@ package api
 // the daemon read with that launch's role file, which the controller's plugin writes where it
 // offers the session its skills, since that controller works
 // no checkout. The operator's controller registers once its Oh My Pi has found its skills, and is
-// answered none. A caller that states a contract below this entry gets the registration
-// without the key.
+// answered none. A plugin before this entry is served the registration without the key (the
+// controller's row of shaping.go's shapeAnswer, at `entryNumber(repositoryRoleContract)`), and
+// placedByPod places the caller of a registration that carries it by its pod.
 // `packages/contracts/src/legion-api.ts` mirrors each key as optional. The entry removes no key,
 // adds no value to an enumeration, changes no request and adds no row to a table.
 const repositoryRoleContract = 20261205222410

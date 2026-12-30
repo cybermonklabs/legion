@@ -1,16 +1,17 @@
 package secrets_test
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func lineOf(logged, message string) string {
@@ -38,8 +39,12 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 		if refused {
 			want = secrets.KMSPublicKeyUnreadMessage
 		}
-		logtest.AwaitLogged(t, &logged, "the log line about the key version's public key", want)
-		line := lineOf(logged.String(), want)
+		var line string
+		for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
+			if line = lineOf(logged.String(), want); line == "" && time.Now().After(deadline) {
+				t.Fatalf("no line %q was logged within 10 s of the release; the log reads:\n%s", want, logged.String())
+			}
+		}
 		if lineOf(logged.String(), secrets.KMSAppCheckedMessage) == "" {
 			t.Fatalf("the check's line was not logged; the log reads:\n%s", logged.String())
 		}
@@ -63,10 +68,8 @@ func TestAPublicKeyReadThatHangsDoesNotHoldTheRelease(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
 	r.kms.SetPublicKeyFault(kmssigntest.Hang)
-	var minted secrets.Minted
-	var err error
-	testwait.Returns(t, "the release, whose key version's public key is never read, to answer", func() {
-		minted, err = r.mint(t.Context(), kmsVersion(1), t)
-	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	minted, err := r.mint(ctx, kmsVersion(1), t)
 	mintedAcme(t, minted, err)
 }

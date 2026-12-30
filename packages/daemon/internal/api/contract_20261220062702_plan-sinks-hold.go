@@ -12,7 +12,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // issue held for that reason with no `holdReason`, as a hold of no reason is served: the stand-in
 // every reader of the field admits, since every reader takes the key as optional. It is a value
 // strip that reads the word's arrival from answers.go's EnumeratedFields, to which this entry adds
-// it (`holdReasons`), and follows the contract the caller states:
+// it (`holdReasons`), and follows the contract the caller states, else its pod's lowest:
 // `withoutUnadmittedHoldReason`, 219's frozen row of shaping.go's `valueStrips`, so this entry adds
 // no row of its own. No request or answer shape changes.
 const planSinksHoldContract = 20261220062702

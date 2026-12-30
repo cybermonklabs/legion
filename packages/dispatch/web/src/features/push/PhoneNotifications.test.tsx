@@ -233,31 +233,19 @@ test("Notify me on this device, refused as off on this server after its write de
   }
 });
 
-test.each([
-  ...turns.flatMap(({ on }) => [
+test.each(
+  turns.flatMap(({ on }) => [
     { on, outcome: "lands" },
     { on, outcome: "fails" },
-  ]),
-  { on: false, outcome: "is refused as off" },
-])(
+  ])
+)(
   "Notify me on this device (on: $on)'s press ends once its change $outcome",
   async ({ on, outcome }) => {
     const user = userEvent.setup();
     const { answer, change, device, draw, restore } = heldChange(on);
-    const stopFocusFixup = emulateChromiumFocusFixup();
     try {
-      draw((box) =>
-        outcome === "is refused as off" ? (
-          <main>
-            <button type="button">Back</button>
-            {box}
-          </main>
-        ) : (
-          box
-        )
-      );
-      const box = await screen.findByRole("checkbox", { name: NAME });
-      if (outcome === "is refused as off") await user.tab();
+      draw();
+      await screen.findByRole("checkbox", { name: NAME });
       await user.tab();
       await user.keyboard(" ");
       expect(change).toHaveBeenCalledTimes(1);
@@ -266,22 +254,11 @@ test.each([
       await act(async () =>
         outcome === "lands"
           ? answer.resolve({ ...device, on: !on })
-          : answer.reject(
-              outcome === "is refused as off"
-                ? new ApiError(404, { code: "PUSH_OFF", error: "Push is off on this server." })
-                : new Error("The change failed.")
-            )
+          : answer.reject(new Error("The change failed."))
       );
       await afterFrameAndTasks();
-      if (outcome === "is refused as off") {
-        expect(box).not.toBeInTheDocument();
-        expect(document.activeElement, "removal hands focus to Back").toBe(
-          screen.getByRole("button", { name: "Back" })
-        );
-      }
       expect(pressLive(press), `the press ends once its change ${outcome}`).toBe(false);
     } finally {
-      stopFocusFixup();
       restore();
     }
   }

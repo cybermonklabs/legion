@@ -47,7 +47,7 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test applies one migration baseline (`baseReleaseSchema`) to an empty database, since the release is older than every baseline and would otherwise apply its migrations one file at a time. It writes data through that release, applies the migrations that the baseline does not name over that data, then cold-boots this tree's stamped candidate. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
+`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
 No other `basebuild` test runs in CI.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.

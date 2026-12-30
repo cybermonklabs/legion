@@ -294,33 +294,6 @@ func (h *hub) metaLeader(t *testing.T, from int) string {
 	return info.Meta.Leader
 }
 
-func (h *hub) consumersHeld(i int, stream string) ([]string, error) {
-	var info struct {
-		Accounts []struct {
-			Streams []struct {
-				Name      string
-				Consumers []struct{ Name string } `json:"consumer_detail"`
-			} `json:"stream_detail"`
-		} `json:"account_details"`
-	}
-	if err := h.monitor(i, "/jsz?consumers=true", &info); err != nil {
-		return nil, err
-	}
-	for _, account := range info.Accounts {
-		for _, held := range account.Streams {
-			if held.Name != stream {
-				continue
-			}
-			names := make([]string, len(held.Consumers))
-			for j, consumer := range held.Consumers {
-				names[j] = consumer.Name
-			}
-			return names, nil
-		}
-	}
-	return nil, fmt.Errorf("member n%d holds no stream %s", i+1, stream)
-}
-
 func (h *hub) follower(t *testing.T) int {
 	t.Helper()
 	leader := h.metaLeader(t, 0)

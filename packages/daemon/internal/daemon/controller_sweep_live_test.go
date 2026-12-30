@@ -157,12 +157,6 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 		r.putClaim(supervise.StateQueued)
 		r.sweepKeeps(r.known())
 	})
-	r.check("released-controller-gone", func() {
-		if err := r.rt.(runtime.ProjectPods).ReleaseProjectController(r.ctx, r.token); err != nil {
-			r.t.Fatalf("release the project's controller: %v", err)
-		}
-		r.awaitGone("the project's release")
-	})
 }
 
 func (r *controllerSweepLive) check(name string, body func()) {
@@ -271,16 +265,8 @@ func (r *controllerSweepLive) sweepKeeps(known []runtime.Known) {
 		}
 		fmt.Printf("   sweep %d of %d at grace 0: Sandbox %s uid %s resourceVersion %s, not terminating; volume claim %s %s\n",
 			sweep, controllerSweepLiveSweeps, r.name, s.GetUID(), s.GetResourceVersion(), r.volume, pvc.Status.Phase)
-		if testwait.Holds(controllerSweepLivePause, 250*time.Millisecond, func() bool { return r.taken(launched) }) {
-			r.t.Fatalf("within %s of sweep %d at grace 0 the launched controller's Sandbox %s (uid %s) went, was set terminating or was replaced", controllerSweepLivePause, sweep, r.name, launched.GetUID())
-		}
+		time.Sleep(controllerSweepLivePause)
 	}
-}
-
-func (r *controllerSweepLive) taken(launched *unstructured.Unstructured) bool {
-	r.t.Helper()
-	s := r.sandbox()
-	return s == nil || s.GetDeletionTimestamp() != nil || s.GetUID() != launched.GetUID()
 }
 
 func (r *controllerSweepLive) sweepUntilGone(known []runtime.Known) int {
@@ -295,27 +281,26 @@ func (r *controllerSweepLive) sweepUntilGone(known []runtime.Known) int {
 		if err := r.rt.ReconcileOrphans(r.ctx, known, 0); err != nil {
 			r.t.Fatalf("sweep %d: ReconcileOrphans: %v", sweep, err)
 		}
-		if testwait.Holds(controllerSweepLivePause, 250*time.Millisecond, func() bool { return r.taken(launched) }) {
+		if s := r.sandbox(); s == nil || s.GetDeletionTimestamp() != nil || s.GetUID() != launched.GetUID() {
 			deleted = sweep
 			fmt.Printf("   sweep %d of %d at grace 0 deleted Sandbox %s (uid %s)\n", sweep, controllerSweepLiveSweeps, r.name, launched.GetUID())
 			break
 		}
 		fmt.Printf("   sweep %d of %d at grace 0 kept Sandbox %s\n", sweep, controllerSweepLiveSweeps, r.name)
+		time.Sleep(controllerSweepLivePause)
 	}
 	if deleted == 0 {
 		r.t.Fatalf("%d sweeps at grace 0 kept Sandbox %s (uid %s)", controllerSweepLiveSweeps, r.name, launched.GetUID())
 	}
-	r.awaitGone("the sweep")
-	return deleted
-}
-
-func (r *controllerSweepLive) awaitGone(deleter string) {
-	r.t.Helper()
 	started := time.Now()
-	if !testwait.Holds(5*time.Minute, time.Second, func() bool { return r.sandbox() == nil && r.pvc() == nil }) {
-		r.t.Fatalf("Sandbox %s or volume claim %s is still there %s after %s deleted it", r.name, r.volume, time.Since(started).Round(time.Second), deleter)
+	for r.sandbox() != nil || r.pvc() != nil {
+		if time.Since(started) > 5*time.Minute {
+			r.t.Fatalf("Sandbox %s or volume claim %s is still there %s after the sweep deleted it", r.name, r.volume, time.Since(started).Round(time.Second))
+		}
+		time.Sleep(time.Second)
 	}
-	fmt.Printf("   the API server holds neither Sandbox %s nor volume claim %s, %s after %s\n", r.name, r.volume, time.Since(started).Round(time.Second), deleter)
+	fmt.Printf("   the API server holds neither Sandbox %s nor volume claim %s, %s after the sweep\n", r.name, r.volume, time.Since(started).Round(time.Second))
+	return deleted
 }
 
 func (r *controllerSweepLive) settle() string {

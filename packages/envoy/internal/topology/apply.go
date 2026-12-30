@@ -46,8 +46,7 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
 func unansweredWrite(err error, changes ...Change) error {
-	var answer *APIError
-	if errors.As(err, &answer) && answer.momentary() {
+	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
 		return &UnansweredWrite{Changes: changes, Err: err}
 	}
 	return err
@@ -88,12 +87,8 @@ func unansweredWrite(err error, changes ...Change) error {
 // the read found missing with the create action, which nats-server refuses where a consumer of
 // another configuration took the name meanwhile.
 //
-// A create or an update the hub answers ErrCodeTemporarilyUnavailable, or ErrCodeNoSuitablePeers
-// for a peer offline, ends Apply with an UnansweredWrite naming the changes that write carried,
-// since the hub may have made it: each member keeps the requests it takes in a queue with no age
-// limit and checks that it leads the meta group only when it handles one, so a member that leads
-// by then can make the request after another member answered it (nats-server v2.15.4,
-// server/jetstream_api.go: processJSAPIRoutedRequests, and each create and update handler).
+// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
+// UnansweredWrite naming the changes that write carried, since the hub may have made it.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
 	var changes []Change
 	var refusals []error

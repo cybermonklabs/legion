@@ -130,7 +130,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -147,22 +147,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
-            'status=$BAZEL_BUILD_EXIT events=/dev/null small=\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
-            'started="{\\"id\\":{\\"started\\":{}},\\"started\\":{\\"command\\":\\"$1\\"}}"\n'
-            'finished="{\\"id\\":{\\"buildFinished\\":{}},\\"finished\\":{\\"exitCode\\":{\\"name\\":\\"EXIT\\",\\"code\\":$status}},\\"lastMessage\\":true}"\n'
-            'for arg in "$@"; do case $arg in\n'
-            '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
-            '--build_event_json_file=*) events=${arg#*=} ;;\n'
-            '--jobs=*) jobs=${arg#*=} ;;\n--test_size_filters=*) small=${arg#*=} ;;\n'
-            'esac; done\necho "$1 $small $jobs" >> "$BAZEL_SAW/calls"\n'
-            '[[ $1 != build || ! $small ]] || status=$BAZEL_TEST_BUILD_EXIT\n[[ $status != crashed ]] || exit 37\necho "$started" > "$events"\n'
-            'saved=$RUNNER_TEMP/bazel-bep/ci-failed-targets.json\n'
-            '[[ $1 != build || ! -f $saved ]] || cp "$saved" "$BAZEL_SAW/saved-before-build.json"\n'
-            # The parent is timeout, and its parent is the step's shell.
-            'if [[ $status == killed ]]; then read -r _ _ _ step _ < "/proc/$PPID/stat"; kill -KILL "$step" "$PPID"; exit 1; fi\n'
-            'summary="{\\"id\\":{\\"testSummary\\":{\\"label\\":\\"//:small\\"}},\\"testSummary\\":{\\"overallStatus\\":\\"FAILED\\"}}"\n'
-            '[[ $1 != test || $status != 3 ]] || echo "$summary" >> "$events"\n'
-            'echo "$finished" >> "$events"\nexit "$status"\n'
+            'for arg in "$@"; do case $arg in --target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;; esac; done\n'
+            '[[ $1 == test ]] && exit "$BAZEL_TEST_EXIT"\nexit 0\n'
         )
         bazel.chmod(0o755)
 
@@ -188,19 +174,14 @@ class MainCacheWorkflowTest(unittest.TestCase):
             GITHUB_OUTPUT=str(temp / "output"),
             GITHUB_WORKSPACE=str(self.tree),
             GITHUB_SHA=self.commits[1],
-            GITHUB_REPOSITORY="owner/repository",
-            GITHUB_RUN_ID="1",
-            GITHUB_RUN_ATTEMPT="1",
-            GITHUB_JOB=name,
             BAZEL_SAW=str(self.saw),
             **given,
         )
 
-    def step(self, job, name, environment, edit=("", "")):
+    def step(self, job, name, environment):
         (step,) = (step for step in JOBS[job]["steps"] if step.get("name") == name)
         Path(environment["GITHUB_ENV"]).touch()
-        self.assertIn(edit[0], step["run"])
-        ran = subprocess.run(["bash", "-c", step["run"].replace(*edit)], cwd=self.tree, env=environment, capture_output=True, text=True)
+        ran = subprocess.run(["bash", "-c", step["run"]], cwd=self.tree, env=environment, capture_output=True, text=True)
         environment.update(line.split("=", 1) for line in Path(environment["GITHUB_ENV"]).read_text().splitlines())
         return ran
 
@@ -225,12 +206,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(JOBS["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
         return temp / "selection", json.loads(parts)
 
-    def take(self, selection, part, test_exit=0, build_exit=0, event="push", test_build_exit=0):
+    def take(self, selection, part, test_exit=0):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
-        exits = dict(BAZEL_TEST_EXIT=str(test_exit), BAZEL_BUILD_EXIT=str(build_exit), BAZEL_TEST_BUILD_EXIT=str(test_build_exit), GITHUB_EVENT_NAME=event)
-        if event is None:
-            del exits["GITHUB_EVENT_NAME"]
-        machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **JOBS["main-cache"]["env"])
+        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **JOBS["main-cache"]["env"])
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
@@ -257,72 +235,6 @@ class MainCacheWorkflowTest(unittest.TestCase):
             with self.subTest(test_exit=test_exit):
                 self.assertEqual(self.build(selection, "rest", test_exit), want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
-
-    def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
-        selection, _ = self.select()
-        for event, want in (
-            ("pull_request", ["build small 64", "test small 8", "build  64"]),
-            ("push", ["build  64", "test small 8"]),
-            (None, ["build  64", "test small 8"]),
-        ):
-            with self.subTest(event=event):
-                _, machine = self.take(selection, "rest", event=event)
-                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, 0)
-                self.assertEqual((self.saw / "calls").read_text().splitlines(), want)
-                (self.saw / "calls").unlink()
-
-    def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
-        selection, _ = self.select()
-        for event, test_exit, build_exit, want, tests, build, *first in (
-            ("pull_request", 0, 0, 0, ("exited", 0), ("exited", 0)),
-            ("pull_request", 4, 0, 0, ("exited", 4), ("exited", 0)),
-            ("pull_request", 3, 0, 3, ("exited", 3), ("exited", 0)),
-            ("pull_request", 0, 1, 1, ("exited", 0), ("exited", 1)),
-            ("pull_request", 3, 1, 3, ("exited", 3), ("exited", 1)),
-            ("pull_request", 3, 124, 3, ("exited", 3), ("timed_out", 124)),
-            ("pull_request", 0, 124, 124, ("exited", 0), ("timed_out", 124)),
-            ("pull_request", 3, "killed", -9, ("exited", 3), ("interrupted", None)),
-            ("pull_request", 0, "killed", -9, ("exited", 0), ("interrupted", None)),
-            ("pull_request", "killed", 0, -9, ("interrupted", None), ("not_started", None)),
-            ("pull_request", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
-            ("pull_request", 124, 0, 124, ("timed_out", 124), ("not_started", None)),
-            ("pull_request", 8, 0, 8, ("interrupted", 8), ("not_started", None)),
-            # The seventh value is the exit of the build of what the small tests need, which has no record.
-            ("pull_request", 1, 0, 1, ("exited", 1), ("exited", 0), 1),
-            ("pull_request", 0, 0, 1, ("exited", 0), ("exited", 0), 1),
-            ("pull_request", 0, 0, 8, ("not_started", None), ("not_started", None), 8),
-            ("pull_request", 0, 0, 124, ("not_started", None), ("not_started", None), 124),
-            ("pull_request", 0, 0, -9, ("not_started", None), ("not_started", None), "killed"),
-            ("push", 3, 0, 3, ("exited", 3), ("exited", 0)),
-            ("push", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
-            ("push", 0, 1, 1, None, ("exited", 1)),
-            (None, 0, 1, 1, None, ("exited", 1)),
-        ):
-            with self.subTest(event=event, test_exit=test_exit, build_exit=build_exit, first=first):
-                _, machine = self.take(selection, "rest", test_exit, build_exit, event, *first)
-                late = 'ci_bazel_run "$@" || { status=$?; ci_bazel_deadline=$SECONDS; return "$status"; };'
-                edit = ('ci_bazel_run "$@";', late) if 124 in (test_exit, *first) else ("", "")
-                self.assertEqual(self.step("main-cache", "Build and test", machine, edit).returncode, want)
-                ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
-                self.assertEqual(ran.returncode, 0, ran.stderr)
-                records, failed = {}, []
-                for file in Path(machine["RUNNER_TEMP"], "bazel-bep").glob("ci-failed-targets*.json"):
-                    record = json.loads(file.read_text())
-                    self.assertIn(record["command"], (None, "test" if file.stem == "ci-failed-targets" and tests else "build"))
-                    records[file.stem] = record["termination"], record["exit_code"]
-                    failed += [(file.stem, target["label"]) for target in record["failed_targets"]]
-                want = {"ci-failed-targets": build} if tests is None else {"ci-failed-targets": tests, "ci-failed-targets-build": build}
-                self.assertEqual(records, want)
-                for name, command in ("bep.json", "test" if tests else "build"), ("build.json", "build"):
-                    file = Path(machine["RUNNER_TEMP"], "bazel-bep", name)
-                    if file.exists():
-                        self.assertEqual(json.loads(file.read_text().splitlines()[0])["started"]["command"], command, name)
-                self.assertEqual(failed, [("ci-failed-targets", "//:small")] if test_exit == 3 else [])
-                saved = self.saw / "saved-before-build.json"
-                if event == "pull_request" and tests[0] == "exited":
-                    record = json.loads(saved.read_text())
-                    self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", *tests))
-                saved.unlink(missing_ok=True)
 
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")

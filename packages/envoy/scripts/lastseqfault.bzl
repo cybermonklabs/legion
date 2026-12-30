@@ -24,10 +24,7 @@ def _fault_test(name, binaries, package, data, tests, env):
             tests,
             package,
         ],
-        data = [
-            ":go-test-report.sh",
-            binaries,
-        ] + data,
+        data = [binaries] + data,
         env = env,
         tags = ["block-network"],
         test = ":forced-order.sh",

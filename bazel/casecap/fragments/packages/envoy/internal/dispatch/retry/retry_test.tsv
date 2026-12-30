@@ -3,5 +3,6 @@
 ["TestABackoffReadsAnAttemptBelowOneAsTheFirst"]	300
 ["TestACapBelowItsBaseReadsAsTheBase"]	300
 ["TestDelayDoublesUpToTheMax"]	300
+["TestEachCallersBackoffKeepsItsSchedule"]	300
 ["TestEachJitterStaysWithinItsBounds"]	300
 ["TestNextStartsAtTheBaseAndDoublesToTheCap"]	300

@@ -48,14 +48,9 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	}
 	r := startHoldAdmission(t, read, table.signer, a)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
-	awaitHoldPool := func(when string) {
-		t.Helper()
-		testwait.Until(t, "the hold's pool reaching Postgres "+when, func() (bool, bool) {
-			answers := holdPoolAnswers(pool, calloutFixtureSchema)
-			return answers, answers
-		})
-	}
-	awaitHoldPool("before the storm")
+	testwait.Eventually(t, "the hold's pool reaching Postgres before the storm", func() bool {
+		return holdPoolAnswers(pool, calloutFixtureSchema)
+	})
 
 	var before, during, after outcomes
 	var lastRefused [3]atomic.Value
@@ -79,10 +74,10 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 				started := phase.Load()
 				var err error
 				if worker%2 == 0 {
-					err = r.listen(t)
+					err = r.listen()
 				} else {
 					var nc *nats.Conn
-					nc, err = connectSessionOnce(t, r.url, a)
+					nc, err = connectSessionOnce(r.url, a)
 					if err == nil {
 						nc.Close()
 					}
@@ -113,24 +108,21 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	}
 	defer func() { close(stop); storm.Wait() }()
 
-	testwait.Until(t, "connections admitted before the outage", func() (int64, bool) {
-		admitted := before.admitted.Load()
-		return admitted, admitted >= 4
+	testwait.Eventually(t, "connections admitted before the outage", func() bool {
+		return before.admitted.Load() >= 4
 	})
 	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted); %s", before.admitted.Load(), refusal(0))
 	proxy.Cut()
-	testwait.Until(t, "Postgres unreachable through the cut relay", func() (error, bool) {
-		err := postgresAnswers(proxy.URL())
-		return err, err != nil
+	testwait.Eventually(t, "Postgres unreachable through the cut relay", func() bool {
+		return postgresAnswers(proxy.URL()) != nil
 	})
 	phase.Store(1)
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
 	operator.Close()
-	testwait.Until(t, "connections during the outage", func() (int64, bool) {
-		ended := during.refused.Load() + during.admitted.Load()
-		return ended, ended >= 8
+	testwait.Eventually(t, "connections during the outage", func() bool {
+		return during.refused.Load()+during.admitted.Load() >= 8
 	})
 	phase.Store(3)
 	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused); the replica counted: %s", during.refused.Load(), decisionCounts(t, r.registry))
@@ -141,11 +133,12 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	require.Equal(t, "1", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown during the outage")
 
 	proxy.Restore()
-	awaitHoldPool("through the restored relay")
+	testwait.Eventually(t, "the hold's pool reaching Postgres through the restored relay", func() bool {
+		return holdPoolAnswers(pool, calloutFixtureSchema)
+	})
 	phase.Store(2)
-	testwait.Until(t, "connections admitted after the outage", func() (int64, bool) {
-		admitted := after.admitted.Load()
-		return admitted, admitted >= 8
+	testwait.Eventually(t, "connections admitted after the outage", func() bool {
+		return after.admitted.Load() >= 8
 	})
 	phase.Store(3)
 	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted); %s", after.admitted.Load(), refusal(2))
@@ -192,13 +185,13 @@ func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
 	return err == nil && found
 }
 
-func connectSessionOnce(t *testing.T, url string, s *session) (*nats.Conn, error) {
+func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
 	}
 	return nats.Connect(url, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(s.token),
-		nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+		nats.Timeout(5*time.Second), nats.NoReconnect())
 }
 
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
@@ -212,10 +205,11 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
-	require.NoError(t, r.listen(t), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
+	listen := r.listen
+	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
 
 	table.admin(t, `delete from nats_hold`)
-	require.ErrorIs(t, r.listen(t), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
+	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
 	refused := testwait.Until(t, "the listener's refusal counted hold_unknown", func() (int, bool) {
 		count := refusedFor(t, r.registry, labelHoldUnknown)
 		return count, count >= 1
@@ -231,7 +225,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
 	table.write(t, 5, natsgrant.OperatorPhaseReleased, "hold-1")
-	require.NoError(t, r.listen(t), "the listener was refused after the operator wrote released; the replica counted: %s", decisionCounts(t, r.registry))
+	require.NoError(t, listen(), "the listener was refused after the operator wrote released; the replica counted: %s", decisionCounts(t, r.registry))
 	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown), "the replica counted: %s", decisionCounts(t, r.registry))
 }
 

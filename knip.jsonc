@@ -136,7 +136,6 @@
     },
     "packages/pi-legion": {
       "entry": [
-        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",

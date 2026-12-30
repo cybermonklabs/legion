@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -11,12 +11,10 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -67,7 +65,7 @@ const artifact: Artifact = {
 
 function renderDocumentPage(beside: ReactNode = null) {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
-  const queryClient = new DispatchQueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -524,31 +522,6 @@ test("an Unsubscribe that may have been made reads the subscribers again and han
     expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
     expect(page.opener).not.toBeInTheDocument();
   } finally {
-    stopFixup();
-    page.restore();
-  }
-});
-
-test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const page = await unsubscribing(async (subscribers) => {
-    subscribers.splice(0);
-  });
-  const key = ["subscribers", artifact.id];
-  try {
-    await pauseRead(page.queryClient, key);
-    act(() => page.confirm.focus());
-    await page.user.keyboard("{Enter}");
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(page.opener).toHaveFocus();
-
-    resumeReads();
-    await waitFor(() => expect(page.opener).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Name version" }));
-  } finally {
-    resumeReads();
     stopFixup();
     page.restore();
   }

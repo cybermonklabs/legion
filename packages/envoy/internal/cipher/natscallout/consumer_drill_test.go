@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -101,7 +100,7 @@ func TestConsumerDrillServiceCanRunOnlyItsDrillThroughTheHub(t *testing.T) {
 	denied := func(subject, body string) {
 		t.Run(subject, func(t *testing.T) {
 			require.NoError(t, client.Publish(subject, []byte(body)))
-			require.NoError(t, client.FlushWithContext(testnats.Context(t)))
+			require.NoError(t, client.Flush())
 			want := `Permissions Violation for Publish to "` + subject + `"`
 			testwait.Until(t, want, func() (string, bool) { return client.errs.String(), client.errs.seen(want) })
 		})
@@ -124,7 +123,7 @@ func TestConsumerDrillServiceCanRunOnlyItsDrillThroughTheHub(t *testing.T) {
 	t.Run("other reply inbox is refused", func(t *testing.T) {
 		_, err := client.SubscribeSync(natsgrant.ConsumerAgeInbox + ".test")
 		require.NoError(t, err)
-		require.NoError(t, client.FlushWithContext(testnats.Context(t)))
+		require.NoError(t, client.Flush())
 		want := `Permissions Violation for Subscription to "_INBOX_envoy._consumer_age.test"`
 		testwait.Until(t, want, func() (string, bool) { return client.errs.String(), client.errs.seen(want) })
 	})

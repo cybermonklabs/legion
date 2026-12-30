@@ -1,6 +1,6 @@
 # Containers a test starts
 
-Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why).
+Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs.
 Tests and the live proofs run on shared dev boxes as well as on CI runners, and an unlimited server can take every core and all the memory of a host that other work shares.
 
 - In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration: through `testcontainers.WithHostConfigModifier` for a `Run` (`packages/envoy/internal/smoke/listener_test.go` is one), or as the request's `HostConfigModifier` for a `GenericContainer`.
@@ -23,10 +23,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
-  Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepStore`, which keeps the schema and empties the typed tables and `events.bus`.
-  The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
-  They are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
-  The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs both, and the other targets that take recorded events.
+  The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs one of those targets.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.

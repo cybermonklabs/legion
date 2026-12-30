@@ -98,20 +98,15 @@ envoy-infra census read \
 
 The command clones the live `nats-census` CronJob into the fixed Job `nats-census-read`.
 It waits for conflicting runs and deletes only a Job whose observed UID still matches.
-Before and after its run it reads the broker's verified hold row and the hub's StatefulSet, and it reads no ConfigMap and no pod of the hub.
-Every server that the StatefulSet declares must answer, under the caller's own hold too.
-A server that `replicas` or `ordinals.start` leaves out counts as stopped only once the StatefulSet's status is settled: `observedGeneration` is the object's generation, and `status.replicas` is the declared count.
-Until then, or where the declared servers change during the run, the read gives `server_missing`.
+It checks the layout ConfigMap and the broker's verified hold-row response before and after its run.
 Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` and requires the broker's matching `X-Envoy-Hold-Snapshot: 1` acknowledgment on `200` or `404 no_row`.
 The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
 The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
-A request over `http`, to the broker or for a credential, uses no proxy, whatever the environment sets: the census sends one only to a loopback host.
 An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
 The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
 Certificate-verified HTTPS cluster endpoints retain proxy support.
 The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
-The file's `token_url` and a `url` source's address must be `https`, or `http` on a loopback host: any other address, a cloud metadata address over `http` included, receives nothing, and the read gives `token_mint`.
 No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
 
 Every command outcome exits zero, including a refused read and a failed stdout write.
@@ -119,7 +114,6 @@ Where stdout works, it contains one versioned JSON envelope with either a compre
 An exit of zero is not a usable reading.
 The `envoy-infra:index:CensusGate` resource refuses missing or unusable output, another run's provenance, or a connection of a dropped identity.
 Its preview starts no Job and reads no credential.
-A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
 
 A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.
@@ -127,7 +121,12 @@ Older census logs and a build that lacks that mark give no reading.
 The command retains every open connection and each required recent closed connection.
 Output above the transport bound gives no reading rather than truncated evidence.
 
-The same plugin exposes `envoy-infra:index:declaredGraphDigest`, which takes secret `authConf` content, calls the shared declared-graph helper and reads no cluster.
+The same plugin exposes `envoy-infra:index:readLayoutStep` and `envoy-infra:index:declaredGraphDigest`.
+The step invoke reads live objects in preview and update, and fails rather than treating an unreadable object as absent.
+It takes no hold ID and judges only the key `step` of the layout ConfigMap, so no key that a writer hold sets there, a malformed one included, changes its answer.
+A census still gives no reading while that ConfigMap names another caller's hold or carries a malformed `step`, `gated` or `releasedAt`.
+The digest invoke takes secret `authConf` content and calls the shared declared-graph helper.
+Neither invoke changes the cluster.
 The [released-interface proof](../../../scripts/e2e/docs/early-provider-release-check.md) checks published plugin, command and broker artifacts against isolated fixtures without applying a stack.
 
 ## `envoy-infra roles generation`

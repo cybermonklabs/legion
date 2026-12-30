@@ -21,10 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func shapedServer(t *testing.T, state State, claims []supervise.Claim, logs *bytes.Buffer) http.Handler {
+func shapedServer(t *testing.T, state State, claims []supervise.Claim, logs *bytes.Buffer, placesCallers bool) http.Handler {
 	t.Helper()
 	options := stateOptions(state, claims)
 	options.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	if !placesCallers {
+		options.CallerPod = nil
+	}
 	return NewServer("127.0.0.1", 8437, options).Handler
 }
 
@@ -37,32 +40,297 @@ func stateStating(t *testing.T, handler http.Handler, remote string, contract in
 	return recorder.Body.Bytes()
 }
 
+type servedShapeOf struct {
+	pullRequests, checks int
+	fixAttempts          []int
+	checkRoles           []string
+	maxFixAttempts       *int
+}
+
+func shapeOf(t *testing.T, body []byte) servedShapeOf {
+	t.Helper()
+	var state struct {
+		Settings struct {
+			MaxFixAttempts *int `json:"max_fix_attempts"`
+		} `json:"settings"`
+		Issues map[string]struct {
+			PullRequest *struct {
+				FixAttempts *int `json:"fixAttempts"`
+			} `json:"pullRequest"`
+			Check *struct {
+				Role *string `json:"role"`
+			} `json:"check"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	served := servedShapeOf{maxFixAttempts: state.Settings.MaxFixAttempts}
+	for _, issue := range state.Issues {
+		if issue.PullRequest != nil {
+			served.pullRequests++
+			if issue.PullRequest.FixAttempts != nil {
+				served.fixAttempts = append(served.fixAttempts, *issue.PullRequest.FixAttempts)
+			}
+		}
+		if issue.Check != nil {
+			served.checks++
+			if issue.Check.Role != nil {
+				served.checkRoles = append(served.checkRoles, *issue.Check.Role)
+			}
+		}
+	}
+	return served
+}
+
+func wantStandIns(t *testing.T, body []byte) {
+	t.Helper()
+	served := shapeOf(t, body)
+	if served.pullRequests == 0 || served.checks == 0 {
+		t.Fatalf("the fixture's state %s carries no pull request or no check; this proves nothing", body)
+	}
+	if len(served.fixAttempts) != served.pullRequests {
+		t.Errorf("%d of the %d pull requests of %s carry `fixAttempts`, want every one", len(served.fixAttempts), served.pullRequests, body)
+	}
+	for _, attempts := range served.fixAttempts {
+		if attempts != 0 {
+			t.Errorf("`fixAttempts` = %d in %s, want the 0 the stopped column takes on an insert", attempts, body)
+		}
+	}
+	if served.maxFixAttempts == nil || *served.maxFixAttempts != 3 {
+		t.Errorf("`max_fix_attempts` = %v in %s, want the 3 the setting defaulted to", served.maxFixAttempts, body)
+	}
+	if len(served.checkRoles) != 0 {
+		t.Errorf("%d checks of %s carry `role`, which the reader before checkRoleContract refuses", len(served.checkRoles), body)
+	}
+}
+
+func wantThisContract(t *testing.T, body []byte) {
+	t.Helper()
+	served := shapeOf(t, body)
+	if served.pullRequests == 0 || served.checks == 0 {
+		t.Fatalf("the fixture's state %s carries no pull request or no check; this proves nothing", body)
+	}
+	if len(served.fixAttempts) != 0 {
+		t.Errorf("%d pull requests of %s carry `fixAttempts`, which this contract no longer writes", len(served.fixAttempts), body)
+	}
+	if served.maxFixAttempts != nil {
+		t.Errorf("`max_fix_attempts` = %d in %s, which this contract no longer writes", *served.maxFixAttempts, body)
+	}
+	if len(served.checkRoles) != served.checks {
+		t.Errorf("%d of the %d checks of %s carry `role`, want every one", len(served.checkRoles), served.checks, body)
+	}
+}
+
+func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		remote string
+		claims []supervise.Claim
+		stated int
+	}{
+		{name: "a caller that states the floor", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion()), stated: ServingFloor},
+		{name: "a pod whose claims record the floor", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &bytes.Buffer{}
+			handler := shapedServer(t, populatedState(t), tc.claims, logs, true)
+
+			wantStandIns(t, stateStating(t, handler, tc.remote, tc.stated))
+
+			if logs.Len() != 0 {
+				t.Errorf("a caller at the floor logged %s, want no line: the floor is a shape this daemon describes", logs)
+			}
+		})
+	}
+
+	logs := &bytes.Buffer{}
+	handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", 0))
+	if logs.Len() != 0 {
+		t.Errorf("a pod at this contract logged %s, want no line", logs)
+	}
+}
+
+func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
+	t.Parallel()
+	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
+	logs := &bytes.Buffer{}
+	handler := shapedServer(t, populatedState(t), claims, logs, true)
+	whole := stateStating(t, handler, "192.0.2.1:41000", 0)
+
+	mixed := stateStating(t, handler, statePodAddr+":41000", 0)
+
+	served := shapeOf(t, mixed)
+	if len(served.checkRoles) != served.checks {
+		t.Errorf("%d of the %d checks of the mixed pod's state %s carry `role`, want every one: the pod's newer process requires it",
+			len(served.checkRoles), served.checks, mixed)
+	}
+	for _, key := range keysAddedAfterTheFloor {
+		if !strings.Contains(string(mixed), key) {
+			t.Errorf("the mixed pod's state %s carries no %s, which the pod's newer process requires", mixed, key)
+		}
+	}
+	for _, key := range keysOfThisContract {
+		if strings.Contains(string(mixed), key) {
+			t.Errorf("the mixed pod's state %s carries %s, which neither of its contracts reads", mixed, key)
+		}
+	}
+	if len(served.fixAttempts) != served.pullRequests || served.maxFixAttempts == nil {
+		t.Errorf("the mixed pod's state %s carries %d of %d `fixAttempts` and max_fix_attempts %v, want both stand-ins: the pod's older process requires them",
+			mixed, len(served.fixAttempts), served.pullRequests, served.maxFixAttempts)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("the mixed pod logged %s, want no line: both of its contracts are ones this daemon describes", logs)
+	}
+
+	wantStandIns(t, stateStating(t, handler, statePodAddr+":41000", ServingFloor))
+	if stated := stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()); string(stated) != string(whole) {
+		t.Errorf("a caller of the mixed pod stating this contract was served %s, want the body this contract writes %s", stated, whole)
+	}
+}
+
+func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
+	t.Parallel()
+	logs := &bytes.Buffer{}
+	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
+	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
+
+	rolled := stateStating(t, handler, statePodAddr+":41000", 0)
+
+	if string(rolled) != string(floor) {
+		t.Errorf("the rolled pod was served %s, want the very body a caller stating the floor reads %s", rolled, floor)
+	}
+	wantStandIns(t, rolled)
+	for _, key := range keysOfThisContract {
+		if strings.Contains(string(rolled), key) {
+			t.Errorf("the rolled pod's state %s carries %s, which the 46 process it is written for refuses", rolled, key)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Errorf("the rolled pod logged %s, want no line: the floor is a shape this daemon describes", logs)
+	}
+
+	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()))
+}
+
 const undeclaredValue = "a_word_no_row_declares"
 
 type valueStripCase struct {
 	state           func(t *testing.T) State
 	low, high       int
 	carries         func(t *testing.T, body []byte) bool
-	stays           func(t *testing.T, whole, below []byte)
+	stays           func(t *testing.T, whole, mixed []byte)
+	beforeField     int
+	withField       func(t *testing.T, body []byte) map[string]string
 	undeclaredState State
 	undeclaredIssue Issue
 }
 
 func valueStripCases() map[string]valueStripCase {
+	declined := string(record.AnsweredByDecline)
+	waitingOnIssue := strconv.Quote(waitingOnIssueKind)
 	answeredAt := time.Date(2026, 9, 22, 8, 45, 0, 0, time.UTC)
 	return map[string]valueStripCase{
+		droppedWaitAnswer: {
+			state: stateCarryingTheRestOfTheShape, low: 64, high: whyAndLineFieldsContract,
+			carries: func(t *testing.T, body []byte) bool {
+				for _, wait := range waitsServed(t, body) {
+					if wait.AnsweredBy == declined {
+						return true
+					}
+				}
+				return false
+			},
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := waitsServed(t, mixed)
+				for key, wait := range waitsServed(t, whole) {
+					if wait.AnsweredBy != declined {
+						continue
+					}
+					got, carried := served[key]
+					if !carried {
+						t.Fatalf("the {64, %d} pod is served %s with no wait at all: %s", whyAndLineFieldsContract, key, mixed)
+					}
+					if got.AnsweredBy != "" || got.AnsweredAt != "" {
+						t.Errorf("the {64, %d} pod is served %s answered %q at %q, want neither key: the value arrived at 68 and the pod's 64 process refuses the whole body for it",
+							whyAndLineFieldsContract, key, got.AnsweredBy, got.AnsweredAt)
+					}
+					if got.Kind == "" || got.Since == "" {
+						t.Errorf("the {64, %d} pod is served %s's wait as %+v, want the kind and the moment it began: both are true at every contract",
+							whyAndLineFieldsContract, key, got)
+					}
+				}
+			},
+			undeclaredIssue: Issue{Key: "SHAPES-2", WaitingOn: &WaitingOnView{
+				Kind: "ask", Ask: "7f4b2e60-9c18-4a3d-8e52-6b0d1f93a7c4",
+				AnsweredAt: &answeredAt, AnsweredBy: undeclaredValue,
+			}},
+		},
+		droppedLineKind: {
+			state: narrowingState, low: quietTimeContract, high: mergeWaitContract,
+			carries: func(t *testing.T, body []byte) bool {
+				for _, member := range waitingLineFieldsServed(t, body) {
+					if member["kind"] == waitingOnIssue {
+						return true
+					}
+				}
+				return false
+			},
+			stays: func(t *testing.T, whole, mixed []byte) {
+				waits := mergeWaitsServed(t, whole)
+				if len(waits) == 0 {
+					t.Fatalf("no issue of the fixture's state carries a %s; this proves nothing: %s", MergeWaitField, whole)
+				}
+				if served := mergeWaitsServed(t, mixed); !reflect.DeepEqual(served, waits) {
+					t.Errorf("the {%d, %d} pod is served the merge waits %+v, want %+v: the band follows the pod's highest contract, which reads them",
+						quietTimeContract, mergeWaitContract, served, waits)
+				}
+				served := waitingLineFieldsServed(t, mixed)
+				fixture := narrowingState(t)
+				for key, member := range waitingLineFieldsServed(t, whole) {
+					want := maps.Clone(member)
+					delete(want, "priority")
+					delete(want, "waitingOn")
+					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
+						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
+					}
+					if member["kind"] == waitingOnIssue {
+						delete(want, "kind")
+					}
+					if !reflect.DeepEqual(served[key], want) {
+						t.Errorf("the {%d, %d} pod is served %s's %s as %v, want %v: the strip takes the word the pod's %d process refuses and nothing else",
+							quietTimeContract, mergeWaitContract, key, WaitingLineField, served[key], want, quietTimeContract)
+					}
+				}
+			},
+			beforeField: ServingFloor,
+			withField: func(t *testing.T, body []byte) map[string]string {
+				kinds := map[string]string{}
+				for key, member := range waitingLineFieldsServed(t, body) {
+					if kind, carried := member["kind"]; carried && kind != waitingOnIssue {
+						kinds[key] = kind
+					}
+				}
+				return kinds
+			},
+			undeclaredIssue: Issue{Key: "LEGION-213", WaitingLine: &WaitingLineView{
+				Place: 1, Length: 1, Part: "returned", Kind: undeclaredValue, PartPlace: 1, PartLength: 1,
+			}},
+		},
 		droppedCapabilitySource: {
-			state: populatedState, low: ServingFloor, high: cachesSourceContract,
+			state: populatedState, low: pauseContract, high: cachesSourceContract,
 			carries: func(t *testing.T, body []byte) bool {
 				return slices.ContainsFunc(capabilityRowsServed(t, body), func(row map[string]any) bool {
 					return row["source"] == cachesSource
 				})
 			},
-			stays: func(t *testing.T, whole, below []byte) {
+			stays: func(t *testing.T, whole, mixed []byte) {
 				want := capabilityRowsServed(t, withoutCachesSources(t, whole))
-				if served := capabilityRowsServed(t, below); !reflect.DeepEqual(served, want) {
-					t.Errorf("a caller at %d is served the capability rows %v, want %v: the strip takes the word that caller refuses and nothing else",
-						ServingFloor, served, want)
+				if served := capabilityRowsServed(t, mixed); !reflect.DeepEqual(served, want) {
+					t.Errorf("the {%d, %d} pod is served the capability rows %v, want %v: the strip takes the word the pod's %d process refuses and nothing else",
+						pauseContract, cachesSourceContract, served, want, pauseContract)
 				}
 			},
 			undeclaredState: State{Capabilities: []CapabilityState{{
@@ -71,7 +339,7 @@ func valueStripCases() map[string]valueStripCase {
 			}}},
 		},
 		droppedStepStatus: {
-			state: populatedState, low: ServingFloor, high: entryNumber(gateBasisContract),
+			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
 				for _, statuses := range stepStatusesServed(t, body) {
 					if slices.ContainsFunc(statuses, onBasisStatus) {
@@ -80,16 +348,16 @@ func valueStripCases() map[string]valueStripCase {
 				}
 				return false
 			},
-			stays: func(t *testing.T, whole, below []byte) {
-				served := stepStatusesServed(t, below)
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := stepStatusesServed(t, mixed)
 				for key, statuses := range stepStatusesServed(t, whole) {
 					var want []string
 					if !slices.ContainsFunc(statuses, onBasisStatus) {
 						want = statuses
 					}
 					if !reflect.DeepEqual(served[key], want) {
-						t.Errorf("a caller at %d is served %s's gated steps as %v, want %v: an issue a step of which stands on a basis is served none, and every other issue its own",
-							ServingFloor, key, served[key], want)
+						t.Errorf("the {%d, %d} pod is served %s's gated steps as %v, want %v: an issue a step of which stands on a basis is served none, and every other issue its own",
+							pauseContract, entryNumber(gateBasisContract), key, served[key], want)
 					}
 				}
 			},
@@ -98,7 +366,7 @@ func valueStripCases() map[string]valueStripCase {
 			}},
 		},
 		droppedPhase: {
-			state: stateCarryingEveryDeclaredValue, low: ServingFloor, high: entryNumber(gateBasisContract),
+			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
 				for _, word := range phaseWordsServed(t, body) {
 					if word == string(phase.AwaitingChildren) {
@@ -107,14 +375,14 @@ func valueStripCases() map[string]valueStripCase {
 				}
 				return false
 			},
-			stays: func(t *testing.T, whole, below []byte) {
-				served := phaseWordsServed(t, below)
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := phaseWordsServed(t, mixed)
 				for place, word := range phaseWordsServed(t, whole) {
 					got, carried := served[place]
 					switch {
 					case word == string(phase.Step) && got != string(phase.Implementing):
-						t.Errorf("a caller at %d is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
-							ServingFloor, place, got)
+						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
+							pauseContract, entryNumber(gateBasisContract), place, got)
 					case word == string(phase.Step):
 					case word == string(phase.AwaitingChildren) || word == string(phase.Verifying):
 						if strings.HasSuffix(place, " phase") {
@@ -137,7 +405,7 @@ func valueStripCases() map[string]valueStripCase {
 				Architect: &ClaimView{Session: "ses_architect_215", PendingTask: &PendingTaskView{Phase: phase.Phase(undeclaredValue), QueuedAt: answeredAt}}},
 		},
 		droppedHoldReason: {
-			state: heldIssues, low: ServingFloor, high: OwnerPlanContract,
+			state: heldIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, hold := range holdsServed(t, body) {
 					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
@@ -146,8 +414,8 @@ func valueStripCases() map[string]valueStripCase {
 				}
 				return false
 			},
-			stays: func(t *testing.T, whole, below []byte) {
-				served := holdsServed(t, below)
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := holdsServed(t, mixed)
 				for key, hold := range holdsServed(t, whole) {
 					want := hold
 					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
@@ -157,43 +425,43 @@ func valueStripCases() map[string]valueStripCase {
 						want[1] = string(phase.Implementing)
 					}
 					if served[key] != want {
-						t.Errorf("a caller at %d is served %s held %q, want %q: the strip takes the reason that caller refuses and nothing else",
-							ServingFloor, key, served[key], want)
+						t.Errorf("the {%d, %d} pod is served %s held %q, want %q: the strip takes the reason the pod's %d process refuses and nothing else",
+							shapedAnswersContract-1, OwnerPlanContract, key, served[key], want, shapedAnswersContract-1)
 					}
 				}
 			},
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
 		droppedHeldWord: {
-			state: heldWordAndWaitIssues, low: ServingFloor, high: OwnerPlanContract,
+			state: heldWordAndWaitIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, row := range heldRowsServed(t, body) {
-					if arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), ServingFloor) {
+					if arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), shapedAnswersContract-1) {
 						return true
 					}
 				}
 				return false
 			},
-			stays: func(t *testing.T, whole, below []byte) {
-				served := heldRowsServed(t, below)
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := heldRowsServed(t, mixed)
 				for key, row := range heldRowsServed(t, whole) {
 					want := row
 					switch {
 					case row["reason"] == string(record.HeldAwaitingChildren):
 						want = map[string]any{"issue": key, "reason": string(record.HeldChildrenFirst), "heldBy": row["heldBy"]}
-					case arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), ServingFloor):
+					case arrivalsAt("admission.held.*.reason").heldBack(row["reason"].(string), shapedAnswersContract-1):
 						want = map[string]any{"issue": key, "reason": string(record.HeldUnclassified)}
 					}
 					if !reflect.DeepEqual(served[key], want) {
-						t.Errorf("a caller at %d is served %s's held row as %v, want %v: the strip rewrites the word that caller refuses and nothing else",
-							ServingFloor, key, served[key], want)
+						t.Errorf("the {%d, %d} pod is served %s's held row as %v, want %v: the strip rewrites the word the pod's %d process refuses and nothing else",
+							shapedAnswersContract-1, OwnerPlanContract, key, served[key], want, shapedAnswersContract-1)
 					}
 				}
 			},
 			undeclaredState: State{Admission: Admission{Held: []HeldIssue{{Issue: "SHAPES-4", Reason: record.HeldReason(undeclaredValue)}}}},
 		},
 		droppedFailureCause: {
-			state: stateCarryingEveryDeclaredValue, low: ServingFloor, high: entryNumber(cyberPolicyContract),
+			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(cyberPolicyContract),
 			carries: func(t *testing.T, body []byte) bool {
 				for _, cause := range failureCausesServed(t, body) {
 					if cause == string(supervise.CauseCyberPolicy) {
@@ -202,8 +470,8 @@ func valueStripCases() map[string]valueStripCase {
 				}
 				return false
 			},
-			stays: func(t *testing.T, whole, below []byte) {
-				served := failureCausesServed(t, below)
+			stays: func(t *testing.T, whole, mixed []byte) {
+				served := failureCausesServed(t, mixed)
 				for at, cause := range failureCausesServed(t, whole) {
 					want := cause
 					switch cause {
@@ -213,8 +481,8 @@ func valueStripCases() map[string]valueStripCase {
 						want = string(supervise.CauseLaunchRefused)
 					}
 					if served[at] != want {
-						t.Errorf("a caller at %d is served %s as %q, want %q: the strip rewrites the word that caller refuses and nothing else",
-							ServingFloor, at, served[at], want)
+						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip rewrites the word the pod's %d process refuses and nothing else",
+							shapedAnswersContract-1, entryNumber(cyberPolicyContract), at, served[at], want, shapedAnswersContract-1)
 					}
 				}
 			},
@@ -224,14 +492,14 @@ func valueStripCases() map[string]valueStripCase {
 			}},
 		},
 		droppedGiveUpReason: {
-			state: stateCarryingEveryDeclaredValue, low: ServingFloor, high: entryNumber(goneReviewGiveUpsContract),
+			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(goneReviewGiveUpsContract),
 			carries: func(t *testing.T, body []byte) bool {
 				return slices.Contains(slices.Collect(maps.Values(giveUpReasonsServed(t, body))), string(record.GiveUpGone))
 			},
-			stays: func(t *testing.T, _, below []byte) {
-				if served := giveUpReasonsServed(t, below); len(served) != 0 {
-					t.Errorf("a caller at %d is served the open give-ups %v, want none: that caller knows no intakeGiveUps",
-						ServingFloor, served)
+			stays: func(t *testing.T, _, mixed []byte) {
+				if served := giveUpReasonsServed(t, mixed); len(served) != 0 {
+					t.Errorf("the {%d, %d} pod is served the open give-ups %v, want none: the pod's %d process knows no intakeGiveUps",
+						shapedAnswersContract-1, entryNumber(goneReviewGiveUpsContract), served, shapedAnswersContract-1)
 				}
 			},
 			undeclaredState: State{IntakeGiveUps: IntakeGiveUpsView{Newest: []IntakeGiveUpView{
@@ -239,13 +507,13 @@ func valueStripCases() map[string]valueStripCase {
 			}}},
 		},
 		droppedClaimWord: {
-			state: func(*testing.T) State { return claimWordsEveryState() }, low: ServingFloor, high: entryNumber(claimWordsContract),
+			state: func(*testing.T) State { return claimWordsEveryState() }, low: shapedAnswersContract - 1, high: entryNumber(claimWordsContract),
 			carries: func(t *testing.T, body []byte) bool {
 				return slices.ContainsFunc(slices.Collect(maps.Values(claimStatesServed(t, body))), func(state string) bool {
 					return state == string(ClaimStarting) || state == string(ClaimRunning) || state == string(ClaimFailedToStart)
 				})
 			},
-			stays: func(t *testing.T, whole, below []byte) {
+			stays: func(t *testing.T, whole, mixed []byte) {
 				stored := map[string]string{}
 				for key, issue := range claimWordsEveryState().Issues {
 					stored[key+" architect"] = string(issue.Architect.stored)
@@ -253,11 +521,11 @@ func valueStripCases() map[string]valueStripCase {
 						stored[key+" "+string(role)] = string(worker.Claim.stored)
 					}
 				}
-				served := claimStatesServed(t, below)
+				served := claimStatesServed(t, mixed)
 				for at := range claimStatesServed(t, whole) {
 					if served[at] != stored[at] {
-						t.Errorf("a caller at %d is served %s as %q, want %q, the state it is stored in: that caller refuses the whole body for a claim word",
-							ServingFloor, at, served[at], stored[at])
+						t.Errorf("the {%d, %d} pod is served %s as %q, want %q, the state it is stored in: the pod's %d process refuses the whole body for a claim word",
+							shapedAnswersContract-1, entryNumber(claimWordsContract), at, served[at], stored[at], shapedAnswersContract-1)
 					}
 				}
 			},
@@ -446,28 +714,44 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 	t.Parallel()
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, tc.state(t), nil, logs)
+		state := tc.state(t)
+		handler := shapedServer(t, state, mixedPodClaims(tc.low, tc.high), logs, true)
 		whole := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion())
 		if !tc.carries(t, whole) {
 			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", DaemonAPIVersion(), whole)
 		}
 
-		at := stateStating(t, handler, "192.0.2.1:41000", tc.high)
-		if !tc.carries(t, at) {
-			t.Errorf("a caller at %d is served no value this strip takes, want it: the value arrived at or below %d; %s",
-				tc.high, tc.high, at)
+		alone := stateStating(t, shapedServer(t, state, podClaims(tc.high), logs, true), statePodAddr+":41000", 0)
+		if !tc.carries(t, alone) {
+			t.Errorf("a pod at %d is served no value this strip takes, want it: the value arrived at or below %d; %s",
+				tc.high, tc.high, alone)
 		}
 
-		below := stateStating(t, handler, "192.0.2.1:41000", tc.low)
+		mixed := stateStating(t, handler, statePodAddr+":41000", 0)
 
-		if tc.carries(t, below) {
-			t.Errorf("a caller at %d is served a value this strip takes, want none: the value arrived above %d and that caller refuses the whole body for it; %s",
-				tc.low, tc.low, below)
+		if tc.carries(t, mixed) {
+			t.Errorf("the {%d, %d} pod is served a value this strip takes, want none: the value arrived above %d and the pod's %d process refuses the whole body for it; %s",
+				tc.low, tc.high, tc.low, tc.low, mixed)
 		}
-		tc.stays(t, whole, below)
+		tc.stays(t, whole, mixed)
 
+		if tc.withField != nil {
+			arrived := tc.withField(t, whole)
+			if len(arrived) == 0 {
+				t.Fatalf("the body served at %d carries no value that arrived with this strip's field; this proves nothing: %s", DaemonAPIVersion(), whole)
+			}
+			spanning := stateStating(t, shapedServer(t, state, mixedPodClaims(tc.beforeField, tc.high), logs, true), statePodAddr+":41000", 0)
+			if served := tc.withField(t, spanning); !reflect.DeepEqual(served, arrived) {
+				t.Errorf("the {%d, %d} pod is served the values that arrived with their field as %v, want %v: they ride the band of the field's key, which follows the pod's %d process; %s",
+					tc.beforeField, tc.high, served, arrived, tc.high, spanning)
+			}
+			if tc.carries(t, spanning) {
+				t.Errorf("the {%d, %d} pod is served a value this strip takes, want none: the value arrived after its field and above %d; %s",
+					tc.beforeField, tc.high, tc.beforeField, spanning)
+			}
+		}
 		if logs.Len() != 0 {
-			t.Errorf("the callers logged %s, want no line: every contract they state is one this daemon describes", logs)
+			t.Errorf("the pods logged %s, want no line: every contract they record is one this daemon describes", logs)
 		}
 	})
 }
@@ -520,6 +804,32 @@ func wantUndeclaredValueHeldBack[T any](t *testing.T, take func(T, int) (T, bool
 	}
 }
 
+type waitServed struct {
+	Kind       string `json:"kind"`
+	Since      string `json:"since"`
+	AnsweredAt string `json:"answeredAt"`
+	AnsweredBy string `json:"answeredBy"`
+}
+
+func waitsServed(t *testing.T, body []byte) map[string]waitServed {
+	t.Helper()
+	var state struct {
+		Issues map[string]struct {
+			WaitingOn *waitServed `json:"waitingOn"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	waits := map[string]waitServed{}
+	for key, issue := range state.Issues {
+		if issue.WaitingOn != nil {
+			waits[key] = *issue.WaitingOn
+		}
+	}
+	return waits
+}
+
 func capabilityRowsServed(t *testing.T, body []byte) []map[string]any {
 	t.Helper()
 	var state struct {
@@ -531,62 +841,139 @@ func capabilityRowsServed(t *testing.T, body []byte) []map[string]any {
 	return state.Capabilities
 }
 
-func bodyWithoutContract(t *testing.T, body []byte) string {
-	t.Helper()
-	var served map[string]json.RawMessage
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
+func mixedPodClaims(low, high int) []supervise.Claim {
+	claims := podClaims(low)
+	claims[1] = claimInPod("legion-legion-legion-208-implementer", statePodUID, high)
+	return append(claims, claimInPod("legion-legion-legion-208-tester", statePodUID, 0))
+}
+
+var keysAddedAfterTheFloor = []string{
+	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
+	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
+	`"backwardMoves"`, `"claimsToRefresh"`,
+}
+
+var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"wake"`}
+
+func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
+	stopped := []supervise.Claim{
+		{Token: "legion-legion-legion-207-tester", State: supervise.StateQueued, PluginContract: 30},
+		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
+		{Token: "legion-legion-legion-207-merger", State: supervise.StateQueued, PluginContract: 32},
 	}
-	if _, marked := served["contract"]; !marked {
-		t.Fatalf("the state %s carries no contract mark: this comparison proves nothing", body)
+	for _, c := range stopped {
+		if c.Locator != nil {
+			t.Fatalf("the %s claim %s records a process; this proves nothing", c.State, c.Token)
+		}
 	}
-	delete(served, "contract")
-	encoded, err := json.Marshal(served)
-	if err != nil {
-		t.Fatal(err)
+
+	lowest, highest, recorded := podContracts(append(podClaims(claimsToRefreshContract), stopped...), statePodUID)
+
+	if lowest != claimsToRefreshContract || highest != claimsToRefreshContract {
+		t.Errorf("the pod's contracts = %d and %d, want %d on both sides: a claim with no process is in no pod",
+			lowest, highest, claimsToRefreshContract)
 	}
-	return string(encoded)
+	if recorded == "" {
+		t.Error("the lowest contract names no claim, want the claim of the pod it was read from")
+	}
+}
+
+func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
+	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
+
+	if lowest != 0 || highest != 0 || recorded != "" {
+		t.Errorf("a pod of claims at this daemon's own contract reports %d, %d and %q, want nothing on all three",
+			lowest, highest, recorded)
+	}
+	mixedLowest, mixedHighest, _ := podContracts(mixedPodClaims(ServingFloor, DaemonAPIVersion()), statePodUID)
+	if mixedLowest != ServingFloor || mixedHighest != ServingFloor {
+		t.Errorf("the rolled pod reports %d and %d, want the floor on both sides: its 193 build reads no body this decides",
+			mixedLowest, mixedHighest)
+	}
 }
 
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
 	logs.Reset()
 
 	t.Run("below the floor", func(t *testing.T) {
-		const caller = "192.0.2.1:41000"
-		below := ServingFloor - 1
+		const recorded = 42
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+		handler := shapedServer(t, populatedState(t), podClaims(recorded), logs, true)
 
-		body := stateStating(t, handler, caller, below)
+		body := stateStating(t, handler, statePodAddr+":41000", 0)
 
+		wantStandIns(t, body)
+		for _, key := range append(append([]string{}, keysAddedAfterTheFloor...), keysOfThisContract...) {
+			if strings.Contains(string(body), key) {
+				t.Errorf("a pod at %d was served %s, which carries %s: it loses no key it loses today", recorded, body, key)
+			}
+		}
+		if stranded, carried := strandedServed(t, body); !carried || len(stranded) != 0 {
+			t.Errorf("a pod at %d was served strandedClaims %v (carried %t), want the stand-in `[]` its reader requires", recorded, stranded, carried)
+		}
 		logged := logs.String()
-		if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, below)) || !strings.Contains(logged, `"caller":"`+caller+`"`) {
-			t.Errorf("logs %s do not name the contract the caller stated and its address", logged)
+		if !strings.Contains(logged, `"pluginContract":42`) || !strings.Contains(logged, `"claim":"legion-legion-legion-208-planner"`) {
+			t.Errorf("logs %s do not name the claim and the contract it recorded", logged)
 		}
 		if lines := strings.Count(strings.TrimSpace(logged), "\n") + 1; lines != 1 {
 			t.Errorf("logs %s carry %d lines, want the one line this edge writes", logged, lines)
 		}
 
+		var pullRequests, checks int
 		issues := issuesOf(t, body)
 		for _, key := range slices.Sorted(maps.Keys(issues)) {
 			route := "GET /legion/v1/issues/" + key + "/record"
-			record := recordOf(t, handler, caller, key, below)
+			record := recordOf(t, handler, statePodAddr+":41000", key, 0)
 			if string(record) != string(issues[key]) {
-				t.Errorf("%s served a caller at %d a record other than the issue its state holds: %s,\nwant %s", route, below, record, issues[key])
+				t.Errorf("%s served a pod at %d a record other than the issue its state holds: %s,\nwant %s", route, recorded, record, issues[key])
+			}
+			var carried []string
+			for _, added := range append(append([]string{}, keysAddedAfterTheFloor...), keysOfThisContract...) {
+				if strings.Contains(string(record), added) {
+					carried = append(carried, added)
+				}
+			}
+			if len(carried) != 0 {
+				t.Errorf("%s served a pod at %d %s, each added after the floor: such a pod loses every key it loses today; record %s", route, recorded, strings.Join(carried, ", "), record)
+			}
+			var issue struct {
+				PullRequest *struct {
+					FixAttempts *int `json:"fixAttempts"`
+				} `json:"pullRequest"`
+				Check *struct {
+					Role *string `json:"role"`
+				} `json:"check"`
+			}
+			if err := json.Unmarshal(record, &issue); err != nil {
+				t.Fatalf("decode %s's record %s: %v", route, record, err)
+			}
+			if issue.PullRequest != nil {
+				pullRequests++
+				if attempts := issue.PullRequest.FixAttempts; attempts == nil || *attempts != 0 {
+					t.Errorf("%s served a pod at %d a pull request with no `fixAttempts` of 0, the stand-in its reader requires; record %s", route, recorded, record)
+				}
+			}
+			if issue.Check != nil {
+				checks++
+				if issue.Check.Role != nil {
+					t.Errorf("%s served a pod at %d a check carrying `role`, which the reader before checkRoleContract refuses; record %s", route, recorded, record)
+				}
 			}
 		}
-		if got, want := bodyWithoutContract(t, body), bodyWithoutContract(t, stateStating(t, handler, caller, ServingFloor)); got != want {
-			t.Errorf("a caller at %d was served %s,\nwant the body the floor is served, but for its contract mark, %s", below, got, want)
+		if pullRequests == 0 || checks == 0 {
+			t.Fatalf("no record a pod at %d was served carries a pull request or a check; this proves nothing", recorded)
 		}
 	})
 
 	t.Run("above this daemon's own", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
+		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
 
 		body := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion()+1)
 
@@ -605,9 +992,8 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 	t.Run("a contract no change ever shipped under", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs)
-		supported := SupportedContracts()
-		for _, tc := range []struct{ stated, nearest int }{{stated: supported[0] + 1, nearest: supported[0]}, {stated: supported[1] + 1, nearest: supported[1]}} {
+		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+		for _, tc := range []struct{ stated, nearest int }{{stated: 47, nearest: 46}, {stated: 50, nearest: 49}} {
 			t.Run(strconv.Itoa(tc.stated), func(t *testing.T) {
 				if slices.Contains(SupportedContracts(), tc.stated) {
 					t.Fatalf("SupportedContracts records %d; this case proves nothing", tc.stated)
@@ -625,17 +1011,53 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 		}
 	})
 
-	t.Run("a caller that states no contract from a pod whose claims store one below the floor", func(t *testing.T) {
-		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(ServingFloor-1), logs)
+	t.Run("a caller in no pod", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			remote        string
+			claims        []supervise.Claim
+			placesCallers bool
+		}{
+			{name: "a daemon that places no caller", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor)},
+			{name: "an address of no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), placesCallers: true},
+			{name: "a pod whose claims hold no process", remote: statePodAddr + ":41000", claims: processlessClaims(ServingFloor), placesCallers: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				logs := &bytes.Buffer{}
+				handler := shapedServer(t, populatedState(t), tc.claims, logs, tc.placesCallers)
 
-		if body := stateStating(t, handler, statePodAddr+":41000", 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
-			t.Errorf("state = %s, want the body this contract writes %s", body, whole)
-		}
-		if logs.Len() != 0 {
-			t.Errorf("logs = %s, want no line: a caller that states no contract is served this daemon's own body", logs)
+				if body := stateStating(t, handler, tc.remote, 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
+					t.Errorf("state = %s, want the body this contract writes %s", body, whole)
+				}
+				if logs.Len() != 0 {
+					t.Errorf("logs = %s, want no line: no claim places this caller", logs)
+				}
+			})
 		}
 	})
+}
+
+func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, carried bool) {
+	t.Helper()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	raw, carried := state["strandedClaims"]
+	if !carried {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &stranded); err != nil {
+		t.Fatalf("decode strandedClaims %s: %v", raw, err)
+	}
+	return stranded, stranded != nil
+}
+
+func processlessClaims(contract int) []supervise.Claim {
+	return []supervise.Claim{
+		{Token: "legion-legion-legion-208-planner", State: supervise.StateQueued, PluginContract: contract},
+		{Token: "legion-legion-legion-208-implementer", State: supervise.StateQueued, PluginContract: contract},
+	}
 }
 
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
@@ -658,8 +1080,8 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if !isState {
 					t.Fatalf("the state answer was shaped to %T, want a State", body)
 				}
-				if !shaped.Settings.reviewRoundCapShown {
-					t.Error("the state served at the floor carries no `review_round_cap` stand-in")
+				if !shaped.Settings.maxFixAttemptsShown {
+					t.Error("the state served at the floor carries no `max_fix_attempts` stand-in")
 				}
 			case AnswerIssueRecord:
 				body, _ := shapeAnswer(AnswerIssueRecord, state.Issues[recordGoldenIssue], ServingFloor, ServingFloor)
@@ -667,12 +1089,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if !isIssue {
 					t.Fatalf("the record answer was shaped to %T, want an Issue", body)
 				}
-				shown := false
-				for _, worker := range shaped.Workers {
-					shown = shown || worker.roundsShown
+				if shaped.PullRequest == nil || !shaped.PullRequest.fixAttemptsShown {
+					t.Error("the record served at the floor carries no `fixAttempts` stand-in: the record's row shapes the issue as the state's row shapes it (shapeIssue)")
 				}
-				if !shown {
-					t.Error("the record served at the floor carries no worker's `rounds` stand-in: the record's row shapes the issue as the state's row shapes it (shapeIssue)")
+				if shaped.MemoryGroup != "" {
+					t.Error("the record served at the floor carries its tree's memory group, which the reader before memoryContract refuses")
 				}
 			case AnswerRefusal:
 				failure := Failure{Code: "GRANT_NOT_FOUND", Error: "no grant for this command"}
@@ -680,8 +1101,8 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("a plain refusal was shaped to %v, want the body it was given", shaped)
 				}
 				refused := PauseFailure{Failure: Failure{Code: projectPaused, Error: "the project is paused"}, Pause: &PauseView{ID: 7}}
-				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); !reflect.DeepEqual(shaped, any(refused)) {
-					t.Errorf("a PauseFailure was shaped to %+v at the floor, want it whole: every contract from the floor reads its pause", shaped)
+				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
+					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
 			case AnswerPlanRegister:
 				needs, added := []string{}, []string{"a"}

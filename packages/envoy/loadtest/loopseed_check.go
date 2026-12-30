@@ -191,7 +191,7 @@ func runLoopSeedCheck(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := connectWithoutStatementTimeout(ctx, f.pg)
+	conn, err := pgx.Connect(ctx, f.pg)
 	if err != nil {
 		return err
 	}

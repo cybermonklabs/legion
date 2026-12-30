@@ -106,8 +106,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
-        # dispatch_read_test resolves a refusal code named by a constant of this package
-        "//scripts/search-measure:__pkg__",
     ],
 )
 

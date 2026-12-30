@@ -79,11 +79,10 @@ export const QUESTIONS = [
 
 type QuestionKey = (typeof QUESTIONS)[number]["key"];
 
-export const MODEL = "claude-sonnet-5-6";
+export const MODEL = "claude-sonnet-5-5";
 const ANTHROPIC_URL = "https://api.anthropic.com";
 const MAX_TOKENS = 4096;
-const THINKING = { type: "adaptive" } as const;
-const OUTPUT_CONFIG = { effort: "low" } as const;
+const THINKING = { type: "between_tools" } as const;
 const ANTHROPIC_VERSION = "2023-06-01";
 const CONCURRENCY = 8;
 const MODEL_TRIES = 8;
@@ -194,7 +193,6 @@ async function label(
     model: MODEL,
     max_tokens: MAX_TOKENS,
     thinking: THINKING,
-    output_config: OUTPUT_CONFIG,
     system: SYSTEM_BLOCKS,
     messages: [{ role: "user", content: stateMessage(item.issue, item.comment) }],
   });

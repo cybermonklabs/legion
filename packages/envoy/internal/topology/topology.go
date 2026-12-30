@@ -45,18 +45,14 @@ func isAPIError(err error, code uint16) bool {
 
 const peerOfflineDescription = "no suitable peers for placement, peer offline"
 
-func (e *APIError) momentary() bool {
-	return e.ErrCode == ErrCodeTemporarilyUnavailable ||
-		e.ErrCode == ErrCodeNoSuitablePeers && e.Description == peerOfflineDescription
-}
-
 func IsMomentary(err error) bool {
 	for err != nil {
 		switch held := err.(type) {
 		case *UnansweredRead:
 			return true
 		case *APIError:
-			return held.momentary()
+			return held.ErrCode == ErrCodeTemporarilyUnavailable ||
+				held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
 		case interface{ Unwrap() []error }:
 			joined := held.Unwrap()
 			for _, each := range joined {

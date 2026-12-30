@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -615,9 +616,6 @@ func (r *Runtime) notify(obj any, gone bool) {
 	default:
 		return
 	}
-	if pod != nil && (gone || pod.DeletionTimestamp != nil) {
-		r.guestBoots.forget(pod.UID)
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event != nil {
@@ -690,6 +688,28 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 		return nil
 	}
 	return obj.(*corev1.Pod)
+}
+
+func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
+	for _, obj := range r.pods.GetStore().List() {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		held := append([]corev1.PodIP{{IP: pod.Status.PodIP}}, pod.Status.PodIPs...)
+		for _, ip := range held {
+			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
+				caller := runtime.CallerPod{UID: string(pod.UID)}
+				if issue, provisioned := podIssue(pod); provisioned {
+					caller.Issue = issue
+				} else if kind, err := podKindOf(pod.Labels); err == nil {
+					_, caller.Controller = kind.(controllerPod)
+				}
+				return caller, true
+			}
+		}
+	}
+	return runtime.CallerPod{}, false
 }
 
 func ownedBy(p *corev1.Pod, uid types.UID) bool {

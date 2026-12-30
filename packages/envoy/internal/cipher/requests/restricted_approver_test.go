@@ -779,37 +779,6 @@ func resolvedAs(failure *net.DNSError) *http.Client {
 	}}}
 }
 
-func grantOnlyRows(t *testing.T, m *Machine, grantID, approver string) approverRows {
-	t.Helper()
-	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: grantID}
-	requireGrantApprover(t, m, rows.grant, approver)
-	rows.asks()
-	return rows
-}
-
-func personSessionOwnerRows(t *testing.T, owner string) approverRows {
-	t.Helper()
-	m, session, key := newJudgeFixture(t)
-	retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", owner, policy.TierHuman, "deel-v1"), 900, ""))
-	return grantOnlyRows(t, m, judgedGrant(t, m, session, key, 600, "DEEL_API_KEY"), owner)
-}
-
-func personSessionGroupRows(t *testing.T) approverRows {
-	t.Helper()
-	f := newGroupFixture(t)
-	f.directory.Set(approversGroup, groupMember, secondMember, guestMember)
-	recordID, grantID := f.approvedTeamKey(t)
-	requireRecordApprover(t, f.m, recordID, approversForm)
-	return grantOnlyRows(t, f.m, grantID, approversForm)
-}
-
-func servicePodAnyoneRows(t *testing.T) approverRows {
-	t.Helper()
-	m, _, _ := newJudgeFixture(t)
-	pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-judged-"+t.Name())
-	return grantOnlyRows(t, m, judgedGrant(t, m, pod, key, 600, "SHARED_KEY"), record.AnyoneApprover)
-}
-
 // servicePodGroupRows is the group arm's grant on a session that acts for no person: TEAM_KEY,
 // which approversGroup owns, asked for by a pod of fixtureService and approved by groupMember, the
 // group listing secondMember and guestMember beside them. Only its grant is filled in.
@@ -823,7 +792,10 @@ func servicePodGroupRows(t *testing.T) approverRows {
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(TEAM_KEY on a service's pod) by %s = %+v, %v; want a grant", groupMember, dec, err)
 	}
-	return grantOnlyRows(t, f.m, dec.GrantID, approversForm)
+	rows := approverRows{m: f.m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: dec.GrantID}
+	requireGrantApprover(t, f.m, rows.grant, approversForm)
+	rows.asks()
+	return rows
 }
 
 // personSessionAnyoneRows is the anyone arm's grant on a person's session: SHARED_KEY, shared and
@@ -832,7 +804,10 @@ func servicePodGroupRows(t *testing.T) approverRows {
 func personSessionAnyoneRows(t *testing.T) approverRows {
 	t.Helper()
 	m, session, key := newJudgeFixture(t)
-	return grantOnlyRows(t, m, judgedGrant(t, m, session, key, 600, "SHARED_KEY"), record.AnyoneApprover)
+	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: judgedGrant(t, m, session, key, 600, "SHARED_KEY")}
+	requireGrantApprover(t, m, rows.grant, record.AnyoneApprover)
+	rows.asks()
+	return rows
 }
 
 // TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer: an approver's revoke fails open
@@ -913,14 +888,14 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	} {
 		t.Run("the named approver's revoke goes ahead: "+fault.name, func(t *testing.T) {
 			t.Parallel()
-			rows := personSessionOwnerRows(t, secondMember)
+			rows := ownerApproverRows(t, secondMember)
 			fault.set(t, rows)
 			wentAhead(t, rows, secondMember)
 		})
 	}
 	t.Run("the named approver's revoke goes ahead: Dispatch answers after the read's bound", func(t *testing.T) {
 		t.Parallel()
-		rows := personSessionOwnerRows(t, secondMember)
+		rows := ownerApproverRows(t, secondMember)
 		fake := clocktest.New(time.Now())
 		rows.m.Clock = fake
 		rows.dispatch.SetStall(24 * time.Hour)
@@ -988,14 +963,14 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	} {
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
 			t.Parallel()
-			rows := personSessionOwnerRows(t, secondMember)
+			rows := ownerApproverRows(t, secondMember)
 			rows.m.Clock = clocktest.New(time.Now())
 			fault.set(t, rows)
 			refused(t, rows, secondMember, fault.is, fault.why)
 		})
 	}
 	t.Run("the named approver's revoke is refused: Dispatch's delayed TLS certificate does not verify", func(t *testing.T) {
-		rows := personSessionOwnerRows(t, secondMember)
+		rows := ownerApproverRows(t, secondMember)
 		now := time.Now()
 		readClock, handshakeClock := clocktest.New(now), clocktest.New(now)
 		rows.m.Clock = readClock
@@ -1030,7 +1005,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	})
 	t.Run("the named approver's revoke whose caller hung up while it read is refused", func(t *testing.T) {
 		t.Parallel()
-		rows := personSessionOwnerRows(t, secondMember)
+		rows := ownerApproverRows(t, secondMember)
 		ctx, hangUp := context.WithCancel(t.Context())
 		hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			hangUp()
@@ -1064,13 +1039,13 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		build func(*testing.T) approverRows
 	}{
 		{"a service pod's grant of the group's secret, through its group", servicePodGroupRows},
-		{"a service pod's grant of a shared secret, as anyone", servicePodAnyoneRows},
+		{"a service pod's grant of a shared secret, as anyone", anyoneApproverRows},
 	}
 	everyArm := append(slices.Clone(servicePodArms), []struct {
 		name  string
 		build func(*testing.T) approverRows
 	}{
-		{"a person's session's grant of the group's secret, through its group", personSessionGroupRows},
+		{"a person's session's grant of the group's secret, through its group", groupApproverRows},
 		{"a person's session's grant of a shared secret, as anyone", personSessionAnyoneRows},
 	}...)
 	for _, outage := range []struct {
@@ -1090,7 +1065,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	} {
 		t.Run("while Dispatch's person route "+outage.name+", the named approver's revoke goes ahead", func(t *testing.T) {
 			t.Parallel()
-			rows := personSessionOwnerRows(t, secondMember)
+			rows := ownerApproverRows(t, secondMember)
 			down := personRouteFails(t, rows, outage.fail)
 			wentAhead(t, rows, secondMember)
 			if down.Calls() == 0 {
@@ -1113,7 +1088,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	}
 	t.Run("while Dispatch answers, the named approver's revoke ends the grant with their member kind read", func(t *testing.T) {
 		t.Parallel()
-		rows := personSessionOwnerRows(t, secondMember)
+		rows := ownerApproverRows(t, secondMember)
 		kinds := projectaccesstest.NewServer(t, nil, approverKinds())
 		rows.m.Projects = kindsAskedOf{
 			projects: projectaccess.New(rows.dispatch.URL, rows.dispatch.Account, nil),
@@ -1167,7 +1142,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	}
 	t.Run("a failure an earlier read kept is asked again", func(t *testing.T) {
 		t.Parallel()
-		rows := personSessionOwnerRows(t, guestMember)
+		rows := ownerApproverRows(t, guestMember)
 		rows.dispatch.SetDown(true)
 		if listsGrant(t, rows.m, guestMember, rows.grant) {
 			t.Fatalf("GrantsForApprover(%s) while Dispatch is down holds the grant of their secret", guestMember)
@@ -1394,7 +1369,7 @@ func TestAMemberKindReadDispatchDoesNotAnswerEndsWithinTheRelaysWait(t *testing.
 		t.Fatalf("projectaccess.RelayedReadBound is %s; want less than the %s Dispatch waits for a route it relays", projectaccess.RelayedReadBound, dispatchRelayWait)
 	}
 	t.Run("the named approver's revoke", func(t *testing.T) {
-		rows := personSessionOwnerRows(t, secondMember)
+		rows := ownerApproverRows(t, secondMember)
 		fake := clocktest.New(time.Now())
 		rows.m.Clock = fake
 		stalled := &stalledKind{projects: rows.m.Projects, arrived: make(chan struct{}, 1)}

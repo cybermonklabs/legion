@@ -67,7 +67,8 @@ func withIssuer(fn func()) (err error) {
 	return nil
 }
 
-func runBroker(ctx context.Context, image, postgresImage, work, out string, obs *observations) (evidence brokerEvidence, err error) {
+func runBroker(ctx context.Context, image, postgresImage, work, out string, obs *observations) (brokerEvidence, error) {
+	var evidence brokerEvidence
 	name, err := randomHex(6)
 	if err != nil {
 		return evidence, err
@@ -144,11 +145,8 @@ func runBroker(ctx context.Context, image, postgresImage, work, out string, obs 
 		return evidence, fmt.Errorf("start envoy-broker: %w", err)
 	}
 	defer func() {
-		stdout, stderr, _, logsErr := execSplit(context.WithoutCancel(ctx), "", nil, "docker", "logs", broker)
-		if logsErr != nil {
-			logsErr = fmt.Errorf("docker logs: %w: %s", logsErr, stderr)
-		}
-		err = errors.Join(err, logsErr, os.WriteFile(filepath.Join(out, "broker.log"), append(stdout, stderr...), 0o600))
+		logs, _ := docker(context.WithoutCancel(ctx), "logs", broker)
+		_ = os.WriteFile(filepath.Join(out, "broker.log"), []byte(logs), 0o600)
 	}()
 
 	client := &http.Client{Timeout: 10 * time.Second}

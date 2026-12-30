@@ -59,10 +59,9 @@ go_test(
         "LEGIOND_TEST_RELEASE": "$(rlocationpath :legiond_release_fixture)",
     },
     services = ["postgres"],
-    tools = [
-        "go",
-        "source_tree",
-        "tmux",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",

@@ -577,7 +577,7 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 			t.Fatalf("subscribe the frame's receipt: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 			t.Fatalf("flush the frame's receipt subscription: %v", err)
 		}
 		frame := &natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Data: data,

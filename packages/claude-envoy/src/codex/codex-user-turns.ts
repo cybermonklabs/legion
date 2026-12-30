@@ -1,7 +1,6 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -10,7 +9,6 @@ import {
   postThenRecordTake,
   replyWarning,
   routerWrites,
-  type TellSession,
   takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -28,7 +26,6 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
-  readonly tell?: TellSession
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -47,7 +44,6 @@ export const CODEX_COMMAND_REFUSAL =
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
-  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -60,13 +56,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             answerBtw(
               btw,
               options.ask,
-              (target, result) =>
-                lost.watch(
-                  target,
-                  result,
-                  acceptingSessionId,
-                  options.reply(target, result, acceptingSessionId),
-                ),
+              (target, result) => options.reply(target, result, acceptingSessionId),
               warn,
               () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
             )
@@ -117,7 +107,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                 () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
               ).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
-                lost.tell(delivery, { body: said }, acceptingSessionId, error)
               })
             }
           },

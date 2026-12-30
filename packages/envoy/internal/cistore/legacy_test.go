@@ -138,7 +138,6 @@ func legacyFake() *clocktest.Fake {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -177,7 +176,6 @@ func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T
 
 // If this test fails because it is brittle, delete it.
 func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -218,7 +216,6 @@ func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -239,7 +236,6 @@ func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
 }
 
 func TestAStampedRecordPendingAcrossARestartSettles(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -263,7 +259,6 @@ func TestAStampedRecordPendingAcrossARestartSettles(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestTheHeldBacklogIsCountedAndLoggedOnce(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()

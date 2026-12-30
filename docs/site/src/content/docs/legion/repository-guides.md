@@ -110,8 +110,7 @@ at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
 launches the role it gives it the file as the default branch's newest commit holds it, and puts it in
 the role's instructions after Legion's own role text. For that repository's work the file applies
 over Legion's text, except where it would change the role's task, its handoff or its `legion`
-commands. A direction in the file to use a merge queue applies only while the base branch has that
-queue. No setting names the file.
+commands. No setting names the file.
 
 - The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
   repository, from the default branch that the issue records. They never read it from the issue's

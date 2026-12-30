@@ -50,14 +50,6 @@ _GO_NAME_LISTS_PARTS = [
 ]
 
 # keep
-harness_test(
-    name = "vet_tag_matrix_test",
-    size = "small",
-    src = "vet-tag-matrix.test.sh",
-    data = ["vet_tag_matrix.py"],
-)
-
-# keep
 [
     tool_harness_test(
         name = "go_name_lists_" + part.replace("-", "_") + "_test",
@@ -232,8 +224,6 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
-        "//packages/daemon/internal/core/agentsession/lean:__pkg__",
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",

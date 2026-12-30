@@ -100,8 +100,5 @@ tool_harness_test(
     env = {
         "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
     },
-    tools = [
-        "git",
-        "node",
-    ],
+    tools = ["node"],
 )

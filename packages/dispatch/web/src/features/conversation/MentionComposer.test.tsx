@@ -30,7 +30,6 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -313,7 +312,7 @@ beforeEach(() => {
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
-  knownRead = stubKnownSessions();
+  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   summaryRead = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve(summaryOf(key))
   );

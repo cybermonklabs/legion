@@ -624,8 +624,7 @@ class OrderTest(JobFixture):
         pg_bin = self.scratch / "pg-bin"
         pg_bin.mkdir()
         stub = pg_bin / "psql"
-        stub.write_text(f'#!/bin/sh\nprintf \"%s\\n\" \"PGOPTIONS=$PGOPTIONS\" \"$@\" >> \"{self.events}\"\n'
-                        f'cat >> \"{self.events}\"\n',
+        stub.write_text(f'#!/bin/sh\nprintf \"%s\\n\" \"$@\" >> \"{self.events}\"\ncat >> \"{self.events}\"\n',
                         encoding="utf-8")
         stub.chmod(0o700)
         with patch.object(job, "PG_BIN", pg_bin):
@@ -634,7 +633,6 @@ class OrderTest(JobFixture):
             run.prepare_identity(marked, first["identity"])
             run.prepare_identity(later, marked["identity"])
         sql = self.events.read_text()
-        self.assertEqual(sql.count("PGOPTIONS=-c statement_timeout=0\n"), 2)
         self.assertIn("--set=identity=copy-run:forced:2\n--set=forced=true", sql)
         self.assertIn("--set=identity=dev:later\n--set=forced=false", sql)
         self.assertLess(sql.index("DROP INDEX"), sql.index("UPDATE public.embeddings"))

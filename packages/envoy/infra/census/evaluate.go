@@ -11,6 +11,9 @@ import (
 )
 
 func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
+	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
+}
+func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool) *Reason {
 	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
@@ -24,7 +27,7 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.H
 	if !ok {
 		return refuse(ReasonCensusOutput, "census guardLookbackNanos is missing or outside the fifteen-minute bound")
 	}
-	if len(reading.Servers) == 0 {
+	if reading.Servers == nil || len(reading.Servers) == 0 && !allowEmpty {
 		return refuse(ReasonServerMissing, "census has no declared server observations")
 	}
 	names, ids := map[string]bool{}, map[string]bool{}

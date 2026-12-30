@@ -15,14 +15,7 @@ import {
 import { requestInit, statusOf } from "./broker-request";
 import { endsGrant } from "./oauth-refusal";
 import { REFUSAL_TEXT_WITHHELD, shownOAuthCode } from "./refusal-text";
-import {
-  personNamed,
-  SIGNIN_COMMAND,
-  SIGNIN_ISSUER_VAR,
-  type SignInFlow,
-  type SignInRecord,
-  signInNamed,
-} from "./signins";
+import { SIGNIN_COMMAND, SIGNIN_ISSUER_VAR, type SignInFlow, type SignInRecord } from "./signins";
 import type { SubjectToken, TokenSource } from "./source";
 import { SignInEndedError } from "./token-errors";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "./wire";
@@ -57,7 +50,7 @@ export function personIdentity(
   holdSecret(flow.clientSecret);
   if (clientId !== "" && clientId !== flow.clientId) {
     throw new Error(
-      `${personNamed(person)} signed in with another client than this machine now has (${clientId}), so their sign-in cannot be renewed; run: ${SIGNIN_COMMAND}`
+      `${person} signed in with another client than this machine now has (${clientId}), so their sign-in cannot be renewed; run: ${SIGNIN_COMMAND}`
     );
   }
   const send = options.fetch ?? fetch;
@@ -110,7 +103,7 @@ export function personIdentity(
         if (endsGrant(error)) {
           throw new SignInEndedError(issuer, person);
         }
-        throw new Error(`renew ${signInNamed(person)} at ${issuer}: ${issuerSaid(error)}`);
+        throw new Error(`renew ${person}'s sign-in at ${issuer}: ${issuerSaid(error)}`);
       }
       const idToken = answered.id_token ?? "";
       if (idToken === "") {
@@ -120,7 +113,7 @@ export function personIdentity(
       }
       return { token: idToken, tokenType: SUBJECT_TOKEN_TYPE_PERSON };
     },
-    describe: () => `${signInNamed(person)} on this machine`,
+    describe: () => `${person}'s sign-in on this machine`,
     person,
   };
 }

@@ -25,7 +25,6 @@ import (
 // request, and the listing names the request. Every wait ends on its fact, bounded by the test
 // binary's deadline alone (testwait).
 func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
-	t.Parallel()
 	head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "85", SHA: "abc0000000000000000000000000000000008445"}
 	conn, closeConn := connectNATS(t)
 	t.Cleanup(closeConn)

@@ -10,11 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bool) {
+func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
@@ -24,33 +25,35 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bo
 		return err
 	}
 	if !s.readSnapshot(w, r, reading, "api: state source failed", s.flowSnapshotVersion(), read) {
-		return State{}, false
+		return State{}, nil, false
 	}
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
 	state.LowestPluginContract = lowestPluginContract(claims)
-	return state, true
+	return state, claims, true
 }
 
-func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, bool) {
-	return s.boundedSnapshot(w, r, "api: observed state source failed", s.flowSnapshotVersion(), s.state.ObservedState)
+func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
+	return s.boundedSnapshot(w, r, "api: observed state source failed", s.flowSnapshotVersion(), func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		return s.state.ObservedState(ctx, tx)
+	})
 }
 
-func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, named claim.Token) (Issue, bool, bool) {
+func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
 	var issue Issue
 	var recorded bool
-	_, ok := s.boundedSnapshot(w, r, "api: record source failed", nil, func(ctx context.Context, tx pgx.Tx) (State, error) {
-		state, err := s.state.Record(ctx, tx, key)
+	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", nil, func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+		state, claims, err := s.state.Record(ctx, tx, key, caller)
 		if err != nil {
-			return State{}, err
+			return State{}, nil, err
 		}
 		if issue, recorded = state.Issues[key]; recorded && named != "" {
 			err = s.describeCompletion(ctx, tx, &issue, key, named)
 		}
-		return state, err
+		return state, claims, err
 	})
-	return issue, recorded, ok
+	return issue, recorded, claims, ok
 }
 
 func (s *server) flowSnapshotVersion() func() [2]uint64 {
@@ -60,17 +63,18 @@ func (s *server) flowSnapshotVersion() func() [2]uint64 {
 	return nil
 }
 
-func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, version func() [2]uint64, read func(ctx context.Context, tx pgx.Tx) (State, error)) (State, bool) {
+func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, version func() [2]uint64, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
+	var claims []supervise.Claim
 	if !s.readSnapshot(w, r, reading, failed, version, func(ctx context.Context, tx pgx.Tx) (err error) {
-		state, err = read(ctx, tx)
+		state, claims, err = read(ctx, tx)
 		return err
 	}) {
-		return State{}, false
+		return State{}, nil, false
 	}
-	return state, true
+	return state, claims, true
 }
 
 func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading context.Context, failed string, currentVersion func() [2]uint64, read func(ctx context.Context, tx pgx.Tx) error) bool {
@@ -121,18 +125,18 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if observed {
-		view, ok := s.observedState(w, r)
+		view, claims, ok := s.observedState(w, r)
 		if !ok {
 			return
 		}
-		s.writeAnswer(w, r, AnswerObservedState, http.StatusOK, view)
+		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
 		return
 	}
-	state, ok := s.projectState(w, r)
+	state, claims, ok := s.projectState(w, r)
 	if !ok {
 		return
 	}
-	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
+	s.writeAnswerFrom(w, r, AnswerState, http.StatusOK, state, claims)
 }
 
 const observedView = "observed"

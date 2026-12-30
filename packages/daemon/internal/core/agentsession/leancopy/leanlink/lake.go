@@ -1,3 +1,5 @@
+//go:build leancopy && cgo
+
 package leanlink
 
 import (
@@ -65,9 +67,10 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 
 const leanSpan = testwait.Span(30 * time.Minute)
 
-// Built says that LEGION_LEAN_BUILT names the Lake project at dir, so that a check reads the
-// project's builds and starts Lake only for a module that has none. entry-test.sh names the copy
-// whose modules Bazel built before the Go test runs.
+// Built says that the Lake project at dir has its modules built and checked already:
+// LEGION_LEAN_BUILT names the project copied by entry-test.sh. Bazel builds its modules before
+// running the Go test, so a check normally prints axioms without starting Lake. A direct Go
+// test builds missing modules itself.
 func Built(dir string) bool {
 	named := os.Getenv("LEGION_LEAN_BUILT")
 	if named == "" {
@@ -109,7 +112,7 @@ func headerImports(src string) []string {
 	for _, line := range strings.Split(src, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
-		case line == "" || line == "prelude" || strings.HasPrefix(line, "--"):
+		case line == "" || strings.HasPrefix(line, "--"):
 		case strings.HasPrefix(line, "import "):
 			imports = append(imports, strings.Fields(strings.TrimPrefix(line, "import "))...)
 		default:
@@ -139,7 +142,6 @@ func printAxioms(ctx context.Context, project string, modules, names []string) p
 		}
 	}
 	var src strings.Builder
-	src.WriteString("prelude\n")
 	for _, module := range modules {
 		fmt.Fprintf(&src, "import %s\n", module)
 	}

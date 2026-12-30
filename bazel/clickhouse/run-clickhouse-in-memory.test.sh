@@ -182,7 +182,6 @@ flock "$other"
 start beside-foreign 60
 check "a running server of another kind keeps its room" "$(on_disk beside-foreign)"
 check "and its folder" "$([[ -d $foreign ]] && echo true || echo false)"
-stop "$launched"
 exec {other}<&-
 
 beside() {

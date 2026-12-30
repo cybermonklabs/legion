@@ -27,8 +27,8 @@ import (
 // `claimLeft`. Why: from this change a move out of the workflow and each session the daemon leaves
 // behind queue the release of the issue's Dispatch claim, and a release that leaves a claim must
 // say why where a role reads its issue (`read_record` hands the record on as the route serves it),
-// not only in the daemon's log. A caller that states a contract below this entry is served each
-// issue without `claimLeft` on both routes (the entry's band,
+// not only in the daemon's log. A caller whose contract (the one it states, else its pod's) is
+// below this entry is served each issue without `claimLeft` on both routes (the entry's band,
 // `withoutClaimLeft`), since a reader of an older contract parses the issue with a strict schema
 // and would refuse the whole body for a key it does not name. The entry adds one enumerated field,
 // the issue's `claimLeft.reason` (`issues.*.claimLeft.reason` of the state, and `claimLeft.reason`

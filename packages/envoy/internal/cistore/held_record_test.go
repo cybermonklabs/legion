@@ -99,7 +99,6 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 }
 
 func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -147,7 +146,6 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 }
 
 func TestRecordHeldMakesNoRecord(t *testing.T) {
-	t.Parallel()
 	t.Run("a commit with no record", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -199,7 +197,6 @@ func (kv *staleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -222,7 +219,6 @@ func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 }
 
 func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -252,7 +248,6 @@ func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 }
 
 func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
-	t.Parallel()
 	t.Run("a put and an update", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -340,7 +335,6 @@ func waitDropped(t *testing.T, s *Store, key string) {
 }
 
 func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

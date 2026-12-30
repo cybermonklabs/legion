@@ -32,6 +32,26 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 	}
 }
 
+func TestACredentialOfNoPersonSeesThePrivateProjectsItLists(t *testing.T) {
+	database := seedAccess(t)
+	for _, test := range []struct {
+		name  string
+		actor model.Actor
+		sees  []string
+	}{
+		{"a service-account token that lists PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}}, []string{"PRIV", "PUB"}},
+		{"the shared token, which lists nothing", model.Actor{Credential: &model.Credential{}}, []string{"PUB"}},
+	} {
+		viewer, err := Resolve(context.Background(), database.Pool, test.actor)
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", test.name, err)
+		}
+		if !slices.Equal(viewer.Sees, test.sees) || !viewer.Open {
+			t.Errorf("%s: Resolve = %+v, want an open viewer that sees %v", test.name, viewer, test.sees)
+		}
+	}
+}
+
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

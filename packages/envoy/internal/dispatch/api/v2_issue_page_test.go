@@ -350,11 +350,7 @@ func eagerIssueListCorpora() ([]storetest.Filled, []storetest.From, error) {
 	case "production":
 		return []storetest.Filled{issueListCorpus(issuelistseed.Production)}, nil, nil
 	case "scale":
-		scales, err := issueListScales()
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, []storetest.From{scaleCorpus(scales[0]), scaleCorpus(scales[1])}, nil
+		return nil, []storetest.From{scaleCorpus(7558), scaleCorpus(75580)}, nil
 	default:
 		return nil, nil, fmt.Errorf("DISPATCH_API_ISSUE_LIST_CORPORA=%q names no corpus: want access-tree, production or scale", corpora)
 	}

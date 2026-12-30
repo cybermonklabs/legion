@@ -36,7 +36,6 @@ build the same app twice on every change to it.
 
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "go_case_cap")
-load("//bazel/go:module_seed.bzl", "ZIG_ENVIRONMENT")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -263,20 +262,11 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 ln -s "$go" "$work/bin/go"
-export CGO_ENABLED=0
-gotags=()
-if [ $# -gt 7 ]; then
-  gotags=(--gotags "$8")
-  cc=$PWD/$9
-  zig=$PWD/${10}
-  zig_cache=$PWD/${11}
-""" + ZIG_ENVIRONMENT + """
-fi
 PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
-  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" GOTOOLCHAIN=local \\
+  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" "${gotags[@]}" --out "$work/out" >&2
+  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
@@ -287,13 +277,11 @@ def _dispatch_release_build_impl(ctx):
         fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
-    zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo_gotags else []
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path] +
-                    ([",".join(ctx.attr.cgo_gotags)] + [file.path for file in zig] if zig else []),
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list] + zig + (ctx.files._zig_lib if zig else []),
+            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -307,16 +295,11 @@ def _dispatch_release_build_impl(ctx):
 dispatch_release_build = rule(
     implementation = _dispatch_release_build_impl,
     attrs = {
-        "cgo_gotags": attr.string_list(doc = "Go build tags beside testhooks whose code needs cgo; the server is then compiled with cgo, through zig-cc.sh. Without one it is compiled without cgo."),
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
         "recipe": attr.label(),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-        "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
-        "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
-        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
-        "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",

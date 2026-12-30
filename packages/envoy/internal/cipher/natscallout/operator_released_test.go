@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -79,7 +78,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 		t.Error(err)
 	}
 	require.NoError(t, operator.Publish("$JS.API.STREAM.INFO.ENVOY_MEASURE", []byte("chosen by the released operator")))
-	require.NoError(t, operator.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, operator.Flush())
 	snapshotVictim.checkUnchanged(t, js)
 	measureVictim.checkUnchanged(t, js)
 	if t.Failed() {

@@ -61,7 +61,6 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 
 // If this test fails because it is brittle, delete it.
 func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
-	t.Parallel()
 	t.Run("stall", func(t *testing.T) {
 		h := claimThatRunsOut(t)
 		h.fake.Set(h.lapse)
@@ -231,7 +230,6 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 }
 
 func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
-	t.Parallel()
 	for _, completion := range []string{"release", "mark"} {
 		t.Run(completion, func(t *testing.T) {
 			h := claimThatRunsOut(t)
@@ -292,7 +290,6 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 }
 
 func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
-	t.Parallel()
 	h := claimThatRunsOut(t)
 	legacy, changed, err := h.s.casState(verifyRecordKey, func(st *State) (bool, error) {
 		st.Claim.ID = ""
@@ -352,7 +349,6 @@ func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
 // must not reuse the earlier incarnation's request or publish on an answer whose GitHub read began
 // before the recreated record existed.
 func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testing.T) {
-	t.Parallel()
 	h := claimThatRunsOut(t)
 	oldReq := h.request
 
@@ -397,7 +393,6 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 // Its late wait cleanup must also leave the new wait and request in place. Only the new claim's
 // own answer may publish the head.
 func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) {
-	t.Parallel()
 	for _, droppedID := range []bool{false, true} {
 		name := "another ID"
 		if droppedID {
@@ -491,7 +486,6 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 
 // If this test fails because it is brittle, delete it.
 func TestARequestWhoseReplyWasLostIsAdoptedByItsClaim(t *testing.T) {
-	t.Parallel()
 	h := claimThatRunsOut(t)
 	wait, _ := waiting(h.z)
 	wait.requested = 0

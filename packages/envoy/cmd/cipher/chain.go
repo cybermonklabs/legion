@@ -162,7 +162,6 @@ func unfinishedEnrollment(dir string) (string, error) {
 		{pendingMarker, "a stale " + pendingMarker},
 		{enrollmentErrorFile, enrollmentErrorFile},
 		{enrollmentFile, "an " + enrollmentFile + " with no key.pem"},
-		{lostKeyMarker, "an " + lostKeyMarker + " with no key.pem"},
 		{keyFile, "a " + keyFile + " that cannot be read"},
 	} {
 		_, err := os.Lstat(filepath.Join(dir, file.name))

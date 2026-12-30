@@ -347,18 +347,19 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 }
 
 func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	err := refuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
+	if err := store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return "", false
 	}
 	var project string
-	if err == nil {
-		err = tx.QueryRow(r.Context(), `
+	if err := tx.QueryRow(r.Context(), `
 		select project_key from issues where key = $1
-	`, key).Scan(&project)
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+	`, key).Scan(&project); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
+			return "", false
+		}
+		s.writeHandlerError(w, r, err)
 		return "", false
 	}
 	return project, true

@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -310,11 +309,9 @@ type tunnelStandIn struct {
 	done     sync.WaitGroup
 	open     sync.WaitGroup
 
-	mu      sync.Mutex
-	closed  bool
-	conns   map[net.Conn]bool
-	last    string
-	reached chan struct{}
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]bool
 }
 
 func newTunnelStandIn(listener net.Listener) *tunnelStandIn {
@@ -341,13 +338,6 @@ func (s *tunnelStandIn) serve(handle func(net.Conn)) {
 			conn.Close()
 			return
 		}
-		if conn.RemoteAddr().String() == s.last {
-			close(s.reached)
-			s.last = ""
-			s.mu.Unlock()
-			conn.Close()
-			continue
-		}
 		s.conns[conn] = true
 		s.done.Add(1)
 		s.open.Add(1)
@@ -365,25 +355,7 @@ func (s *tunnelStandIn) serve(handle func(net.Conn)) {
 	}
 }
 
-// settle returns once the stand-in has handled each connection made before the call. A client can
-// connect and exit before the stand-in accepts it, so settle connects last, itself, and waits for
-// that accept: a listener accepts connections in the order they were made.
-func (s *tunnelStandIn) settle(t *testing.T) {
-	t.Helper()
-	reached := make(chan struct{})
-	s.mu.Lock()
-	last, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", s.listener.Addr().String())
-	if err == nil {
-		s.last, s.reached = last.LocalAddr().String(), reached
-	}
-	s.mu.Unlock()
-	if err != nil {
-		t.Fatalf("connect to the stand-in after its clients: %v", err)
-	}
-	defer last.Close()
-	testwait.Receive(t, "the stand-in to accept the connection made after its clients'", reached)
-	s.open.Wait()
-}
+func (s *tunnelStandIn) settle() { s.open.Wait() }
 
 func (s *tunnelStandIn) close() {
 	s.mu.Lock()

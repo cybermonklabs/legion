@@ -674,7 +674,7 @@ build_migration_versions() {
 commit_migration_versions() {
   local repo=$1 commit=$2 files file
   files=$(git -C "$repo" ls-tree --name-only "$commit:packages/envoy/internal/dispatch/store/migrations") ||
-    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before making or reusing a seed"
+    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before reusing a seed"
   while IFS= read -r file; do
     [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
@@ -683,12 +683,41 @@ commit_migration_versions() {
 
 check_build_record() {
   local record=$1 binary=${1%.json} digest
-  jq -e 'type == "object"' "$record" >/dev/null ||
-    die "cannot read the Dispatch build record $record; run stack.sh setup again"
   jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
   digest=$(jq -r .dispatch_binary_sha256 "$record")
   [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
     die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so it may be another build's. Run stack.sh setup again before seeding or reusing a seed"
+}
+
+BOOT_FILLS=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
+
+# The migrations, cmd/dispatch-seed and the loadgen name these tables in a build that runs no fill
+# too, so only what the server runs counts: the Go of its own packages, less tests and comments.
+tree_boot_fills() {
+  local tree=$1 lines status=0 fill named=""
+  lines=$(grep -rhE --include='*.go' --exclude='*_test.go' \
+    "^([^/]|/[^/])*($(IFS='|' && printf '%s' "${BOOT_FILLS[*]}"))" "$tree/cmd/dispatch" "$tree/internal/dispatch") || status=$?
+  ((status <= 1)) || die "cannot read the Go of Dispatch's server in $tree, so the boot fills that build runs are unknown"
+  for fill in "${BOOT_FILLS[@]}"; do
+    [[ $lines != *"$fill"* ]] || named+=${named:+,}$fill
+  done
+  printf '%s\n' "${named:-none}"
+}
+
+commit_boot_fills() (
+  set -o pipefail
+  tree=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-source.XXXXXX") || exit 1
+  trap 'rm -rf -- "$tree"' EXIT
+  git -C "$1" archive "$2" packages/envoy/cmd/dispatch packages/envoy/internal/dispatch | tar -C "$tree" -xf - ||
+    die "cannot read Dispatch $2's source in $1, so the boot fills it runs are unknown; make that commit available before seeding"
+  tree_boot_fills "$tree/packages/envoy"
+)
+
+record_boot_fills() {
+  [ -f "$1" ] || die "no Dispatch build record at $1; run stack.sh setup first"
+  check_build_record "$1"
+  jq -er '.boot_fills | strings | select(. != "")' "$1" ||
+    die "$1 does not say which boot fills its Dispatch runs; run stack.sh setup again with this stack.sh"
 }
 
 stack_build_migration_versions() {
@@ -702,7 +731,7 @@ stack_build_migration_versions() {
     jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
   else
     local commit
-    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record; run stack.sh setup again"
+    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record"
     commit_migration_versions "$SRC" "$commit"
   fi
 }
@@ -710,14 +739,9 @@ stack_build_migration_versions() {
 RETIRED_FILL_CREATORS=(20261101182501 20261109120100 20261117100016 20261124011834 20261201082431
   20261203101734 20261204124952 20261205103102 20261206010102 20261206095644)
 
-require_build_versions() {
-  [[ $1 =~ ^[0-9]+($'\n'[0-9]+)*$ ]] ||
-    die "cannot read the build under test's migration set, so no seed can be made or reused with it; on the local stack, run stack.sh setup again"
-}
-
 seed_reuse_check() {
   local build=$1 seed=$2 what=$3 mode=${4:-ledger} creator
-  require_build_versions "$build"
+  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing seed reuse"
   for creator in "${RETIRED_FILL_CREATORS[@]}"; do
     [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]] || continue
     if [ "$mode" = manifest ]; then
@@ -915,6 +939,38 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
+RETIRED_FILLS_SQL="select (select count(*) from public.session_titles_backfill)
+  + (select count(*) from public.issue_sessions_fill)
+  + (case when exists (select 1 from public.search_coverage_filled) then 0 else 1 end)
+  + (case when exists (select 1 from public.document_search_backfill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.embeddings_project_key_backfill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.search_items_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.issue_resolved_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_fields_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_order_fill where done) then 0 else 1 end) as unfinished"
+
+retired_fills_finished() {
+  local query=$1 db=$2 build=$3 unfinished creator held=false
+  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing replay"
+  for creator in "${RETIRED_FILL_CREATORS[@]}"; do
+    if [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]]; then
+      held=true
+      break
+    fi
+  done
+  "$held" || return 0
+  unfinished=$("$query" "$db" "$RETIRED_FILLS_SQL") || return 1
+  [ "$unfinished" = 0 ]
+}
+
+retired_fills_refusal() {
+  printf '%s' "the ten one-time fills that Dispatch no longer runs are not confirmed finished in database $1, so a replay on it could leave its older rows out of searches, issue lists and priorities. " \
+    "If the database is on legion-envoy-v45.3.0 or a later release that still runs the fills, keep it on that release until they finish. " \
+    "If it is on an older release, or on none, migrate it with legion-envoy-v45.3.0 and keep that release running until they finish. " \
+    "They are finished when the query under Migrations in docs/site/src/content/docs/dispatch/running-dispatch.md answers 0."
+}
+
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
 SEED_CORPORA=(dispatch-seed issue-lists)
 
@@ -935,7 +991,7 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 tree
+  local corpus=$1 polls=$2 boot_fills=$3 tree
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
@@ -951,7 +1007,7 @@ seed_writes() {
   [ "$polls" != true ] || seed_step seed-polls
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
-  seed_step seed-finish
+  seed_step seed-finish "$boot_fills"
   seed_step stop-dispatch
 }
 

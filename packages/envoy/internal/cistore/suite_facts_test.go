@@ -30,7 +30,6 @@ func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEven
 // facts or the listed mark: a suite of another App needs neither, and an Actions run that names no
 // suite fails it, since no fact of its suite can be found.
 func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testing.T) {
-	t.Parallel()
 	actions := Check{Name: "test", CheckRunID: 2, AppID: contracts.GithubActionsAppID, SuiteID: "100"}
 	older := Check{Name: "test", CheckRunID: 1, AppID: contracts.GithubActionsAppID, SuiteID: "200"}
 	other := Check{Name: "CodeQL", CheckRunID: 3, AppID: "57789", SuiteID: "300"}
@@ -64,7 +63,6 @@ func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testin
 // attempt with its start. The fold moves neither the listener's settlement nor its quiet period,
 // which Checks alone decides, and a delivery whose facts the record holds writes nothing.
 func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -106,7 +104,6 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 // A suite's facts folded into a record its listener has settled leave it settled: the facts move
 // neither the settlement nor its generation, which Checks alone decides.
 func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
-	t.Parallel()
 	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
 	st.SettledEmitted, st.SettledHash = true, st.Hash()
 	generation := st.Generation
@@ -123,7 +120,6 @@ func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 // first's, attempt 2 before attempt 1 leaves both, a delivery with no start records its attempt
 // with none and a later start sets it, and the record keeps the newest 100 attempts.
 func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -170,7 +166,6 @@ func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
 // never listed, and a suite whose facts the record holds is not marked. A later delivery of a
 // listed suite fills it and takes the mark away.
 func TestAListingOfWorkflowRunsHoldsEachSuiteItDidNotGiveAsListed(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

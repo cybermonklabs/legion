@@ -892,16 +892,6 @@ const refusals: readonly RefusalCase[] = [
     args: { ref: versionRef, body: "Looks good.", quote: "old wording" },
   },
   {
-    tool: "dispatch_comment",
-    call: "reply_to that is no whole id, and no issue",
-    args: { reply_to: "01234567", body: "Looks good." },
-  },
-  {
-    tool: "dispatch_comment",
-    call: "whole reply_to beside a document's quote, and no issue",
-    args: { reply_to: UUID, body: "Looks good.", artifact: "spec", quote: "old wording" },
-  },
-  {
     tool: "dispatch_message",
     call: "in_reply_to that is no message id",
     args: { issue: ISSUE, body: "Implementation started.", in_reply_to: "not-a-message" },
@@ -915,11 +905,6 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_read",
     call: "message that is no message id",
     args: { message: "not-a-message" },
-  },
-  {
-    tool: "dispatch_read",
-    call: "comment that is no whole comment id",
-    args: { comment: "01234567" },
   },
   {
     tool: "dispatch_read",

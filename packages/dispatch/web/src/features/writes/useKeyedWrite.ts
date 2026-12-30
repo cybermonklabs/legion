@@ -25,12 +25,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import {
-  type EndReadHold,
-  holdBackReads,
-  notingReads,
-  type ReadHold,
-} from "../../api/query-client";
+import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
@@ -39,7 +34,6 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
-import { useStableMutationOptions } from "./stable-mutation-options";
 import type { WritePick } from "./write-groups";
 import {
   endingLeftOpen,
@@ -181,14 +175,6 @@ const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out
 function madeNow(made: object): void {
   const press = pressOfWrite();
   madeUnder.set(made, { out: pressWriteOut(press), press });
-}
-
-const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
-
-function noteLanding<T>(context: MutationFunctionContext, callback: () => T): T {
-  const reads = landingReads.get(context) ?? [];
-  landingReads.set(context, reads);
-  return notingReads(context.client, reads, callback);
 }
 
 export interface KeyedPress<TVariables> {
@@ -346,12 +332,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       : typeof method === "function"
         ? method(variables)
         : method;
-  const mutationOptions = useStableMutationOptions<
-    TData | null,
-    DefaultError,
-    Press<TVariables>,
-    TContext
-  >({
+  const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
     ...options,
     mutationFn: (press) => {
       const { key, variables } = press;
@@ -415,31 +396,26 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     networkMode: "always",
     onError:
       onError &&
-      ((error, press, result, context) =>
-        noteLanding(context, () => onError(error, press.variables, result, context))),
+      ((error, press, result, context) => onError(error, press.variables, result, context)),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
-      const mayHaveLanded =
-        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
       try {
-        if (reread !== undefined && mayHaveLanded) {
-          await noteLanding(context, () => reread(press.variables)).catch(() => undefined);
+        if (
+          reread !== undefined &&
+          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
+        ) {
+          await reread(press.variables).catch(() => undefined);
         }
-        return await noteLanding(context, () =>
-          onSettled?.(data, error, press.variables, result, context)
-        );
+        return await onSettled?.(data, error, press.variables, result, context);
       } finally {
         const made = madeUnder.get(press);
         madeUnder.delete(press);
-        const reads = mayHaveLanded ? (landingReads.get(context) ?? []) : [];
-        if (reads.length === 0) made?.out();
-        else void Promise.all(reads).then(made?.out);
+        made?.out();
       }
     },
     onSuccess:
       onSuccess &&
-      ((data, press, result, context) =>
-        noteLanding(context, () => onSuccess(data, press.variables, result, context))),
+      ((data, press, result, context) => onSuccess(data, press.variables, result, context)),
     ...(holds === undefined
       ? {}
       : {
@@ -454,9 +430,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return noteLanding(context, () =>
-                onSuccess?.(data, press.variables, result, context)
-              );
+              return onSuccess?.(data, press.variables, result, context);
             } finally {
               endHold(context);
             }
@@ -468,14 +442,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return noteLanding(context, () => onError?.(error, press.variables, result, context));
+              return onError?.(error, press.variables, result, context);
             } finally {
               endHold(context, refusedByDispatch(error));
             }
           },
         }),
   });
-  const mutation = useMutation(mutationOptions);
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
   const newPress = useCallback((variables: TVariables): Press<TVariables> => {
     const press = { key: newSendKey(), variables };

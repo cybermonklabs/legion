@@ -3,9 +3,6 @@ set -euo pipefail
 
 runs=(
   "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test"
-  "TestOneRecordPart2 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
-  "TestOneRecordPart3 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
-  "TestOneRecordPart4 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
   "TestOneRecordThroughTheListenerPart1 //packages/envoy/cmd/listener:event_store_containers_test_part_1"
   "TestOneRecordThroughTheListenerPart2 //packages/envoy/cmd/listener:event_store_containers_test_part_2"
   "TestOneRecordThroughTheListenerPart3 //packages/envoy/cmd/listener:event_store_containers_test_part_3"

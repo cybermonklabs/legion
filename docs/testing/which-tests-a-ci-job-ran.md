@@ -1,9 +1,7 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
-A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
-The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-After a build that let no test start, `bep.json` holds the build's records.
+On a GitHub pull request, `ci` builds affected targets and runs affected small tests.
+The `bazel-bep` artifact contains `bep.json`, Bazel's Build Event Protocol (BEP) records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
@@ -15,11 +13,7 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 ## Failed targets and interruptions
 
-Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-A pull request's first build has no record, because `bazel test` builds a failed part again and reports it.
-If that second attempt succeeds, the job still fails, and only its log names the failure.
-After an interruption or a passed deadline, no later command starts.
-On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
+Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
@@ -30,7 +24,7 @@ Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the j
 For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`; the parts of a push to `main` share it, and the artifact's name tells them apart.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
-`command` identifies `build` or `test`, or is null if that command did not start.
+`command` identifies `build` or `test`, or is null before Bazel starts.
 `termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
 `event_file` is `complete`, `incomplete` or `missing`.
 `complete` describes the event stream, not how many requested targets ran.
@@ -41,8 +35,7 @@ An interrupted or timed-out client cannot attest its file, so no event in it cou
 `test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
-The record of a build reports `tests_judged: 0`.
-On a pull request it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
+A timeout in `build` reports `tests_judged: 0` because the test command did not run.
 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.

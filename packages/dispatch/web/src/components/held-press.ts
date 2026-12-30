@@ -10,35 +10,25 @@ import {
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import {
-  armAcceptedPress,
-  armHeldControl,
-  holdHandOff,
-  pressIsArmedOwn,
-  type WritePress,
-} from "./focus-place";
+import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
 
-function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
+export function armHeldClick(event: MouseEvent<HTMLElement>): void {
   const { currentTarget, detail } = event;
   const focused = document.activeElement;
   if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  arm(currentTarget);
-}
-
-export function armHeldClick(event: MouseEvent<HTMLElement>): void {
-  armClick(event, armAcceptedPress);
+  armHeldControl(currentTarget);
 }
 
 export function heldPress(
   held: boolean,
-  press: (control?: HTMLElement) => void
+  press: () => void
 ): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
-      press(event.currentTarget);
+      press();
     },
   };
 }
@@ -66,7 +56,7 @@ export function heldChoice(
     "aria-disabled": held || undefined,
     onChange: (event) => {
       if (held) return;
-      armAcceptedPress(event.currentTarget);
+      armHeldControl(event.currentTarget);
       change(event);
     },
   };
@@ -80,7 +70,7 @@ export function heldField(held: boolean): {
 } {
   return {
     "aria-disabled": held || undefined,
-    onClickCapture: held ? undefined : (event) => armClick(event, armHeldControl),
+    onClickCapture: held ? undefined : armHeldClick,
     onKeyDownCapture: held
       ? undefined
       : ({ currentTarget, key, nativeEvent, ctrlKey, metaKey }) => {
@@ -90,7 +80,7 @@ export function heldField(held: boolean): {
               (currentTarget instanceof HTMLInputElement || ctrlKey || metaKey)) ||
             ((key === "Enter" || key === " ") && !takesText(currentTarget))
           ) {
-            armAcceptedPress(currentTarget);
+            armHeldControl(currentTarget);
           }
         },
     readOnly: held,

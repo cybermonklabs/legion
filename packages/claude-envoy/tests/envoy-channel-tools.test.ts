@@ -500,13 +500,13 @@ test("a send that is not confirmed names its key, and a resend under that key se
 })
 
 test("replies in a Slack thread with slack_post, with the token the broker grants", async () => {
-  const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL", "SLACK_POST_SECRET_NAME"])
+  const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
   let slack: Server<undefined> | undefined
   try {
     const dir = makeDirectory()
     writeFileSync(
       join(dir, "agent-secrets"),
-      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n',
+      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n',
     )
     chmodSync(join(dir, "agent-secrets"), 0o755)
     const posts: unknown[] = []
@@ -528,7 +528,6 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
     })
     process.env["PATH"] = `${dir}${delimiter}${process.env["PATH"] ?? ""}`
     process.env["SLACK_POST_API_URL"] = `http://127.0.0.1:${slack.port}/api`
-    process.env["SLACK_POST_SECRET_NAME"] = "ACME_SLACK_BOT_TOKEN"
     const runtime: ChannelToolRuntime = {
       identity,
       client: createEnvoyClient({

@@ -224,7 +224,7 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", PlanTask: "p", Generation: 1,
+	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
 		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

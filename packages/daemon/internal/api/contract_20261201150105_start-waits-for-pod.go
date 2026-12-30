@@ -11,8 +11,8 @@ package api
 // a role whose claim exists already, a resume's or a retry's, is under `workers` too. The rows
 // carry the wait in the column the migration 20261201160224_outbox_awaits_pod adds. An issue no
 // such start waits on carries no `startWaitsForPod`. Why: without the key a reader of the state
-// cannot tell why such a role does not start, which only the daemon's log says. A caller that
-// states a contract below this entry is served each issue without
+// cannot tell why such a role does not start, which only the daemon's log says. A caller whose
+// contract (the one it states, else its pod's) is below this entry is served each issue without
 // `startWaitsForPod` on both routes (the entry's band, `withoutStartWaitsForPod`), since a reader
 // of an older contract parses the issue with a strict schema and would refuse the whole body for
 // a key it does not name. The

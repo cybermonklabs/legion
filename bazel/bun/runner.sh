@@ -93,17 +93,6 @@ if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
 fi
 shift
 
-supplied_tmpdir=${TMPDIR:-/tmp}
-tmp_root=$supplied_tmpdir
-while [[ $tmp_root == */ && $tmp_root != / ]]; do
-  tmp_root=${tmp_root%/}
-done
-if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXXXXX"); then
-  printf 'runner.sh: TMPDIR must name an absolute directory this user can write: %s\n' "$supplied_tmpdir" >&2
-  exit 2
-fi
-trap 'rm -rf -- "$run_tmpdir"' EXIT
-
 checkout_root() {
   local pins
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
@@ -217,7 +206,8 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-TMPDIR=$run_tmpdir
+TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
+trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
@@ -329,9 +319,9 @@ for output_file in "${output_files[@]}"; do
   [ "$status" -ne 0 ] || status=1
 done
 
-if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$run_tmpdir/")" ]; then
-  echo "runner.sh: the command left these in its TMPDIR ($run_tmpdir):" >&2
-  ls -A "$run_tmpdir/" >&2
+if [ "$tmpdir_left_empty" = true ] && [ -n "$(ls -A "$TMPDIR/")" ]; then
+  echo "runner.sh: the command left these in its TMPDIR ($TMPDIR):" >&2
+  ls -A "$TMPDIR/" >&2
   [ "$status" -ne 0 ] || status=1
 fi
 exit "$status"

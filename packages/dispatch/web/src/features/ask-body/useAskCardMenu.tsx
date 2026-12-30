@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
@@ -96,7 +96,7 @@ export function useAskCardMenu({
       return;
     }
     if (keyTarget !== null && root?.contains(keyTarget) === true) {
-      armAcceptedPress(keyTarget);
+      armHeldControl(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
       setKeyPress(null);

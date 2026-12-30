@@ -201,11 +201,10 @@ func checkSchema(schema []byte, version string) error {
 	if served.Name != "envoy-infra" || served.Version != version {
 		return fmt.Errorf("the plugin serves %s %s, not envoy-infra %s", served.Name, served.Version, version)
 	}
-	if _, ok := served.Functions["envoy-infra:index:readLayoutStep"]; ok {
-		return errors.New("the plugin's schema still has the function envoy-infra:index:readLayoutStep")
-	}
-	if _, ok := served.Functions["envoy-infra:index:declaredGraphDigest"]; !ok {
-		return errors.New("the plugin's schema has no function envoy-infra:index:declaredGraphDigest")
+	for _, token := range []string{"envoy-infra:index:readLayoutStep", "envoy-infra:index:declaredGraphDigest"} {
+		if _, ok := served.Functions[token]; !ok {
+			return fmt.Errorf("the plugin's schema has no function %s", token)
+		}
 	}
 	gate, ok := served.Resources["envoy-infra:index:CensusGate"]
 	if !ok || gate.IsComponent {
@@ -247,8 +246,8 @@ func checkRefusedEnvelope(output []byte, runID, attempt, commit string) error {
 		return fmt.Errorf("the envelope names run %q attempt %q commit %q", envelope.RunID, envelope.Attempt, envelope.Commit)
 	case string(envelope.Reading) != "null":
 		return errors.New("the command claimed a reading for a refused read")
-	case envelope.Reason == nil || envelope.Reason.Code != "hold_unreadable" || envelope.Reason.Message == "":
-		return fmt.Errorf("the envelope's reason is %+v, not hold_unreadable", envelope.Reason)
+	case envelope.Reason == nil || envelope.Reason.Code != "layout_unreadable" || envelope.Reason.Message == "":
+		return fmt.Errorf("the envelope's reason is %+v, not layout_unreadable", envelope.Reason)
 	}
 	return nil
 }
@@ -256,6 +255,9 @@ func checkRefusedEnvelope(output []byte, runID, attempt, commit string) error {
 type observations struct {
 	Digest                string          `json:"digest"`
 	MutatedDigest         string          `json:"mutatedDigest"`
+	StepRefused           bool            `json:"stepRefused"`
+	StepReadRequests      int             `json:"stepReadRequests"`
+	StepLeakedSecret      bool            `json:"stepLeakedSecret"`
 	PreviewSucceeded      bool            `json:"previewSucceeded"`
 	PreviewHasGateCreate  bool            `json:"previewHasGateCreate"`
 	PreviewJobs           int             `json:"previewJobs"`
@@ -266,7 +268,6 @@ type observations struct {
 	CLIExit               int             `json:"cliExit"`
 	CLIEnvelopeProblem    string          `json:"cliEnvelopeProblem,omitempty"`
 	CLIConfigMapRequests  int             `json:"cliConfigMapRequests"`
-	CLIHoldRefusals       int             `json:"cliHoldRefusals"`
 	CLIJobs               int             `json:"cliJobs"`
 	BrokerStarted         bool            `json:"brokerStarted"`
 	BrokerGETStatus       int             `json:"brokerGetStatus"`
@@ -286,6 +287,12 @@ func checkObservations(obs observations, digest string) error {
 	if obs.MutatedDigest != mutatedGraphDigest || obs.MutatedDigest == obs.Digest {
 		add("declaredGraphDigest answered %q for the mutated graph, want %q", obs.MutatedDigest, mutatedGraphDigest)
 	}
+	if !obs.StepRefused || obs.StepReadRequests < 1 {
+		add("readLayoutStep refused=%t after %d refused ConfigMap reads, want a failed preview after at least one", obs.StepRefused, obs.StepReadRequests)
+	}
+	if obs.StepLeakedSecret {
+		add("readLayoutStep's failure printed the kubeconfig's token")
+	}
 	if !obs.PreviewSucceeded || !obs.PreviewHasGateCreate {
 		add("the CensusGate preview succeeded=%t and planned its create=%t", obs.PreviewSucceeded, obs.PreviewHasGateCreate)
 	}
@@ -294,11 +301,10 @@ func checkObservations(obs observations, digest string) error {
 			obs.PreviewJobs, obs.PreviewMints, obs.PreviewHoldReads, obs.PreviewDeletes, obs.PreviewRequests)
 	}
 	if obs.CLIExit != 0 || obs.CLIEnvelopeProblem != "" {
-		add("census read exited %d with envelope problem %q, want exit 0 and hold_unreadable", obs.CLIExit, obs.CLIEnvelopeProblem)
+		add("census read exited %d with envelope problem %q, want exit 0 and layout_unreadable", obs.CLIExit, obs.CLIEnvelopeProblem)
 	}
-	if obs.CLIHoldRefusals < 1 || obs.CLIConfigMapRequests != 0 || obs.CLIJobs != 0 {
-		add("census read made %d refused hold reads, %d ConfigMap requests and %d Jobs, want at least one hold read and neither of the others",
-			obs.CLIHoldRefusals, obs.CLIConfigMapRequests, obs.CLIJobs)
+	if obs.CLIConfigMapRequests < 1 || obs.CLIJobs != 0 {
+		add("census read made %d refused ConfigMap reads and %d Jobs, want at least one read and no Job", obs.CLIConfigMapRequests, obs.CLIJobs)
 	}
 	if !obs.BrokerStarted {
 		add("envoy-broker did not start with BROKER_NATS_HOLD_READERS as its only Google caller")

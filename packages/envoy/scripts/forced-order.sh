@@ -202,9 +202,9 @@ follow() {
   events_dir="$work"
   if [ -n "${RUNNER_TEMP:-}" ]; then
     events_dir="$RUNNER_TEMP/go-test-events"
-    mkdir -p "$events_dir" || return
+    mkdir -p "$events_dir"
   fi
-  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX") || return
+  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 
   {
     "$runner" "$@" |
@@ -257,7 +257,7 @@ follow() {
       statuses=("${PIPESTATUS[@]}")
       for status in "${statuses[@]}"; do
         if [ "$status" -ne 0 ]; then
-          return "$status"
+          exit "$status"
         fi
       done
     }
@@ -338,10 +338,8 @@ if [ -n "$binaries" ]; then
     done
     return "$status"
   }
-  status=0
-  follow run_given_binaries "$@" || status=$?
-  "$here/go-test-report.sh" "$status" "${events:-/dev/null}" || status=$((status == 0 ? 1 : status))
-  exit "$status"
+  follow run_given_binaries "$@"
+  exit
 fi
 
 workspace="$(go env GOWORK)"

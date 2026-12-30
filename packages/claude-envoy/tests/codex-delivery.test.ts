@@ -275,7 +275,6 @@ describe("createCodexDelivery", () => {
     const owned = {
       content: "original accepted message",
       dispatchMessageId: "owned",
-      eventId: "evt-first",
       take: { sessionId: "session/1", messageId: "owned" },
     }
     const watching = Promise.withResolvers<void>()
@@ -284,8 +283,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, messageId, eventId) =>
-        messageId === owned.dispatchMessageId && eventId === owned.eventId
+      resumeManagedHandoff: async (inbox, messageId) =>
+        messageId === owned.dispatchMessageId
           ? { inbox, entry: "original.json", item: owned, stage: false }
           : undefined,
       async managedHandoffTaken(handoff) {
@@ -300,10 +299,7 @@ describe("createCodexDelivery", () => {
       warn: () => undefined,
     })
     try {
-      const replay = delivery.deliver(
-        { content: "fallback rendering", eventId: owned.eventId, take: owned.take },
-        "replay",
-      )
+      const replay = delivery.deliver({ content: "fallback rendering", take: owned.take }, "replay")
       await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)
       expect(queued).toEqual([])
       consumed.resolve()
@@ -316,19 +312,7 @@ describe("createCodexDelivery", () => {
         },
         "genuine",
       )
-      await delivery.deliver(
-        {
-          content: "a Retry's card",
-          cardDispatchMessageId: "owned",
-          eventId: "evt-retry",
-          take: owned.take,
-        },
-        "retry",
-      )
-      expect(queued).toEqual([
-        { content: "unowned card", key: "genuine" },
-        { content: "a Retry's card", key: "retry" },
-      ])
+      expect(queued).toEqual([{ content: "unowned card", key: "genuine" }])
     } finally {
       consumed.resolve()
       await delivery.stop()

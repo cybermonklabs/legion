@@ -65,7 +65,6 @@ const (
 	heapFillWait   = 20 * time.Minute
 )
 
-//nolint:paralleltest // it reads the heap (runtime.ReadMemStats) and the resident memory of the whole process.
 func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	switch role := os.Getenv(heapServerEnv); role {
 	case "sample":

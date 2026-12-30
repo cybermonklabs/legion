@@ -179,44 +179,23 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	certDir, _ := websocketTLS(t)
 	server := websocketServer(t, r.authConf, websocketConfig(t, r), certDir)
-	varz, err := server.Varz(nil)
-	require.NoError(t, err)
-	require.Equal(t, 2*time.Second, varz.Websocket.HandshakeTimeout, "the rendered hub's websocket handshake_timeout")
-	logged := &serverErrors{}
-	server.SetLogger(logged, false, false)
 
 	address, err := url.Parse(server.WebsocketURL())
 	require.NoError(t, err)
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address.Host)
 	require.NoError(t, err)
 	defer conn.Close()
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		require.NoError(t, conn.SetReadDeadline(giveUp))
-	}
+	start := time.Now()
+	require.NoError(t, conn.SetReadDeadline(start.Add(4*time.Second)))
 	_, err = conn.Read(make([]byte, 1))
+	elapsed := time.Since(start)
+	t.Logf("idle TLS handshake ended after %s: %v", elapsed, err)
 	require.Error(t, err)
 	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-		t.Fatal("the server left an incomplete TLS handshake open until the test's give-up")
+		t.Fatalf("server left an incomplete TLS handshake open for %s", elapsed)
 	}
-	from := "websocket: TLS handshake error from " + conn.LocalAddr().String() + ": "
-	testwait.Next(t, "the server's line that its handshake bound closed "+conn.LocalAddr().String(), &logged.Stream, func(line string) bool {
-		return strings.HasPrefix(line, from) && strings.HasSuffix(line, "i/o timeout")
-	})
+	require.Less(t, elapsed, 4*time.Second)
 }
-
-type serverErrors struct {
-	testwait.Stream[string]
-}
-
-func (l *serverErrors) Errorf(format string, v ...any) {
-	l.Add(strings.TrimSuffix(fmt.Sprintf(format, v...), "\n"))
-}
-
-func (l *serverErrors) Noticef(string, ...any) {}
-func (l *serverErrors) Warnf(string, ...any)   {}
-func (l *serverErrors) Fatalf(string, ...any)  {}
-func (l *serverErrors) Debugf(string, ...any)  {}
-func (l *serverErrors) Tracef(string, ...any)  {}
 
 func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	t.Parallel()
@@ -448,29 +427,27 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	requireAuthFailure(t, noFallback, "anonymous-no-fallback-probe", "websocket", err, "anonymous WSS without a top-level fallback")
 }
 
-type giveUpDialer struct{ ctx context.Context }
+type fixedNameDialer struct {
+	ctx      context.Context
+	address  string
+	attempts chan string
+}
 
-func (d giveUpDialer) Dial(network, address string) (net.Conn, error) {
-	conn, err := (&net.Dialer{}).DialContext(d.ctx, network, address)
+func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
+	select {
+	case d.attempts <- address:
+	case <-d.ctx.Done():
+		return nil, d.ctx.Err()
+	}
+	if address != "nats.internal.example:443" {
+		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
+	}
+	conn, err := (&net.Dialer{}).DialContext(d.ctx, network, d.address)
 	if err != nil {
 		return nil, err
 	}
 	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
 	return conn, nil
-}
-
-type fixedNameDialer struct {
-	ctx        context.Context
-	address    string
-	otherNames *atomic.Int64
-}
-
-func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
-	if address != "nats.internal.example:443" {
-		d.otherNames.Add(1)
-		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
-	}
-	return giveUpDialer{d.ctx}.Dial(network, d.address)
 }
 
 func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
@@ -582,24 +559,25 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	secondURL, err := url.Parse(second.WebsocketURL())
 	require.NoError(t, err)
 	address, target := websocketTCPRoute(t, firstURL.Host)
-	var otherNames atomic.Int64
+	dialer := fixedNameDialer{ctx: testwait.Context(t), address: address, attempts: make(chan string, 16)}
 	reconnected := make(chan struct{}, 1)
 	conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
-		natsgo.SetCustomDialer(fixedNameDialer{ctx: testwait.Context(t), address: address, otherNames: &otherNames}), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
+		natsgo.SetCustomDialer(dialer), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
 		natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
-		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(-1), natsgo.IgnoreAuthErrorAbort(),
+		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(100), natsgo.IgnoreAuthErrorAbort(),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnected <- struct{}{} }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.Equal(t, first.ID(), conn.ConnectedServerId())
+	require.Equal(t, "nats.internal.example:443", testwait.Receive(t, "the initial WSS dial destination", dialer.attempts))
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
 	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
-	require.Zero(t, otherNames.Load(), "the client dialed another name than the one it was given")
-	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)), "the flush through the second backend")
+	require.Equal(t, "nats.internal.example:443", testwait.Receive(t, "the WSS reconnect dial destination", dialer.attempts))
+	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)))
 }

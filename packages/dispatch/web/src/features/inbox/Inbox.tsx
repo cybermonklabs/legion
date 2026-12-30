@@ -1384,7 +1384,6 @@ export function Inbox({
   scroller,
 }: InboxProps = {}): ReactNode {
   const [composing, setComposing] = useState(false);
-  const opener = useRef<HTMLElement | null>(null);
   return (
     <InboxAskWrites>
       <InboxBody
@@ -1392,20 +1391,12 @@ export function Inbox({
         filter={filter}
         header={header}
         keymapScope={keymapScope}
-        onCompose={(from) => {
-          opener.current = from ?? null;
-          setComposing(true);
-        }}
+        onCompose={() => setComposing(true)}
         onFilterChange={onFilterChange}
         pane={pane}
         scroller={scroller}
       />
-      {composing ? (
-        <ComposeDialog
-          onClose={() => setComposing(false)}
-          restoreFocusTo={() => (opener.current?.isConnected === true ? opener.current : undefined)}
-        />
-      ) : null}
+      {composing ? <ComposeDialog onClose={() => setComposing(false)} /> : null}
     </InboxAskWrites>
   );
 }
@@ -1454,10 +1445,8 @@ function InboxBody({
 }: InboxProps & {
   /** Whether the compose dialog stands open (`ComposeDialog`). */
   readonly composing: boolean;
-  /** Opens the compose dialog: **New message**, which names itself, so the close hands the focus
-   *  back to it even where a press left it unfocused, and `n`, which names nothing, so the dialog
-   *  hands the focus back to wherever the reader was. */
-  readonly onCompose: (opener?: HTMLElement) => void;
+  /** Opens the compose dialog: **New message** and `n`. */
+  readonly onCompose: () => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
   const entryState = useNavigationState();
@@ -3374,7 +3363,7 @@ function InboxBody({
       id: "compose",
       keys: "n",
       label: "Write a message to one or more agents",
-      run: () => onCompose(),
+      run: onCompose,
       when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
     },
     {

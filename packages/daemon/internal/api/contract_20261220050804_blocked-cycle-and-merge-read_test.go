@@ -86,9 +86,10 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 		current bool
 	}{
 		{name: "a caller stating the contract just below", remote: operator, pod: DaemonAPIVersion(), stated: below},
-		{name: "a caller stating the contract", remote: operator, pod: ServingFloor,
+		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", pod: pauseContract},
+		{name: "a caller stating the contract", remote: operator, pod: pauseContract,
 			stated: entryNumber(blockedCycleAndMergeReadContract), current: true},
-		{name: "a caller in no pod stating nothing", remote: operator, pod: ServingFloor, current: true},
+		{name: "a caller in no pod stating nothing", remote: operator, pod: pauseContract, current: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := stateServer(t, state, podClaims(tc.pod))

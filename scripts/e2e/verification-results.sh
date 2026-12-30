@@ -82,7 +82,6 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
-  signal_group "$dispatch_pid" KILL
   stop_pid "$dispatch_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
@@ -207,7 +206,7 @@ verification_settings=(
   DISPATCH_IDENTITY=cookie
   DISPATCH_INSECURE_COOKIE=1
   DISPATCH_LISTEN_HOST=127.0.0.1
-  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=250ms
+  DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s
   DISPATCH_TEST_HOOKS=1
   DISPATCH_TEST_RECONCILE_AT_START=1
   DISPATCH_WEB_DIST="$work/web-dist"
@@ -226,7 +225,7 @@ fi
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
-note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 250ms"
+note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
 pass
 
 check=cases

@@ -7,12 +7,10 @@ export interface TrialModel {
   readonly provider: string;
   readonly id: string;
   readonly api?: string;
-  readonly maxTokens?: number;
 }
 
 interface Options {
   readonly subagent?: boolean;
-  readonly tools?: readonly string[];
 }
 
 export interface VendorBaseModule {
@@ -151,7 +149,6 @@ interface TrialInput {
   readonly model?: TrialModel;
   readonly subagent: boolean;
   readonly issueKey?: string;
-  readonly tools?: readonly string[];
 }
 
 export function createVendorBaseTrial(deps: TrialDependencies) {
@@ -277,7 +274,7 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       if (!trial || exposure.status !== "applied") return { exposure };
       try {
         const vendor = await module(trial.module);
-        const blocks = vendor.vendorBase(input.blocks, input.model, { subagent: input.subagent, ...(input.tools ? { tools: input.tools } : {}) });
+        const blocks = vendor.vendorBase(input.blocks, input.model, { subagent: input.subagent });
         const version = vendor.VERSION;
         if (!blocks) return { exposure: { ...exposure, status: "not_applicable", version } };
         return { blocks, exposure: { ...exposure, version } };
@@ -295,7 +292,6 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
         const vendor = await module(trial.module);
         const payload = vendor.vendorBasePayload(input.payload, input.model, {
           subagent: input.subagent,
-          ...(input.tools ? { tools: input.tools } : {}),
         });
         return payload === undefined ? {} : { payload };
       } catch (error) {

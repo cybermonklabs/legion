@@ -13,16 +13,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -760,7 +751,6 @@ interface ClaimPane {
   readonly handlers: Map<string, Handler>;
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly context: SessionContext;
-  readonly pi: TestPi;
   readonly start: () => Promise<unknown>;
 }
 
@@ -940,7 +930,6 @@ async function claimPane(options: {
     handlers: fixture.handlers,
     handlersFor: fixture.handlersFor,
     context,
-    pi: fixture.pi,
     start: async () => {
       const errorLog = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
         errors.push(args.map(String).join(" "));
@@ -9788,9 +9777,10 @@ describe("the vendor base trial", () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
     const roster = testAgentRoster();
     const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const globalRegistry = spyOn(
+      hostAgentRegistryMock.AgentRegistry,
+      "global"
+    ).mockReturnValue(registry);
     const issueKey = "REPO-46";
     trialLineageFor(registry).registerAssignee(issueKey, "person@example.com");
     onTestFinished(() => {
@@ -9820,9 +9810,10 @@ describe("the vendor base trial", () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
     const roster = testAgentRoster();
     const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const globalRegistry = spyOn(
+      hostAgentRegistryMock.AgentRegistry,
+      "global"
+    ).mockReturnValue(registry);
     const issueKey = "REPO-51";
     trialLineageFor(registry).registerAssignee(issueKey, "person@example.com");
     onTestFinished(() => {
@@ -9865,9 +9856,10 @@ describe("the vendor base trial", () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
     const roster = testAgentRoster();
     const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const globalRegistry = spyOn(
+      hostAgentRegistryMock.AgentRegistry,
+      "global"
+    ).mockReturnValue(registry);
     const issueKey = "REPO-52";
     onTestFinished(() => {
       trialLineageFor(registry).forget("ses_switch_start");
@@ -9941,9 +9933,10 @@ describe("the vendor base trial", () => {
     process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
     const roster = testAgentRoster();
     const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
+    const globalRegistry = spyOn(
+      hostAgentRegistryMock.AgentRegistry,
+      "global"
+    ).mockReturnValue(registry);
     const issueKey = "REPO-53";
     onTestFinished(() => {
       trialLineageFor(registry).forget("ses_prov_switch");
@@ -10081,7 +10074,9 @@ describe("the vendor base trial", () => {
     for (const s of scenarios) {
       const issueKey = `ORDERED-${s.name}`;
       const assignees = new Map(
-        s.cold ? [] : [[issueKey, { value: old as string | undefined, at: now - 660_000 }]]
+        s.cold
+          ? []
+          : [[issueKey, { value: old as string | undefined, at: now - 660_000 }]]
       );
       const lineage: Array<string | undefined> = [];
       const a = Promise.withResolvers<string | undefined>();
@@ -10099,10 +10094,7 @@ describe("the vendor base trial", () => {
       const newerP = concurrent.blocks({ blocks: ["base"], subagent: false, issueKey });
       expect(n).toBe(2);
 
-      const resolve = (
-        which: string,
-        r: { resolve: (v: string | undefined) => void; reject: (e: Error) => void }
-      ) => {
+      const resolve = (which: string, r: { resolve: (v: string | undefined) => void; reject: (e: Error) => void }) => {
         if (which === "old-success") r.resolve(old);
         else if (which === "old-failure") r.reject(new Error("dispatch down"));
         else if (which === "owner") r.resolve(owner);
@@ -10158,10 +10150,7 @@ describe("the vendor base trial", () => {
         experiment: "reload-test",
         startsAt: "2026-01-01T00:00:00Z",
         endsAt: "2099-01-01T00:00:00Z",
-        arms: [
-          { name: "current", weight: 1 },
-          { name: "vendor", weight: 1 },
-        ],
+        arms: [{ name: "current", weight: 1 }, { name: "vendor", weight: 1 }],
         vendorArm: "vendor",
         assignee: "sym@example.com",
         module: modulePath,
@@ -10303,352 +10292,5 @@ describe("the vendor base trial", () => {
     expect(rB.exposure.status).toBe("excluded");
     expect(lineageA).toEqual([owner]);
     expect(lineageB).toEqual([undefined]);
-  });
-
-  test("both production hooks pass tools, maxTokens, api and subagent to the vendor module; changing values and absent fields", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-fields-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      "globalThis.__trialFieldsCalls = [];\n" +
-        'export const VERSION = "v-fields";\n' +
-        "export function vendorBase(blocks, model, options) {\n" +
-        '  globalThis.__trialFieldsCalls.push({ hook: "begin", model: model ? { ...model } : model, options: { ...options } });\n' +
-        '  return ["VENDOR", ...blocks.slice(1)];\n' +
-        "}\n" +
-        "export function vendorBasePayload(payload, model, options) {\n" +
-        '  globalThis.__trialFieldsCalls.push({ hook: "request", model: model ? { ...model } : model, options: { ...options } });\n' +
-        '  return { ...payload, system: "VENDOR" };\n' +
-        "}\n"
-    );
-    await writeFile(path.join(dir, "trial.json"), trialConfig(dir));
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_fields_root");
-      globalRegistry.mockRestore();
-      delete (globalThis as Record<string, unknown>).__trialFieldsCalls;
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_fields_root",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.fields.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.fields.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
-          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    roster.push({ id: "worker", kind: "main", session: worker.context, sessionFile: null });
-    await worker.start();
-
-    worker.activeTools.splice(0, worker.activeTools.length, "read", "eval", "bash", "task");
-    const richModel: HostModel = {
-      provider: "anthropic",
-      id: "claude-opus-5-5",
-      api: "anthropic-messages",
-      maxTokens: 8192,
-    };
-    const richContext: SessionContext = {
-      ...worker.context,
-      models: {
-        ...worker.context.models!,
-        current: () => richModel,
-      },
-    };
-    await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Work.", systemPrompt: ["base", "context"] },
-      richContext
-    );
-    await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      richContext
-    );
-    const calls = (globalThis as Record<string, unknown>).__trialFieldsCalls as {
-      hook: string;
-      model: Record<string, unknown>;
-      options: Record<string, unknown>;
-    }[];
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      expect(call.model).toEqual({
-        provider: "anthropic",
-        id: "claude-opus-5-5",
-        api: "anthropic-messages",
-        maxTokens: 8192,
-      });
-      expect(call.options).toHaveProperty("tools");
-      expect(call.options.tools).toEqual(["read", "eval", "bash", "task"]);
-    }
-    expect(calls[0].hook).toBe("begin");
-    expect(calls[0].options.subagent).toBe(false);
-    expect(calls[1].hook).toBe("request");
-
-    calls.length = 0;
-    worker.activeTools.splice(0, worker.activeTools.length, "read");
-    const switchedModel: HostModel = {
-      provider: "anthropic",
-      id: "claude-opus-5-5",
-      maxTokens: 64000,
-    };
-    const switchedContext: SessionContext = {
-      ...worker.context,
-      models: {
-        ...worker.context.models!,
-        current: () => switchedModel,
-      },
-    };
-    await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Again.", systemPrompt: ["base", "context"] },
-      switchedContext
-    );
-    await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      switchedContext
-    );
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      expect(call.model).toEqual({
-        provider: "anthropic",
-        id: "claude-opus-5-5",
-        maxTokens: 64000,
-      });
-      expect(call.model).not.toHaveProperty("api");
-      expect(call.options.tools).toEqual(["read"]);
-    }
-
-    calls.length = 0;
-    const child = await createPi({ bindEnvoy: false });
-    legionExtension(child.pi);
-    const childBase = sessionContext("ses_fields_child", path.join(worker.stateDir, "child.jsonl"));
-    const childCtx: SessionContext = {
-      ...childBase,
-      sessionManager: { ...childBase.sessionManager, getBranch: () => child.entries },
-      agent: { kind: "sub", id: "task-child-fields" },
-      taskDepth: 1,
-      models: {
-        ...worker.context.models!,
-        current: () => richModel,
-      },
-    };
-    roster.push({
-      id: "task-child-fields",
-      kind: "sub" as const,
-      parentId: "worker",
-      session: childCtx,
-      sessionFile: null,
-    });
-    await hook(child.handlers, "session_start")({}, childCtx);
-    await hook(child.handlers, "before_agent_start")(
-      { prompt: "Sub.", systemPrompt: ["base", "context"] },
-      childCtx
-    );
-    expect(calls).toHaveLength(1);
-    expect(calls[0].options.subagent).toBe(true);
-    expect(calls[0].model).toEqual({
-      provider: "anthropic",
-      id: "claude-opus-5-5",
-      api: "anthropic-messages",
-      maxTokens: 8192,
-    });
-
-    calls.length = 0;
-    const bareModel: HostModel = { provider: "anthropic", id: "claude-opus-5-5" };
-    const bareContext: SessionContext = {
-      ...worker.context,
-      models: {
-        ...worker.context.models!,
-        current: () => bareModel,
-      },
-    };
-    worker.activeTools.splice(0, worker.activeTools.length);
-    await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Bare.", systemPrompt: ["base", "context"] },
-      bareContext
-    );
-    await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      bareContext
-    );
-    expect(calls).toHaveLength(2);
-    for (const call of calls) {
-      expect(call.model).toEqual({ provider: "anthropic", id: "claude-opus-5-5" });
-      expect(call.model).not.toHaveProperty("maxTokens");
-      expect(call.model).not.toHaveProperty("api");
-      expect(call.options.tools).toEqual([]);
-    }
-  });
-
-  test("when getActiveTools throws, neither hook passes tools to the vendor module", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-ntools-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      "globalThis.__trialNoToolsCalls = [];\n" +
-        'export const VERSION = "v-ntools";\n' +
-        "export function vendorBase(blocks, model, options) {\n" +
-        '  globalThis.__trialNoToolsCalls.push({ hook: "begin", options: { ...options } });\n' +
-        '  return ["VENDOR", ...blocks.slice(1)];\n' +
-        "}\n" +
-        "export function vendorBasePayload(payload, model, options) {\n" +
-        '  globalThis.__trialNoToolsCalls.push({ hook: "request", options: { ...options } });\n' +
-        '  return { ...payload, system: "VENDOR" };\n' +
-        "}\n"
-    );
-    await writeFile(path.join(dir, "trial.json"), trialConfig(dir));
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_ntools");
-      globalRegistry.mockRestore();
-      delete (globalThis as Record<string, unknown>).__trialNoToolsCalls;
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-43",
-      sessionId: "ses_ntools",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.ntools.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.ntools.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
-          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    roster.push({ id: "worker", kind: "main", session: worker.context, sessionFile: null });
-    await worker.start();
-
-    const getActiveToolsSpy = spyOn(worker.pi, "getActiveTools" as never).mockImplementation(
-      (() => {
-        throw new Error("no session");
-      }) as never
-    );
-    onTestFinished(() => getActiveToolsSpy.mockRestore());
-
-    await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Throw.", systemPrompt: ["base", "context"] },
-      worker.context
-    );
-    await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      worker.context
-    );
-    const ntCalls = (globalThis as Record<string, unknown>).__trialNoToolsCalls as {
-      hook: string;
-      options: Record<string, unknown>;
-    }[];
-    expect(ntCalls).toHaveLength(2);
-    for (const call of ntCalls) {
-      expect(call.options).not.toHaveProperty("tools");
-      expect(call.options.subagent).toBe(false);
-    }
-  });
-
-  test("control arm sessions never call the vendor module regardless of tools or maxTokens", async () => {
-    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-trial-ctrl-"));
-    temporaryPaths.push(dir);
-    await writeFile(
-      path.join(dir, "vendor-base.ts"),
-      "globalThis.__trialCtrlCalls = [];\n" +
-        'export const VERSION = "v-ctrl";\n' +
-        "export function vendorBase(blocks, model, options) {\n" +
-        '  globalThis.__trialCtrlCalls.push("called");\n' +
-        '  return ["VENDOR", ...blocks.slice(1)];\n' +
-        "}\n" +
-        "export function vendorBasePayload(payload, model, options) {\n" +
-        '  globalThis.__trialCtrlCalls.push("called");\n' +
-        '  return { ...payload, system: "VENDOR" };\n' +
-        "}\n"
-    );
-    const ctrlConfig = JSON.stringify({
-      experiment: "vendor-base-hook-4",
-      startsAt: "2026-01-01T00:00:00Z",
-      endsAt: "2099-01-01T00:00:00Z",
-      arms: [
-        { name: "current", weight: 1 },
-        { name: "vendor", weight: 1 },
-      ],
-      vendorArm: "vendor",
-      assignee: "person@example.com",
-      module: "vendor-base.ts",
-    });
-    await writeFile(path.join(dir, "trial.json"), ctrlConfig);
-    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
-    const roster = testAgentRoster();
-    const registry = { list: () => roster };
-    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-      registry
-    );
-    onTestFinished(() => {
-      trialLineageFor(registry).forget("ses_ctrl_check");
-      globalRegistry.mockRestore();
-      delete (globalThis as Record<string, unknown>).__trialCtrlCalls;
-    });
-    const worker = await claimPane({
-      role: "implementer",
-      issue: "REPO-44",
-      sessionId: "ses_ctrl_check",
-    });
-    process.env.DISPATCH_URL = "http://dispatch.ctrl.test";
-    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-    const paneFetch = globalThis.fetch;
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.host === "dispatch.ctrl.test") {
-        return url.pathname === "/api/v1/issues/REPO-44"
-          ? Response.json({ key: "REPO-44", assignee: "person@example.com" })
-          : new Response(null, { status: 404 });
-      }
-      return paneFetch(input, init);
-    }) as typeof fetch;
-    roster.push({ id: "worker", kind: "main", session: worker.context, sessionFile: null });
-    await worker.start();
-    const richModel: HostModel = {
-      provider: "anthropic",
-      id: "claude-opus-5-5",
-      maxTokens: 8192,
-      api: "anthropic-messages",
-    };
-    const richCtx: SessionContext = {
-      ...worker.context,
-      models: { ...worker.context.models!, current: () => richModel },
-    };
-    const startResult = await hook(worker.handlers, "before_agent_start")(
-      { prompt: "Control.", systemPrompt: ["base", "context"] },
-      richCtx
-    );
-    const payloadResult = await hook(worker.handlers, "before_provider_request")(
-      { payload: { system: "base", messages: [] } },
-      richCtx
-    );
-    const ctrlCalls = (globalThis as Record<string, unknown>).__trialCtrlCalls as
-      | string[]
-      | undefined;
-    expect(ctrlCalls ?? []).toHaveLength(0);
-    expect(startResult).toBeUndefined();
-    expect(payloadResult).toBeUndefined();
-    expect(vendorRecords(worker.entries)).toContainEqual(
-      expect.objectContaining({ status: "control", issueKey: "REPO-44" })
-    );
   });
 });

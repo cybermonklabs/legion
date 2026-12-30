@@ -19,7 +19,6 @@ import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
-import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
@@ -134,7 +133,6 @@ afterEach(() => {
 afterEach(resetWriteStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
-afterEach(resetKnownSessions);
 afterEach(resetPageGoing);
 afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);

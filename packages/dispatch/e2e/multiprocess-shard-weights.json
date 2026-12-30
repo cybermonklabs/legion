@@ -1,6 +1,7 @@
 {
   "files": {
     "chromium": {
+      "board-rolling.multiprocess.e2e.ts": 0.35,
       "coedit.multiprocess.e2e.ts": 2.9,
       "cross-build.multiprocess.e2e.ts": 3.54,
       "document-delete-outlived-room.multiprocess.e2e.ts": 7.81,
@@ -16,6 +17,9 @@
   "projects": { "chromium": 2.3 },
   "rows": {
     "chromium": {
+      "board-rolling.multiprocess.e2e.ts": {
+        "a filtered Board draws after its first read reaches the previous release": 0.35
+      },
       "coedit.multiprocess.e2e.ts": {
         "two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected": 2.9
       },

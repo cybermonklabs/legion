@@ -39,11 +39,9 @@ import {
   type Placement,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
-import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
@@ -51,7 +49,6 @@ import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -1574,65 +1571,6 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
   });
 }
 
-test("Accept hands the focus on when an earlier read of the comments was paused at its landing", async () => {
-  const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const root = comment("focus-comment", {
-    anchor: {
-      artifact_id: primaryDocument.id,
-      block_id: "root",
-      mark_id: "mark-1",
-      orphaned: false,
-      quote: "Old words",
-      version: 1,
-    },
-    body: "Comment to close",
-    suggestion: { accepted: null, replace_with: "Replacement words" },
-  });
-  const closed = {
-    ...root,
-    resolved: true,
-    suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: true },
-  };
-  const stub = stubLists({ comments: [root] });
-  const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
-  try {
-    await screen.findByText(root.body);
-    const opener = screen.getByRole("button", { name: "Expand thread" });
-    act(() => opener.focus());
-    await user.keyboard("{Enter}");
-    const control = screen.getByRole("button", { name: "Accept suggestion" });
-    act(() => control.focus());
-    const read = client
-      .getQueryCache()
-      .findAll({ queryKey: ["comments", "CORE-1"], type: "active" })[0];
-    if (read === undefined) throw new Error("no comments read is out");
-    await pauseRead(client, read.queryKey);
-    stub.lists.comments = [closed];
-    await user.keyboard("{Enter}");
-    expect(write).toHaveBeenCalledTimes(1);
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(control).toHaveFocus();
-
-    resumeReads();
-    await waitFor(() => expect(control).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    const survivor = view.container.querySelector('[data-turn="comment:focus-comment"]');
-    const buttons = within(survivor as HTMLElement).getAllByRole("button");
-    expect<(Element | null)[]>(buttons).toContain(document.activeElement);
-  } finally {
-    resumeReads();
-    view.unmount();
-    client.clear();
-    write.mockRestore();
-    stub.restore();
-    stopFocusFixup();
-  }
-});
-
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -2009,7 +1947,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  const known = stubKnownSessions();
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
@@ -2710,13 +2648,6 @@ test(
   })
 );
 
-async function theLookupAnswers(known: Mock<typeof api.getKnownSessions>): Promise<void> {
-  await waitFor(() => expect(known).toHaveBeenCalled());
-  await act(async () => {
-    await known.mock.results[0]?.value;
-  });
-}
-
 test.each([
   ["[@Planner](dispatch://agent/worker-session)", "Planner"],
   ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
@@ -2732,11 +2663,10 @@ test.each([
       body_tree: displayTree(body),
     };
     const stub = stubLists({ agents: [], comments: [stored] });
-    const known = stubKnownSessions();
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
-      await theLookupAnswers(known);
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
@@ -2762,14 +2692,13 @@ test("a mention's Retry write keeps the stored recipient title when no session i
     body_tree: displayTree(body),
   };
   const stub = stubLists({ agents: [], comments: [stored] });
-  const known = stubKnownSessions();
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
-    await theLookupAnswers(known);
     await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
     await user.click(within(list).getByRole("button", { name: "Retry" }));
     expect(

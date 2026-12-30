@@ -1,3 +1,5 @@
+import type { SourceFile } from "./source";
+
 interface MarkException {
   readonly file: string;
   readonly text: string;
@@ -8,6 +10,15 @@ export interface DefinitionMark {
   readonly what: string;
   readonly pattern: RegExp;
   readonly exceptions?: readonly MarkException[];
+}
+
+export function duplicateControlFiles(name: string, files: Iterable<SourceFile>): string[] {
+  const defines = new RegExp(`\\b(?:function|const|let|class)\\s+${name}\\b`);
+  const definedIn: string[] = [];
+  for (const { path, text } of files) {
+    if (defines.test(text)) definedIn.push(path);
+  }
+  return definedIn;
 }
 
 function matchingLines(code: string, pattern: RegExp): number[] {

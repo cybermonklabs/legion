@@ -158,18 +158,6 @@ tool_harness_test(
 )
 
 bun_test(
-    name = "check_slow_rows_test",
-    size = "small",
-    srcs = ["e2e/tools/check-slow-rows.test.ts"],
-    bun_args = ["e2e/tools/check-slow-rows.test.ts"],
-    data = [
-        "e2e/tools/check-slow-rows.ts",
-        "web/src/__tests__/strip-comments.ts",
-    ],
-    script = "test:harness",
-)
-
-bun_test(
     name = "stub_recordings_test",
     size = "small",
     srcs = ["e2e/stub/recordings-contract.test.ts"],
@@ -180,28 +168,6 @@ bun_test(
     ],
     overlay = API_GENERATED,
     script = "test:harness",
-)
-
-bun_test(
-    name = "stub_known_misses_test",
-    size = "small",
-    srcs = ["e2e/stub/known-misses.test.ts"],
-    bun_args = ["e2e/stub/known-misses.test.ts"],
-    data = [
-        "e2e/configurations.ts",
-        "e2e/harness-broker.ts",
-        "e2e/harness-embedder.ts",
-        "e2e/harness-github-events.ts",
-        "e2e/harness-ports.ts",
-        "e2e/harness-processes.ts",
-        "e2e/harness-real-broker.ts",
-        "e2e/harness-signin.ts",
-        "e2e/playwright-argv.ts",
-        "e2e/stub/known-misses.ts",
-        "e2e/stub/origin.ts",
-    ],
-    install = False,
-    script = None,
 )
 
 bun_test(
@@ -878,10 +844,6 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
-_PG_TEMPLATE_RUNFILE = {
-    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
-}
-
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -913,7 +875,7 @@ _PG_TEMPLATE_RUNFILE = {
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            (_BUILT_DATA + _REAL_BROWSER_DATA + [":layout_postgres_template"]) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ) + (
             ["e2e/shard-weights.json"] if group["split"] else []
         ) + (
@@ -924,7 +886,6 @@ _PG_TEMPLATE_RUNFILE = {
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
         } if group["mode"] == "real" else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
@@ -943,7 +904,6 @@ _PG_TEMPLATE_RUNFILE = {
         tools = ["node"] + ([
             "playwright_all",
             "postgresql_server",
-            "tar",
             "weed",
             "wget",
         ] if group["mode"] == "real" else ["playwright_chromium"]),
@@ -1065,6 +1025,12 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
+_PG_TEMPLATE_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+}
+
+_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
+
 _SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
 
 bun_script_test(
@@ -1097,7 +1063,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
-    before = _SEALED_BROWSER_BEFORE,
+    before = _HOST_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1108,12 +1074,9 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
-    data = _SEALED_BROWSER_DATA + [
-        "e2e/answer-parties.bus.e2e.ts",
-        ":layout_postgres_template",
-    ],
+    data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1122,7 +1085,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS + ["tar"],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 bun_script_test(
@@ -1141,7 +1104,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1238,7 +1201,7 @@ bun_script_test(
         ":layout_postgres_template",
     ],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env = _SEALED_TEMPLATE_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1353,11 +1316,8 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + [
-            "e2e/multiprocess-shard-weights.json",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
     )
     for shard in range(
         1,
@@ -1365,19 +1325,11 @@ _MULTIPROCESS_PHASES = [
     )
 ] + [
     (
-        "define_recovery_" + case,
-        ["define-recovery-" + case.replace("_", "-")],
-        [
-            "e2e/define-lost-answer.multiprocess.e2e.ts",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
-    )
-    for case in [
-        "committed_answer",
-        "single_loss",
-    ]
-] + [
+        "define_recovery",
+        ["define-recovery"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
+        [],
+    ),
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
@@ -1425,7 +1377,7 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
@@ -1609,7 +1561,7 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
 
@@ -1624,10 +1576,6 @@ _CROSS_BUILD_TRANSPORT = "works against the server"
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
-
-# This test needs this tree's build as both processes and skips itself beside an earlier one. The
-# dashboard phases above run it.
-_CROSS_BUILD_ONE_BUILD = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_MOVED = [
     (
@@ -1650,7 +1598,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([_CROSS_BUILD_ONE_BUILD] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
 
@@ -1826,8 +1774,6 @@ _LAYOUT_SHARDS = 24
             "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1873,6 +1819,12 @@ filegroup(
 e2e_import_closure(
     name = "pi_legion_rig_inputs",
     testonly = True,
+    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    specs = [
+        "e2e/api.ts",
+        "e2e/fake-broker.ts",
+        "e2e/pg-url.ts",
+    ],
     srcs = [
         "e2e/configurations.ts",
         "e2e/fake-broker-account-token",
@@ -1897,18 +1849,13 @@ e2e_import_closure(
         "tsconfig.json",
         "web/src/api/paths.ts",
     ],
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
-    specs = [
-        "e2e/api.ts",
-        "e2e/fake-broker.ts",
-        "e2e/pg-url.ts",
-    ],
     stack = "runtime",
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 exports_files(
     [
+        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],

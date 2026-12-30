@@ -25,10 +25,7 @@ jobs:
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
     name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
-    if: >-
-      github.event_name == 'push'
-      || github.event_name == 'pull_request'
-      && !github.event.pull_request.draft
+    if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -78,8 +75,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
-          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
+          filter: blob:none
           persist-credentials: false
 
       - name: Check out the pull request merge commit
@@ -87,8 +84,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
-          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
+          filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
@@ -401,18 +398,14 @@ jobs:
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
       - name: Install the proposed Go release for the build
-        if: >-
-          github.event_name == 'pull_request'
-          && env.LEGION_BUILD_GO_VERSION != ''
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
           cache: false
 
       - name: Export the Go release used by the build
-        if: >-
-          github.event_name == 'pull_request'
-          && env.LEGION_BUILD_GO_VERSION != ''
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
           unset GOROOT
@@ -486,54 +479,18 @@ jobs:
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
-          # A pull request's small tests run first, so a run that ends during the rest of the build keeps
-          # their results, and its build stops at the first failure. A compile beside a test takes the
-          # processors that the test's time limit counts on, so what the small tests need is built before
-          # them. The other runs build first, because the merge bot reads the failed targets of a staging
-          # run from one of the two event files. The merge train runs this step with no event name.
-          phases=(build test)
-          keep_going=1
-          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
-            phases=(test-build test build)
-            keep_going=0
-          fi
-          result=0
-          for phase in "${phases[@]}"; do
-            status=0
-            if [[ $phase == test-build ]]; then
-              # This build has no event file, because bazel test builds a failed part again and reports it.
-              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
-              # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
-              rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
-            elif [[ $phase == build ]]; then
-              bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
-                --config=test-env "${sandbox_line#test }" --config=ci-test-env \
-                --build_event_json_file="$BEP_DIR/build.json" \
-                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
-            else
-              # Tests that start together share this runner's four processors, so fewer jobs than a build.
-              bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
-                --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
-                --build_event_json_file="$BEP_DIR/bep.json" \
-                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
-              # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above.
-              if [[ $status == 4 ]]; then status=0; fi
-              # Saved now, because a build that fills the disk leaves a later step no room to write it.
-              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-              if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
-                  echo '::warning::The record of the tests could not be saved before the build.'
-              fi
-            fi
-            if [[ $result == 0 ]]; then result=$status; fi
-            # The tests need what the build made. The build does not need the tests.
-            if [[ $phase == build && $status != 0 ]]; then break; fi
-            # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
-            case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
-          done
-          exit "$result"
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+            --build_event_json_file="$BEP_DIR/build.json" \
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          status=0
+          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+            --build_event_json_file="$BEP_DIR/bep.json" \
+            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+          # the complete selection above.
+          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
 
       - name: Release report disk reserve
         if: always()
@@ -543,18 +500,8 @@ jobs:
           df -B1 /
 
       - name: Stop isolated test Docker
-        if: >-
-          always()
-          && (steps.test-docker.outcome == 'success'
-          || steps.test-docker.outcome == 'failure'
-          || steps.test-docker.outcome == 'cancelled')
-        run: |
-          # A step timeout can leave the Bazel server running with these sandbox mounts.
-          if ! timeout --kill-after=5s 30s bazel shutdown; then
-            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
-            exit 0
-          fi
-          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
         if: always()
@@ -720,7 +667,7 @@ jobs:
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: bazel-bep

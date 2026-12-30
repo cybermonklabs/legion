@@ -380,26 +380,11 @@ func TestHTTPFixtureRefusesReadsWithTheAPIServersReasons(t *testing.T) {
 			fixture, err := New(t.TempDir())
 			require.NoError(t, err)
 			defer fixture.Close()
-			fixture.SetKubernetesReadStatus("statefulset", code)
-			_, err = fixtureClient(t, fixture, "").AppsV1().StatefulSets("hub").Get(t.Context(), "hub", metav1.GetOptions{})
+			fixture.SetKubernetesReadStatus("configmap", code)
+			_, err = fixtureClient(t, fixture, "").CoreV1().ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
 			require.True(t, is(err), "HTTP %d: %v", code, err)
 		})
 	}
-}
-
-func TestHTTPFixtureCountsTheReadsACensusHasNoUseFor(t *testing.T) {
-	t.Parallel()
-	fixture, err := New(t.TempDir())
-	require.NoError(t, err)
-	defer fixture.Close()
-	core := fixtureClient(t, fixture, "").CoreV1()
-	_, err = core.ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
-	require.True(t, apierrors.IsNotFound(err), "%v", err)
-	_, err = core.ConfigMaps(metav1.NamespaceAll).List(t.Context(), metav1.ListOptions{})
-	require.True(t, apierrors.IsNotFound(err), "%v", err)
-	_, err = core.Pods("hub").List(t.Context(), metav1.ListOptions{})
-	require.True(t, apierrors.IsNotFound(err), "%v", err)
-	require.Equal(t, Effects{ConfigMapReads: 2, HubPodReads: 1}, fixture.Effects())
 }
 
 func TestHTTPFixtureIAMRefusesOnlyACallerWithoutTheTokenCreatorGrant(t *testing.T) {

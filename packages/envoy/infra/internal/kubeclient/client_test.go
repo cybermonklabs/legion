@@ -30,12 +30,12 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 			fault(w, "the explicit server was sent credentials "+credentials)
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/hub/configmaps/example" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
 			fault(w, "the explicit server was sent "+r.Method+" "+r.URL.Path)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"example"},"data":{"key":"value"}}`))
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"envoy-layout-step"},"data":{"step":"first-hold"}}`))
 	}))
 	defer server.Close()
 	ambientServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,13 +50,13 @@ func TestExplicitKubeconfigNeverFallsBackToAmbientCredentials(t *testing.T) {
 	t.Setenv("KUBECONFIG", ambient)
 	client, err := kubeclient.Open(kubeconfig("explicit", server.URL, "kc-value"))
 	require.NoError(t, err)
-	cm, err := client.CoreV1().ConfigMaps("hub").Get(t.Context(), "example", metav1.GetOptions{})
+	cm, err := client.CoreV1().ConfigMaps("hub").Get(t.Context(), "envoy-layout-step", metav1.GetOptions{})
 	mutex.Lock()
 	seen := slices.Clone(faults)
 	mutex.Unlock()
 	require.Empty(t, seen)
 	require.NoError(t, err)
-	require.Equal(t, "value", cm.Data["key"])
+	require.Equal(t, "first-hold", cm.Data["step"])
 	for _, invalid := range []string{"", "private-fixture-token: [", "apiVersion: v1\nkind: Config\n"} {
 		_, err := kubeclient.Open(invalid)
 		require.ErrorContains(t, err, "kubeconfig")

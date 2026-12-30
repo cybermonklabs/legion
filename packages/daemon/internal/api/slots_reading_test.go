@@ -36,9 +36,28 @@ func slotsReadingServed(t *testing.T, body []byte) (slots bool, ranked, stated i
 	return slots, ranked, stated
 }
 
+func withoutSlotsReadingKeys(body map[string]any) {
+	if admission, ok := body["admission"].(map[string]any); ok {
+		delete(admission, "slots")
+	}
+	issues, _ := body["issues"].(map[string]any)
+	for _, value := range issues {
+		issue, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		delete(issue, "rank")
+		delete(issue, "rootRank")
+		if slot, ok := issue["slot"].(map[string]any); ok {
+			delete(slot, "state")
+			delete(slot, "since")
+		}
+	}
+}
+
 func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(ServingFloor))
+	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
 	wantSlots, wantRanked, wantStated := slotsReadingServed(t, full)
 	if !wantSlots || wantRanked == 0 || wantStated == 0 {
 		t.Fatalf("the fixture's state carries slots %t, %d ranked issues and %d stated slots; this test proves nothing: %s",
@@ -53,9 +72,10 @@ func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) 
 	}{
 		{name: "a caller that states the contract before this one", remote: statePodAddr + ":41000",
 			claims: podClaims(DaemonAPIVersion()), stated: entryNumber(slotsReadingContract) - 1},
-		{name: "a caller that states this contract", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor),
+		{name: "a pod whose claims record the pause's contract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract)},
+		{name: "a caller that states this contract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract),
 			stated: entryNumber(slotsReadingContract), served: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor), served: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(pauseContract), served: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateStating(t, stateServer(t, populatedState(t), tc.claims), tc.remote, tc.stated)
@@ -76,11 +96,11 @@ func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) 
 		})
 	}
 	t.Run("the next caller is served the state whole", func(t *testing.T) {
-		handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
-		behind := stateStating(t, handler, "192.0.2.1:41000", entryNumber(slotsReadingContract)-1)
+		handler := stateServer(t, populatedState(t), podClaims(pauseContract))
+		behind := stateAsked(t, handler, statePodAddr+":41000")
 		operator := stateAsked(t, handler, "192.0.2.1:41000")
 		if slots, _, _ := slotsReadingServed(t, behind); slots {
-			t.Fatalf("the caller behind the contract was served the slots reading: %s", behind)
+			t.Fatalf("the pod behind the contract was served the slots reading: %s", behind)
 		}
 		if slots, ranked, stated := slotsReadingServed(t, operator); !slots || ranked != wantRanked || stated != wantStated {
 			t.Fatalf("the caller after it was served slots %t, %d ranked issues and %d stated slots, want the source's whole: %s",

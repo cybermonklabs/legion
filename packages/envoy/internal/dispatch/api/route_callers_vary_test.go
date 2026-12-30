@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -387,10 +388,15 @@ type callerSent struct {
 	unsent string
 }
 
+var callerVaryBuilds struct {
+	once     sync.Once
+	requests map[string]callerRequest
+}
+
 func (v callerVary) fresh(t *testing.T) callerBuilt {
 	t.Helper()
-	_, requests, _ := sharedCallerParts(t)
-	return requests[v.mount.name()](t, v.w, v.mount)(t)
+	callerVaryBuilds.once.Do(func() { callerVaryBuilds.requests = callerRequests(t, callerMounts(t)) })
+	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
 }
 
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {

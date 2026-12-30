@@ -28,7 +28,6 @@ import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
-import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
@@ -40,7 +39,6 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
@@ -848,10 +846,9 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
       })
     );
   try {
-    const { callbacks, connections, editors, placed, sync, view } = renderProofDocument();
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
     await sync();
-    await placed();
-    expect(editors).toHaveLength(1);
+    await waitFor(() => expect(editors).toHaveLength(1));
     expect(await storedRowCount(artifact.id)).toBe(2);
 
     act(() => callbacks[0]?.onDeletedSinceOpened());
@@ -1374,57 +1371,6 @@ for (const inside of [false, true]) {
     });
   });
 }
-
-test("Rebuild on an issue page hands the focus on when an earlier read of the text was paused at its landing", async () => {
-  const user = userEvent.setup();
-  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
-  );
-  const rebuild = spyOn(api, "rebuildArtifact").mockResolvedValue(rebuiltReport);
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const stopFixup = emulateChromiumFocusFixup();
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { view } = renderProofDocument({
-    queryClient,
-    wrapPage: (page) => (
-      <main>
-        <button type="button">Version history</button>
-        <NoTooltips>{page}</NoTooltips>
-      </main>
-    ),
-  });
-  try {
-    const pressed = await screen.findByRole("button", {
-      name: "Rebuild from the latest version",
-    });
-    act(() => pressed.focus());
-    await pauseRead(queryClient, ["artifact", artifact.id, "text"]);
-    getText.mockResolvedValue({
-      markdown: "Rebuilt text",
-      token: "sha256:rebuilt",
-      unsettled: false,
-      version: 1,
-    });
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(1));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(pressed).toHaveFocus();
-
-    resumeReads();
-    await waitFor(() => expect(pressed).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Version history" }));
-  } finally {
-    resumeReads();
-    stopFixup();
-    view.unmount();
-    queryClient.clear();
-    confirm.mockRestore();
-    rebuild.mockRestore();
-    getText.mockRestore();
-  }
-});
 
 test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async () => {
   const user = userEvent.setup();

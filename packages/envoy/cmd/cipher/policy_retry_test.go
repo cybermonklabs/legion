@@ -106,7 +106,7 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	key := newProofKey(t)
 	var creates, releases atomic.Int32
 	var broker *httptest.Server
-	broker = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.UserAgent(); got != "legion-cipher/9.9.9" {
 			t.Errorf("%s %s User-Agent = %q, want legion-cipher/9.9.9", r.Method, r.URL.Path, got)
 		}
@@ -139,7 +139,6 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 		}
 		fmt.Fprint(w, response)
 	}))
-	broker.Start()
 	t.Cleanup(broker.Close)
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, key.keyDir, nil,
 		"PROFILE", "--", "sh", "-c", `test "$PROFILE" = fixture-value && echo ran`)

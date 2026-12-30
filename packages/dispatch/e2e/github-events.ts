@@ -423,8 +423,7 @@ function subjectMatches(filter: string, subject: string): boolean {
   return filterTokens.length === tokens.length;
 }
 
-const consumerBound =
-  /dispatch delivery: NATS consumer bound"\W+name\W+([\w-]+)\W+subject"?[=:]"?([^\s"]+)/u;
+const consumerBound = /msg="dispatch delivery: NATS consumer bound" name=(\S+) subject=(\S+)/u;
 
 function durableDispatchBound(subject: string): string {
   const durables = new Set<string>();

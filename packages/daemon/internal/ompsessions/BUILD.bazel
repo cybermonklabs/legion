@@ -66,7 +66,6 @@ go_test(
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
     services = ["postgres"],  # keep
-    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/platform/pg",
@@ -90,8 +89,14 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_left_settings_test.tsv",
-    deadline = 300,
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
+    ],
     services = [],
-    shared = True,
     tags = ["x86_64"],
 )

@@ -238,7 +238,6 @@ MEMORY_TAGS = [
             anchored([test]),
         ],
         deadline = E2E_DEADLINE,
-        shared = True,
         tags = MEMORY_TAGS,
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     )

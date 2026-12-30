@@ -695,11 +695,9 @@ func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
 		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
 	}
-	var pods []upgradePod
-	if testwait.Holds(15*time.Second, 500*time.Millisecond, func() bool {
-		pods = r.livePods(s)
-		return len(pods) != 1 || pods[0].UID != r.pod1.UID
-	}) {
+	time.Sleep(15 * time.Second)
+	pods := r.livePods(s)
+	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
 		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod1.UID, pods)
 	}
 	if held := r.origin.holds(r.work1); len(held) > 0 {

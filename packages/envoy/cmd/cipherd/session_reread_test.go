@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const rereadSpare = 30 * time.Second
+
 func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (int, http.Header, map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, testwait.Margin()))
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Remaining(t, rereadSpare))
 	defer cancel()
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -66,7 +68,7 @@ func (p *brokerProcess) gaveUp(t *testing.T, ctx context.Context, what string, e
 	if ctx.Err() == nil {
 		return ""
 	}
-	line := "sessionReread: " + t.Name() + ": gave up waiting for " + what + " " + testwait.Margin().String() + " before the test binary's deadline: " + err.Error()
+	line := "sessionReread: " + t.Name() + ": gave up waiting for " + what + " " + rereadSpare.String() + " before the test binary's deadline: " + err.Error()
 	_, _ = os.Stderr.WriteString(line + "; the broker's log:\n" + p.Log() + "\n")
 	return line
 }

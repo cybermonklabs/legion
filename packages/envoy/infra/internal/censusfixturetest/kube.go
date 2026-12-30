@@ -37,7 +37,7 @@ type censusPod struct {
 	scripted bool
 }
 
-// SetKubernetesReadStatus makes each read of resource (statefulset or cronjob) answer
+// SetKubernetesReadStatus makes each read of resource (configmap, statefulset or cronjob) answer
 // code with the API server's reason for it: NotFound, Forbidden, InternalError and so on.
 func (f *Fixture) SetKubernetesReadStatus(resource string, code int) {
 	f.mu.Lock()
@@ -114,18 +114,6 @@ func (f *Fixture) AddJob(job batchv1.Job, ended batchv1.JobConditionType, at tim
 		reason = "BackoffLimitExceeded"
 	}
 	pod.object.Status.Phase = finish(&job, ended, reason, at)
-}
-
-// JobEnded reports whether a Job in the registry has ended.
-func (f *Fixture) JobEnded() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, job := range f.jobs {
-		if _, ended := finishedAt(job); ended {
-			return true
-		}
-	}
-	return false
 }
 
 // ReplacePods replaces each census pod the Job with uid owns by another pod under the same name,

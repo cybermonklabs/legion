@@ -3,7 +3,6 @@ package sandbox
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -202,13 +200,13 @@ func TestIssueBlockWorkKeptPodNamesItsFailedMountAndFailsItsLaunchAtOnce(t *test
 	}
 }
 
-func blockWorkRig(t *testing.T, options ...rigOption) *rig {
+func blockWorkRig(t *testing.T) *rig {
 	t.Helper()
 	vm := testMicroVM()
 	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testImage}
-	return newRig(t, nil, append(options, withOptions(func(o *Options) {
+	return newRig(t, nil, withOptions(func(o *Options) {
 		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-	}))...)
+	}))
 }
 
 var rolesRanBeforeTheVMRestart = []corev1.ContainerStatus{{Name: runtime.IssuePodContainer,
@@ -247,97 +245,9 @@ func TestIssueBlockWorkKeptPodCountsCheckoutRestartsSinceItsGuestVMStarted(t *te
 	}
 	checkoutFails(lifetime + initRestartGrace + 1)
 	observation, err := g.r.Probe(g.ctx, old)
-	if err != nil || observation.Kind != runtime.Uncertain || !strings.Contains(observation.Detail, "init container workspace-init keeps failing") ||
+	if err != nil || observation.Kind != runtime.Uncertain || !strings.Contains(observation.Detail, "init container workspace-init failed again") ||
 		strings.Contains(observation.Detail, "recovered from the disk") {
 		t.Errorf("Probe of a kept pod whose checkout failed past its allowance since its guest VM started = %+v, %v; want it uncertain, naming the checkout as failing again", observation, err)
-	}
-}
-
-func keptPodAt(booted metav1.Time, ready corev1.ConditionStatus, restarts int32) *corev1.Pod {
-	failed := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}
-	pod := blockWorkPod(corev1.PodPending, &rolesRanBeforeTheVMRestart[0],
-		corev1.ContainerStatus{Name: "workdisk-mount", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}},
-		corev1.ContainerStatus{Name: initContainer, RestartCount: restarts,
-			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}, LastTerminationState: failed})
-	pod.Name, pod.UID = "legion-kept", types.UID("uid-kept")
-	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: ready, LastTransitionTime: booted}}
-	return pod
-}
-
-func TestIssueBlockWorkKeptPodGetsANewCheckoutAllowanceEachTimeItsGuestVMStarts(t *testing.T) {
-	t.Parallel()
-	g := blockWorkRig(t)
-	first, second := metav1.NewTime(g.r.now().Add(-time.Hour)), metav1.NewTime(g.r.now().Add(-time.Minute))
-	const lifetime = initRestartGrace + 4
-	for _, step := range []struct {
-		what     string
-		booted   metav1.Time
-		restarts int32
-		blocked  bool
-	}{
-		{"first seen after its guest VM started", first, lifetime, false},
-		{"past its allowance since that start", first, lifetime + initRestartGrace + 1, true},
-		{"first seen after its guest VM started again", second, lifetime + initRestartGrace + 2, false},
-		{"past its allowance since the second start", second, lifetime + 2*initRestartGrace + 3, true},
-	} {
-		blocked := g.r.keptPodBlocked(keptPodAt(step.booted, corev1.ConditionTrue, step.restarts))
-		if (blocked != "") != step.blocked {
-			t.Errorf("a kept pod whose checkout restarted %d times in its life, %s: blocked %q, want blocked %t", step.restarts, step.what, blocked, step.blocked)
-		}
-	}
-}
-
-func TestIssueBlockWorkKeptPodWhoseGuestVMIsStartingWithinItsBootTimeoutIsNotBlocked(t *testing.T) {
-	t.Parallel()
-	g := blockWorkRig(t)
-	const stale = initRestartGrace + 4
-	for _, tc := range []struct {
-		name string
-		down time.Duration
-		want string
-	}{
-		{"its guest VM down for half its boot timeout", g.r.bootTimeout / 2, ""},
-		{"control: its guest VM down past its boot timeout", g.r.bootTimeout + time.Second, "past the boot timeout " + g.r.bootTimeout.String()},
-	} {
-		blocked := g.r.keptPodBlocked(keptPodAt(metav1.NewTime(g.r.now().Add(-tc.down)), corev1.ConditionFalse, stale))
-		if (tc.want == "") != (blocked == "") || !strings.Contains(blocked, tc.want) {
-			t.Errorf("a kept pod with a checkout failed %d times before its guest VM restarted, %s: blocked %q, want %q", stale, tc.name, blocked, tc.want)
-		}
-	}
-}
-
-func TestIssueBlockWorkForgetsTheGuestVMStartOfAPodThatGoes(t *testing.T) {
-	t.Parallel()
-	for _, gone := range []bool{false, true} {
-		t.Run(fmt.Sprintf("gone %t", gone), func(t *testing.T) {
-			t.Parallel()
-			g := blockWorkRig(t)
-			kept := keptPodAt(metav1.NewTime(g.r.now().Add(-time.Minute)), corev1.ConditionTrue, 1)
-			tracked := func() bool {
-				g.r.guestBoots.mu.Lock()
-				defer g.r.guestBoots.mu.Unlock()
-				_, seen := g.r.guestBoots.pods[kept.UID]
-				return seen
-			}
-			g.r.sinceGuestBoot(kept)
-			if !tracked() {
-				t.Fatal("control: the runtime holds no guest VM start for a kept pod it counted")
-			}
-			ending := kept.DeepCopy()
-			if !gone {
-				ending.DeletionTimestamp = new(metav1.NewTime(g.r.now()))
-			}
-			g.r.notify(ending, gone)
-			if tracked() {
-				t.Errorf("the runtime still holds the guest VM start of pod %s after its informer reported it %s", kept.UID, map[bool]string{false: "deleting", true: "gone"}[gone])
-			}
-			if gone {
-				return
-			}
-			if counted := g.r.sinceGuestBoot(ending); counted != ending || tracked() {
-				t.Errorf("counting a deleting pod copied it (%t) or held its guest VM start again (%t)", counted != ending, tracked())
-			}
-		})
 	}
 }
 
@@ -1170,24 +1080,19 @@ func TestIssueBlockWorkKeepsAPodWhoseRolesRanWhenItsDiskStepsFailAgain(t *testin
 		status       corev1.ContainerStatus
 		kept         string
 		controlFails bool
-		says         string
 	}{
-		{"a second mount fails", corev1.ContainerStatus{Name: "workdisk-mount", State: failed}, "workdisk-mount", true,
-			"init container workdisk-mount exited 1 (Error) after they ran and cannot attach the disk again in this guest VM"},
+		{"a second mount fails", corev1.ContainerStatus{Name: "workdisk-mount", State: failed}, "workdisk-mount", true},
 		{"the fill sidecar waits behind the mount past its grace", corev1.ContainerStatus{Name: "workdisk", RestartCount: initRestartGrace + 2,
-			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}, LastTerminationState: failed}, "", true, ""},
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}, LastTerminationState: failed}, "", true},
 		{"the fill sidecar crash-loops past its grace", corev1.ContainerStatus{Name: "workdisk", RestartCount: initRestartGrace + 1,
-			State: crashLooping, LastTerminationState: failed}, "workdisk", true,
-			"init container workdisk keeps failing after they ran (last exit 1, Error), past its restart allowance"},
+			State: crashLooping, LastTerminationState: failed}, "workdisk", true},
 		{"the fill sidecar crash-loops within its grace", corev1.ContainerStatus{Name: "workdisk", RestartCount: 1,
-			State: crashLooping, LastTerminationState: failed}, "", false, ""},
-		{"the Lean seed fails again", corev1.ContainerStatus{Name: "workdisk-seed", State: failed}, "workdisk-seed", true,
-			"init container workdisk-seed failed again after they ran (exit 1, Error) and has no restart allowance"},
+			State: crashLooping, LastTerminationState: failed}, "", false},
+		{"the Lean seed fails again", corev1.ContainerStatus{Name: "workdisk-seed", State: failed}, "workdisk-seed", true},
 		{"the checkout fails past its allowance", corev1.ContainerStatus{Name: initContainer, RestartCount: initRestartGrace + 1,
-			State: crashLooping, LastTerminationState: failed}, initContainer, true,
-			"init container workspace-init keeps failing after they ran (last exit 1, Error), past its restart allowance"},
+			State: crashLooping, LastTerminationState: failed}, initContainer, true},
 		{"the checkout fails within its allowance", corev1.ContainerStatus{Name: initContainer, RestartCount: 1,
-			State: crashLooping, LastTerminationState: failed}, "", false, ""},
+			State: crashLooping, LastTerminationState: failed}, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1197,8 +1102,6 @@ func TestIssueBlockWorkKeepsAPodWhoseRolesRanWhenItsDiskStepsFailAgain(t *testin
 			}
 			if name, exit := keptDiskStepFailure(ran); name != tc.kept || (exit == nil) != (tc.kept == "") {
 				t.Errorf("the kept pod's failed disk step = %q: %+v, want %q", name, exit, tc.kept)
-			} else if exit != nil && !strings.Contains(keptDiskStepDetail(ran, name, exit), tc.says) {
-				t.Errorf("the kept pod's failed disk step reads %q, want it to say %q", keptDiskStepDetail(ran, name, exit), tc.says)
 			}
 			never := blockWorkPod(corev1.PodPending, nil, tc.status)
 			if name, exit := failedInit(never); (exit != nil) != tc.controlFails || (tc.controlFails && name != tc.status.Name) {

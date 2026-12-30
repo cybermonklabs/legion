@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"golang.org/x/sync/errgroup"
@@ -91,7 +93,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
-		keeper.ticks = p.keeperTicks
 	}
 	var issuePods runtime.IssuePodReader
 	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
@@ -108,6 +109,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
+		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
@@ -262,4 +264,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	err := group.Wait()
 	stopRates()
 	return err
+}
+
+func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
+	if pods, ok := rt.(*sandbox.Runtime); ok {
+		return pods.PodAt
+	}
+	return nil
 }

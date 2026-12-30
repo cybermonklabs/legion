@@ -21,8 +21,8 @@ import "github.com/sjawhar/legion/daemon/internal/supervise"
 // no live path writes `cyber_policy`, and the claims an earlier daemon held for it were released
 // (migration 20261205174728_release_cyber_policy_holds). The word stays in the set, since a
 // reader of this entry takes it. A reader before this entry parses both with a `z.enum` of
-// the seven words before, and refuses the whole body for an eighth, so a caller that states a
-// contract below this entry is served `provider_error` in its place
+// the seven words before, and refuses the whole body for an eighth, so a caller whose contract (the
+// one it states, else its pod's lowest) is below it is served `provider_error` in its place
 // (withoutUnadmittedFailureCauses, this entry's value strip): the word such a reader admits for a
 // claim a provider error failed, which stands in for the word this entry added. No key of an answer
 // moves: the answer records of this entry are the contract's before it but for the domains

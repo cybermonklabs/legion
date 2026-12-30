@@ -25,7 +25,6 @@ import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
@@ -55,18 +54,7 @@ const {
 } = process.env
 const packageRoot = resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
-const workPrefix = "codex-shared"
-const longestHomeLabel = "own-daemon"
-const codexHomeIn = (base: string) => join(base, "c")
-const controlSocketOf = (codexHome: string) =>
-  join(codexHome, "app-server-control", "app-server-control.sock")
-const work = temporaryDirectory(workPrefix, {
-  root: socketRoot("the real Codex app server's control socket", (root) =>
-    socketPathRefusal(
-      controlSocketOf(codexHomeIn(join(root, `${workPrefix}-XXXXXXXX`, longestHomeLabel))),
-    ),
-  ),
-})
+const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
@@ -372,7 +360,7 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   }
   const base = join(work, label)
   const home = join(base, "home")
-  const codexHome = codexHomeIn(base)
+  const codexHome = join(base, "c")
   const cwd = join(base, "work")
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
@@ -538,7 +526,7 @@ async function daemon(home: Home) {
       LOG_FORMAT: "json",
     },
   })
-  const path = controlSocketOf(home.codexHome)
+  const path = join(home.codexHome, "app-server-control", "app-server-control.sock")
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
   server.on("upgrade", (request, downstream, head) => {

@@ -57,15 +57,10 @@ func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection
 	tour.brokerAnswers[token] = answer
 }
 
-func (tour *routeTour) brokerAnswer(token string) (ciphertoken.Introspection, bool) {
-	tour.brokerAnswersMu.Lock()
-	defer tour.brokerAnswersMu.Unlock()
-	answer, told := tour.brokerAnswers[token]
-	return answer, told
-}
-
 func (tour *routeTour) expectedTie(token string) string {
-	answer, told := tour.brokerAnswer(token)
+	tour.brokerAnswersMu.Lock()
+	answer, told := tour.brokerAnswers[token]
+	tour.brokerAnswersMu.Unlock()
 	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
 		return ""
 	}

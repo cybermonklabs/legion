@@ -32,11 +32,6 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied)
 }
 
-func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
-	t.Helper()
-	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
-}
-
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+topology.PrivateProjectsBucket {

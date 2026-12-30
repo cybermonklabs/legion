@@ -326,7 +326,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	return state, claims, nil
 }
 
-func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
+func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
@@ -334,7 +334,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	records := projectRecords{Store: s.records, project: s.project}
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
@@ -342,12 +342,12 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	}
 	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, s.project, key)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	var entryClaims []supervise.Claim
 	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, s.project)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
@@ -361,41 +361,45 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		},
 	})
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
 	view, shown := state.Issues[key]
 	if !shown {
-		return state, nil
+		return state, nil, nil
 	}
 	if s.architectStalls != nil && claim.IsTreeRoot(key, view.Tree) {
 		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
-			return api.State{}, err
+			return api.State{}, nil, err
 		}
 	}
 	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	if standing {
 		view.PodHold = api.PodHoldViewOf(hold)
 	}
 	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
 		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
 	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
-	return state, nil
+	placing, err := s.placingClaims(ctx, tx, caller)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	return state, placing, nil
 }
 
 func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {
@@ -417,22 +421,38 @@ func (s *source) recordIssues(key string, issues []record.Issue, live map[string
 	return keys
 }
 
+func (s *source) placingClaims(ctx context.Context, tx pgx.Tx, caller *runtime.CallerPod) ([]supervise.Claim, error) {
+	switch {
+	case caller == nil:
+		return nil, nil
+	case caller.Issue != "":
+		return s.store.IssueClaimsTx(ctx, tx, s.projectToken, caller.Issue)
+	case caller.Controller:
+		c, found, err := s.store.ClaimOfProjectTx(ctx, tx, s.projectToken, claim.ControllerToken(s.projectToken))
+		if err != nil || !found {
+			return nil, err
+		}
+		return []supervise.Claim{c}, nil
+	}
+	return nil, nil
+}
+
 func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProjectTx(ctx, tx, s.projectToken, token)
 }
 
-func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error) {
+func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	boots, firstBootAt, err := s.store.BootsTx(ctx, tx, s.project)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	published, err := s.records.StatePublication(ctx, tx, s.project)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	now := time.Now().UTC()
 	if s.now != nil {
@@ -440,24 +460,24 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error
 	}
 	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
 		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
 	})
 	if err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
 	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
 	if observed.Admission.Flow, err = s.flowState(ctx, tx, now); err != nil {
-		return api.State{}, err
+		return api.State{}, nil, err
 	}
-	return observed, nil
+	return observed, claims, nil
 }
 
 func (s *source) p0BoundView(ctx context.Context, tx pgx.Tx) (*api.P0BoundView, error) {

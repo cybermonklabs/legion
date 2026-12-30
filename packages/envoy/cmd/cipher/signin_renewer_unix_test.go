@@ -129,16 +129,13 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 			start := clock.now()
 			var mu sync.Mutex
-			expires, leaseEnds, trades, refusals := start.Add(life), start.Add(lease), 0, 0
+			expires, trades, refusals := start.Add(life), 0, 0
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
-				now := clock.now()
-				lapsed := !now.Before(expires) || !now.Before(leaseEnds)
+				lapsed := !clock.now().Before(expires)
 				if lapsed {
 					refusals++
-				} else {
-					leaseEnds = now.Add(lease)
 				}
 				mu.Unlock()
 				if lapsed {
@@ -250,9 +247,6 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	defer mu.Unlock()
 	if renewals["enrollment-2"] == 0 {
 		t.Fatalf("the renewer never renewed the new sign-in's enrollment (renewals %v, log %q)", renewals, log.String())
-	}
-	if renewals["enrollment-1"] != 3 {
-		t.Fatalf("the renewer renewed the first sign-in's enrollment %d times; want 3, none after the record named the new sign-in's (log %q)", renewals["enrollment-1"], log.String())
 	}
 	if tradesFor["enrollment-1"] != 1 {
 		t.Fatalf("the first sign-in was traded %d times; want once, the try that found no sign-in client (log %q)", tradesFor["enrollment-1"], log.String())

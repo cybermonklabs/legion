@@ -1,7 +1,7 @@
 /** @stack stub Opening a row keeps the Inbox reading pane alongside the list, and using
  *  the controls on each surface does not move the first row. */
 import { expect } from "@playwright/test";
-import { knownMisses } from "./stub/known-misses";
+
 import { stubbed } from "./stub/stub-test";
 import {
   expectNoGrowth,
@@ -12,32 +12,7 @@ import {
   widthsOf,
 } from "./table-controls";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/8bd7fa9b-9381-4750-9ebc-7b028a1b4570/text",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/search?q=rollout",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/artifacts/c2edefbe-5c00-4078-8092-a4c2bb7132f9/text",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/search?q=rollout",
-    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
-  }
-);
-
 const test = stubbed(seedSurfaces);
-
-test.use({ abortsUnanswered });
 
 const PANE_SHARE = 0.6;
 

@@ -15,7 +15,6 @@ import (
 )
 
 func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
-	t.Parallel()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

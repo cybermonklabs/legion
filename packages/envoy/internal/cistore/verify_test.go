@@ -89,7 +89,6 @@ func waiting(z *summarizer) (verifyWait, bool) {
 }
 
 func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
-	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	_, at := h.retire(t)
 	h.deleteRequest(t)
@@ -180,7 +179,6 @@ func waitHeadCached(t *testing.T, done func(State) bool, caches ...*Store) {
 }
 
 func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -210,7 +208,6 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 }
 
 func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -274,7 +271,6 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 }
 
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		mergeWindow string
@@ -371,7 +367,6 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 }
 
 func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())
@@ -408,7 +403,6 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 }
 
 func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -462,7 +456,6 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -545,7 +538,6 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
-	t.Parallel()
 	fake := verifyFake()
 	s, storeConn, z, pub, _ := answeredVerifyWait(t, fake)
 	storeConn.Close()
@@ -568,7 +560,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
 	storeConn := bustest.Connect(t, url)
@@ -583,7 +575,6 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 }
 
 func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -675,7 +666,6 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 }
 
 func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -716,7 +706,6 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 
 // If this test fails because it is brittle, delete it.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -815,7 +804,6 @@ func (run *verifyRun) until(offset time.Duration) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublished(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -845,7 +833,6 @@ func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublis
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -884,7 +871,6 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testing.T) {
-	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	const statusAt = "2026-11-22T00:05:30Z"
 	for _, tc := range []struct {
@@ -981,7 +967,6 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -1029,7 +1014,6 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 }
 
 func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()

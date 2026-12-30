@@ -374,51 +374,6 @@ func TestIssueBlockWorkPreservesTheSeedAllowanceAfterCheckout(t *testing.T) {
 	}
 }
 
-func TestIssueBlockWorkKeptPodWaitsOnItsCheckoutRestartsSinceItsGuestVMStarted(t *testing.T) {
-	t.Parallel()
-	spec := workerSpec(t)
-	g := blockWorkRig(t, withTestBootTimeout())
-	g.autoStart.Store(false)
-	g.r.provisionBound = 3 * time.Second
-	fc := clocktest.New(rigNow)
-	g.r.clock = fc
-	l := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
-	go func() { _, err := g.r.Spawn(g.ctx, spec); l.result <- err }()
-	g.pendingPod(l.name, pulling)
-	s := g.sandbox(l.name)
-	start, bound := g.r.startBound(s), g.r.ProvisionBound()+workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
-	l.began = fc.Now()
-	awaitArmedAt(t, fc, "the launch's wait for its role launcher", l.began.Add(launcherBackstop(start, g.r.bootTimeout, bound)), nil)
-	const lifetime = initRestartGrace + 4
-	g.update(g.pod(l.name), func(p *corev1.Pod) {
-		p.Status = corev1.PodStatus{Phase: corev1.PodPending,
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(l.began.Add(-time.Minute))}},
-			InitContainerStatuses: []corev1.ContainerStatus{
-				{Name: workDiskMounter, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}},
-				{Name: workDiskFill, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
-				{Name: initContainer, RestartCount: lifetime,
-					State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
-					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}},
-			},
-			ContainerStatuses: rolesRanBeforeTheVMRestart,
-		}
-	})
-	g.eventually("the store to hold the kept pod's checkout restarting", func() bool {
-		status := initContainerStatus(g.r.storedPod(l.name), initContainer)
-		return status != nil && status.RestartCount == lifetime
-	})
-	g.stepTo(fc, l.began.Add(start+recheckInterval), l.ended)
-	if l.ended() {
-		t.Fatalf("the launch into a kept pod whose checkout restarted %d times in its life and none since its guest VM started ended at its start bound %s: %v", lifetime, start, <-l.result)
-	}
-	g.stepTo(fc, l.began.Add(launcherBackstop(start, g.r.bootTimeout, bound)), l.ended)
-	err := testwait.Receive(t, "the launch", l.result)
-	const fetching = "; its workspace-init is starting again, restarted 0 times"
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), fetching) {
-		t.Fatalf("Spawn = %v, want the launcher wait's timeout naming the checkout's restarts since its guest VM started, %q", err, fetching)
-	}
-}
-
 type fakeClockLaunch struct {
 	name   string
 	began  time.Time

@@ -438,7 +438,7 @@ func (rig transcriptCopyRig) publishOnLane(t *testing.T, handler natsgo.MsgHandl
 		t.Fatalf("subscribe the listener's role lane handler on %s: %v", topic, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := rig.harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := rig.harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the role lane subscription: %v", err)
 	}
 	publisher := testnats.Connect(t, rig.url)
@@ -447,7 +447,7 @@ func (rig transcriptCopyRig) publishOnLane(t *testing.T, handler natsgo.MsgHandl
 			t.Fatalf("publish %s on %s: %v", item.PayloadSummary, topic, err)
 		}
 	}
-	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the role lane publishes: %v", err)
 	}
 }

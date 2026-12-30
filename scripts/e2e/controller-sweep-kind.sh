@@ -42,8 +42,7 @@ trap cleanup EXIT
 
 drive() {
   local name=TestTheControllerOrphanSweepLive missing
-  docker exec "$pg" createdb -U postgres "sweep_$1" || fail "could not create the store of $3 in $pg"
-  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "sweep_$1" >"$work/driver.env")
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg" >"$work/driver.env")
   docker run --rm --name "$driver" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -e HOME=/tmp \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -64,7 +63,7 @@ left() {
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the driver it builds are amd64; this host is $(uname -m)"
-for tool in docker go jq kubectl curl zstd tar sha256sum sha512sum "$kind_bin"; do
+for tool in docker go kubectl curl zstd tar sha256sum sha512sum "$kind_bin"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
@@ -76,10 +75,7 @@ pass
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
-go -C "$root" work edit -json go.work >"$work/workspace.json"
-jq -r '.Use[].DiskPath' "$work/workspace.json" >"$work/modules"
-mapfile -t modules <"$work/modules"
-tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${modules[@]}" | tar -C "$work/reverted" -xf -
+tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$work/reverted" -xf -
 swept=$work/reverted/packages/daemon/internal/runtime/sandbox/sandbox.go
 sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negative control: the sweep before the fix reads no claim' "$swept"
 [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||

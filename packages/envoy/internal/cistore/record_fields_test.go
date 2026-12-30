@@ -38,7 +38,6 @@ func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
 }
 
 func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T) {
-	t.Parallel()
 	for _, scenario := range []string{
 		"unchanged runs settle on one answer",
 		"a status returning to success needs one more answer",
@@ -243,7 +242,6 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 }
 
 func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
-	t.Parallel()
 	for _, operation := range []string{"a verify answer", "a newer status in the same state", "a listener claim refresh"} {
 		t.Run(operation, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -323,7 +321,6 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 }
 
 func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		id     uint64
@@ -355,7 +352,6 @@ func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
-	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -391,7 +387,6 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 }
 
 func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		clears bool
@@ -485,7 +480,6 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 }
 
 func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
-	t.Parallel()
 	for _, kind := range []string{"a check conclusion", "a suite conclusion", "a commit status"} {
 		t.Run(kind, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -559,7 +553,6 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name                             string
 		existing, moved, generationMoved bool
@@ -600,7 +593,6 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
-	t.Parallel()
 	st := State{Checks: map[string]Check{
 		"build":        {Name: "build", CheckRunID: 1, Status: "completed", Conclusion: "success"},
 		"merge-window": {Name: "merge-window", CheckRunID: 2, Status: "completed", Conclusion: "failure"},
@@ -651,7 +643,6 @@ var concludedFailure = ConcludedRun{CheckRunID: 200, Conclusion: "failure", URL:
 
 // If this test fails because it is brittle, delete it.
 func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
-	t.Parallel()
 	if got := concludedHashHead().Hash(); got != concludedHashGolden {
 		t.Fatalf("the snapshot of a record with no concluded run is %s, want the release before's %s", got, concludedHashGolden)
 	}

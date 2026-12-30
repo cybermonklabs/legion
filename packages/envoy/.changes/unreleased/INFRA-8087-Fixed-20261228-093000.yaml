@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  `TestATryRefusedAfterItWaitedRecordsItsQueue` no longer moves its fake clock before the pacer
-  waits on it. The test waited for one timer on the fake, which the call's own deadline arms before
-  the pacer's wait, so a slow pacer missed the move and the refused try recorded no queue. The test
-  now waits for the pacer's timer at its own moment, a minute ahead.
-time: 2026-12-28T09:30:00Z
-custom:
-  Issue: INFRA-8087

@@ -196,23 +196,18 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
-    onError: () => submitGuard.release(),
+    onSettled: () => submitGuard.release(),
     onSuccess: (saved, input) => {
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)
         );
         setChanges((current) => retired(current, input));
-      } else {
-        setChanges((current) =>
-          current.sent?.save === input ? { ...current, sent: null } : current
-        );
       }
-      submitGuard.release();
-      return queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
     },
   });
-  const held = save.isPending && sent !== null;
+  const held = save.isPending;
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

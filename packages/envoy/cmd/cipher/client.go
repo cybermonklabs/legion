@@ -179,7 +179,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 			envelope.AnswerID = resp.Header.Get(answerIDHeader)
 		}
 		var retryAfter time.Duration
-		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusServiceUnavailable {
 			retryAfter, _ = serverwait.Read(resp.Header, time.Now())
 			if !cipherclient.IsPolicyStale(resp.StatusCode, envelope.Code) {
 				retryAfter = min(retryAfter, maxRetryAfter)

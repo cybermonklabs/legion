@@ -84,15 +84,13 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 	const waitsQuery = "SELECT issue_key, stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), end_record, open, " +
 		"formatDateTime(handoff_at, '%H:%i'), arrayMap(x -> formatDateTime(x, '%H:%i'), wait_at), waits_for " +
 		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, visit"
-	visits := func(issue string) string {
+	visits := func() string {
 		t.Helper()
-		return timelineRows(t, store, on(waitsQuery, issue))
-	}
-	shipped := map[string]string{}
-	var rows []string
-	for _, issue := range []string{"TL-21", "TL-22", "TL-23", "TL-24", "TL-25"} {
-		shipped[issue] = visits(issue)
-		rows = append(rows, shipped[issue])
+		var rows []string
+		for _, key := range []string{"TL-21", "TL-22", "TL-23", "TL-24", "TL-25"} {
+			rows = append(rows, timelineRows(t, store, on(waitsQuery, key)))
+		}
+		return strings.Join(rows, "\n")
 	}
 	wantVisits := strings.Join([]string{
 		"TL-21\tarchitect\t1\t10:10\tstage_started\t\\N\t\t1\t\\N\t['10:30','11:00']\t[['a/requests/TL-21.md','b/requests/TL-21.md'],['TL-23']]",
@@ -104,8 +102,22 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 		"TL-24\tarchitect\t1\t10:10\tstage_started\t12:00\thandoff\t0\t12:00\t['10:30']\t[['TL-21']]",
 		"TL-25\tarchitect\t1\t10:10\tstage_started\t10:30\thandoff\t0\t10:30\t[]\t[]",
 	}, "\n")
-	if got := strings.Join(rows, "\n"); got != wantVisits {
+	if got := visits(); got != wantVisits {
 		t.Errorf("events.stage_visits of TL-21 to TL-25:\n got %s\nwant %s", got, wantVisits)
+	}
+	for _, control := range []struct {
+		what         string
+		replacements []string
+	}{
+		{"reads no hand-off's wait", []string{"actor_id, ''), waits_for),", "actor_id, ''), CAST([] AS Array(String))),"}},
+		{"makes each hand-off that joins no visit a visit of its own", []string{
+			"n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits)", "1"}},
+	} {
+		restore := changedView(t, store, "stage_visits", control.replacements...)
+		if got := visits(); got == wantVisits {
+			t.Errorf("control: events.stage_visits that %s still gives the visits of TL-21 to TL-25", control.what)
+		}
+		restore()
 	}
 
 	const storedQuery = "SELECT issue_key, v.stage, v.visit, v.open, v.wait_at, v.waits_for FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
@@ -126,18 +138,4 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 		t.Errorf("control: events.issue_type_summaries that counts a waiting visit as open still gives %q", got)
 	}
 	restore()
-
-	for _, control := range []struct {
-		what, issue  string
-		replacements []string
-	}{
-		{"reads no hand-off's wait", "TL-21", []string{"actor_id, ''), waits_for),", "actor_id, ''), CAST([] AS Array(String))),"}},
-		{"makes each hand-off that joins no visit a visit of its own", "TL-22", []string{
-			"n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits)", "1"}},
-	} {
-		changedView(t, store, "stage_visits", control.replacements...)
-		if got := visits(control.issue); got == shipped[control.issue] {
-			t.Errorf("control: events.stage_visits that %s still gives %s's visits", control.what, control.issue)
-		}
-	}
 }

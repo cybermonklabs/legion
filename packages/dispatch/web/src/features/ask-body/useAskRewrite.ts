@@ -4,7 +4,7 @@ import { type ComponentProps, useLayoutEffect, useState } from "react";
 import type { WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
-import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
+import { armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
@@ -138,12 +138,12 @@ export function useAskRewrite({
   }, [root, ownWordsInBlock]);
   const isOpen = ask.state === "open";
   const runs = isOpen && !isApproval && !rewriteRunning;
-  const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {
-    if (keyTarget != null && root?.contains(keyTarget) === true) arm(keyTarget);
+  const armKeyTarget = (keyTarget: Element | null | undefined) => {
+    if (keyTarget != null && root?.contains(keyTarget) === true) armHeldControl(keyTarget);
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
     if (!runs) return;
-    armKeyTarget(keyTarget, armAcceptedPress);
+    armKeyTarget(keyTarget);
     setShowingOriginal(false);
     setBox(closedBox(ask.id));
     setPress({ askId: ask.id, at: performance.now(), instructions: instructions !== undefined });
@@ -157,7 +157,7 @@ export function useAskRewrite({
     shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
   const openBox = (keyTarget?: Element | null) => {
     if (!runs) return;
-    armKeyTarget(keyTarget, armHeldControl);
+    armKeyTarget(keyTarget);
     changeBox((held) =>
       failedInstructions === undefined
         ? { ...held, open: true, selectAll: false }

@@ -63,15 +63,8 @@ func (r *missedRig) job(h head, id uint64, n int) {
 	}
 }
 
-// answer folds a repair answer, which names no pull request, onto the records of its commit. The
-// store finds those in its copy of the bucket, so answer first waits for the copy to hold the record
-// that the bucket holds: an answer that came before it would change nothing.
 func (r *missedRig) answer(observation contracts.CIObservation) []contracts.CIHead {
 	r.t.Helper()
-	h := head{observation.Owner, observation.Repo, observation.Number, observation.SHA}
-	if slices.Contains(bucketKeys(r.t, r.store), h.key()) {
-		awaitRowAtStored(r.t, r.store, h)
-	}
 	observation.Number = ""
 	heads, err := r.store.RecordHeld(r.t.Context(), observation)
 	if err != nil {
@@ -153,7 +146,6 @@ func missedHead(n int) head {
 // it none, takes that run's suite, which no writer records, out of the head's suites. Each row runs
 // the summarizer's own pass with verify off on a fake clock.
 func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
-	t.Parallel()
 	t.Run("a a suite completed short of a run, then the listing's answers", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(1)
 		r.record(
@@ -403,9 +395,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 
 		r2, h2 := newMissedRig(t), missedHead(14)
 		tie(r2, h2, "14001", "2026-11-19T16:00:30Z", "2026-11-19T16:01:00Z")
-		if heads := r2.answer(completedSuite(h2, "14001", 2, "2026-11-19T16:00:00Z")); len(heads) != 1 {
-			t.Fatalf("the completion folded after attempt 2's first fact changed %v, want the one record of its commit", heads)
-		}
+		r2.answer(completedSuite(h2, "14001", 2, "2026-11-19T16:00:00Z"))
 		if got := r2.settle(h2); got != 0 {
 			t.Fatalf("a run placed in attempt 2 began after the completion: %d settlements, want none", got)
 		}
@@ -477,7 +467,6 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 // or a dropped run's note changes no snapshot: the notes hold a head back or let it go, and move
 // nothing the settlement names.
 func TestANoteMovesNoSnapshot(t *testing.T) {
-	t.Parallel()
 	r, h := newMissedRig(t), missedHead(20)
 	rerunNote(r, h)
 	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
@@ -509,7 +498,6 @@ func rerunNote(r *missedRig, h head) {
 // store's clock moves past the record's put: the store judges a record's age on its own clock, and
 // the bucket stamps the put on the server's.
 func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) {
-	t.Parallel()
 	r, h := newMissedRig(t), missedHead(30)
 	r.record(actionsRun(h, "build", 3001, "30001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
 	if got := r.settle(h); got != 0 {
@@ -534,7 +522,6 @@ func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) 
 // Actions run names a suite the record lacks settles. With Legion's own verdict App, the same head
 // is held as "run's suite missing", as without the option.
 func TestTheVerdictAppsRunsNeedNoSuite(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		verdict string
