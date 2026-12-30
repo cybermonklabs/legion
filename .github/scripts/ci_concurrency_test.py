@@ -52,7 +52,7 @@ OLD_CI_GROUP = (
     "github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || "
     "format('ci-pr-{0}', github.event.pull_request.number) }}"
 )
-CANCELLERS = ("ci-replaced-head.yaml", "ci-full-replaced-head.yaml")
+CANCELLERS = ("ci-replaced-head.yaml",)
 
 
 class Expression:
@@ -410,17 +410,18 @@ def old_workflows():
 
 
 def replay(workflows, target_first):
-    """Start the recorded runs, deliver the conflicting push and then a clean one; return run ids."""
+    """Start the recorded runs, deliver the conflicting push; return run ids. Marking a pull request
+    ready for review starts CI and Full CI; a push starts CI alone."""
     repo = Repository(workflows)
     runs = {}
     runs["staging"] = repo.push(STAGING, STAGING_SHA)["ci.yaml"]
     main = repo.push("refs/heads/main", MAIN_SHA)
     runs["release"], runs["main tip"] = main["release.yaml"], main["main-cache.yaml"]
-    other = repo.pull_request("synchronize", OTHER_PR, OTHER_HEAD, before="1" * 40)
+    other = repo.pull_request("ready_for_review", OTHER_PR, OTHER_HEAD)
     runs["other ci"], runs["other full"] = other["ci.yaml"], other["ci-full.yaml"]
-    replaced = repo.pull_request("synchronize", PR, REPLACED, before="2" * 40, target_first=target_first)
+    replaced = repo.pull_request("ready_for_review", PR, REPLACED, target_first=target_first)
     runs["replaced ci"], runs["replaced full"] = replaced["ci.yaml"], replaced["ci-full.yaml"]
-    sibling = repo.pull_request("synchronize", SIBLING_PR, REPLACED, before="5" * 40)
+    sibling = repo.pull_request("ready_for_review", SIBLING_PR, REPLACED)
     runs["sibling ci"], runs["sibling full"] = sibling["ci.yaml"], sibling["ci-full.yaml"]
     repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True, target_first=target_first)
     return repo, runs
@@ -428,7 +429,7 @@ def replay(workflows, target_first):
 
 def clean_replay(workflows, target_first):
     repo = Repository(workflows)
-    before = repo.pull_request("synchronize", PR, CLEAN_BEFORE, before="3" * 40, target_first=target_first)
+    before = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE, target_first=target_first)
     after = repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, target_first=target_first)
     return repo, before, after
 
@@ -477,36 +478,43 @@ class ReplacedHeadTest(unittest.TestCase):
     def conflicting_push_cancels_the_replaced_head(self, workflows, target_first):
         repo, runs = replay(workflows, target_first)
         self.assertEqual("cancelled", repo.state(runs["replaced ci"]))
-        self.assertEqual("cancelled", repo.state(runs["replaced full"]))
 
     def nothing_else_is_cancelled(self, workflows, target_first):
         repo, runs = replay(workflows, target_first)
-        for key in ("staging", "release", "main tip", "other ci", "other full", "sibling ci", "sibling full"):
+        for key in ("replaced full", "staging", "release", "main tip", "other ci", "other full", "sibling ci",
+                    "sibling full"):
             self.assertEqual("running", repo.state(runs[key]), key)
 
     def clean_push_keeps_the_new_head(self, workflows, target_first):
         repo, before, after = clean_replay(workflows, target_first)
         self.assertEqual("cancelled", repo.state(before["ci.yaml"]))
-        self.assertEqual("cancelled", repo.state(before["ci-full.yaml"]))
         self.assertEqual("running", repo.state(after["ci.yaml"]))
-        self.assertEqual("running", repo.state(after["ci-full.yaml"]))
+        self.assertEqual("running", repo.state(before["ci-full.yaml"]))
+        self.assertNotIn("ci-full.yaml", after)
 
     def current_head_gets_its_required_checks(self, workflows, target_first):
-        """ci.yaml's `ci` job and Full CI's `larger/ci` job start, and post the checks `ci` and
-        `Larger package tests / ci`, for every event that readies a head."""
+        """ci.yaml's `ci` job starts and posts the required check `ci` for every event that readies a
+        head. Full CI starts, and posts `Larger package tests / ci`, when a pull request opens, reopens
+        or becomes ready for review, and not on a push."""
         for action, before in (("opened", None), ("synchronize", CLEAN_BEFORE), ("reopened", None),
                                ("ready_for_review", None)):
             with self.subTest(action=action):
                 repo = Repository(workflows)
                 started = repo.pull_request(action, PR, CLEAN_AFTER, before=before, target_first=target_first)
-                for name, job, check in (("ci.yaml", "ci", "ci"), ("ci-full.yaml", "larger/ci", "Larger package tests / ci")):
-                    self.assertIn(name, started)
-                    self.assertEqual("running", repo.state(started[name]), name)
-                    self.assertIn(job, repo.runs[started[name]]["jobs"])
-                    self.assertIn(check, repo.runs[started[name]]["checks"])
+                self.assertIn("ci.yaml", started)
+                self.assertEqual("running", repo.state(started["ci.yaml"]))
+                self.assertIn("ci", repo.runs[started["ci.yaml"]]["jobs"])
+                self.assertIn("ci", repo.runs[started["ci.yaml"]]["checks"])
+                if action == "synchronize":
+                    self.assertNotIn("ci-full.yaml", started)
+                    continue
+                self.assertIn("ci-full.yaml", started)
+                self.assertEqual("running", repo.state(started["ci-full.yaml"]))
+                self.assertIn("larger/ci", repo.runs[started["ci-full.yaml"]]["jobs"])
+                self.assertIn("Larger package tests / ci", repo.runs[started["ci-full.yaml"]]["checks"])
 
     def force_push_back_keeps_the_restored_heads_runs(self, workflows, target_first):
-        """A -> B -> A: the runs of A's first push and of B end, and the runs of A's second push go on."""
+        """A -> B -> A: the CI runs of A's first push and of B end, and the run of A's second push goes on."""
         for conflict in (True, False):
             with self.subTest(middle_head_conflicts=conflict):
                 repo = Repository(workflows)
@@ -514,23 +522,31 @@ class ReplacedHeadTest(unittest.TestCase):
                 middle = repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict,
                                            target_first=target_first)
                 restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING, target_first=target_first)
-                for name in ("ci.yaml", "ci-full.yaml"):
-                    self.assertEqual("cancelled", repo.state(first[name]), name)
-                    if name in middle:
-                        self.assertEqual("cancelled", repo.state(middle[name]), name)
-                    self.assertEqual("running", repo.state(restored[name]), name)
+                self.assertEqual("cancelled", repo.state(first["ci.yaml"]))
+                if "ci.yaml" in middle:
+                    self.assertEqual("cancelled", repo.state(middle["ci.yaml"]))
+                self.assertEqual("running", repo.state(restored["ci.yaml"]))
 
-    def test_a_conflicting_push_cancels_the_replaced_heads_runs(self):
+    def full_ci_keeps_one_group_per_pull_request(self, workflows, target_first):
+        """A push leaves Full CI running; marking the pull request ready again replaces it."""
+        repo = Repository(workflows)
+        first = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE, target_first=target_first)
+        repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, target_first=target_first)
+        self.assertEqual("running", repo.state(first["ci-full.yaml"]))
+        again = repo.pull_request("ready_for_review", PR, CLEAN_AFTER, target_first=target_first)
+        self.assertEqual("cancelled", repo.state(first["ci-full.yaml"]))
+        self.assertEqual("running", repo.state(again["ci-full.yaml"]))
+
+    def test_a_conflicting_push_cancels_the_replaced_heads_ci_run(self):
         self.check_both_orders(self.conflicting_push_cancels_the_replaced_head, current_workflows())
 
-    def test_the_old_configuration_left_the_replaced_heads_runs_running(self):
+    def test_the_old_configuration_left_the_replaced_heads_ci_run_running(self):
         repo, runs = replay(old_workflows(), False)
         self.assertEqual("running", repo.state(runs["replaced ci"]))
-        self.assertEqual("running", repo.state(runs["replaced full"]))
         with self.assertRaises(AssertionError):
             self.conflicting_push_cancels_the_replaced_head(old_workflows(), False)
 
-    def test_staging_release_main_and_other_pull_requests_keep_running(self):
+    def test_full_ci_staging_release_main_and_other_pull_requests_keep_running(self):
         self.check_both_orders(self.nothing_else_is_cancelled, current_workflows())
 
     def test_a_clean_push_cancels_the_old_head_and_keeps_the_new_one(self):
@@ -539,49 +555,52 @@ class ReplacedHeadTest(unittest.TestCase):
     def test_every_event_that_readies_a_head_starts_its_required_checks(self):
         self.check_both_orders(self.current_head_gets_its_required_checks, current_workflows())
 
-    def test_a_force_push_back_to_the_replaced_head_keeps_its_new_runs(self):
+    def test_a_force_push_back_to_the_replaced_head_keeps_its_new_run(self):
         self.check_both_orders(self.force_push_back_keeps_the_restored_heads_runs, current_workflows())
+
+    def test_full_ci_keeps_one_group_per_pull_request(self):
+        self.check_both_orders(self.full_ci_keeps_one_group_per_pull_request, current_workflows())
 
     def test_a_draft_push_cancels_the_ready_run_it_replaced_and_starts_no_ready_check(self):
         repo = Repository(current_workflows())
-        ready = repo.pull_request("synchronize", PR, CLEAN_BEFORE, before="3" * 40)
+        ready = repo.pull_request("ready_for_review", PR, CLEAN_BEFORE)
         draft = repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CLEAN_BEFORE, draft=True)
         self.assertEqual("cancelled", repo.state(ready["ci.yaml"]))
-        self.assertEqual("cancelled", repo.state(ready["ci-full.yaml"]))
         self.assertNotIn("ci", repo.runs[draft["ci.yaml"]]["jobs"])
-        self.assertEqual("skipped", repo.state(draft["ci-full.yaml"]))
+        self.assertNotIn("ci-full.yaml", draft)
         marked = repo.pull_request("ready_for_review", PR, CLEAN_AFTER)
         self.assertIn("ci", repo.runs[marked["ci.yaml"]]["jobs"])
         self.assertIn("larger/ci", repo.runs[marked["ci-full.yaml"]]["jobs"])
+        self.assertEqual("cancelled", repo.state(ready["ci-full.yaml"]))
         self.assertEqual("running", repo.state(marked["ci-full.yaml"]))
 
     def test_known_limit_a_late_cancel_after_a_force_push_back_cancels_the_restored_head(self):
         """Not covered, and narrower than main. A -> conflicting B -> A, with B's events delivered after
-        A's second push: B's cancel ends the restored head's runs, which then show only cancelled `ci`
-        runs until someone reruns all jobs. main keeps them, since a conflicting B starts no run there;
-        main loses them only when B is clean and B's run comes late."""
-        def restored_states(workflows, conflict):
+        A's second push: B's cancel ends the restored head's CI run, which then shows only a cancelled
+        `ci` until someone reruns all jobs. main keeps it, since a conflicting B starts no run there;
+        main loses it only when B is clean and B's run comes late."""
+        def restored_state(workflows, conflict):
             repo = Repository(workflows)
             repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
             restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING)
             repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict)
-            return [repo.state(restored[name]) for name in ("ci.yaml", "ci-full.yaml")]
-        self.assertEqual(["cancelled", "cancelled"], restored_states(current_workflows(), True))
-        self.assertEqual(["running", "running"], restored_states(old_workflows(), True))
-        self.assertEqual(["cancelled", "cancelled"], restored_states(current_workflows(), False))
-        self.assertEqual(["cancelled", "cancelled"], restored_states(old_workflows(), False))
+            return repo.state(restored["ci.yaml"])
+        self.assertEqual("cancelled", restored_state(current_workflows(), True))
+        self.assertEqual("running", restored_state(old_workflows(), True))
+        self.assertEqual("cancelled", restored_state(current_workflows(), False))
+        self.assertEqual("cancelled", restored_state(old_workflows(), False))
 
     def test_known_limit_an_early_cancel_leaves_the_old_run_going(self):
-        """Not covered, and narrower than main. B's cancel arrives before A's runs take their groups:
-        A's runs go on after a later clean push C, which on main would have cancelled them."""
-        def old_states(workflows):
+        """Not covered, and narrower than main. B's cancel arrives before A's run takes its group: A's
+        run goes on after a later clean push C, which on main would have cancelled it."""
+        def old_state(workflows):
             repo = Repository(workflows)
             repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True)
             first = repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
             repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CONFLICTING)
-            return [repo.state(first[name]) for name in ("ci.yaml", "ci-full.yaml")]
-        self.assertEqual(["running", "running"], old_states(current_workflows()))
-        self.assertEqual(["cancelled", "cancelled"], old_states(old_workflows()))
+            return repo.state(first["ci.yaml"])
+        self.assertEqual("running", old_state(current_workflows()))
+        self.assertEqual("cancelled", old_state(old_workflows()))
 
     def test_group_names_match_without_regard_to_case(self):
         holder = {"on": {"push": None}, "concurrency": {"group": "Probe-A"}, "jobs": {"hold": {}}}
@@ -617,10 +636,13 @@ class MutationTest(unittest.TestCase):
                 check(ReplacedHeadTest(), workflows, target_first)
 
     def test_a_canceller_keyed_on_the_new_head_cancels_the_current_head(self):
-        new_head = "${{ github.event.pull_request.head.sha }}"
         self.fails(ReplacedHeadTest.clean_push_keeps_the_new_head, {
-            "ci-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
-            "ci-full-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
+            "ci-replaced-head.yaml": [("${{ github.event.before }}", "${{ github.event.pull_request.head.sha }}")],
+        })
+
+    def test_a_canceller_keyed_on_the_new_head_cancels_the_restored_head(self):
+        self.fails(ReplacedHeadTest.force_push_back_keeps_the_restored_heads_runs, {
+            "ci-replaced-head.yaml": [("${{ github.event.before }}", "${{ github.event.pull_request.head.sha }}")],
         })
 
     def test_a_ready_group_keyed_on_the_pull_request_alone_lets_the_canceller_hit_the_new_head(self):
@@ -628,12 +650,6 @@ class MutationTest(unittest.TestCase):
             "ci.yaml": [("format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
                          "format('ci-pr-{0}', github.event.pull_request.number)")],
             "ci-replaced-head.yaml": [("-${{ github.event.before }}", "")],
-            "ci-full-replaced-head.yaml": [("-${{ github.event.before }}", "")],
-        })
-
-    def test_a_full_ci_canceller_without_the_selection_prefix_misses_full_ci(self):
-        self.fails(ReplacedHeadTest.conflicting_push_cancels_the_replaced_head, {
-            "ci-full-replaced-head.yaml": [("group: larger-ci-pr-", "group: ci-pr-")],
         })
 
     def test_a_canceller_that_does_not_cancel_in_progress_misses_the_replaced_head(self):
@@ -641,12 +657,16 @@ class MutationTest(unittest.TestCase):
             "ci-replaced-head.yaml": [("cancel-in-progress: true", "cancel-in-progress: false")],
         })
 
+    def test_a_canceller_without_the_ci_prefix_misses_the_replaced_head(self):
+        self.fails(ReplacedHeadTest.conflicting_push_cancels_the_replaced_head, {
+            "ci-replaced-head.yaml": [("group: ci-pr-", "group: larger-ci-pr-")],
+        })
+
     def test_groups_without_the_pull_request_number_cancel_another_pull_request_of_the_same_head(self):
         self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
             "ci.yaml": [("format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)",
                          "format('ci-pr-{0}', github.event.pull_request.head.sha)")],
             "ci-replaced-head.yaml": [("${{ github.event.pull_request.number }}-", "")],
-            "ci-full-replaced-head.yaml": [("${{ github.event.pull_request.number }}-", "")],
         })
 
     def test_staging_runs_in_pull_request_groups_would_be_cancelled(self):
@@ -656,6 +676,11 @@ class MutationTest(unittest.TestCase):
             "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}", "ci-pr--")],
         })
 
+    def test_a_canceller_aimed_at_the_full_ci_group_would_cancel_full_ci(self):
+        self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
+            "ci-replaced-head.yaml": [("ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}",
+                                       "larger-ci-pr-${{ github.event.pull_request.number }}")],
+        })
 
     def test_a_canceller_aimed_at_the_release_group_would_cancel_the_release(self):
         self.fails(ReplacedHeadTest.nothing_else_is_cancelled, {
@@ -669,29 +694,27 @@ class MutationTest(unittest.TestCase):
                                        "Legion-Main-Cache")],
         })
 
+    def test_full_ci_with_a_group_per_head_is_not_replaced_when_marked_ready_again(self):
+        self.fails(ReplacedHeadTest.full_ci_keeps_one_group_per_pull_request, {
+            "ci.yaml": [("inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || ", "")],
+        })
+
     def test_a_ci_job_that_never_starts_leaves_the_head_without_its_required_check(self):
         self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
             "ci.yaml": [("      (!cancelled() ||", "      false && (!cancelled() ||")],
-        })
-
-    def test_workflows_without_ready_for_review_leave_a_readied_head_without_checks(self):
-        types = "types: [opened, synchronize, reopened, ready_for_review]"
-        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
-            "ci.yaml": [(types, "types: [opened, synchronize, reopened]")],
-            "ci-full.yaml": [(types, "types: [opened, synchronize, reopened]")],
-        })
-
-    def test_a_canceller_keyed_on_the_new_head_cancels_the_restored_head(self):
-        new_head = "${{ github.event.pull_request.head.sha }}"
-        self.fails(ReplacedHeadTest.force_push_back_keeps_the_restored_heads_runs, {
-            "ci-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
-            "ci-full-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
         })
 
     def test_a_renamed_ci_check_leaves_the_head_without_its_required_check(self):
         self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
             "ci.yaml": [("&& 'ci' || 'ci (not run)'", "&& 'renamed-ci' || 'ci (not run)'")],
         })
+
+    def test_workflows_without_ready_for_review_leave_a_readied_head_without_checks(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci.yaml": [("types: [opened, synchronize, reopened, ready_for_review]", "types: [opened, synchronize, reopened]")],
+            "ci-full.yaml": [("types: [opened, reopened, ready_for_review]", "types: [opened, reopened]")],
+        })
+
 
 if __name__ == "__main__":
     unittest.main()
