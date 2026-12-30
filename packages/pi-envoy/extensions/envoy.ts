@@ -7247,8 +7247,7 @@ function installAgentStream(
       vars.agentStreamControl === subscription &&
       vars.agentStreamControlSession === session &&
       !natsConnectionReplaced({ vars, transport }) &&
-      !transport.isClosed() &&
-      sessionOpen(session);
+      !transport.isClosed();
     const warn = (error: unknown): void => {
       logger.warn("envoy: agent stream control message failed", {
         error: messageFor(error),
