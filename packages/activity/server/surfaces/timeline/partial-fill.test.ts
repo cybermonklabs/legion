@@ -199,9 +199,16 @@ test("a fill in parts writes the same rows as one whole write", async () => {
 
     // A cost of about 10.5 hours inside the budget: the refresh writes the newest 10 hours.
     storeCost(parts.db, 10_000 / 10.5);
-    const published = await parts.refresh(sources(), cut, signal, steps, {
-      surfaceBudgetMs: 25_000,
-    });
+    const published = await parts.refresh(
+      { ...sources(), async proveReplica() {} },
+      cut,
+      signal,
+      steps,
+      { surfaceBudgetMs: 25_000 }
+    );
+    const proof = parts.db.query("SELECT replica_proof_generation_id FROM generation");
+    const inherited = proof.values();
+    expect(inherited).toEqual([[expect.stringContaining(published.id)]]);
     expect(surfacePreparation(parts.db, timelineSurface)).toMatchObject({
       generation: published.id,
       failedAt: null,
@@ -221,6 +228,7 @@ test("a fill in parts writes the same rows as one whole write", async () => {
     for (const checkpoint of checkpoints.slice(1, -1)) expect((checkpoint ?? 0) % day).toBe(0);
     expect(checkpoints.at(-1)).toBeNull();
     expect(rowsByTable(parts.db)).toEqual(wanted);
+    expect(proof.values()).toEqual(inherited);
     expect(preparedTargets(parts.db, published.id, cut.from)).toBe(true);
   } finally {
     reader?.close();

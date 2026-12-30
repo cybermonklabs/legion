@@ -20,7 +20,8 @@ export class StoreResponseError extends Error {
   constructor(
     readonly status: number,
     readonly clickHouseCode?: number,
-    readonly storeText = ""
+    readonly storeText = "",
+    readonly replicaBackend?: string
   ) {
     super(
       clickHouseCode === undefined
@@ -657,7 +658,8 @@ export function createReader(
         throw new StoreResponseError(
           response.status,
           code && /^\d+$/.test(code) ? Number(code) : undefined,
-          await errorText(response)
+          await errorText(response),
+          response.headers.get("X-ClickHouse-Server-Display-Name") ?? undefined
         );
       }
       if (!response.body) throw new StoreAnswerError("The activity store returned no answer body.");
