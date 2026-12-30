@@ -233,6 +233,7 @@ A webhook listener logs the WARN line `CI copy stream identity: a read answered 
    join ci_event_positions p on p.durable = 'dispatch-ci-copies' and p.worker = 0
    where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
        = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+     and d.answered_through < d.raw_seq
      and u.raw_stream = 'ENVOY_CI_COPIES'
      and p.stream_epoch = extract(epoch from regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000
      and u.stream_epoch < p.stream_epoch
