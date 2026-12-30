@@ -200,10 +200,11 @@ type NumberedUses struct {
 // missing than one answer takes, Dispatch resets to After, and the next message shows the rest. The
 // second kind comes only in the answer to a message that reaches its BrokerNewest, since a row can name
 // an earlier one that a later message would show as missing. The broker refuses it in any other answer.
-// BrokerComplete and OwnComplete say that the broker lacks no row once it has stored this answer. Only
-// a message that reaches its BrokerNewest can have BrokerComplete, since a later one shows the rest of
-// the range. A null EffectiveOn leaves the broker's last answer about the row rules in force, and
-// changes nothing else. MissingOwn asks for rows of Dispatch's own.
+// BrokerComplete and OwnComplete say that the broker has every row that Dispatch holds, of its own and
+// of Dispatch's, once it has stored this answer. Only a message that reaches its BrokerNewest can have
+// BrokerComplete, since a later one shows the rest of the range. A null EffectiveOn leaves the broker's
+// last answer about the row rules in force, and changes nothing else. MissingOwn asks for rows of
+// Dispatch's own.
 type UseConfirmation struct {
 	// Confirmed is the last number of the broker's record that Dispatch has stored without a gap.
 	Confirmed int64 `json:"confirmed"`

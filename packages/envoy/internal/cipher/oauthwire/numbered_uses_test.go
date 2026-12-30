@@ -123,6 +123,7 @@ func TestABrokerTakesBackOnlyRowsThatItsMessageShowsAsMissing(t *testing.T) {
 		{"complete on an earlier page", earlierPage, []int64{7}, 20, true, false},
 		{"complete on an earlier page with no gap", earlierPage, nil, 20, true, false},
 		{"complete on an earlier page with a row above the newest", earlierPage, []int64{25}, 25, true, false},
+		{"complete on an earlier page with a newest below the message's", earlierPage, nil, 10, true, false},
 		{"a row that a later page answers for", earlierPage, []int64{15}, 20, false, false},
 		{"a row above the newest on an earlier page", earlierPage, []int64{25}, 25, false, false},
 	} {

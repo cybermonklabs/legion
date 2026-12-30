@@ -235,7 +235,10 @@ func exchangeForms() []exchangeForm {
 			if len(long) <= oauthwire.MaxUseAnswerBytes {
 				h.t.Fatalf("the answer has %d bytes, and the broker reads %d", len(long), oauthwire.MaxUseAnswerBytes)
 			}
-			h.dispatch.rowsEach, h.dispatch.ownEach = 200, 200
+			for number := int64(201); number <= 2*oauthwire.MaxNumberedUses; number++ {
+				delete(h.dispatch.rows, number)
+				delete(h.dispatch.own, number)
+			}
 			return []string{long}
 		}},
 		{"a text that PostgreSQL cannot store", func(h *useHistory) (refused []string) {
