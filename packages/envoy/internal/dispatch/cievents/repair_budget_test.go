@@ -54,115 +54,74 @@ const lateRepo = "late"
 
 const movedAccount = "acme"
 
-// The allowance of one installation for one pass, from its REST core window: what the window
-// leaves under 9,000 used, 60% of 15,000, and over the other callers' pace until the reset, spread
-// over the passes left, between 100 and 1,000, at a pass every 5 minutes, and never more than the
-// window leaves under 9,000. Each row's want is worked by hand: with 3,000 used, 1,000 of them the
-// repair's, 30 minutes to the reset, 6,000 under 9,000 less the others' 2,000 again over 6 passes is
-// 666; with 500 used in a window 2 minutes old, which counts as a pass old, 8,500 less 500 × 58 / 5
-// over 12 passes is 225; with 8,990 used, 10 are left under 9,000, under the floor, and at or past
-// 9,000 the allowance is 0. The controls: the near-ceiling row would read 1,000 if the ceiling were
-// left out, the row 10 under it would read 100 and the rows at and past it 100 if the floor
-// overrode the ceiling, the row at 9,000 would read 100 with a ceiling of 70%, and the row with the
-// repair's own reads would read 500 if they counted as the other callers'.
-func TestTheRepairAllowanceFollowsTheInstallationsWindow(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 18, 12, 30, 0, 0, time.UTC)
-	window := func(used int, untilReset time.Duration) githubrate.Window {
-		return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used, Remaining: gitHubLimit - used, Reset: now.Add(untilReset)}
-	}
-	for _, row := range []struct {
-		name   string
-		window githubrate.Window
-		own    int
-		want   int
-	}{
-		{name: "no window seen", want: 100},
-		{name: "a window with no used count", window: window(0, 10*time.Minute), want: 100},
-		{name: "a window past its reset", window: window(1000, -time.Minute), want: 100},
-		{name: "a full budget two passes before the reset", window: window(1000, 10*time.Minute), want: 1000},
-		{name: "the repair's own reads are not the others' pace", window: window(3000, 30*time.Minute), own: 1000, want: 666},
-		{name: "the others' pace with no reads of the repair", window: window(3000, 30*time.Minute), want: 500},
-		{name: "a window younger than a pass", window: window(500, 58*time.Minute), want: 225},
-		{name: "near the ceiling", window: window(8800, 5*time.Minute), want: 100},
-		{name: "10 under the ceiling", window: window(8990, 5*time.Minute), want: 10},
-		{name: "at the ceiling", window: window(9000, 20*time.Minute), want: 0},
-		{name: "past the ceiling", window: window(12000, 20*time.Minute), want: 0},
-		{name: "10 remaining", window: window(14990, 20*time.Minute), want: 0},
-	} {
-		if got := repairAllowance(row.window, row.own, now, reconcileInterval); got != row.want {
-			t.Errorf("%s: allowance %d, want %d", row.name, got, row.want)
-		}
-	}
-}
-
-// The drain of the worst outage Dispatch repairs, at the 18 December peak, under the deployed
-// limits, as a model whose inputs Dispatch's own records measured. Dispatch repairs after an outage
-// of up to 24 hours; with the reader 1 hour behind when it starts, 13 hours of copies expire, and a
-// receipt's 72 hours count from its storage, so the oldest missed object has 72 - 25 = 47 hours
-// left when Dispatch resumes and the newest 60. Objects: about 110,000 missed, split as
-// the busiest 13 hours of that day split the CI objects Dispatch recorded, 58,580 of 66,930 workflow
-// jobs and run attempts installation A's, so 96,275 owed to A, with the lighter load, and 13,725 to
-// B. Requests: each object is one read, plus GitHub's redirects at the rate Dispatch counted them,
-// 21 of 390,055 installation and App calls on 24 and 25 December, plus for each installation a
-// token mint an hour and an installation lookup for each active repository every 10 minutes, the
-// cache's life: 22 repositories of A and 4 of B had CI deliveries in the 13 hours. Receipts: 3.08 an
-// object, 67,242 workflow-run deliveries for 21,834 run attempts in those hours, so the scan's 4 rows
-// a request hold a pass's reads. Background: every other caller spends each installation's busiest
-// charged hour, 5,391 and 8,342 of 15,000, evenly, each request counted when it is sent; the busiest
-// windows Dispatch recorded on 24 and 25 December were 5,349 and 8,338. Caps: the allowance a pass
-// gives each installation (repairAllowance), the floor of 100 yielding to the ceiling, at most
-// 1,000; each request admitted by the check before it (atCeiling) against the window as GitHub's
-// answer to the request before it names it, every caller's requests sent before it counted; a pace
-// of 100 ms a request after the first 6; and the delivery reconcile's 5 minutes, the pass's
-// deadline, waited after each pass that takes 60 s for the reconcile's other steps plus its paced
-// requests; the allowance spreads the budget at a pass every 5 minutes. Dispatch resumes at each
-// quarter of the hour of each window. Each installation's objects were stored evenly over the 13
-// hours and are read in receipt order, so each has its own deadline, 47 hours after the resume plus
-// its storage's offset, and a pass's reads count as applied when the pass ends; every object must be
-// applied before its deadline. The budget, in numbers of its own: each request of the repair goes
-// while its window has fewer than 9,000 used, 60% of 15,000, and every window's total at its reset,
-// every caller's requests of the window and the repair's sent in it, is under 10,500, 70%. The 1,500
-// between are for the requests of other callers that no answer has shown the repair when it checks,
-// which this model, counting each request as it is sent, does not have. The requests per object are
-// the model's output. The control runs the old fixed 100 requests a pass, shared by both
-// installations, through the same model, which must leave an object owed past its deadline, and the
-// test names that object.
+// The drain of the worst outage Dispatch repairs, as a model whose inputs Dispatch's own records
+// measured. Dispatch repairs after an outage of up to 24 hours; with the reader 1 hour behind when it
+// starts, 13 hours of copies expire, and a receipt's 72 hours count from its storage, so the oldest
+// missed object has 72 - 25 = 47 hours left when Dispatch resumes and the newest 60. Objects: about
+// 110,000 missed, split as the busiest 13 hours of 18 December split the CI objects Dispatch recorded,
+// 58,580 of 66,930 workflow jobs and run attempts installation A's, so 96,275 owed to A and 13,725 to
+// B. Requests: each object is one read, plus GitHub's redirects at the rate Dispatch counted them, 21
+// of 390,055 installation and App calls on 24 and 25 December, plus for each installation a token mint
+// an hour and an installation lookup for each active repository every 10 minutes, the cache's life: 22
+// repositories of A and 4 of B had CI deliveries in the 13 hours. Receipts: 3.08 an object, 67,242
+// workflow-run deliveries for 21,834 run attempts in those hours, so the scan's 4 rows a request hold a
+// pass's reads. Every other caller spends what the callers that run while the CI lane serves spend in
+// their busiest hour (servingLoad), evenly. The passes run when production's delivery reconcile ran
+// them in seven days (testdata/repair_passes.txt), and each read takes 300 ms. Dispatch resumes at the
+// start of those days and two days in, at each quarter of the hour of each window.
+//
+// The rule is the repair's own (repairRoom), asked before each request against the window as GitHub's
+// answer to the request before it names it. Each installation's objects were stored evenly over the 13
+// hours and are read in receipt order, so each has its own deadline, 47 hours after the resume plus its
+// storage's offset, and a pass's reads count as applied when the pass ends; every object must be
+// applied before its deadline. The budget, in numbers of its own: each request of the repair goes while
+// its window has fewer than 9,000 used, 60% of 15,000, and every window's total at its reset, every
+// caller's requests and the repair's, is under 10,500, 70%. The control runs one hundred requests a
+// pass, shared by both installations, through the same model, which must leave an object owed past its
+// deadline, and the test names that object.
 func TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot(t *testing.T) {
 	t.Parallel()
 	const oldest, lost = 72*time.Hour - 24*time.Hour - time.Hour, 13 * time.Hour
+	recorded := productionPasses(t)
 	installations := []drainInstallation{
-		{name: "A", objects: 96275, othersPerHour: 5391, repositories: 22},
-		{name: "B", objects: 13725, othersPerHour: 8342, repositories: 4},
+		{name: "A", objects: 96275, othersPerHour: servingLoad.restA, repositories: 22},
+		{name: "B", objects: 13725, othersPerHour: servingLoad.restB, repositories: 4},
 	}
 	inside := func(name string, rule recoveryRule) (drained, underCeiling, underLine bool, late []string) {
 		drained, underCeiling, underLine = true, true, true
-		for _, into := range []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 45 * time.Minute} {
-			got := drainOutage(installations, rule, fiveMinutesApart, into, oldest, lost)
-			t.Logf("%s, resumed %s into each window: drained %t in %s over %d passes, the least time a receipt had left when its"+
-				" object was applied %s, %.4f requests an object; the most used at a request of the repair: %d of %s's 15,000"+
-				" and %d of %s's; busiest window at its reset: the repair %d and every caller %d of %s's 15,000, the repair %d"+
-				" and every caller %d of %s's; a request at or past 9,000 used: %t; a window at or past 10,500 at its reset: %t",
-				name, into, got.done, got.took, got.passes, got.leastLeft, got.requestsPerObject(),
-				got.mostAtSend[0], installations[0].name, got.mostAtSend[1], installations[1].name,
-				got.peakOwn[0], got.peakTotal[0], installations[0].name, got.peakOwn[1], got.peakTotal[1], installations[1].name,
-				got.pastCeiling, got.pastLine)
-			if got.late != "" {
-				t.Logf("%s, resumed %s into each window: %s", name, into, got.late)
-				late = append(late, got.late)
+		for _, resume := range []time.Duration{0, 48 * time.Hour} {
+			for _, into := range []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 45 * time.Minute} {
+				got := drainOutage(installations, rule, recordedDrain(recorded, resume), into, oldest, lost)
+				when := fmt.Sprintf("%s, resumed %s into the passes and %s into each window", name, resume, into)
+				t.Logf("%s: drained %t in %s over %d passes, the least time a receipt had left when its"+
+					" object was applied %s, %.4f requests an object; the most used at a request of the repair: %d of %s's 15,000"+
+					" and %d of %s's; busiest window at its reset: the repair %d and every caller %d of %s's 15,000, the repair %d"+
+					" and every caller %d of %s's; a request at or past 9,000 used: %t; a window at or past 10,500 at its reset: %t",
+					when, got.done, got.took, got.passes, got.leastLeft, got.requestsPerObject(),
+					got.mostAtSend[0], installations[0].name, got.mostAtSend[1], installations[1].name,
+					got.peakOwn[0], got.peakTotal[0], installations[0].name, got.peakOwn[1], got.peakTotal[1], installations[1].name,
+					got.pastCeiling, got.pastLine)
+				if got.late != "" {
+					late = append(late, when+": "+got.late)
+				}
+				drained = drained && got.done && got.late == ""
+				underCeiling = underCeiling && !got.pastCeiling
+				underLine = underLine && !got.pastLine
 			}
-			drained = drained && got.done && got.late == ""
-			underCeiling = underCeiling && !got.pastCeiling
-			underLine = underLine && !got.pastLine
 		}
 		return drained, underCeiling, underLine, late
 	}
-	if drained, underCeiling, underLine, late := inside("the budgeted allowance", forecastRule()); !drained || !underCeiling || !underLine {
-		t.Errorf("the budgeted allowance applied every object before its receipt expired: %t (%v); sent every request under"+
-			" 9,000 used: %t; left every window under 10,500 at its reset: %t", drained, late, underCeiling, underLine)
+	drained, underCeiling, underLine, late := inside("the repair's rule", branchRule(oneEach))
+	if !underCeiling || !underLine {
+		t.Errorf("the repair's rule sent every request under 9,000 used: %t; left every window under 10,500 at its reset: %t",
+			underCeiling, underLine)
 	}
-	if drained, _, _, late := inside("control: the fixed 100 a pass", mainRule()); drained || len(late) == 0 {
-		t.Errorf("control: the fixed 100 requests a pass applied every object before its receipt expired, so the check cannot tell the limits apart")
+	if !drained {
+		t.Errorf("the repair's rule left objects owed when their receipts expired: %s", strings.Join(late, "; "))
+	}
+	if drained, _, _, late := inside("control: one hundred a pass for both", mainRule()); drained || len(late) == 0 {
+		t.Errorf("control: one hundred requests a pass for both installations applied every object before its receipt expired," +
+			" so the check cannot tell the limits apart")
 	}
 }
 
@@ -178,21 +137,13 @@ type drainPass struct {
 }
 
 type drainPasses struct {
-	next       func(ended time.Duration) drainPass
-	otherSteps time.Duration
-	readTakes  time.Duration
+	next      func(ended time.Duration) drainPass
+	readTakes time.Duration
 }
-
-var fiveMinutesApart = drainPasses{otherSteps: time.Minute, next: func(ended time.Duration) drainPass {
-	if ended == 0 {
-		return drainPass{}
-	}
-	return drainPass{at: ended + reconcileInterval}
-}}
 
 func (p drainPasses) sentAfter(form readForm, request, installations int) time.Duration {
 	switch {
-	case p.readTakes == 0 || form.readers == readersOfTheForecast:
+	case form.readers == readersOfTheForecast:
 		return time.Duration(max(request-readersOfTheForecast+1, 0)) * CIRepairReadPace
 	case form.wholePass:
 		return time.Duration(request*installations) * p.readTakes
@@ -400,7 +351,7 @@ func drainOutage(installations []drainInstallation, rule recoveryRule, passes dr
 			began = append(began, at)
 		}
 		result.passes++
-		took := passes.otherSteps + passes.sentAfter(rule.form, max(most-1, 0), owing) + passes.readTakes
+		took := passes.sentAfter(rule.form, max(most-1, 0), owing) + passes.readTakes
 		for i := range installations {
 			if reads[i] != 0 || late[i] != 0 || owed[i] != 0 {
 				applied(i, firstRead[i], reads[i], at.Add(took))
@@ -434,6 +385,7 @@ type budgetAccount struct {
 	flaky          int
 	late           int
 	statuses       int
+	isStatus       func(n int) bool
 	used           int
 	graphQLUsed    int
 	reset          time.Time
@@ -449,36 +401,31 @@ type budgetCounts struct {
 }
 
 type budgetGitHub struct {
-	t             *testing.T
-	latency       time.Duration
-	mu            sync.Mutex
-	accounts      map[string]*budgetAccount
-	byID          map[int64]*budgetAccount
-	counts        map[string]*budgetCounts
-	inFlight      map[string]int
-	objects       map[string]int
-	arrivals      map[string][]time.Time
-	failing       bool
-	limitedLookup string
-	moved         map[string]bool
-	hops          map[string]int
-	dropped       map[string]bool
-	mismatched    map[string]bool
-	serverError   map[string]bool
-	stalled       string
-	onRedirect    func()
-	redirectDelay time.Duration
-	limited       map[string]bool
-	altRepo       string
-	altID         int64
-	holdForLimit  bool
-	limitAnswered chan struct{}
-	answeredLimit sync.Once
-	limitHeld     int
-	limitReady    chan struct{}
-	heldForLimit  sync.Once
-	refuse        func(http.ResponseWriter)
-	rateLimitFail bool
+	t              *testing.T
+	latency        time.Duration
+	mu             sync.Mutex
+	accounts       map[string]*budgetAccount
+	byID           map[int64]*budgetAccount
+	counts         map[string]*budgetCounts
+	inFlight       map[string]int
+	objects        map[string]int
+	arrivals       map[string][]time.Time
+	failing        bool
+	limitedLookup  string
+	moved          map[string]bool
+	hops           map[string]int
+	dropped        map[string]bool
+	mismatched     map[string]bool
+	serverError    map[string]bool
+	stalled        string
+	onRedirect     func()
+	redirectDelay  time.Duration
+	limited        map[string]bool
+	altRepo        string
+	altID          int64
+	refuse         func(http.ResponseWriter)
+	readingsToFail int
+	cutAt          func(id string) bool
 }
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -577,7 +524,7 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			delete(g.limited, id)
 			g.counts[account].limits++
 		}
-		answered, holdForLimit, ready, refuse := g.limitAnswered, g.holdForLimit, g.limitReady, g.refuse
+		refuse := g.refuse
 		g.mu.Unlock()
 		if dropped {
 			w.Header().Set("Content-Length", "1000")
@@ -586,34 +533,12 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if limited {
-			if holdForLimit {
-				select {
-				case <-ready:
-				case <-r.Context().Done():
-				case <-time.After(5 * time.Second):
-				}
-			}
 			if refuse != nil {
 				refuse(w)
 			} else {
 				githubtest.WriteSecondaryLimit(w, "1")
 			}
-			g.answeredLimit.Do(func() { close(answered) })
 			return
-		}
-		if holdForLimit {
-			g.mu.Lock()
-			g.limitHeld++
-			held := g.limitHeld
-			g.mu.Unlock()
-			if held >= CIRepairReadWorkers-1 {
-				g.heldForLimit.Do(func() { close(ready) })
-			}
-			select {
-			case <-answered:
-			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
-			}
 		}
 		g.mu.Lock()
 		a, ok := g.accounts[account]
@@ -631,10 +556,23 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				close(a.held)
 			}
 		}
+		cut := g.cutAt != nil && g.cutAt(id)
 		g.mu.Unlock()
 		if !ok || repo == removedRepo {
 			g.t.Errorf("a read of %s, whose repository the App cannot read", r.URL.Path)
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if cut {
+			g.mu.Lock()
+			g.inFlight[account]--
+			g.counts[account].reads++
+			g.objects[id]++
+			g.mu.Unlock()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 			return
 		}
 		if a.holdFirst > 0 {
@@ -711,7 +649,8 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.counts[a.name].rateLimits++
 			core, graphQL = a.used, a.graphQLUsed
 		}
-		fail := g.rateLimitFail
+		fail := g.readingsToFail > 0
+		g.readingsToFail = max(g.readingsToFail-1, 0)
 		g.mu.Unlock()
 		if !ok {
 			g.t.Errorf("GET /rate_limit with a token of no installation: %q", r.Header.Get("Authorization"))
@@ -787,6 +726,9 @@ type budgetRig struct {
 	logs      *logtest.Buffer
 	owedLines int
 	metrics   *metrics.Registry
+	bus       *bus.Client
+	githubURL string
+	limits    githubapp.Limits
 }
 
 func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *budgetRig {
@@ -796,9 +738,10 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	rig := &budgetRig{t: t, pool: database.Pool, logs: &logtest.Buffer{}, metrics: metrics.New()}
+	rig := &budgetRig{t: t, pool: database.Pool, logs: &logtest.Buffer{}, limits: setup.limits}
 	_, url := testnats.Start(t)
 	busClient := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	rig.bus = busClient
 	js, err := busClient.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -843,6 +786,8 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 			kind, statusName = contracts.GithubStatusKind, "ci/"+strconv.FormatInt(id, 10)
 		case n <= a.late+a.statuses:
 			repo = a.name + "/" + lateRepo
+		case a.isStatus != nil && a.isStatus(a.objects+a.late+a.statuses-n):
+			kind, statusName = contracts.GithubStatusKind, "ci/"+strconv.FormatInt(id, 10)
 		}
 		left[a.name]--
 		repos, kinds, contexts = append(repos, repo), append(kinds, kind), append(contexts, statusName)
@@ -924,14 +869,21 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	rig.github = &budgetGitHub{t: t, latency: setup.latency, accounts: map[string]*budgetAccount{}, byID: map[int64]*budgetAccount{},
 		counts: map[string]*budgetCounts{}, inFlight: map[string]int{}, objects: map[string]int{}, arrivals: map[string][]time.Time{},
 		moved: map[string]bool{}, hops: map[string]int{}, dropped: map[string]bool{}, mismatched: map[string]bool{},
-		limited: map[string]bool{}, limitAnswered: make(chan struct{}), limitReady: make(chan struct{})}
+		limited: map[string]bool{}}
 	for _, a := range accounts {
 		rig.github.accounts[a.name], rig.github.byID[a.id], rig.github.counts[a.name] = a, a, &budgetCounts{}
 	}
-	base := githubtest.Server(t, githubtest.Spec{Handle: rig.github.serve})
+	rig.githubURL = githubtest.Server(t, githubtest.Spec{Handle: rig.github.serve})
+	rig.startProcess()
+	return rig
+}
+
+func (rig *budgetRig) startProcess() {
+	t := rig.t
+	t.Helper()
 	_, key := githubtest.Key(t)
 	counter := githubrate.NewCounter()
-	if holds, ok := setup.limits.(*budgetHolds); ok {
+	if holds, ok := rig.limits.(*budgetHolds); ok {
 		counter = githubrate.NewCounterWithClock(func() time.Time {
 			holds.mu.Lock()
 			defer holds.mu.Unlock()
@@ -940,18 +892,19 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	options := []githubapp.Option{githubapp.WithRateCounter(counter),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
-	if setup.limits != nil {
-		options = append(options, githubapp.WithLimits(setup.limits))
+	if rig.limits != nil {
+		options = append(options, githubapp.WithLimits(rig.limits))
 	}
-	rig.client, err = githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base, options...)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, rig.githubURL, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: busClient, GitHub: rig.client, Readers: Readers(),
+	rig.client = client
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers(),
 		RawStream: cievidence.CopiesStream}, nil)
 	rig.step.Logger = slog.New(slog.NewJSONHandler(rig.logs, nil))
+	rig.metrics = metrics.New()
 	rig.step.RegisterMetrics(rig.metrics)
-	return rig
 }
 
 func (rig *budgetRig) seen(a *budgetAccount) {
@@ -1016,17 +969,16 @@ func requests(c budgetCounts) int {
 
 // Two installations' reads, against a fake GitHub that answers every read with the installation's
 // X-RateLimit-Limit, -Remaining, -Used and -Reset. A pass that has seen no answer of either sends
-// each the floor, 100 requests, its installation lookup and the token mint the scan makes before
-// its first read among them. A pass whose process has seen each window reads each installation's
-// allowance from it: acme, with 8,000 under the 9,000 ceiling and two passes to its reset, sends
-// the most, 1,000; widgets, whose window is 2 requests under the ceiling, sends those 2, the floor
-// yielding to the ceiling. Each installation's requests are its own allowance whatever the
-// other's. The control: the old step sends 100 requests a pass for both installations together.
+// each 100 requests, its installation lookup and the token mint the scan makes before its first read
+// among them. A pass whose process has seen each window checks each installation against its own:
+// acme, with 8,000 under the 9,000 ceiling, sends 100; widgets, whose window is 2 requests under the
+// ceiling, sends those 2. Each installation's requests are its own whatever the other's. The control:
+// a step that sends 100 requests a pass for both installations together sends each fewer.
 func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
 	rigOf := func(t *testing.T, widgetsUsed int) (*budgetRig, *budgetAccount, *budgetAccount) {
-		acme := &budgetAccount{name: "acme", id: 101, objects: 1200, used: 1000, reset: reset}
+		acme := &budgetAccount{name: "acme", id: 101, objects: 300, used: 1000, reset: reset}
 		widgets := &budgetAccount{name: "widgets", id: 202, objects: 300, used: widgetsUsed, reset: reset}
 		return newBudgetRig(t, budgetSetup{}, acme, widgets), acme, widgets
 	}
@@ -1038,7 +990,7 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 		sent := rig.github.taken()
 		for _, a := range []string{"acme", "widgets"} {
 			if got := requests(sent[a]); got != CIRepairReadsPerPass || sent[a].mints != 1 {
-				t.Errorf("%s's pass, with no window seen, sent %d requests (%+v), want the floor %d with one mint", a, got,
+				t.Errorf("%s's pass, with no window seen, sent %d requests (%+v), want %d with one mint", a, got,
 					sent[a], CIRepairReadsPerPass)
 			}
 		}
@@ -1051,9 +1003,9 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 		rig.step.ReadPace = time.Millisecond
 		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 		sent := rig.github.taken()
-		if got := requests(sent["acme"]); got != CIRepairMostReadsPerPass {
-			t.Errorf("acme's pass, with 8,000 under the ceiling two passes before its reset, sent %d requests, want the most, %d",
-				got, CIRepairMostReadsPerPass)
+		if got := requests(sent["acme"]); got != CIRepairReadsPerPass {
+			t.Errorf("acme's pass, with 8,000 under the ceiling two passes before its reset, sent %d requests, want %d",
+				got, CIRepairReadsPerPass)
 		}
 		if got := requests(sent["widgets"]); got != 2 {
 			t.Errorf("widgets' pass, with its window 2 requests under the ceiling, sent %d requests (%+v), want those 2",
@@ -1071,9 +1023,8 @@ func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
 // A pass at its bound reports, for each installation, what waits: one log line and the two gauges,
 // the distinct objects still owed and the seconds they take at the pass's allowance, a pass spacing
 // for each allowance's worth, where the spacing is at least the 5-minute interval. widgets' window
-// is 500 requests under the 9,000 ceiling, and the other callers' pace takes the rest of what it
-// gives, so each pass sends the floor of 100 reads (its token already minted) of its 250 objects:
-// 150 owed and two spacings after the first pass, 50 and one after the second, and after the third
+// is 500 requests under the 9,000 ceiling, so each pass sends 100 reads (its token already minted) of
+// its 250 objects: 150 owed and two spacings after the first pass, 50 and one after the second, and after the third
 // nothing owed and no series. Every unread receipt stays owed: the count the line names is the
 // database's unclaimed receipts. The control: the old step logs no such line.
 func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
@@ -1114,64 +1065,68 @@ func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
 	}
 }
 
-// A pass of 1,000 reads for each of two installations ends inside the reconcile's deadline, against
-// a fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250,
-// a 20 ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's
-// own Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two
-// against its deadline. Both windows are seen with the full budget four scaled passes before the
-// reset, so each allowance is 1,000, and both tokens are minted before the pass, so each request is
-// a read. The pace control: the transport admits an installation's requests after its first 6 at
-// least a pace apart, so any 10 of its reads after the first 6, 9 paces apart at admission, span at
-// least 8 paces from the first to the last to arrive, which leaves 1 pace for the time from
-// admission to arrival to vary by; the pool control: reads overlap, at most CIRepairReadWorkers of
-// one installation at once. The old step reads 100 a pass, one at a time.
-func TestAThousandReadPassEndsInsideTheReconcileDeadline(t *testing.T) {
+// A pass of 100 reads for each of two installations ends inside the reconcile's deadline, against a
+// fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250, a 20
+// ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
+// Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
+// its deadline. Both windows are seen and both tokens are minted before the pass, so each request is a
+// read. The pool control: at most CIRepairReadWorkers of one installation are at GitHub at once. The
+// pace control, where GitHub answers at once: the transport admits an installation's requests after its
+// first CIRepairReadWorkers at least a pace apart, so any 10 of its reads after those, 9 paces apart at
+// admission, span at least 8 paces from the first to the last to arrive, which leaves 1 pace for the
+// time from admission to arrival to vary by.
+func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
 	t.Parallel()
 	const scale = 5
-	reset := time.Now().Add(4 * time.Minute).Truncate(time.Second)
-	acme := &budgetAccount{name: "acme", id: 101, objects: 1050, used: 1, reset: reset}
-	widgets := &budgetAccount{name: "widgets", id: 202, objects: 1050, used: 1, reset: reset}
-	rig := newBudgetRig(t, budgetSetup{latency: 250 * time.Millisecond / scale}, acme, widgets)
-	rig.step.ReadPace = CIRepairReadPace / scale
-	rig.seen(acme)
-	rig.seen(widgets)
-	deadline := reconcileInterval / scale
-	began := time.Now()
-	rig.step.Run(t.Context(), began.Add(deadline))
-	took := time.Since(began)
-	t.Logf("the pass read %+v in %s of its %s deadline, %s at full time", rig.github.taken(), took, deadline, took*scale)
-	if took >= deadline {
-		t.Errorf("the pass took %s, past its %s deadline", took, deadline)
-	}
-	for _, a := range []*budgetAccount{acme, widgets} {
-		got := rig.github.taken()[a.name]
-		if got.reads != CIRepairMostReadsPerPass || got.mints != 0 || got.lookups != 0 {
-			t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
-				got.lookups, CIRepairMostReadsPerPass)
-		}
-		if got.mostInFlight < 2 || got.mostInFlight > CIRepairReadWorkers {
-			t.Errorf("pool control: %s had at most %d reads in flight, want between 2 and %d", a.name, got.mostInFlight, CIRepairReadWorkers)
-		}
-		arrived := rig.github.arrived(a.name)
-		const window = 10
-		for i := CIRepairReadWorkers + window - 1; i < len(arrived); i++ {
-			if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
-				t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
-					i+1, span, least)
-				break
+	for _, latency := range []time.Duration{250 * time.Millisecond, 0} {
+		t.Run("GitHub answers in "+latency.String(), func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
+			acme := &budgetAccount{name: "acme", id: 101, objects: 150, used: 1, reset: reset}
+			widgets := &budgetAccount{name: "widgets", id: 202, objects: 150, used: 1, reset: reset}
+			rig := newBudgetRig(t, budgetSetup{latency: latency / scale}, acme, widgets)
+			rig.step.ReadPace = CIRepairReadPace / scale
+			rig.seen(acme)
+			rig.seen(widgets)
+			deadline := reconcileInterval / scale
+			began := time.Now()
+			rig.step.Run(t.Context(), began.Add(deadline))
+			took := time.Since(began)
+			t.Logf("the pass read %+v in %s of its %s deadline, %s at full time", rig.github.taken(), took, deadline, took*scale)
+			if took >= deadline {
+				t.Errorf("the pass took %s, past its %s deadline", took, deadline)
 			}
-		}
-		if owed := rig.owed(a.name, 0); owed != a.objects-CIRepairMostReadsPerPass {
-			t.Errorf("%s owes %d receipts after the pass, want %d", a.name, owed, a.objects-CIRepairMostReadsPerPass)
-		}
+			for _, a := range []*budgetAccount{acme, widgets} {
+				got := rig.github.taken()[a.name]
+				if got.reads != CIRepairReadsPerPass || got.mints != 0 || got.lookups != 0 {
+					t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
+						got.lookups, CIRepairReadsPerPass)
+				}
+				if got.mostInFlight != CIRepairReadWorkers {
+					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadWorkers)
+				}
+				arrived := rig.github.arrived(a.name)
+				const window = 10
+				for i := CIRepairReadWorkers + window - 1; i < len(arrived); i++ {
+					if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
+						t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
+							i+1, span, least)
+						break
+					}
+				}
+				if owed := rig.owed(a.name, 0); owed != a.objects-CIRepairReadsPerPass {
+					t.Errorf("%s owes %d receipts after the pass, want %d", a.name, owed, a.objects-CIRepairReadsPerPass)
+				}
+			}
+		})
 	}
 }
 
 // A read whose start the pass's deadline would pass is not started, and its receipt waits for the
-// next pass. acme may read 20 objects a pass at one read a second after its first 6, and the pass
-// ends 2.5 s after it starts, so it reads 6 at once, one at 1 s and one at 2 s, and leaves the rest
-// owed. The next pass, paced at a millisecond, reads every object the first left, and no object is
-// read twice. The control: a pass that started its reads past the deadline would read more than 9.
+// next pass. acme may read 20 objects a pass at one read a second, and the pass ends 2.5 s after it
+// starts, so it reads one at once, one at 1 s and one at 2 s, and leaves the rest owed. The next pass,
+// paced at a millisecond, reads every object the first left, and no object is read twice. The control:
+// a pass that started its reads past the deadline would read more than 4.
 func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 20, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
@@ -1223,19 +1178,18 @@ func TestARangeLeftWithoutAllowanceGoesFirstNextPass(t *testing.T) {
 
 // A repository the App is not installed on does not name its installation's window and costs it
 // one lookup and no reads. acme's 5 receipts of a removed repository, alphabetically first of its
-// repositories, come before 1,100 of a live one; its window, seen through the live repository, has
-// the full budget two passes before the reset. The pass looks the removed repository up once,
-// sends it no read, and reads 999 live objects: its allowance of 1,000 less that lookup. The
-// control: an installation named by the alphabetically first repository falls to the floor of 100.
+// repositories, come before 150 of a live one. The pass looks the removed repository up once, sends it
+// no read, and reads 99 live objects: its 100 requests less that lookup. The control: a pass that
+// looked it up for each of its receipts reads 95.
 func TestARepositoryTheAppIsNotOnCostsOneLookupAndNoReads(t *testing.T) {
 	t.Parallel()
-	acme := &budgetAccount{name: "acme", id: 101, objects: 1100, removed: 5, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second)}
+	acme := &budgetAccount{name: "acme", id: 101, objects: 150, removed: 5, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
 	rig.step.ReadPace = time.Millisecond
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	got := rig.github.taken()["acme"]
-	if want := CIRepairMostReadsPerPass - 1; got.lookups != 1 || got.reads != want || requests(got) != want+1 {
+	if want := CIRepairReadsPerPass - 1; got.lookups != 1 || got.reads != want || requests(got) != want+1 {
 		t.Errorf("the pass sent %d lookups, %d reads and %d mints, want one lookup of the removed repository and %d reads of the live one",
 			got.lookups, got.reads, got.mints, want)
 	}
@@ -1294,36 +1248,35 @@ func TestARepositoryWhoseLookupFailsLeavesItsReceiptsOwedWhileTheRestRead(t *tes
 
 // A redirect's follow-up waits its turn like every other request, so GitHub's secondary limit sees
 // no burst of follow-ups, and one whose turn would pass the deadline is not sent: its read's object
-// stays unrequested, its claim is released, and the next pass reads it. acme may send 200 requests a
-// pass at one a second after its first 6, and the pass ends 6.6 s after it starts; GitHub redirects
-// the read of the last of its twelve objects. That read's first request takes its turn at 6 s, and
-// its follow-up's turn, 7 s, comes after the deadline, so the first pass reads the other 11 and the
-// next pass reads the twelfth, once. The control: a follow-up that went without waiting its turn
-// would read the twelfth in the first pass.
+// stays unrequested, its claim is released, and the next pass reads it. acme sends one request a
+// second, and the pass ends 3.6 s after it starts; GitHub redirects the read of the last of its four
+// objects. That read's first request takes its turn at 3 s, and its follow-up's turn, 4 s, comes after
+// the deadline, so the first pass reads the other 3 and the next pass reads the fourth, once. The
+// control: a follow-up that went without waiting its turn would read the fourth in the first pass.
 func TestARedirectFollowUpWaitsItsTurn(t *testing.T) {
 	t.Parallel()
-	acme := &budgetAccount{name: movedAccount, id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	acme := &budgetAccount{name: movedAccount, id: 101, objects: 4, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
 	rig.github.mu.Lock()
-	rig.github.moved["70011"] = true
+	rig.github.moved["70003"] = true
 	rig.github.mu.Unlock()
-	rig.step.ReadsPerPass, rig.step.ReadPace = 200, time.Second
+	rig.step.ReadPace = time.Second
 	began := time.Now()
-	rig.step.Run(t.Context(), began.Add(6600*time.Millisecond))
+	rig.step.Run(t.Context(), began.Add(3600*time.Millisecond))
 	got := rig.github.taken()[acme.name]
-	if reads := rig.github.reads(); got.redirects != 1 || reads["70011"] != 0 || len(reads) != acme.objects-1 {
-		t.Fatalf("the first pass sent %d redirected requests and read %v, want the redirect alone for the twelfth and the other 11 read",
+	if reads := rig.github.reads(); got.redirects != 1 || reads["70003"] != 0 || len(reads) != acme.objects-1 {
+		t.Fatalf("the first pass sent %d redirected requests and read %v, want the redirect alone for the fourth and the other 3 read",
 			got.redirects, reads)
 	}
 	if owed := rig.owed(acme.name, 0); owed != 1 {
-		t.Fatalf("acme owes %d receipts after the first pass, want the twelfth", owed)
+		t.Fatalf("acme owes %d receipts after the first pass, want the fourth", owed)
 	}
 	rig.step.ReadPace = time.Millisecond
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70011"] != 1 || owed != 0 {
-		t.Errorf("after the second pass the twelfth was read %d times and %d receipts are owed, want one read and none owed",
-			reads["70011"], owed)
+	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70003"] != 1 || owed != 0 {
+		t.Errorf("after the second pass the fourth was read %d times and %d receipts are owed, want one read and none owed",
+			reads["70003"], owed)
 	}
 }
 
@@ -1357,16 +1310,13 @@ func TestAnInstallationWithTenRequestsLeftSendsNothing(t *testing.T) {
 	}
 }
 
-// Another caller's burst during a pass stops the repair at the 9,000 ceiling with reads still in
-// flight: before each request the repair reads its installation's window again, from the newest
-// GitHub answer any caller of the process got, and counts its own requests whose answers are not
-// yet in that window against what the window leaves. acme's window has nearly all of 15,000 left,
-// so the pass may send 1,000 requests; GitHub holds the answers of its first 6 reads until all 6
-// have arrived and answers each 300 ms late, and another caller's burst at the first takes the
-// window to 8,999 used with the 6, one request under the 9,000 ceiling. The pass sends at most
-// that one more, so GitHub's count of the window ends at or under 9,000, and every receipt it did
-// not read stays owed. The control: a repair that did not count its requests in flight sends a
-// request at each 20 ms turn until the first later answer arrives, and takes the window past 9,000.
+// Another caller's burst during a pass stops the repair at the 9,000 ceiling: before each request the
+// repair reads its installation's window again, from the newest GitHub answer any caller of the process
+// got. acme's window has nearly all of 15,000 left when the pass begins, and another caller's burst at
+// its first read takes the window to 8,999 used, one request under the 9,000 ceiling. The pass sends at
+// most that one more, so GitHub's count of the window ends at or under 9,000, and every receipt it did
+// not read stays owed. The control: a repair that judged the window its pass began with reads all 30
+// objects and takes the window past 9,000.
 func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
@@ -1878,7 +1828,7 @@ func (h *budgetHolds) latest() time.Time {
 
 // A slow check of the recorded holds keeps the pace between an installation's requests: the repair
 // checks the holds inside the request's turn and paces the next turn from when the check returned,
-// so after its first 6 no two of acme's reads reach GitHub less than half a pace apart, however
+// so after its first no two of acme's reads reach GitHub less than half a pace apart, however
 // long each check takes. The holds store answers each check on a 200 ms tick of the clock, 2 paces
 // of 100 ms. The control: a repair that checked the holds once the turn was given lets two turns
 // 100 ms apart finish their checks on the same tick and reach GitHub together.
@@ -1993,35 +1943,29 @@ func TestARateLimitedLookupHoldsTheCursorAtItsReceipt(t *testing.T) {
 
 // A read GitHub refuses with its secondary limit stops its installation's reads for the pass and
 // releases its claim, so its receipt stays owed and visible: GitHub asks a client that meets the
-// limit to send nothing until it passes. acme's first read is refused, and GitHub holds every other
-// read of the pass until it has answered that one, so the 5 reads sent with the refused one finish
-// and no later read is admitted. Every unread receipt, the refused one's included, stays owed, and
-// the next pass reads each of the 12 objects once. The controls: a repair that kept the refused
-// read's claim would leave that receipt claimed and unread, and one that went on after the refusal
-// would read the 6 objects whose reads it had not started.
+// limit to send nothing until it passes. acme's third read is refused, so the pass reads the two
+// before it and admits no later read. Every unread receipt, the refused one's included, stays owed, and
+// the next pass reads each of the 12 objects once. The controls: a repair that kept the refused read's
+// claim would leave that receipt claimed and unread, and one that went on after the refusal would read
+// the 9 objects behind it.
 func TestASecondaryLimitStopsTheInstallationAndLeavesTheReceiptOwed(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
 	rig.github.mu.Lock()
-	rig.github.limited["70000"] = true
-	rig.github.holdForLimit = true
+	rig.github.limited["70002"] = true
 	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	first := rig.github.reads()
-	if got := rig.github.taken()[acme.name]; got.limits != 1 || len(first) != CIRepairReadWorkers-1 || first["70000"] != 0 {
-		t.Fatalf("the first pass met %d limits and read %v, want one limit and only the %d reads sent with it",
-			got.limits, first, CIRepairReadWorkers-1)
+	if got := rig.github.taken()[acme.name]; got.limits != 1 || len(first) != 2 || first["70002"] != 0 {
+		t.Fatalf("the first pass met %d limits and read %v, want one limit and only the 2 reads before it", got.limits, first)
 	}
 	if owed := rig.owed(acme.name, 0); owed != acme.objects-len(first) {
 		t.Fatalf("after the limit acme owes %d receipts, want %d: every object not read, the refused one's included", owed,
 			acme.objects-len(first))
 	}
-	rig.github.mu.Lock()
-	rig.github.holdForLimit = false
-	rig.github.mu.Unlock()
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	reads := rig.github.reads()
 	if owed := rig.owed(acme.name, 0); len(reads) != acme.objects || owed != 0 {
@@ -2747,12 +2691,12 @@ func TestARefusedReadIsNotSentAgainBeforeTheWaitItNames(t *testing.T) {
 
 // A hold another caller records while a read of the repair waits its turn refuses that read: the
 // read checks the recorded holds again once its turn comes, after the pace, so a request that passed
-// the client's check before the hold existed does not go out into it. acme's first 6 reads go at
-// once; the 7th passes the client's check, then waits its turn in the repair's permit, and there,
-// after its turn came and before the permit's own check, a hold of acme's installation is recorded,
-// as another caller's refusal would record it (turnTaken). No read after the first 6 reaches GitHub
-// and their receipts stay owed. The control: a permit that does not check the holds after the turn
-// sends the 7th read and every one after it into the hold.
+// the client's check before the hold existed does not go out into it. acme's first read goes at once;
+// the second passes the client's check, then waits its turn in the repair's permit, and there, after
+// its turn came and before the permit's own check, a hold of acme's installation is recorded, as another
+// caller's refusal would record it (turnTaken). No read after the first reaches GitHub and their
+// receipts stay owed. The control: a permit that does not check the holds after the turn sends the
+// second read and every one after it into the hold.
 func TestAHoldRecordedWhileAReadWaitsItsTurnRefusesIt(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}

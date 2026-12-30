@@ -49,6 +49,7 @@ const tables = [
   "ci_lane_controls",
   "ci_receipt_debts",
   "ci_repair_outbox",
+  "ci_repair_passes",
   "ci_loss_recovery",
   "ci_loss_interior_scan",
   "ci_head_evidence",

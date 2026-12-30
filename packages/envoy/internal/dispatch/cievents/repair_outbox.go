@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
+const outboxAnswersPerPass = 1000
+
 func (s *RepairStep) storeAndPublish(ctx context.Context, d receiptDebt, through int64, answer lanerepair.Read,
 	fields lanerepair.Fields) error {
 	owner, repo, _ := strings.Cut(d.object.Repo, "/")
@@ -82,7 +84,7 @@ func (s *RepairStep) publishOutbox(ctx context.Context) error {
 	}
 	rows, err := collect(ctx, s.Pool, `select message_id, subject, answer from ci_repair_outbox
 		order by stored_at, message_id limit $1`,
-		func(r *stored) []any { return []any{&r.id, &r.subject, &r.answer} }, CIRepairMostReadsPerPass)
+		func(r *stored) []any { return []any{&r.id, &r.subject, &r.answer} }, outboxAnswersPerPass)
 	if err != nil {
 		return err
 	}

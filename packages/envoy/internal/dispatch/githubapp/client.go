@@ -1640,23 +1640,6 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
-// RateWindow is the strongest live count GitHub named for installation id's counter of resource,
-// githubrate.Core or githubrate.GraphQL (githubrate.Counter.RepairCount), and the calls of
-// callerKind the Counter counted in the counter's established window (githubrate.Counter.Own): the
-// answers and calls of every client that counts on the Counter, which in Dispatch is the whole
-// process's. ok is false where no count is live, or the client has no Counter (WithRateCounter).
-func (c *Client) RateWindow(installationID int64, resource, callerKind string) (window githubrate.Window, own int, ok bool) {
-	window, _, ok = c.RateRepairCount(installationID, resource)
-	if !ok {
-		return githubrate.Window{}, 0, false
-	}
-	core, graphQL := c.rate.Own(strconv.FormatInt(installationID, 10))
-	if resource == githubrate.GraphQL {
-		return window, graphQL[callerKind], true
-	}
-	return window, core[callerKind], true
-}
-
 // RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
 // client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
 // observations even at 0 used. A client without a Counter keeps nothing.

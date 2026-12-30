@@ -572,7 +572,7 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 	if through == 0 {
 		through = int64(rig.tail)
 	}
-	page, err := rig.step.receiptPage(testwait.Context(t), "octo-org", rig.epoch, 1, through, cursor.after, lossReceiptScanLimit)
+	page, err := rig.step.receiptPage(testwait.Context(t), "octo-org", rig.epoch, 1, through, cursor.after, lossReceiptScanLimit, gitHubLimits{})
 	if err != nil || len(page) == 0 {
 		t.Fatalf("read selected allowance page after %+v: %d receipts, %v", cursor, len(page), err)
 	}
@@ -1406,6 +1406,48 @@ func TestCIInteriorReadsEachAccountUnderItsOwnAllowance(t *testing.T) {
 			t.Errorf("the pass sent %v, want %v", reads, want.reads)
 		}
 		requireCIPageCursor(t, rig, want.cursor)
+	}
+}
+
+// A full limit stops only its own reads inside the retained range too. GraphQL is at 60%, and 130
+// lost statuses, more than one pass scans there, stand before a lost check run. The first pass does
+// not know the installation before it looks it up, so its page holds statuses alone. The second pass
+// knows it, leaves the statuses out of its page and reads the check run. Neither moves the cursor past
+// the first status.
+func TestCIInteriorLeavesOutTheReceiptsOfAFullLimit(t *testing.T) {
+	t.Parallel()
+	const statuses = 130
+	var receipts []exactCIReceipt
+	for n := range uint64(statuses + 1) {
+		receipts = append(receipts, exactCIReceipt{raw: 4 + n, receipt: 4 + statuses + 1 + n, id: int64(1000 + n), guid: fmt.Sprintf("interior-%03d", n)})
+	}
+	rig := newExactCIRepairRig(t, receipts...)
+	for _, receipt := range receipts {
+		if err := rig.js.DeleteMsg(bus.Stream, receipt.raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rig.pool.Exec(t.Context(), `update ci_receipt_debts set kind = 'status', context = 'ci/' || object_id where raw_seq < $1`,
+		4+statuses); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.app.client.RateBucket(exactCIInstallations["octo-org"], githubrate.GraphQL,
+		githubrate.Bucket{Used: gitHubGraphQLCeiling, Limit: gitHubGraphQLLimit, Reset: rig.reset}); err != nil {
+		t.Fatal(err)
+	}
+	first := lossPosition{raw: 4, receipt: 4 + statuses + 1}
+	for n, want := range [][]string{
+		{"GET /repos/octo-org/octo-repo/installation"},
+		{"POST /app/installations/1/access_tokens", "GET /repos/octo-org/octo-repo/check-runs/1130"},
+	} {
+		before := len(rig.app.requests())
+		if err := rig.pass(t); err != nil {
+			t.Fatal(err)
+		}
+		requireCIAllowanceRequests(t, rig, before, want...)
+		if got := ciAllowanceCursor(t, rig).after; got != (lossPosition{}) && got != first {
+			t.Errorf("pass %d left the cursor at %+v, want it before the first status", n+1, got)
+		}
 	}
 }
 

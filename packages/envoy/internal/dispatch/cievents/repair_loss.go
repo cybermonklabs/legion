@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -162,6 +164,7 @@ const rangeReceipts = `with page as materialized (
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
 		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
 		and split_part(r.repo, '/', 1) = $9
+		and case when r.kind = 'status' then not $11::boolean else not $10::boolean end
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
@@ -176,11 +179,34 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
-func (s *RepairStep) receiptPage(ctx context.Context, account string, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
+const firstReceiptLeftOut = `select r.raw_seq, coalesce(r.receipt_seq,0) from ci_receipt_debts r
+	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $7
+		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
+		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
+		and split_part(r.repo, '/', 1) = $8 and case when r.kind = 'status' then $10::boolean else $9::boolean end
+	order by 1, 2 limit 1`
+
+func (s *RepairStep) pageUnderLimits(ctx context.Context, sc *accountScan, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
+	full := sc.reads.full()
+	if full != (gitHubLimits{}) {
+		left, err := collect(ctx, s.Pool, firstReceiptLeftOut, func(at *lossPosition) []any { return []any{&at.raw, &at.receipt} },
+			epoch, first, last, after.raw, after.receipt, after.guid, s.Publisher.CopyStream(), sc.reads.account, full.rest, full.graphQL)
+		if err != nil {
+			return nil, err
+		}
+		for _, at := range left {
+			sc.leaveOut(at)
+		}
+	}
+	return s.receiptPage(ctx, sc.reads.account, epoch, first, last, after, limit, full)
+}
+
+func (s *RepairStep) receiptPage(ctx context.Context, account string, epoch, first, last int64, after lossPosition, limit int,
+	full gitHubLimits) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
 		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
 			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable, &r.claimed}
-	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), account)
+	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), account, full.rest, full.graphQL)
 }
 
 type rangeScan struct {
@@ -217,13 +243,16 @@ func resumeAfter(scans []*accountScan, after lossPosition) (next lossPosition, c
 	complete = true
 	for _, sc := range scans {
 		handled := sc.handled()
-		if sc.end && handled == len(sc.page) {
+		if sc.end && handled == len(sc.page) && !sc.leftOut {
 			continue
 		}
 		at := after
 		if handled > 0 {
 			r := sc.page[handled-1]
 			at = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+		}
+		if sc.leftOut {
+			at = earlierPosition(at, sc.leftAt)
 		}
 		if complete {
 			next, complete = at, false
@@ -320,7 +349,7 @@ func (s *RepairStep) planAccount(ctx context.Context, p *repairPass, sc *account
 			sc.blocked = sc.blocked || len(sc.page) == 0
 			return nil
 		}
-		page, err := s.receiptPage(ctx, r.account, epoch, first, last, from, limit)
+		page, err := s.pageUnderLimits(ctx, sc, epoch, first, last, from, limit)
 		if err != nil {
 			return err
 		}
@@ -355,11 +384,17 @@ func (s *RepairStep) planReads(ctx context.Context, p *repairPass, sc *accountSc
 				return true, err
 			}
 		} else if !sc.reads.seen[key] {
-			state, spent := s.readableInTurn(ctx, p, sc, r.object.Repo)
+			state, spent := s.readableInTurn(ctx, p, sc, r.object)
 			if spent {
 				return true, nil
 			}
-			if state == repoReadable {
+			switch {
+			case state == repoLimitFull:
+				sc.leaveOut(lossPosition{raw: r.rawSeq, receipt: r.receiptSeq})
+				sc.reads.scanned--
+			case state == repoUnreadable && sc.leftOut:
+				sc.reads.scanned--
+			case state == repoReadable:
 				reserved, ok := sc.reserveInTurn(ctx)
 				if !ok {
 					return true, nil
@@ -564,7 +599,10 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 	if share {
 		scan /= 2
 	}
-	page, err := s.receiptPage(ctx, r.account, c.epoch, first, through, c.after, scan)
+	page, err := s.pageUnderLimits(ctx, sc, c.epoch, first, through, c.after, scan)
+	if err == nil && s.knownLimitFull(r, page) {
+		page, err = s.pageUnderLimits(ctx, sc, c.epoch, first, through, c.after, scan)
+	}
 	if err != nil {
 		sc.databaseFailed = true
 		return err
@@ -598,7 +636,7 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 	}
 	sc.unknownConstrained = firstUnknown < len(page)
 	for i, row := range page {
-		most := r.most()
+		most := r.allowance
 		if share {
 			most = max(1, most/2)
 		}
@@ -617,9 +655,13 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 			}
 		case r.seen[key], proofIndex[i] < 0, proofs[proofIndex[i]].Presence == bus.SequencePresent:
 		default:
-			state, spent := s.readableInTurn(ctx, p, sc, row.object.Repo)
+			state, spent := s.readableInTurn(ctx, p, sc, row.object)
 			if ctx.Err() != nil || r.halted() {
 				return nil
+			}
+			if state == repoLimitFull {
+				sc.leaveOut(lossPosition{raw: row.rawSeq, receipt: row.receiptSeq})
+				break
 			}
 			if !spent && state != repoReadable {
 				sc.retryBefore = min(sc.retryBefore, i)
@@ -635,6 +677,19 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 		sc.processed++
 	}
 	return nil
+}
+
+func (s *RepairStep) knownLimitFull(r *installationReads, page []lossReceipt) bool {
+	if len(page) == 0 || r.installation != 0 {
+		return false
+	}
+	owner, name, _ := strings.Cut(page[0].object.Repo, "/")
+	id, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
+	if !known {
+		return false
+	}
+	rest, graphQL := s.limitFull(r, id, githubrate.Core), s.limitFull(r, id, githubrate.GraphQL)
+	return rest || graphQL
 }
 
 func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool, through int64) ([]int, int) {

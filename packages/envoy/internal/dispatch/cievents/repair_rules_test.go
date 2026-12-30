@@ -20,6 +20,8 @@ const (
 	extrasPerPass        = 60
 	lateExtrasPerWindow  = 3000
 	readersOfTheForecast = 6
+	mostOfTheForecast    = 1000
+	gitHubRateWindow     = time.Hour
 )
 
 type ruleMoment struct {
@@ -126,9 +128,25 @@ func everyWindowUnder(percent int) recoveryRule {
 	}}
 }
 
+func forecastRoom(w githubrate.Window, own int, now time.Time, interval time.Duration) int {
+	if w.Limit <= 0 || w.Used <= 0 || !w.Reset.After(now) || interval <= 0 {
+		return CIRepairReadsPerPass
+	}
+	headroom := float64(repairCeiling(w) - w.Used)
+	if headroom <= 0 {
+		return 0
+	}
+	until := w.Reset.Sub(now)
+	elapsed := max(gitHubRateWindow-until, interval)
+	reserve := float64(max(w.Used-own, 0)) * float64(until) / float64(elapsed)
+	passes := math.Ceil(float64(until) / float64(interval))
+	spend := math.Floor((headroom - reserve) / passes)
+	return int(min(max(spend, CIRepairReadsPerPass), mostOfTheForecast, headroom))
+}
+
 func forecastRule() recoveryRule {
 	return recoveryRule{name: "100 to 1,000 by a forecast", form: sixEach, asksOnce: true, stopsWhole: true, room: func(m ruleMoment) int {
-		return min(roomUnder(m, CIRepairUsedCeiling), max(repairAllowance(m.found, m.foundOwn, m.began, reconcileInterval)-m.sent, 0))
+		return min(roomUnder(m, CIRepairUsedCeiling), max(forecastRoom(m.found, m.foundOwn, m.began, reconcileInterval)-m.sent, 0))
 	}}
 }
 
