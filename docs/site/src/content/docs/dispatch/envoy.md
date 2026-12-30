@@ -1364,17 +1364,29 @@ acknowledges the notice either way, so the next one goes on.
 ## The NATS grant a Legion daemon needs
 
 Legion's daemon reads Dispatch events, the Envoy listener's wake reports and notices of unread
-role messages through three durable consumers per project.
+role messages through five durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
 - `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
+- `legion-go-<project>-wake-project` reads the project's own public wake subject,
+  `notifications.legion.<token>.wake`, where `<token>` is the project's letters and digits in lower case.
+- `legion-go-<project>-private-wake` reads the project's own private wake subject,
+  `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 
-With `scoped_nats_intake` the daemon opens five more consumers, each under its own filter.
+The daemon opens both readers of its project's own wakes at each start, whatever the project's privacy.
+A wake that stands on two of these subjects acts once, by its event id.
+A new or lost reader of the project's own wakes starts at the beginning of its subject, so a wake
+that waits for its retry is not lost with the reader. A wake that the daemon applied, or that
+somebody discarded with `legion intake discard`, does nothing when it is read again.
+A wake for a session that this daemon does not know is acknowledged and stays unmarked, so that the
+daemon of another project on the same database can apply it.
+
+With `scoped_nats_intake` the daemon opens four more consumers, each under its own filter.
 `legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
-`-private-dispatch`, `-private-project` and `-private-wake` read the daemon's own private subjects.
+`-private-dispatch` and `-private-project` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
 
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
@@ -1387,8 +1399,8 @@ listener or a listener of an earlier release reports none. The listener also pub
 controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake
-subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes
-there. The two copies are one envelope with one event id, but for its topic, which names the
+subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
+wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
 The shared copy's stream message id is the report's key, and the project copy's is that key, a
 colon and the project's subject.
@@ -1424,7 +1436,8 @@ An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
 A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps these consumer names and the
-hand-off consumer's `legion-go-<token>-answers` as logical names.
+hand-off consumer's `legion-go-<token>-answers` as logical names, but for the two readers of its
+project's own wakes, `-wake-project` and `-private-wake`, which keep these names in both modes.
 Each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
@@ -1523,7 +1536,8 @@ delete and a copy of those denies. A user sets one of the two.
 The NATS client library chooses the `$JS.API` subjects.
 To check a grant, run the daemon under that grant against a real server.
 Create the consumers, restart onto them, check that the daemon acknowledges a Dispatch event, a
-wake report and a stored notice, and read their lag with `legion state`.
+wake report on each of its three wake subjects and a stored notice, and read their lag with
+`legion state`.
 The daemon logs every refusal at error as `NATS refused the daemon a permission: its NATS user
 lacks that grant`, with the operation and subject.
 See `packages/daemon/internal/daemon/nats_permissions_test.go` for permission checks against the
