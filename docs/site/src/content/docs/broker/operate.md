@@ -3719,9 +3719,11 @@ answered its own `GET /healthz` 200 and that is not draining: it would refuse ev
 its readiness hands its address's traffic to that pod. Until then it stays ready and answers each
 decision `503 POLICY_STALE`, which clients retry. A pod that runs the NATS auth service and has not
 been ready before answers `503 LOGIN_LEVEL_PENDING` until the hub gives its first answer, for 10
-seconds at most, and `503 LOGIN_LEVEL_REFUSED` while the hub refuses each login level that the release
+seconds at most once the pod has joined the hub, and `503 LOGIN_LEVEL_REFUSED` while the hub refuses each login level that the release
 offers, or the service's key. So the rollout of a release that the hub does not accept stops at its
-first pod. A pod that was ready once stays ready when the hub refuses it later, or answers only
+first pod. A pod whose release changes the tables of the NATS login, where they have a database of
+their own, joins the hub only after the change while another pod serves, and answers
+`503 LOGIN_LEVEL_PENDING` until then. A pod that was ready once stays ready when the hub refuses it later, or answers only
 after those 10 seconds, because the same pod serves tokens; `broker_nats_callout_login_refused` then shows
 the refusal ([Metrics](#metrics)). From the signal that stops it, it answers
 `503 SHUTTING_DOWN` instead, for the
@@ -5350,6 +5352,10 @@ records its own file.
 The tables of the NATS login have a list of migrations and a version table of their own,
 `nats_login_schema_migrations`, in the database that `BROKER_NATS_LOGIN_DATABASE_URL` names or, while
 that is unset, in the broker's own. The same rules hold for it.
+
+A sign-in at the hub reads those tables and the tables of the access tokens at every running pod, so a
+migration of one of them goes to Postgres as one short query that holds no lock while Postgres waits for
+the pod. In the broker's own list such a file begins with the line `-- pgmigrate:one-query`.
 
 A start fills the rows that record no name as it judges them. `envoy-broker versions` makes the
 same judgment without changing the database, against the files of the image it runs: it reads the
