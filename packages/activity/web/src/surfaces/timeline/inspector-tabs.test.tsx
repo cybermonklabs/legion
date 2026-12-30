@@ -246,12 +246,17 @@ test("a denied continuation removes earlier cached marker rows for that issue", 
       next: "next",
     },
   };
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(String(input), "http://activity.test/");
-    if (!url.searchParams.has("cursor")) return Response.json(first);
-    expect(url.searchParams.get("cursor")).toBe("next");
-    return Response.json({ error: { code: "access_denied", message } }, { status: 403 });
-  });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://activity.test/");
+        if (!url.searchParams.has("cursor")) return Response.json(first);
+        expect(url.searchParams.get("cursor")).toBe("next");
+        return Response.json({ error: { code: "access_denied", message } }, { status: 403 });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
   try {
     const page = renderInspector(
       { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
@@ -269,7 +274,7 @@ test("a denied continuation removes earlier cached marker rows for that issue", 
     expect(events.queryByText("Saved comment") !== null).toBe(false);
     expect(client.getQueryData(cachedKey)).toBeUndefined();
     expect(client.getQueryData(otherWindowKey)).toBeUndefined();
-    expect(client.getQueryData(otherKey)).toBe("independent cached result");
+    expect(client.getQueryData<string>(otherKey)).toBe("independent cached result");
     late.resolve("a late cached marker page");
     await latePage;
     expect(client.getQueryData(otherWindowKey)).toBeUndefined();
@@ -309,10 +314,15 @@ test.each([
     const pageBody = { receipt, markers: { rows: [drawerMark], next: null } };
     const fetchMock = spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(Response.json(pageBody))
-      .mockImplementationOnce(() => {
-        checking.resolve();
-        return recheck.promise;
-      });
+      .mockImplementationOnce(
+        Object.assign(
+          () => {
+            checking.resolve();
+            return recheck.promise;
+          },
+          { preconnect: globalThis.fetch.preconnect }
+        )
+      );
     try {
       const page = renderInspector(drawerTarget, () => undefined);
       fireEvent.click(page.getByRole("tab", { name: "Events" }));
