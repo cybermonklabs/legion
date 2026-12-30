@@ -27,6 +27,7 @@ const (
 	versionCarriesState
 	versionOpensFrontMatter
 	versionRuleFirst
+	versionMarkTwice
 )
 
 var errVersionBlocks = errors.New("pmdoc: the version's blocks do not decode")
@@ -47,9 +48,12 @@ func (l *Layout) VersionBlocks(markdown string) (VersionBlocks, bool) {
 
 func (l *Layout) versionFlags() versionFlags {
 	var flags versionFlags
-	if l.holdsFlaggedBlock() {
+	switch cause := l.flaggedCause(); {
+	case cause == markTwiceCause:
+		flags |= versionMarkTwice
+	case cause != "":
 		flags |= versionReadsOtherwise
-	} else if !l.blocksReadAlone() {
+	case !l.blocksReadAlone():
 		flags |= versionOpensFrontMatter
 	}
 	switch l.wholeCause {
@@ -78,6 +82,8 @@ func (f versionFlags) standAloneCause(readsOtherwise bool) string {
 		return causeNotSpliceable
 	case readsOtherwise && f&versionReadsOtherwise != 0:
 		return verbatimTextCause
+	case readsOtherwise && f&versionMarkTwice != 0:
+		return markTwiceCause
 	}
 	return ""
 }

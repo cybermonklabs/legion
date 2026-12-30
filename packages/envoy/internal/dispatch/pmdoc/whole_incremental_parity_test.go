@@ -542,7 +542,13 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 		doc      *crdt.Doc
 		fragment *crdt.YXmlFragment
 	}{{wholeDoc, wholeFragment}, {incrementalDoc, incrementalFragment}} {
-		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, pair.fragment, seed) }); err != nil {
+		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error {
+			if err := Update(txn, pair.fragment, seed); err != nil {
+				return err
+			}
+			doubleParityMarks(txn, pair.fragment)
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

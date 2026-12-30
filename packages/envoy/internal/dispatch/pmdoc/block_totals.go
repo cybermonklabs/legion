@@ -142,7 +142,7 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	count(&t.NotReadingBack, record.flags&blockReadsBack == 0)
 	count(&t.PaddingRefused, record.flags&blockPaddingRefused != 0)
 	count(&t.Written, written)
-	count(&t.Unaligned, written && record.c != 1)
+	count(&t.Unaligned, record.readsAsOthers(written))
 	count(&t.Uncreatable, len(block.uncreatable) > 0)
 	count(&t.Spreading, len(block.stored.spreads) > 0)
 	for _, element := range block.uncreatable {
@@ -209,6 +209,14 @@ type partialRecords struct {
 	totals     DocumentTotals
 	blocks     map[int]measuredBlock
 	rerendered []blockStored
+}
+
+func (l *Layout) readsAsOthers() bool {
+	if l.HoldsDocumentTotals() {
+		return l.partial.totals.Unaligned != 0
+	}
+	records := l.measurements()
+	return records != nil && records.totals.unaligned != 0
 }
 
 func (l *Layout) writtenAt(index int) bool {

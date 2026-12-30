@@ -921,8 +921,8 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*5 || size > 5*5+int(unsafe.Sizeof(Layout{})) {
-		t.Errorf("layoutSize without its carry census = %d, want 5 bytes per block and the layout's own fields", size)
+	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*6 || size > 5*6+int(unsafe.Sizeof(Layout{})) {
+		t.Errorf("layoutSize without its carry census = %d, want 6 bytes per block and the layout's own fields", size)
 	}
 }
 
@@ -975,7 +975,7 @@ func layoutSize(l *Layout) int {
 		if len(partial.blocks) > 0 {
 			size += 64 + len(partial.blocks)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(measuredBlock{})))*16/7
 			for _, block := range partial.blocks {
-				size += len(block.record.id) + len(block.record.typ)
+				size += len(block.record.typ)
 				size += blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
 			}
 		}
@@ -995,19 +995,6 @@ func blockStoredPayloadSize(stored blockStored) int {
 	size += cap(stored.spreads) * int(unsafe.Sizeof(""))
 	for _, spread := range stored.spreads {
 		size += len(spread)
-	}
-	size += cap(stored.read) * int(unsafe.Sizeof(storedFingerprint{}))
-	spreads := func(entries []storedSpread) int {
-		payload := cap(entries) * int(unsafe.Sizeof(storedSpread{}))
-		for _, entry := range entries {
-			payload += len(entry.id)
-		}
-		return payload
-	}
-	size += spreads(stored.writtenSpreads)
-	size += cap(stored.readSpreads) * int(unsafe.Sizeof([]storedSpread(nil)))
-	for _, reading := range stored.readSpreads {
-		size += spreads(reading)
 	}
 	return size
 }

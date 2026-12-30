@@ -25,7 +25,7 @@ type blockCharge struct {
 	block, cells int32
 }
 
-type blockFlags uint8
+type blockFlags uint16
 
 const (
 	blockHoldsFootnoteDefinition blockFlags = 1 << iota
@@ -36,9 +36,13 @@ const (
 	blockOtherListMarker
 	blockVerbatimText
 	blockUnheldSpread
+	blockMarkTwice
 )
 
-const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
+const (
+	blockMarkerClass    = blockEmptyParagraph | blockBulletList | blockOrderedList
+	blockReadsOtherwise = blockVerbatimText | blockMarkTwice
+)
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
 	return renderWithLayout(doc, true)

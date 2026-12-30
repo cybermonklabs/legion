@@ -1,23 +1,36 @@
 package pmdoc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
-const verbatimTextCause = "verbatim text"
+const (
+	verbatimTextCause = "verbatim text"
+	markTwiceCause    = "a mark type carried twice"
+)
 
 // VerbatimTextCause identifies a writer whose bytes need the contextual read-back check.
 func VerbatimTextCause(block *Node, first bool) string {
-	flagged := false
+	var held verbatimWriters
 	Walk(block, func(node *Node) bool {
-		if writersOfTextAsItStands(node, first && node == block) == 0 {
-			return true
-		}
-		flagged = true
-		return false
+		held |= writersOfTextAsItStands(node, first && node == block)
+		return held&^writesMarkTwice == 0
 	})
-	if flagged {
-		return verbatimTextCause
+	switch held {
+	case 0:
+		return ""
+	case writesMarkTwice:
+		return markTwiceCause
 	}
-	return ""
+	return verbatimTextCause
+}
+
+func flagOfCause(cause string) blockFlags {
+	if cause == markTwiceCause {
+		return blockMarkTwice
+	}
+	return blockVerbatimText
 }
 
 // VerbatimTextWriters names the verbatim writers a top-level block holds, in diagnostic order.
@@ -44,6 +57,7 @@ const (
 	writesInlineHTML
 	writesAttribute
 	writesCodeSpan
+	writesMarkTwice
 )
 
 var verbatimWriterNames = []struct {
@@ -55,6 +69,7 @@ var verbatimWriterNames = []struct {
 	{writesInlineHTML, "inline html"},
 	{writesAttribute, "attribute written as it stands"},
 	{writesCodeSpan, "code span across lines"},
+	{writesMarkTwice, markTwiceCause},
 }
 
 func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
@@ -78,7 +93,10 @@ func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
 			held |= writesAttribute
 		}
 	}
-	for _, mark := range node.Marks {
+	for index, mark := range node.Marks {
+		if renderedMarkTypes[mark.Type] && slices.ContainsFunc(node.Marks[:index], func(other Mark) bool { return other.Type == mark.Type }) {
+			held |= writesMarkTwice
+		}
 		switch mark.Type {
 		case "link":
 			if breaksOrOpensAFence(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()) {

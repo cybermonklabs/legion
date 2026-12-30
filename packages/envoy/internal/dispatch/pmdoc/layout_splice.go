@@ -19,6 +19,7 @@ const (
 	causeBlankEmptyCode     = "a blank empty code block"
 	causeBlockRefused       = "a block does not read, validate or render"
 	causeFirstBlockChanged  = "the document's first block changed"
+	causeReadsAsOthers      = "a block that reads as none or several"
 )
 
 // Splice renders changed blocks and returns the whole render's markdown, offsets and layout.
@@ -42,8 +43,8 @@ func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []Bloc
 
 func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
 	if agent && l != nil {
-		if l.holdsFlaggedBlock() {
-			return "", nil, nil, false, verbatimTextCause, nil
+		if cause := l.flaggedCause(); cause != "" {
+			return "", nil, nil, false, cause, nil
 		}
 		if l.folded {
 			return "", nil, nil, false, causeLabelChanged, nil
@@ -148,6 +149,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if blocks < 2 {
 		return decline(causeFewerThanTwoBlocks)
 	}
+	if agent && l.readsAsOthers() {
+		return decline(causeReadsAsOthers)
+	}
 	change, cause := l.readChange(markdown, runs, read)
 	if cause != "" {
 		return decline(cause)
@@ -223,10 +227,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			}
 			node = asWritten(block)
 		}
+		next.flags[marked.block] &^= blockReadsOtherwise
 		if next.declinesAt(node, s.r.b.Bytes(), int(marked.block), footnotes.keys) {
-			next.flags[marked.block] |= blockVerbatimText
-		} else {
-			next.flags[marked.block] &^= blockVerbatimText
+			next.flags[marked.block] |= flagOfCause(VerbatimTextCause(node, marked.block == 0))
 		}
 	}
 	if change.sourcesChanged || s.sourcesChanged {
@@ -239,8 +242,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		}
 		next.footnotes.keys = keyFootnoteSources(sources)
 	}
-	if agent && next.holdsFlaggedBlock() {
-		return decline(verbatimTextCause)
+	if cause := next.flaggedCause(); agent && cause != "" {
+		return decline(cause)
 	}
 	s.r.b.WriteByte('\n')
 	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
@@ -258,6 +261,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	rendered := unsafe.String(unsafe.SliceData(written), len(written))
 	l.carryMeasurements(next, markdown, rendered, runs, read, s.rendered)
+	if agent && next.readsAsOthers() {
+		return decline(causeReadsAsOthers)
+	}
 	return &splicedRendering{
 		markdown: rendered,
 		offsets:  answered, layout: next, rendered: s.rendered,

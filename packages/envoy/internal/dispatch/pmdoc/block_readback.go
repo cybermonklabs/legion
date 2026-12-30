@@ -93,6 +93,9 @@ func (l *Layout) writeReadsBackFromBlocks(next *Layout, before, after *Node, run
 	if len(runs) == 0 || !l.blocksDecideWithLayout(next, before, after, runs) || !l.firstPlaceReads(before, after, runs) {
 		return false
 	}
+	if l.readsAsOthers() || next != nil && next.readsAsOthers() {
+		return false
+	}
 	touched, ok := l.touchedBlocks(runs)
 	if !ok {
 		return false

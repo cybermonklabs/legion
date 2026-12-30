@@ -24,21 +24,16 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		{"span charges", func() *Layout { return &Layout{charges: make([]blockCharge, 100)} }, 100 * int(unsafe.Sizeof(blockCharge{}))},
 		{"stamped stored payload", func() *Layout {
 			return &Layout{records: &layoutRecords{stamped: map[int]blockStored{0: {
-				found:          []misread{{id: strings.Repeat("i", 1000), differs: strings.Repeat("d", 1000), kind: "k", reason: "r"}},
-				spreads:        []string{strings.Repeat("s", 1000)},
-				writtenSpreads: []storedSpread{{id: strings.Repeat("w", 1000)}},
-				readSpreads:    [][]storedSpread{{{id: strings.Repeat("r", 1000)}}},
+				found:   []misread{{id: strings.Repeat("i", 1000), differs: strings.Repeat("d", 1000), kind: "k", reason: "r"}},
+				spreads: []string{strings.Repeat("s", 1000)},
 			}}}}
-		}, 5002 + int(unsafe.Sizeof(blockStored{})+unsafe.Sizeof(misread{})+unsafe.Sizeof("")+2*unsafe.Sizeof(storedSpread{})+unsafe.Sizeof([]storedSpread(nil)))},
+		}, 3002 + int(unsafe.Sizeof(blockStored{})+unsafe.Sizeof(misread{})+unsafe.Sizeof(""))},
 		{"stamped stored capacity", func() *Layout {
 			return &Layout{records: &layoutRecords{stamped: map[int]blockStored{0: {
-				found:          make([]misread, 0, 100),
-				spreads:        make([]string, 0, 100),
-				read:           make([]storedFingerprint, 0, 100),
-				writtenSpreads: make([]storedSpread, 0, 100),
-				readSpreads:    make([][]storedSpread, 0, 100),
+				found:   make([]misread, 0, 100),
+				spreads: make([]string, 0, 100),
 			}}}}
-		}, 100 * int(unsafe.Sizeof(misread{})+unsafe.Sizeof("")+unsafe.Sizeof(storedFingerprint{})+unsafe.Sizeof(storedSpread{})+unsafe.Sizeof([]storedSpread(nil)))},
+		}, 100 * int(unsafe.Sizeof(misread{})+unsafe.Sizeof(""))},
 		{"partial stored reading payload", func() *Layout {
 			return &Layout{partial: &partialRecords{totals: DocumentTotals{Stored: []StoredBlockReading{{
 				Misreads: []StoredReadingDifference{{ID: strings.Repeat("i", 1000), Differs: strings.Repeat("d", 1000), Kind: "k"}},
@@ -67,17 +62,17 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		}, int(unsafe.Sizeof(partialRecords{})+unsafe.Sizeof(StoredBlockReading{})+unsafe.Sizeof(StoredBlockMeasure{})) + 100*int(unsafe.Sizeof(StoredReadingDifference{})+unsafe.Sizeof("")+unsafe.Sizeof(Element{}))},
 		{"partial measured block payload", func() *Layout {
 			return &Layout{partial: &partialRecords{blocks: map[int]measuredBlock{0: {
-				record:      blockRecord{id: strings.Repeat("i", 1000), typ: strings.Repeat("t", 1000)},
+				record:      blockRecord{typ: strings.Repeat("t", 1000)},
 				stored:      blockStored{spreads: []string{strings.Repeat("s", 1000)}},
 				uncreatable: []Element{{Name: strings.Repeat("n", 1000)}},
 			}}}}
-		}, 4000 + int(unsafe.Sizeof(partialRecords{})+unsafe.Sizeof(measuredBlock{})+unsafe.Sizeof("")+unsafe.Sizeof(Element{}))},
+		}, 3000 + int(unsafe.Sizeof(partialRecords{})+unsafe.Sizeof(measuredBlock{})+unsafe.Sizeof("")+unsafe.Sizeof(Element{}))},
 		{"partial measured block capacity", func() *Layout {
 			return &Layout{partial: &partialRecords{blocks: map[int]measuredBlock{0: {
-				stored:      blockStored{found: make([]misread, 0, 100), read: make([]storedFingerprint, 0, 100)},
+				stored:      blockStored{found: make([]misread, 0, 100)},
 				uncreatable: make([]Element, 0, 100),
 			}}}}
-		}, int(unsafe.Sizeof(partialRecords{})) + 100*int(unsafe.Sizeof(misread{})+unsafe.Sizeof(storedFingerprint{})+unsafe.Sizeof(Element{}))},
+		}, int(unsafe.Sizeof(partialRecords{})) + 100*int(unsafe.Sizeof(misread{})+unsafe.Sizeof(Element{}))},
 		{"partial rerendered readings", func() *Layout {
 			rerendered := append(make([]blockStored, 0, 100), blockStored{spreads: []string{strings.Repeat("s", 1000)}})
 			return &Layout{partial: &partialRecords{rerendered: rerendered}}

@@ -79,7 +79,7 @@ func parityDocument(rng *rand.Rand) (*Node, error) {
 			}})
 			continue
 		}
-		switch rng.IntN(18) {
+		switch rng.IntN(20) {
 		case 0:
 			pieces = append(pieces, fmt.Sprintf("Ship it %d.&#32;", k))
 		case 1:
@@ -114,6 +114,13 @@ func parityDocument(rng *rand.Rand) (*Node, error) {
 			place(paragraph(fmt.Sprintf("\ufeffMarked %d.", k)))
 		case 16:
 			pieces = append(pieces, fmt.Sprintf("- lone %d\n\n  second paragraph %d", k, k))
+		case 17:
+			place(&Node{Type: "paragraph", Children: []*Node{{Type: "hardbreak"}}})
+		case 18:
+			place(&Node{Type: "paragraph", Children: []*Node{{
+				Type: "text", Text: fmt.Sprintf("%smarked %d.", parityTwice, k),
+				Marks: []Mark{{Type: []string{"strike_through", "strong", "emphasis", "inlineCode"}[rng.IntN(4)]}},
+			}}})
 		default:
 			end := ""
 			if rng.IntN(2) == 0 {

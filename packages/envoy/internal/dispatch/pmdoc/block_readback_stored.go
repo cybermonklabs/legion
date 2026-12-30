@@ -5,13 +5,12 @@ import (
 	"slices"
 )
 
+const causeNothingWritten = "nothing but empty paragraphs"
+
 type blockStored struct {
-	block          int32
-	found          []misread
-	spreads        []string
-	read           []storedFingerprint
-	writtenSpreads []storedSpread
-	readSpreads    [][]storedSpread
+	block   int32
+	found   []misread
+	spreads []string
 }
 
 type StoredBlockReading struct {
@@ -57,75 +56,26 @@ func (r StoredBlockReading) stored() blockStored {
 	return stored
 }
 
-type storedSpread struct {
-	id    string
-	value uint8
-}
-
-func storedSpreads(node *Node, written bool, dst []storedSpread) []storedSpread {
-	if derivedAttribute(node.Type) == "spread" {
-		value := uint8(0)
-		if spread, held := listSpread(node).Get(); held {
-			value = 1
-			if spread {
-				value = 2
-			}
-		}
-		dst = append(dst, storedSpread{id: node.ID(), value: value})
-	}
-	if isTextblock(node.Type) {
-		return dst
-	}
-	children := node.Children
-	if written {
-		children = writtenChildren(node)
-	}
-	for _, child := range children {
-		dst = storedSpreads(child, written, dst)
-	}
-	return dst
-}
-
 func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
-	record.id, record.typ = block.ID(), block.Type
-	record.hw = fingerprint(block, true)
-	record.c = int32(len(nodes))
-	stored := blockStored{writtenSpreads: storedSpreads(block, true, nil)}
-	var firstRead storedFingerprint
-	if len(nodes) == 1 {
-		record.flags |= blockReadsOneNode
-		firstRead = fingerprint(nodes[0], false)
-		if record.hw.equal(firstRead, false) {
-			record.flags |= blockReadsAsWritten
-		} else {
-			collectMisreads(block, nodes[0], skip{}, &stored.found)
-			for index := range stored.found {
-				stored.found[index].reason = ""
-			}
-		}
-		blockDerivedDifferences(block, nodes[0], func(node, _ *Node, name string) {
-			if name == "spread" {
-				stored.spreads = append(stored.spreads, node.ID())
-			}
-		})
+	record.typ, record.c = block.Type, int32(len(nodes))
+	var stored blockStored
+	if len(nodes) != 1 {
+		return stored
 	}
-	if record.flags&blockReadsAsWritten == 0 {
-		stored.read = make([]storedFingerprint, len(nodes))
-		stored.readSpreads = make([][]storedSpread, len(nodes))
-		for index, node := range nodes {
-			if index == 0 && len(nodes) == 1 {
-				stored.read[0] = firstRead
-			} else {
-				stored.read[index] = fingerprint(node, false)
-			}
-			stored.readSpreads[index] = storedSpreads(node, false, nil)
-		}
+	collectMisreads(block, nodes[0], skip{}, &stored.found)
+	for index := range stored.found {
+		stored.found[index].reason = ""
 	}
+	blockDerivedDifferences(block, nodes[0], func(node, _ *Node, name string) {
+		if name == "spread" {
+			stored.spreads = append(stored.spreads, node.ID())
+		}
+	})
 	return stored
 }
 
 func (s blockStored) nonEmpty() bool {
-	return len(s.found) > 0 || len(s.spreads) > 0 || len(s.read) > 0 || len(s.writtenSpreads) > 0
+	return len(s.found) > 0 || len(s.spreads) > 0
 }
 
 // WithStampedStoredIDs identifies existing differences by the IDs assigned before the edit.
@@ -284,9 +234,6 @@ func (l *Layout) totalsStored() ([]blockStored, string) {
 		if cause := l.storedGuard(); cause != "" {
 			return nil, cause
 		}
-		if l.measurements().totals.unaligned != 0 {
-			return nil, "unaligned blocks"
-		}
 		var stored []blockStored
 		l.eachStored(func(index int, _ *measuredBlock, block blockStored) bool {
 			block.block = int32(index)
@@ -307,8 +254,10 @@ func (l *Layout) totalsStored() ([]blockStored, string) {
 		return nil, "spans past budget"
 	case totals.NotReadingBack != 0:
 		return nil, "refused block"
-	case totals.Unaligned != 0 || totals.Reads == 0:
-		return nil, "unaligned blocks"
+	case totals.Unaligned != 0:
+		return nil, causeReadsAsOthers
+	case totals.Reads == 0:
+		return nil, causeNothingWritten
 	}
 	stored := make([]blockStored, 0, len(totals.Stored)+len(l.records.stamped))
 	for _, reading := range totals.Stored {
@@ -345,10 +294,10 @@ func (l *Layout) storedGuard() string {
 		return "spans past budget"
 	case totals.refused != 0:
 		return "refused block"
+	case totals.unaligned != 0:
+		return causeReadsAsOthers
 	case totals.reads == 0:
-		return "unaligned blocks"
-	case totals.unaligned != 0 && totals.reads == totals.blocksWritten:
-		return "balanced read counts"
+		return causeNothingWritten
 	}
 	return ""
 }
@@ -379,87 +328,26 @@ func (n *measuredRecords) eachExceptional(offset int, visit func(int, *measuredB
 }
 
 func (l *Layout) eachStoredMisread(yield func(misread) bool) {
-	if l.measurements().totals.unaligned == 0 {
-		l.eachStored(func(index int, _ *measuredBlock, stored blockStored) bool {
-			if l.writtenBlock(index) {
-				for _, entry := range stored.found {
-					if !yield(entry) {
-						return false
-					}
-				}
-			}
-			return true
-		})
-		return
-	}
-	written, back, indexes, _, _, _ := l.storedSequence()
-	_, unpaired := fingerprintAlignment(written, back, false)
-	for _, index := range unpaired {
-		record := l.measurements().at(indexes[index]).record
-		kind := record.typ + " unpaired"
-		if !yield(misread{id: record.id, differs: kind, kind: kind}) {
-			return
-		}
-	}
-}
-
-func (l *Layout) storedSequence() (written, back []storedFingerprint, indexes []int, slots, readSlots [][]storedSpread, readBlocks []int) {
-	l.measurements().each(func(index int, block *measuredBlock) bool {
-		record, stored := block.record, block.stored
-		if stamped, held := l.records.stamped[index]; held {
-			stored = stamped
-		}
+	l.eachStored(func(index int, _ *measuredBlock, stored blockStored) bool {
 		if l.writtenBlock(index) {
-			written = append(written, record.hw)
-			indexes = append(indexes, index)
-			slots = append(slots, stored.writtenSpreads)
-		}
-		if record.flags&blockReadsAsWritten != 0 {
-			back = append(back, record.hw)
-			readSlots = append(readSlots, stored.writtenSpreads)
-			readBlocks = append(readBlocks, index)
-		} else {
-			back = append(back, stored.read...)
-			readSlots = append(readSlots, stored.readSpreads...)
-			for range stored.read {
-				readBlocks = append(readBlocks, index)
+			for _, entry := range stored.found {
+				if !yield(entry) {
+					return false
+				}
 			}
 		}
 		return true
 	})
-	return
 }
 
 func (l *Layout) storedSpreadIDs() map[string]bool {
 	ids := map[string]bool{}
-	if l.measurements().totals.unaligned == 0 {
-		l.eachStored(func(_ int, _ *measuredBlock, stored blockStored) bool {
-			for _, id := range stored.spreads {
-				ids[id] = true
-			}
-			return true
-		})
-		return ids
-	}
-	written, back, indexes, slots, readSlots, readBlocks := l.storedSequence()
-	pairs, _ := fingerprintAlignment(written, back, true)
-	for _, pair := range pairs {
-		i, j := pair[0], pair[1]
-		if written[i].hv == back[j].hv {
-			continue
+	l.eachStored(func(_ int, _ *measuredBlock, stored blockStored) bool {
+		for _, id := range stored.spreads {
+			ids[id] = true
 		}
-		if indexes[i] == readBlocks[j] && l.measurements().at(indexes[i]).record.c == 1 {
-			for _, id := range l.measurements().at(indexes[i]).stored.spreads {
-				ids[id] = true
-			}
-			continue
-		}
-		for index, slot := range slots[i] {
-			if index < len(readSlots[j]) && slot.value != readSlots[j][index].value {
-				ids[slot.id] = true
-			}
-		}
-	}
+		return true
+	})
 	return ids
 }
 

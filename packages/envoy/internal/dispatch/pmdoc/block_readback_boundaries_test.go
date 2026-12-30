@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 )
@@ -85,42 +84,5 @@ func TestTouchedStoredReadbackExcusesAnUnchangedStaleSpread(t *testing.T) {
 	_, _, fresh := measuredReadbackLayout(t, changed)
 	if _, cause := fresh.StoredVerdictFromBlocks(from, WholeDocument(before), WholeDocument(changed)); cause == "" {
 		t.Fatal("a stale difference with a new identity was excused")
-	}
-}
-
-func TestReadbackFingerprintAlignmentMatchesWholePairing(t *testing.T) {
-	t.Parallel()
-	palette := []*Node{paragraph("a"), paragraph("b"), paragraph("a"), bulletList(false, listItem(false, paragraph("x")))}
-	for trial := range 96 {
-		var written, back []*Node
-		for index := range 1 + trial%11 {
-			written = append(written, palette[(trial+index)%len(palette)])
-			for range (trial + index) % 4 {
-				back = append(back, palette[(trial+index*3)%len(palette)])
-			}
-		}
-		wh, rh := make([]storedFingerprint, len(written)), make([]storedFingerprint, len(back))
-		for index, node := range written {
-			wh[index] = fingerprint(node, true)
-		}
-		for index, node := range back {
-			rh[index] = fingerprint(node, false)
-		}
-		for _, aside := range []bool{false, true} {
-			ignore := skip{}
-			if aside {
-				ignore = spreadAside
-			}
-			pairs, bad := alignChildren("doc", written, back, ignore)
-			gotPairs, gotBad := fingerprintAlignment(wh, rh, aside)
-			var indexes []int
-			for index := range bad {
-				indexes = append(indexes, index)
-			}
-			slices.Sort(indexes)
-			if !slices.Equal(pairs, gotPairs) || !slices.Equal(indexes, gotBad) {
-				t.Fatalf("trial %d aside=%v: %s", trial, aside, fmt.Sprint(pairs, indexes, " != ", gotPairs, gotBad))
-			}
-		}
 	}
 }

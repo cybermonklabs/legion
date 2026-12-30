@@ -16,7 +16,7 @@ func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
 		return nil, false, err
 	}
 	for index, flags := range layout.flags {
-		if flags&blockVerbatimText != 0 {
+		if flags&blockReadsOtherwise != 0 {
 			blocks = append(blocks, index)
 		}
 	}
@@ -148,13 +148,18 @@ func nodesBefore(nodes []*Node, starts []int, boundary int) []*Node {
 	return nodes
 }
 
-func (l *Layout) holdsFlaggedBlock() bool {
+func (l *Layout) flaggedCause() string {
+	var held blockFlags
 	for _, flags := range l.flags {
-		if flags&blockVerbatimText != 0 {
-			return true
-		}
+		held |= flags
 	}
-	return false
+	switch {
+	case held&blockVerbatimText != 0:
+		return verbatimTextCause
+	case held&blockMarkTwice != 0:
+		return markTwiceCause
+	}
+	return ""
 }
 
 func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnoteLabelSet) {
@@ -179,14 +184,15 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 	l.folded = foldedLabels(sources)
 	l.footnotes = layoutFootnotes{set: escaped, keys: keyFootnoteSources(sources)}
 	for index, block := range written.Children {
-		if wholeFront || VerbatimTextCause(block, index == 0) == "" {
+		cause := VerbatimTextCause(block, index == 0)
+		if wholeFront || cause == "" {
 			continue
 		}
 		if block.Type != "frontmatter" {
 			l.marked = append(l.marked, int32(index))
 		}
 		if l.declinesAt(block, markdown, index, l.footnotes.keys) {
-			l.flags[index] |= blockVerbatimText
+			l.flags[index] |= flagOfCause(cause)
 		}
 	}
 	l.incremental = l.incremental && !wholeFront && !l.folded
@@ -204,11 +210,12 @@ func (l *Layout) flagFromTheWholeParse(written *Node, markdown string) []string 
 		labels = sourceLabelsAt(markdown, true)
 	}
 	for index, block := range written.Children {
-		if VerbatimTextCause(block, index == 0) == "" {
+		cause := VerbatimTextCause(block, index == 0)
+		if cause == "" {
 			continue
 		}
 		if block.Type == "frontmatter" || err != nil || readDifference(blocksAlone([]*Node{block}), blocksAlone(groups[index]), skip{}) != "" {
-			l.flags[index] |= blockVerbatimText
+			l.flags[index] |= flagOfCause(cause)
 		}
 	}
 	return labels

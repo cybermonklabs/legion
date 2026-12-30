@@ -221,29 +221,3 @@ func BenchmarkTouchedBlockReadback(b *testing.B) {
 		})
 	}
 }
-
-func TestReadbackFingerprintMatchesWholeEquality(t *testing.T) {
-	var nodes []*Node
-	for _, fixture := range loadFixtures(t) {
-		doc, err := FromJSON(fixture.PMJSON)
-		if err == nil {
-			nodes = append(nodes, asWritten(doc).Children...)
-		}
-	}
-	for _, a := range nodes {
-		for _, b := range nodes {
-			for _, aside := range []bool{false, true} {
-				ignore := skip{}
-				if aside {
-					ignore = spreadAside
-				}
-				if got, want := fingerprint(a, true).equal(fingerprint(b, false), aside), readDifference(a, b, ignore) == ""; got != want {
-					t.Fatalf("%s vs %s aside=%v: fingerprint=%v, whole equality=%v", a.Type, b.Type, aside, got, want)
-				}
-			}
-		}
-	}
-	if len(nodes) == 0 {
-		t.Fatal("no fixture nodes")
-	}
-}

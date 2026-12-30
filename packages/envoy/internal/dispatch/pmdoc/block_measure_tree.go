@@ -10,9 +10,8 @@ type blockRecord struct {
 	spanless, written      int32
 	tasks, checked         int32
 	flags                  blockRecordFlags
-	hw                     storedFingerprint
 	c                      int32
-	id, typ                string
+	typ                    string
 }
 
 type blockRecordFlags uint8
@@ -21,9 +20,11 @@ const (
 	blockReadsBack blockRecordFlags = 1 << iota
 	blockPaddingRefused
 	blockCounted
-	blockReadsOneNode
-	blockReadsAsWritten
 )
+
+func (r blockRecord) readsAsOthers(written bool) bool {
+	return written && r.flags&blockReadsBack != 0 && r.c != 1
+}
 
 type measuredBlock struct {
 	record      blockRecord
@@ -35,7 +36,7 @@ type measuredBlock struct {
 
 type blockTotals struct {
 	weight, nodes, padding, spanless, written int64
-	tasks, checked, reads, blocksWritten      int64
+	tasks, checked, reads                     int64
 	unrenderable, refused, uncounted          int64
 	paddingRefused, unaligned, exceptional    int64
 }
@@ -45,8 +46,8 @@ func (t blockTotals) plus(other blockTotals) blockTotals {
 		weight: t.weight + other.weight, nodes: t.nodes + other.nodes, padding: t.padding + other.padding,
 		spanless: t.spanless + other.spanless, written: t.written + other.written,
 		tasks: t.tasks + other.tasks, checked: t.checked + other.checked, reads: t.reads + other.reads,
-		blocksWritten: t.blocksWritten + other.blocksWritten, unrenderable: t.unrenderable + other.unrenderable,
-		refused: t.refused + other.refused, uncounted: t.uncounted + other.uncounted,
+		unrenderable: t.unrenderable + other.unrenderable,
+		refused:      t.refused + other.refused, uncounted: t.uncounted + other.uncounted,
 		paddingRefused: t.paddingRefused + other.paddingRefused, unaligned: t.unaligned + other.unaligned,
 		exceptional: t.exceptional + other.exceptional,
 	}
@@ -58,10 +59,10 @@ func (b *measuredBlock) totals() blockTotals {
 	return blockTotals{
 		weight: int64(r.weight), nodes: int64(r.nodes), padding: int64(r.padding),
 		spanless: int64(max(r.spanless, r.padding)), written: int64(max(r.written, r.padding)),
-		tasks: int64(r.tasks), checked: int64(r.checked), reads: int64(r.c), blocksWritten: int64(boolInt(written)),
+		tasks: int64(r.tasks), checked: int64(r.checked), reads: int64(r.c),
 		unrenderable: int64(boolInt(r.spanless < 0 || r.written < 0)), refused: int64(boolInt(r.flags&blockReadsBack == 0)),
 		uncounted: int64(boolInt(r.flags&blockCounted == 0)), paddingRefused: int64(boolInt(r.flags&blockPaddingRefused != 0)),
-		unaligned: int64(boolInt(written && r.c != 1)), exceptional: int64(boolInt(b.stored.nonEmpty())),
+		unaligned: int64(boolInt(r.readsAsOthers(written))), exceptional: int64(boolInt(b.stored.nonEmpty())),
 	}
 }
 
@@ -220,6 +221,13 @@ func (n *measuredRecords) eachAt(offset int, visit func(int, *measuredBlock) boo
 	return n.left.eachAt(offset, visit) && n.right.eachAt(offset+n.left.count, visit)
 }
 
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
 type layoutRecords struct {
 	mu            sync.Mutex
 	measured      atomic.Pointer[measuredRecords]
@@ -257,7 +265,7 @@ func (l *Layout) Schema() Schema {
 }
 
 func (l *Layout) blocksReadAlone() bool {
-	return l != nil && l.records != nil && l.records.readAlone && !l.holdsFlaggedBlock()
+	return l != nil && l.records != nil && l.records.readAlone && l.flaggedCause() == ""
 }
 
 func (l *Layout) renderingBareEmptyCode() bool {

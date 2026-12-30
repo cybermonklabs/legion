@@ -20,7 +20,7 @@ func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 		if wholeErr != nil {
 			refused++
 		}
-		local := layout.incremental && !layout.holdsFlaggedBlock()
+		local := layout.incremental && layout.flaggedCause() == ""
 		if local && wholeErr == nil {
 			for index, block := range asWritten(tree).Children {
 				own := markdown[layout.start(index):layout.ends[index]]
@@ -54,10 +54,10 @@ func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 			if ok {
 				spliced++
 				assertSpliceAnswer(t, next, got, positions, held)
-			} else if layout.holdsFlaggedBlock() && cause != verbatimTextCause {
-				t.Errorf("%s: flagged writer declines with %q", name, cause)
+			} else if flagged := layout.flaggedCause(); flagged != "" && cause != flagged {
+				t.Errorf("%s: flagged writer declines with %q, want %q", name, cause, flagged)
 			}
-			if layout.holdsFlaggedBlock() && ok || layout.folded && ok {
+			if layout.flaggedCause() != "" && ok || layout.folded && ok {
 				t.Errorf("%s: unsafe contextual reading spliced", name)
 			}
 		}
