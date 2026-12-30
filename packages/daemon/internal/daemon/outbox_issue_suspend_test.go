@@ -324,7 +324,9 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	}
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
-	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
+	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
+	startFirstPhaseOf(t, pool, engine, done.Key)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
 	run("the re-entered child's planner start")
@@ -658,14 +660,19 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
+		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo",
+			StatusChanged: true, Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
+		if back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Tree != rig.root.Key {
+			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want it admitted at generation %d under the tree it was parked in",
 				back.Phase, back.Generation, back.Tree, child.Generation+1)
+		}
+		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
+		if back = readIssue(t, rig.pool, child.Key); back.Phase != phase.Planning {
+			t.Fatalf("the re-entered child stands %s after the read of its tasks, want its first phase %s", back.Phase, phase.Planning)
 		}
 		queued := startRequestsOf(t, rig.pool, child.Key)
 		if len(queued) != 2 {
@@ -792,7 +799,8 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
-	applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
+	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated",
+		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
