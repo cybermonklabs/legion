@@ -22,12 +22,19 @@ import (
 func TestTheScrubsRulesHoldEachFileItsCodeStandsIn(t *testing.T) {
 	t.Parallel()
 	decidesNothing := map[string]string{
-		"copy_multiply.go copyOwedSchema":       "it names the schema that keeps what the snapshot owed",
-		"copy_multiply.go copyProgress.mark":    "it records that a step has ended",
-		"copy_multiply.go copyProgress.markRaw": "it writes that record",
-		"copy_multiply.go copyStepCensus":       "it names the record of the census",
-		"stubembed.go stubEmbedDimension":       "it is the length of a vector",
-		"stubembed.go stubEmbedVectorOf":        "it makes the vector that replaces a private one, from the seed and the row's id alone",
+		"copy_constraints.go copyConstraintsAside": "it lists the constraints that a stored row may break",
+		"copy_constraints.go runStatements":        "it runs the statements that its caller gives",
+		"copy_constraints.go withChecksAside":      "it runs a write without those checks and adds them back",
+		"copy_multiply.go copyOwedSchema":          "it names the schema that keeps what the snapshot owed",
+		"copy_multiply.go copyProgress.mark":       "it records that a step has ended",
+		"copy_multiply.go copyProgress.markRaw":    "it writes that record",
+		"copy_multiply.go copyStepCensus":          "it names the record of the census",
+		"copy_parallel.go copyWriteWorkers":        "it says how many tables are written at once",
+		"copy_parallel.go eachPausedTrigger":       "it sets the mode of each trigger of a list that its caller gives",
+		"copy_parallel.go inParallel":              "it runs a function over a list in several connections",
+		"copy_parallel.go setKeyTriggers":          "it turns the triggers that copyKeyTriggers names off or on",
+		"stubembed.go stubEmbedDimension":          "it is the length of a vector",
+		"stubembed.go stubEmbedVectorOf":           "it makes the vector that replaces a private one, from the seed and the row's id alone",
 	}
 	fset := token.NewFileSet()
 	files, err := gosource.ParseDir(fset, ".", gosource.BuildSelected)
@@ -133,7 +140,7 @@ func TestTheDigestHoldsTheTriggersThatTheScrubPauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lists := map[string]bool{"copyPausedTriggers": true, "copyBulkWrites": false, "copyQuietTables": false, "copyQuietTriggersSQL": false, "copyTextVectors": false}
+	lists := map[string]bool{"copyKeyTriggers": true, "copyPausedTriggers": true, "copyBulkWrites": false, "copyQuietTables": false, "copyQuietTriggersSQL": false, "copyTextVectors": false}
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			value, ok := node.(*ast.ValueSpec)
