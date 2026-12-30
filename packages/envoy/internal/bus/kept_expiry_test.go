@@ -13,12 +13,12 @@ import (
 
 func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	t.Parallel()
-	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true, Keyed: true,
+	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true, Keyed: true, Attempt: 2,
 		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}, Origin: "notifications.dispatch.agent.EXAMPLE.ses_a"}
 	header := keep.header()
 	for name, want := range map[string]string{
 		"Envoy-Keep-Receipts": "true", "Envoy-Keep-Keyed": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
-		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632", "Envoy-Origin-Subject": "notifications.dispatch.agent.EXAMPLE.ses_a",
+		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632", "Envoy-Origin-Subject": "notifications.dispatch.agent.EXAMPLE.ses_a", "Envoy-Keep-Attempt": "2",
 	} {
 		if got := header.Get(name); got != want {
 			t.Errorf("header %s is %q, want %q", name, got, want)
@@ -28,8 +28,8 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
 	}
 	for _, subject := range []string{"notifications.agent.ses_a", "notifications.role.architect", "notifications.envoy.kept.cursor.architect"} {
-		if KeepOf(subject, header).Keyed {
-			t.Errorf("a message on %s is read as kept under its caller's key; only a kept role lane says so", subject)
+		if read := KeepOf(subject, header); read.Keyed || read.Attempt != 0 {
+			t.Errorf("a message on %s is read as keyed %v and attempt %d; only a kept role lane says so", subject, read.Keyed, read.Attempt)
 		}
 	}
 	partial := nats.Header{}
@@ -53,6 +53,110 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	}
 }
 
+func TestAKeptCopysAttemptIsReadFromItsHeader(t *testing.T) {
+	t.Parallel()
+	const key, role = "dispatch-7", "reviewer"
+	read := func(msgID, attempt string) int {
+		header := nats.Header{}
+		if attempt != "" {
+			header.Set("Envoy-Keep-Attempt", attempt)
+		}
+		return KeptCopyAttempt(StoredMessage{MsgID: msgID, Keep: KeepOf(KeptRoleSubject(role), header)}, key, role)
+	}
+	for _, msgID := range []string{"an-id-that-names-no-attempt", KeptMsgID(key, role), KeptAttemptMsgID(key, role, 2)} {
+		if got := read(msgID, "3"); got != 3 {
+			t.Errorf("a copy under %q whose header says attempt 3 reads as attempt %d", msgID, got)
+		}
+	}
+	for _, header := range []string{"", "0", "1", "-3", "x", "3:after:7"} {
+		if got := read(KeptAttemptMsgID(key, role, 2), header); got != 2 {
+			t.Errorf("a copy whose header says %q reads as attempt %d, want its id's attempt 2", header, got)
+		}
+		if got := read("an-id-that-names-no-attempt", header); got != 1 {
+			t.Errorf("a copy whose header says %q and whose id names no attempt reads as attempt %d, want 1", header, got)
+		}
+	}
+	for _, attempt := range []int{0, 1} {
+		if header := (Keep{Attempt: attempt}).header(); header != nil {
+			t.Errorf("attempt %d writes %v, want no header", attempt, header)
+		}
+	}
+}
+
+func TestARolePublicationIDIsClearText(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		attempt int
+		want    string
+	}{
+		{0, "publish.post-1"},
+		{1, "publish.post-1"},
+		{2, "publish.post-1:notifications.envoy.kept.role.INFRA.reviewer:attempt:2"},
+		{12, "publish.post-1:notifications.envoy.kept.role.INFRA.reviewer:attempt:12"},
+	} {
+		if got := RolePublicationID("publish.post-1", "INFRA.reviewer", row.attempt); got != row.want {
+			t.Errorf("attempt %d's publication id is %q, want %q", row.attempt, got, row.want)
+		}
+	}
+}
+
+func TestARolePublicationIDNamesItsAttemptWithOrWithoutTheAttemptStated(t *testing.T) {
+	t.Parallel()
+	const key, role = "publish.post-1", "INFRA.reviewer"
+	const later = "publish.post-1:notifications.envoy.kept.role.INFRA.reviewer:attempt:"
+	for _, row := range []struct {
+		publicationID string
+		stated        int
+		attempt       int
+		named         bool
+	}{
+		{key, 0, 1, true},
+		{key, 1, 0, false},
+		{later + "2", 0, 2, true},
+		{later + "2", 2, 2, true},
+		{later + "12", 0, 12, true},
+		{later + "2", 3, 0, false},
+		{key, 2, 0, false},
+		{key, -2, 0, false},
+		{later, 0, 0, false},
+		{later + "1", 0, 0, false},
+		{later + "02", 0, 0, false},
+		{later + "+2", 0, 0, false},
+		{later + "2:after:77", 0, 0, false},
+		{later + "99999999999999999999", 0, 0, false},
+		{"publish.post-1:notifications.envoy.kept.role.INFRA.implementer:attempt:2", 0, 0, false},
+		{"publish.post-2:notifications.envoy.kept.role.INFRA.reviewer:attempt:2", 0, 0, false},
+		{"publish.post-1:notifications.envoy.kept.role.INFRA.reviewer", 0, 0, false},
+		{"publish.post-2", 0, 0, false},
+		{"", 0, 0, false},
+	} {
+		if attempt, named := RolePublicationAttempt(row.publicationID, key, role, row.stated); attempt != row.attempt || named != row.named {
+			t.Errorf("id %q with attempt %d stated names attempt %d, %v; want %d, %v", row.publicationID, row.stated, attempt, named, row.attempt, row.named)
+		}
+	}
+	if attempt, named := RolePublicationAttempt("42", "42", role, 0); attempt != 1 || !named {
+		t.Errorf("the first attempt under the key 42 names attempt %d, %v; want 1, true", attempt, named)
+	}
+}
+
+func TestACopyOfAnOlderReleaseKeepsTheAttemptOfItsClearMessageID(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		key, msgID string
+		want       int
+	}{
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer", 1},
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:2", 2},
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:3:after:77", 3},
+		{" \tdispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:3:after:77", 3},
+		{"dispatch-7", "\u00a0dispatch-7:notifications.envoy.kept.role.reviewer:attempt:2", 1},
+	} {
+		if got := KeptCopyAttempt(StoredMessage{MsgID: row.msgID}, row.key, "reviewer"); got != row.want {
+			t.Errorf("the copy of key %q stored under %q reads as attempt %d, want %d", row.key, row.msgID, got, row.want)
+		}
+	}
+}
+
 func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	t.Parallel()
 	const key, role = "agent.ses_a.c1:role:reviewer:steer", "reviewer"
@@ -63,10 +167,10 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 		t.Fatalf("an unset attempt's id is %q, want the first keep's %q", none, KeptMsgID(key, role))
 	}
 	for attempt := 1; attempt <= 4; attempt++ {
-		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt), key, role); got != attempt {
+		if got := KeptCopyAttempt(StoredMessage{MsgID: KeptAttemptMsgID(key, role, attempt)}, key, role); got != attempt {
 			t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, role, attempt), got)
 		}
-		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt)+":after:77", key, role); got != attempt {
+		if got := KeptCopyAttempt(StoredMessage{MsgID: KeptAttemptMsgID(key, role, attempt) + ":after:77"}, key, role); got != attempt {
 			t.Errorf("attempt %d's id after an ended copy reads as attempt %d", attempt, got)
 		}
 	}
@@ -80,7 +184,7 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 		KeptMsgID(key, role) + ":attempt:-2",
 		KeptMsgID(key, role) + ":frame:42",
 	} {
-		if got := KeptCopyAttempt(id, key, role); got != 1 {
+		if got := KeptCopyAttempt(StoredMessage{MsgID: id}, key, role); got != 1 {
 			t.Errorf("id %q reads as attempt %d, want 1", id, got)
 		}
 	}

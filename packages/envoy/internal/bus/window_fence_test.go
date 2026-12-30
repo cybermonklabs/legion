@@ -95,7 +95,7 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 				answer <-chan error
 			}{
 				{"a single publish", w.PublishAsync(items[4])},
-				{"a stored publish", w.PublishStoredAsync(items[5].Topic, items[5], StoredMsgID(items[5]))},
+				{"a stored publish", w.PublishStoredAsync(items[5].Topic, items[5], StoredMsgID(items[5]), Keep{})},
 				{"a request", w.Request(items[6].Topic, items[6], RequestOptions{MsgID: StoredMsgID(items[6])})},
 			} {
 				if err := answeredAtOnce(t, send.kind+" after the turn", send.answer); !errors.Is(err, row.want) {
@@ -455,7 +455,7 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 				answer <-chan error
 			}{
 				{"a single publish", w.PublishAsync(items[0])},
-				{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+				{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]), Keep{})},
 				{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 			} {
 				if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, row.cause) {
@@ -488,7 +488,7 @@ func TestASendToAServerThatTakesNoHeadersAnswersErrUnsent(t *testing.T) {
 		answer <-chan error
 	}{
 		{"a single publish", w.PublishAsync(items[0])},
-		{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+		{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]), Keep{})},
 		{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 	} {
 		if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, nats.ErrHeadersNotSupported) {
