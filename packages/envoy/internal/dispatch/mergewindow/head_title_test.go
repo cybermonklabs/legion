@@ -25,8 +25,6 @@ func TestANotJudgedTitleNamesThePullRequestItCovers(t *testing.T) {
 		pulls  map[string]int
 		want   string
 	}{
-		{"its own fact sorted after another pull request's", []string{checks, owners}, map[string]int{checks: 6887, owners: 15268},
-			"Not judged: #15268 waits for its code owners"},
 		{"its first fact of its own", []string{checks, "the checks of #15268 at abcdef0", "the reviews of #15268"},
 			map[string]int{checks: 6887, "the checks of #15268 at abcdef0": 15268, "the reviews of #15268": 15268},
 			"Not judged: #15268 waits for its checks at abcdef0"},

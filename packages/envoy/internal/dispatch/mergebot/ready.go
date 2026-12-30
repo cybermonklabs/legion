@@ -215,7 +215,7 @@ func issueReadinessWithWait(results IssueResults, allowWaiting bool) Readiness {
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot) ([]mergewindow.RunningCheck, bool) {
-	if s.DefaultBranch == "" || pr.CrossRepository || pr.ClaimIssueMissing || !pr.Rank.Known {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
 		return nil, false
 	}
 	return mergewindow.RunningHolder(pr, s.RequiredChecks, mergewindow.RequiredHeadChecks(s.RequiredChecks), s.Rules.CheckApps, s.ApprovalCheck)

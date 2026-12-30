@@ -207,7 +207,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		addPR(i)
 		for _, lender := range x.lenders[i] {
 			addPR(lender)
-			if w.s.QueueCap == 0 || w.strictQueueUnread[lender] || w.botLeavesOut(lender) || w.priority[lender] == rankExcluded {
+			if w.s.QueueCap == 0 || w.queueAlone(lender) {
 				addQueue(lender)
 			}
 		}

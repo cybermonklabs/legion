@@ -643,6 +643,11 @@ func (w *window) ruledOut(i int) bool {
 	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
 		return false
 	}
+	return w.refusedOutsideQueue(i)
+}
+
+func (w *window) refusedOutsideQueue(i int) bool {
+	p := w.prs[i]
 	if (!p.stateUnread() || w.checkMode) && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
 		return true
 	}
@@ -652,13 +657,17 @@ func (w *window) ruledOut(i int) bool {
 	return w.botLeavesOut(i)
 }
 
+func (w *window) queueAlone(i int) bool {
+	return w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue || w.priority[i] == rankExcluded || w.refusedOutsideQueue(i)
+}
+
 func (w *window) botLeavesOut(i int) bool {
 	if w.s.Bot == nil {
 		return false
 	}
 	p := w.prs[i]
 	take, answered := w.s.Bot.Takes[p.Number]
-	return BotRefuses(p) != "" || answered && !take.Take && take.Unread == "" ||
+	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" ||
 		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
 }
 
@@ -1065,7 +1074,7 @@ func (f *facts) merge(g facts) {
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	queue, cause := fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
-	if !w.mayLandOnDefault(q) || QueuePlaceUnread(p) && !w.flying[q] && w.botLeavesOut(q) {
+	if !w.mayLandOnDefault(q) || QueuePlaceUnread(p) && !w.flying[q] && w.refusedOutsideQueue(q) {
 		return queue, cause
 	}
 	switch {
