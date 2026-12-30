@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -558,6 +560,39 @@ func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
 	err := testwait.Receive(t, "the run to end", r.ended)
 	require.True(t, errors.Is(err, ErrSessionEnded), "the run ended with %v", err)
 	require.Empty(t, h.said())
+}
+
+// The lines of a connection are handed over after its end too. This launcher stays up, so a program that
+// misses the agent's end joins it again and never ends.
+func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	seen := make(seenEnd, 1)
+	c := NewConversation(h.dial, slog.New(slog.NewTextHandler(seen, nil)))
+	ended := make(chan error, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() { ended <- c.Run(ctx) }()
+	c.Put(Message{ID: "m1", Blocks: textBlocks("text")}, func(string) { testwait.Receive(t, "the program to see the end of the connection", seen) })
+	h.waitFor("m1")
+	h.save()
+	h.sayEnded()
+	h.hangUp()
+	require.ErrorIs(t, testwait.Receive(t, "the run to end", ended), ErrSessionEnded)
+}
+
+// seenEnd hears from the log that the program has seen the end of its connection.
+type seenEnd chan struct{}
+
+func (s seenEnd) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "the connection to the launcher ended") {
+		select {
+		case s <- struct{}{}:
+		default:
+		}
+	}
+	return len(line), nil
 }
 
 func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {

@@ -452,6 +452,16 @@ func (h *hub) endUnseen() {
 	h.mu.Unlock()
 }
 
+// hangUp closes each connection. The launcher stays.
+func (h *hub) hangUp() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		_ = c.conn.Close()
+		delete(h.clients, c)
+	}
+}
+
 // stop ends the launcher: its connections break, and what waits is lost.
 func (h *hub) stop() {
 	h.mu.Lock()

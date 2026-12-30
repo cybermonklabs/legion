@@ -150,10 +150,7 @@ func (c *Conversation) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		c.mu.Lock()
-		ended := c.ended
-		c.mu.Unlock()
-		if ended {
+		if c.over() {
 			return ErrSessionEnded
 		}
 		if time.Since(began) > longestWait {
@@ -165,8 +162,19 @@ func (c *Conversation) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
+		// The last lines of a connection are handed over after its end.
+		if c.over() {
+			return ErrSessionEnded
+		}
 		wait = min(2*wait, longestWait)
 	}
+}
+
+// over reports whether the launcher said that the agent's session has ended.
+func (c *Conversation) over() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ended
 }
 
 func (c *Conversation) serve(ctx context.Context) error {
