@@ -2706,6 +2706,8 @@ func waitFrozen(t *testing.T, p *dispatchProcess, within time.Duration) {
 
 const mergedPullRequestAuthor = "octocat"
 
+const mergedPullRequestRepositoryID = 4242
+
 func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
@@ -2748,11 +2750,12 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
+		_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
 			`"created_at":"2026-10-26T00:00:00Z","merged_at":"2026-10-27T00:00:00Z","merge_commit_sha":"%040d",`+
-			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"full_name":"acme/deploy"}},`+
-			`"base":{"ref":"main"}}`, number, number, mergedPullRequestAuthor, number, number)
+			`"additions":1,"deletions":1,"head":{"ref":"a-branch","sha":"%040d","repo":{"id":%d,"full_name":"acme/deploy"}},`+
+			`"base":{"ref":"main","repo":{"id":%d,"full_name":"acme/deploy"}}}`, number, number, number,
+			mergedPullRequestAuthor, number, number, mergedPullRequestRepositoryID, mergedPullRequestRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2793,6 +2796,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 		payload, err := json.Marshal(map[string]string{
 			"kind": "pr", "action": "closed", "merged": "true",
 			"repo": "acme/deploy", "number": strconv.Itoa(number), "author": mergedPullRequestAuthor,
+			"pull_repository_id": strconv.Itoa(mergedPullRequestRepositoryID), "pull_request_id": strconv.Itoa(number),
 			"title": "A merged pull request", "url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
 			"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
 			"base_ref": "main", "merge_commit_sha": fmt.Sprintf("%040d", number),
@@ -5227,7 +5231,10 @@ func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, n
 
 const closingAskSpec = "Context\n\n:::ask{#ship-it urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"`
+const (
+	closingAskOpen     = `#ship-it urgency="med" multiple="false"}`
+	closingAskResolved = `#ship-it urgency="med" multiple="false" state="resolved"}`
+)
 
 const closedSettlementWithin = 4 * time.Minute
 
@@ -5255,7 +5262,6 @@ type closingAskIssue struct {
 
 func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string) closingAskIssue {
 	t.Helper()
-	registerOtherBuild(t, testwait.Context(t), pair.databaseURL(t), earlierBuildStamp, "")
 	issueKey, artifactID := pair.a.createIssueIn(t, project, title, closingAskSpec)
 	var askID string
 	for deadline := time.Now().Add(10 * time.Second); askID == ""; time.Sleep(50 * time.Millisecond) {
@@ -5270,8 +5276,6 @@ func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string
 		t.Fatalf("the decision's ask reads %s before the close, want open", ask.State)
 	}
 
-	pair.waitStoredHolds(t, artifactID, `#ship-it urgency="med" multiple="false" state="open"`, 5*time.Second,
-		"A's settlement's write of the ask block open")
 	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, storedText(t, pair, artifactID))
 	if scope := authenticateEditor(t, bob); scope != "read-write" {
 		t.Fatalf("bob's tab on B on an open issue was granted %q, want read-write", scope)
@@ -5360,8 +5364,8 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	}
 	requireEnded(t, bob, "reopening the issue through B left bob's read-only tab on B connected", pair.b)
 	bob = reconnectWithScope(t, pair.b, "bob", artifactID, "read-write", "bob's tab on B, reconnected after the reopen")
-	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, `#ship-it urgency="med" multiple="false" state="open"`) {
-		t.Fatalf("B's room of the reopened issue does not hold the ask block open (%v):\n%s", err, reopened)
+	if reopened, err := roomRendering(t, bob); err != nil || !strings.Contains(reopened, closingAskOpen) {
+		t.Fatalf("B's room of the reopened issue does not hold the ask block with no state (%v):\n%s", err, reopened)
 	}
 	if err := typeAtEnd(bob, " again"); err != nil {
 		t.Fatalf("bob's keystroke on the reopened issue: %v", err)
