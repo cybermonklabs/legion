@@ -79,11 +79,13 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			answer = &core.KeyedAnswer{W: w, Request: r, Unkeyed: true}
 		}
 		links, _ := ctx.Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
+		putBackCaller := accesslog.KeepCaller(ctx)
 		body := newAttemptBody(r, prepared)
 		defer body.close()
 		traces := s.ConflictHook.Request(r, s.Clock().Now)
 		for number := 1; ; number++ {
 			answer.Reset()
+			putBackCaller()
 			if links != nil {
 				links.Values = nil
 			}

@@ -85,6 +85,7 @@ go_test(
         "who_waits_test.go",
         "whoami_origins_test.go",
         "workflow_changes_hooks_test.go",
+        "write_attempts_charge_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/access/access_test.tsv",  # keep

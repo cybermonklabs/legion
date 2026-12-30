@@ -827,6 +827,24 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
+// KeepCaller is the function that puts back the caller ctx's request has now, whatever is noted on
+// it in between. A write that runs again calls it before each run, so a session that only an
+// earlier run accepted is neither charged nor stored with the request's key.
+func KeepCaller(ctx context.Context) (putBack func()) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return func() {}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	caller := rec.caller
+	return func() {
+		rec.mu.Lock()
+		rec.caller = caller
+		rec.mu.Unlock()
+	}
+}
+
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
 // as an agent's read of a route for its run's person (core's AgentListener.serveRead): that
 // request's line names kind and id, and its database time is charged to them, as after Note,
