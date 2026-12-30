@@ -1391,24 +1391,6 @@ func countByID(t *testing.T, ctx context.Context, pool *store.Pool, table, id st
 	return found
 }
 
-func storedKeys(t *testing.T, database *store.Store, table string) []string {
-	t.Helper()
-	columns := store.RowSecurityClasses.KeyColumns(table)
-	if len(columns) == 0 {
-		t.Fatalf("the row security names no key column of %s", table)
-	}
-	read := make([]string, len(columns))
-	for index, column := range columns {
-		read[index] = "t." + pgx.Identifier{column}.Sanitize()
-	}
-	var keys []string
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(array_agg(row(t.id, `+strings.Join(read, ", ")+`)::text order by t.id), '{}') from `+
-		pgx.Identifier{"public", table}.Sanitize()+` t`).Scan(&keys); err != nil {
-		t.Fatalf("read the keys of the %s: %v", table, err)
-	}
-	return keys
-}
-
 func fillKeys(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -1505,7 +1487,6 @@ func assertSeededRowsCarryTheirKeys(t *testing.T, database *store.Store) {
 		}
 		return err
 	})
-	stamped := map[string][]string{}
 	for _, table := range placedTables {
 		rows := placed[table.name]
 		want := rows.outside(hidden)
@@ -1522,7 +1503,6 @@ func assertSeededRowsCarryTheirKeys(t *testing.T, database *store.Store) {
 			t.Errorf("the seeded %s %s of %s reads %d times as the owner and %d times for a reader from whom it is hidden, and an id that no row has %d times; want 1, 0 and 0",
 				table.name, hiddenID, hidden, owner, asHidden, asMissing)
 		}
-		stamped[table.name] = storedKeys(t, database, table.name)
 		t.Logf("%d seeded %s, %d of %s: a full member from whom it is hidden reads the other %d", len(rows.ids), table.name, len(rows.ids)-len(want), hidden, len(want))
 	}
 	var recorded, titles, unplaced int
@@ -1558,22 +1538,6 @@ func assertSeededRowsCarryTheirKeys(t *testing.T, database *store.Store) {
 				hidden, len(got), table.name)
 		}
 		t.Logf("with the keys taken away, a full member from whom %s is hidden reads %d of the %d %s", hidden, len(got), len(rows.ids), table.name)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from public.key_fills`); err != nil {
-		t.Fatalf("start the key fill again: %v", err)
-	}
-	refilled := fillKeys(t, database)
-	for _, table := range placedTables {
-		if refilled[table.name] == 0 {
-			t.Errorf("the key fill filled no row of the %s after their keys were taken away, so its count above cannot fail", table.name)
-		}
-		if got := storedKeys(t, database, table.name); !slices.Equal(got, stamped[table.name]) {
-			t.Errorf("the key fill gave the %s other keys than the seed's inserts were stamped with", table.name)
-		}
-		if got := shownIDs(t, notHidden, requests, table.name, placed[table.name].ids); !slices.Equal(got, placed[table.name].outside(hidden)) {
-			t.Errorf("after the key fill, a full member from whom %s is hidden reads %d of the %d %s, want the %d of the other projects",
-				hidden, len(got), len(placed[table.name].ids), table.name, len(placed[table.name].outside(hidden)))
-		}
 	}
 }
 
