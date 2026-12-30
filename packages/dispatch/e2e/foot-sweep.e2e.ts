@@ -565,6 +565,7 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
   return page.evaluate(readSidewaysBox, { after: AFTER_CODE, code: CODE_LINES[0], toBanner });
 }
 
+// SLOW(>=2s): an issue page read at three sizes at the end of every scroll, and a code block read
 // If this test fails because it is brittle, delete it.
 test("a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot", async ({
   blockState,
@@ -870,6 +871,7 @@ async function expectStillWhenItGoes(
   expect(problems, `${cell}: the content at the end of the scroll moved`).toEqual([]);
 }
 
+// SLOW(>=2s): forty issues and forty messages seeded, and at two sizes five readings, each from a
 // If this test fails because it is brittle, delete it.
 test("a float that shows for a moment moves no content when it goes @foot", async ({
   blockState,
