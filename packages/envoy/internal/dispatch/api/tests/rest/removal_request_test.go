@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -640,7 +641,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	tries := testserver.SettledCommentDeliveries(t, issue.Database, comment.ID)
 	if last := tries[len(tries)-1]; len(tries) != 2 || last.State != model.DeliveryStateQueued {
 		t.Fatalf("the last of the mention's %d tries is %s (%s), want a second one queued for the stopped session",
-			len(tries), last.State, api.ReceiptErrorForTest(last.Error))
+			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
 	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||

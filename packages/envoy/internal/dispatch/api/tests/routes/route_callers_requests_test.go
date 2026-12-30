@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -131,7 +133,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -404,7 +406,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")

@@ -205,7 +205,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		{http.MethodPost, "/api/v1/issues", "createIssueInput", "CreateIssueInput"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput", "UpdateIssueInput"},
 		{http.MethodPost, "/api/v2/issues", "createIssueInput", "CreateIssueInput"},
-		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input", "patchIssueV2Input"},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input", "PatchIssueV2Input"},
 	} {
 		const head = `{"project":"SPELL","title":"Refused relation write`
 		for _, row := range []struct {
