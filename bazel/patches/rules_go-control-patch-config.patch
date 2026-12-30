@@ -103,7 +103,7 @@ index 13f9a65..8213a12 100644
 +    if target.endswith("_test"):
 +        return True
 +    directories = package.split("/")
-+    return directories[-2:-1] == ["cmd"] and not importpath.endswith("/cmd/" + directories[-1])
++    return "cmd" in directories and not importpath.endswith("/cmd/" + directories[-1])
 +
 +def _go_library_transition_impl(settings, attr):
 +    """Builds a package once for every control that cannot reach it.
