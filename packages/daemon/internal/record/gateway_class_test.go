@@ -23,10 +23,6 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 		base.Resolved = resolved
 		return base
 	}
-	at := func(issue Issue, seq int64) Issue {
-		issue.PrioritySeq = seq
-		return issue
-	}
 	base := func(key string) Issue {
 		issue := issueFixture(key)
 		issue.Priority = NoPriority
@@ -159,13 +155,6 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 					name:     "a first write of a P1 record",
 					before:   nil,
 					after:    withPriority(base("LEGION-111"), P1, Resolved{Priority: P1, Known: true}),
-					wantRows: 0,
-					wantSeq:  1,
-				},
-				{
-					name:     "a copy from before the row's own priority, at P0",
-					before:   new(at(withPriority(base("LEGION-113"), P1, Resolved{Priority: P1, Known: true}), 9)),
-					after:    at(withPriority(base("LEGION-113"), P0, Resolved{Priority: P0, Known: true}), 4),
 					wantRows: 0,
 					wantSeq:  1,
 				},

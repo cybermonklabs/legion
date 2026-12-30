@@ -26,6 +26,7 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	child := *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Testing
 	putOutboxIssue(t, r.pool, r.records, child)
+	child = *readIssue(t, r.pool, lookEndsChild)
 	child.Phase = phase.Done
 	putOutboxIssue(t, r.pool, r.records, child)
 	worker := mustClaimToken(t, lookEndsChild, claim.RoleImplementer)
@@ -33,7 +34,7 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	confirmOutboxNeverMerged(t, r.pool, lookEndsChild)
 
 	r.apply("child-runs-again", intake.DispatchIssue{Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V"})
+		Status: "todo", StatusChanged: true, Title: "child", Parent: lookEndsRoot, Rank: "V"})
 	rows := outboxClaimRequests(t, r.pool, lookEndsChild, "retire_look")
 	if len(rows) != 1 {
 		t.Fatalf("re-entry queued %d retire_look rows, want one", len(rows))

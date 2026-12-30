@@ -69,12 +69,6 @@ func (i *Issue) ShowPriority(own Priority, resolved Resolved, seq int64) bool {
 	return true
 }
 
-func (i *Issue) keepNewerPriority(recorded Issue) {
-	if i.PrioritySeq < recorded.PrioritySeq {
-		i.Priority, i.Resolved, i.PrioritySeq = recorded.Priority, recorded.Resolved, recorded.PrioritySeq
-	}
-}
-
 func (i Issue) AdmissionPriority() Priority {
 	if i.Resolved.Known {
 		return i.Resolved.Priority

@@ -23,6 +23,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if issue == nil {
 		return fmt.Errorf("save the workflow state of %s: the record holds no such issue", subject)
 	}
+	issue.RowVersion = loadedVersion(ctx, *issue)
 	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 	if err != nil {
 		return err

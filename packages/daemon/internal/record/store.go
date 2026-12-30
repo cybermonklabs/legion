@@ -101,7 +101,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, priority_seq`)
+	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq, priority_seq, row_version`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -207,6 +207,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
+		row_version = issues.row_version + 1,
 		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
@@ -296,7 +297,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &issue.TodoMoveSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.PrioritySeq); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq, &issue.PrioritySeq, &issue.RowVersion); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

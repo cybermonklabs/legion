@@ -48,15 +48,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Task reconciliation takes no shared project lock, except to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- A write of an issue stores its whole row, so a writer that holds an older copy undoes what another writer committed meanwhile.
+- A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
+  The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
+  A write of single columns raises that count only where a whole write stores those columns too; a stop is stored outside the whole write, so a pass of admission reads it again under the row's lock.
+  `store.TransactScoped` runs a refused transaction once more, under the project barrier and the admission lock, so that no other writer of issues runs beside it.
+  A decision that rests on an issue and writes no row of it holds the row with `KeepIssue`, which refuses an older copy too.
   A fact holds the project barrier from before it reads the issue until it commits.
   A changed priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
-  An admission pass holds no barrier, so before it writes an issue it locks the row and checks its copy against it, or reads the issue again.
-  It waits for no row that a fact holds, because that fact can wait for the admission lock in turn; the issue is read again once the pass commits.
+  An admission pass holds no barrier, so before it writes an issue it locks the row, and only where its copy is still current (`LockCurrentIssue`).
+  It waits for no row that a fact holds, because that fact can wait for the admission lock in turn.
+  It leaves an issue that is held or has changed as it is and owes the next pass, which reads that issue again (`lockOrOwePass`).
   The row holds the revision of Dispatch that its priority comes from (`issues.priority_seq`), because events and listings arrive in any order.
-  A writer records no priority from an older revision, and the write itself keeps the row's priority where the writer's copy is older.
+  A writer records no priority from an older revision.
   A listing that shows the recorded priority again raises that revision in a transaction of its own that locks the one row, so an unchanged listing takes no project lock.
-  A fact whose handler can write a queued root, a child that waits for its first phase, or a root whose wait a person's answer ended, takes the admission lock before that handler reads the issue, because a pass admits the first or records what a listing shows of it, starts the second and resumes the third.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -75,10 +79,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
-  `asksAdmission` names these facts, together with the stop of an issue, the stop of a task and the gate registration, which write an issue that a pass can admit, start or resume.
-  For the same reason it names what can answer a root that waits on a person: an answer, a reply or Dispatch's own end of a question, and a read of a design document or of an ancestor's request.
-  It also names a move back, a sign-off and the restart of a phase, for a child that a re-admission made a queued root with its plan: its task still stands at a running phase, and a pass records what a listing shows of it.
-  An event of a document takes the lock only where a gate names the document as its own, which most documents are not.
+  `asksAdmission` names these facts.
+  A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
   A project-wide pass takes the same lock before its first row.
   Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
   Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.

@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -34,16 +35,37 @@ type passInsideAFact struct {
 	pass    func()
 }
 
+func (p *passInsideAFact) read() {
+	if p.written {
+		return
+	}
+	p.reads++
+	if pass := p.pass; p.reads == p.after && pass != nil {
+		p.pass = nil
+		pass()
+	}
+}
+
 func (p *passInsideAFact) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
 	issue, err := p.Store.Issue(ctx, tx, key)
-	if key == p.issue && !p.written {
-		p.reads++
-		if pass := p.pass; p.reads == p.after && pass != nil {
-			p.pass = nil
-			pass()
-		}
+	if key == p.issue {
+		p.read()
 	}
 	return issue, err
+}
+
+func (p *passInsideAFact) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
+	slots, err := p.Store.Slots(ctx, tx)
+	p.read()
+	return slots, err
+}
+
+func (p *passInsideAFact) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
+	err := p.Store.MarkIssueMoved(ctx, tx, key, at)
+	if key == p.issue {
+		p.read()
+	}
+	return err
 }
 
 func (p *passInsideAFact) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
@@ -57,11 +79,38 @@ type besideAPass struct {
 	pool      *pgxpool.Pool
 	admission *Admission
 	records   *passInsideAFact
+	ran       *watchedPass
 	fact      func()
 	pass      func()
 }
 
-func newBesideAPass(t *testing.T, key string, after int, fact intake.Fact, pass admissionPass) besideAPass {
+type watchedPass struct {
+	record.Store
+	issue         string
+	before, after func()
+	started       string
+	left          bool
+}
+
+func (p *watchedPass) LockCurrentIssue(ctx context.Context, tx pgx.Tx, copied record.Issue) (bool, error) {
+	if copied.Key != p.issue || !store.InAdmission(ctx) {
+		return p.Store.LockCurrentIssue(ctx, tx, copied)
+	}
+	p.run(&p.before)
+	locked, err := p.Store.LockCurrentIssue(ctx, tx, copied)
+	p.left = p.left || !locked
+	p.run(&p.after)
+	return locked, err
+}
+
+func (p *watchedPass) run(fact *func()) {
+	if applies := *fact; applies != nil {
+		*fact = nil
+		applies()
+	}
+}
+
+func newBesideAPass(t *testing.T, key string, after int, fact func(*testing.T, *pgxpool.Pool) intake.Fact, pass admissionPass) besideAPass {
 	t.Helper()
 	pool := migratedPool(t)
 	seedNoRankRoute(t, pool)
@@ -69,15 +118,46 @@ func newBesideAPass(t *testing.T, key string, after int, fact intake.Fact, pass 
 	records := &passInsideAFact{Store: record.NewStore(), issue: key, after: after}
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: admission.now}, admission.log, workflowtest.Core)
-	return besideAPass{pool: pool, admission: admission, records: records,
+	ran := &watchedPass{Store: admission.store, issue: key}
+	admission.store = ran
+	return besideAPass{pool: pool, admission: admission, records: records, ran: ran,
 		fact: func() {
-			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", "fact", fact,
-				Handlers(record.NewStore(), testProject, engine, admission)...)
+			scoped := testpg.ForProject(pool)
+			applied, handlers := asTheDaemonOn(t, context.Background(), scoped, records, "fact", fact(t, pool), Handlers(record.NewStore(), testProject, engine, admission))
+			result, err := intake.ApplyFact(context.Background(), scoped, "test", "fact", applied, handlers...)
 			if err != nil || result.Refusal != nil {
-				t.Errorf("apply %T: %v, refusal %+v", fact, err, result.Refusal)
+				t.Errorf("apply %T: %v, refusal %+v", applied, err, result.Refusal)
 			}
 		},
-		pass: func() { runPass(t, pool, admission, pass) }}
+		pass: func() {
+			ran.left = false
+			runPass(t, pool, admission, pass)
+			ran.started = lastArchitectTask(t, pool, key)
+		}}
+}
+
+func (b besideAPass) settle(t *testing.T) {
+	t.Helper()
+	if b.ran.left {
+		b.pass()
+		if b.ran.left {
+			t.Error("the pass left the issue once more, with no fact beside it")
+		}
+	}
+	settleOwedPasses(t, b.pool, b.admission)
+	runPass(t, b.pool, b.admission, aTick)
+	if b.ran.started == "" {
+		b.ran.started = lastArchitectTask(t, b.pool, b.records.issue)
+	}
+}
+
+func aTick(ctx context.Context, tx pgx.Tx, admission *Admission) error {
+	_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+	return err
+}
+
+func given(fact intake.Fact) func(*testing.T, *pgxpool.Pool) intake.Fact {
+	return func(*testing.T, *pgxpool.Pool) intake.Fact { return fact }
 }
 
 func runPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, pass admissionPass) {
@@ -94,22 +174,41 @@ func (b besideAPass) passInside(t *testing.T) {
 	ended := make(chan struct{})
 	b.records.pass = func() {
 		go func() { defer close(ended); b.pass() }()
-		testwait.Eventually(t, "the pass to commit or to wait for the fact", func() bool {
-			select {
-			case <-ended:
-				return true
-			default:
-			}
-			var waits int
-			err := b.pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waits)
-			return err == nil && waits == 1
-		})
+		b.endsOrWaits(t, "the pass to commit or to wait for the fact", ended)
 	}
 	b.fact()
 	if b.records.pass != nil {
 		t.Fatal("the fact ended before the point where the pass runs")
 	}
 	testwait.Receive(t, "the pass to end", ended)
+}
+
+func (b besideAPass) factInside(t *testing.T, at *func()) {
+	t.Helper()
+	ended := make(chan struct{})
+	*at = func() {
+		go func() { defer close(ended); b.fact() }()
+		b.endsOrWaits(t, "the fact to commit or to wait for the pass", ended)
+	}
+	b.pass()
+	if *at != nil {
+		t.Fatal("the pass locked no row of the issue")
+	}
+	testwait.Receive(t, "the fact to end", ended)
+}
+
+func (b besideAPass) endsOrWaits(t *testing.T, what string, ended <-chan struct{}) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+		}
+		var waiting int
+		err := b.pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
+		return err == nil && waiting == 1
+	})
 }
 
 func expectOneOrder[L comparable](t *testing.T, begin func(after int) besideAPass, left func(besideAPass) L) {
@@ -132,6 +231,18 @@ func expectOneOrder[L comparable](t *testing.T, begin func(after int) besideAPas
 				read+1, factFirst.records.reads, got, first, second)
 		}
 	}
+	for _, afterTheLock := range []bool{false, true} {
+		inside := begin(0)
+		at := &inside.ran.before
+		if afterTheLock {
+			at = &inside.ran.after
+		}
+		inside.factInside(t, at)
+		if got := left(inside); got != first && got != second {
+			t.Errorf("a fact that came inside the pass, after it locked the row %t, left %+v, want what one order leaves: the fact first %+v, the pass first %+v",
+				afterTheLock, got, first, second)
+		}
+	}
 }
 
 type issueAfterAPass struct {
@@ -141,18 +252,50 @@ type issueAfterAPass struct {
 	StoppedBy, View string
 	Title           string
 	Starts          int
+	Kept, Told      int
 }
 
-// A fact writes an issue's whole row from a copy that it read. Each case has a pass of admission commit after each read of
-// the issue that comes before that write, and expects what the fact and the pass leave when one of them runs after the other.
+func startCount(t *testing.T, pool *pgxpool.Pool, key string) int {
+	t.Helper()
+	starts := 0
+	for _, effect := range effects(t, pool) {
+		if request, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == key && request.Op == "start" {
+			starts++
+		}
+	}
+	return starts
+}
+
+func keptDecisions(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var kept int
+	if err := pool.QueryRow(t.Context(), "select count(*) from parked_decisions").Scan(&kept); err != nil {
+		t.Fatalf("count the kept decisions: %v", err)
+	}
+	return kept
+}
+
+// A fact decides on an issue from a copy of its row that it read. Each case has a pass of admission commit after each read
+// that comes before the fact's first write of that row, and the fact come before and after the pass locks the row. It expects
+// what the two leave when one of them runs after the other. A pass that finds the row held or changed leaves the issue for a later one.
+// An architect takes its start as soon as the pass has queued it.
 func TestAPassInsideAFactLosesNothing(t *testing.T) {
 	t.Parallel()
 	const queued, answered, tree, child, ended, carried = "LEGION-168", "LEGION-100", "LEGION-200", "LEGION-201", "LEGION-700", "LEGION-301"
+	const askOfQueued = "dispatch://" + queued + "/ask/ask-old"
 	seedQueued := func(t *testing.T, pool *pgxpool.Pool) { putIssue(t, pool, queuedRoot(queued, "", "A", 1)) }
 	seedAnswered := func(t *testing.T, pool *pgxpool.Pool) {
 		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
 		seedGate(t, pool, record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
 			ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}})
+	}
+	seedAnsweredGate := func(gate *record.DesignGate) func(*testing.T, *pgxpool.Pool) {
+		return func(t *testing.T, pool *pgxpool.Pool) {
+			awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
+			if gate != nil {
+				seedGate(t, pool, *gate)
+			}
+		}
 	}
 	seedChild := func(t *testing.T, pool *pgxpool.Pool) {
 		p0Tree(t, pool, tree, "B", record.P1, true)
@@ -178,10 +321,6 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 			t.Fatalf("the carried child = %#v, want a queued root whose task stands at testing", stands)
 		}
 	}
-	tick := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
-		_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
-		return err
-	}
 	seedWaiting := func(ask *record.RootAsk, gate *record.DesignGate) func(*testing.T, *pgxpool.Pool) {
 		return func(t *testing.T, pool *pgxpool.Pool) {
 			waiting := queuedRoot(queued, "", "A", 1)
@@ -195,74 +334,158 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 			}
 		}
 	}
-	retitleWaiting := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
-		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{{Key: queued, ResolvedRepo: "acme/widgets", Seq: 3, Listed: true, Status: "todo",
-			Title: "a new title", Rank: "A", HandedOver: true, TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 3}}}, 0, intake.DispatchConsumerPosition{Idle: true})
-		return err
+	retitled := func(shown intake.DispatchIssue) admissionPass {
+		shown.ResolvedRepo, shown.Seq, shown.Listed, shown.Title, shown.HandedOver = "acme/widgets", 3, true, "a new title", true
+		return func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
+			stored, err := record.NewStore().Issue(ctx, tx, shown.Key)
+			if err != nil {
+				return err
+			}
+			listed := shown
+			listed.Status = stored.Status
+			_, err = admission.Recover(ctx, tx, []intake.DispatchIssue{listed}, 0, intake.DispatchConsumerPosition{Idle: true})
+			return err
+		}
 	}
+	retitleWaiting := retitled(intake.DispatchIssue{Key: queued, Rank: "A", TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 3}})
+	retitle := retitled(intake.DispatchIssue{Key: carried, Parent: ended, Rank: "B"})
 	question := &record.RootAsk{Issue: queued, Ask: "ask-old", Kind: record.AskQuestion, Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 10, ByTree: true}
 	pending := record.DesignGate{Issue: queued, Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
 		ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}}
-	retitle := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
-		stored, err := record.NewStore().Issue(ctx, tx, carried)
-		if err != nil {
-			return err
+	completes := func(key string, role claim.Role, done intake.HandoffComplete) func(*testing.T, *pgxpool.Pool) intake.Fact {
+		return func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
+			done.Issue, done.Role, done.Claim, done.Generation = key, role, roleToken(t, key, role), issue(t, pool, key).Generation
+			return done
 		}
-		_, err = admission.Recover(ctx, tx, []intake.DispatchIssue{{Key: carried, ResolvedRepo: "acme/widgets", Seq: 3, Listed: true,
-			Status: stored.Status, Title: "a new title", Parent: ended, Rank: "B", HandedOver: true}}, 0, intake.DispatchConsumerPosition{Idle: true})
-		return err
+	}
+	seedBasisOf := func(seedAncestor func(*testing.T, *pgxpool.Pool)) func(*testing.T, *pgxpool.Pool) {
+		return func(t *testing.T, pool *pgxpool.Pool) {
+			seedAncestor(t, pool)
+			seedWaiting(nil, &pending)(t, pool)
+		}
 	}
 	for _, tc := range []struct {
 		name, issue string
 		seed        func(*testing.T, *pgxpool.Pool)
-		fact        intake.Fact
+		fact        func(*testing.T, *pgxpool.Pool) intake.Fact
 		pass        admissionPass
+		told        string
+		notice      record.NoticeKind
 	}{
 		{
-			name: "another project's stop of a queued root", issue: queued, seed: seedQueued, pass: tick,
-			fact: intake.StopReached{Issue: queued, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1},
+			name: "another project's stop of a queued root", issue: queued, seed: seedQueued, pass: aTick,
+			fact: given(intake.StopReached{Issue: queued, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}),
 		},
 		{
-			name: "the stop of the task of a child that waits for its first phase", issue: child, seed: seedChild, pass: tick,
-			fact: intake.TaskStopped{Issue: child, Task: plan.DefaultTask, By: ownersArchitect(t, tree), Generation: 1},
+			name: "the stop of the task of a child that waits for its first phase", issue: child, seed: seedChild, pass: aTick,
+			fact: given(intake.TaskStopped{Issue: child, Task: plan.DefaultTask, By: ownersArchitect(t, tree), Generation: 1}),
 		},
 		{
 			name: "a tester's move back of a carried child that waits as a root", issue: carried, seed: seedCarried, pass: retitle,
-			fact: intake.BackwardMove{Issue: carried, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the change drops a line"},
+			fact: given(intake.BackwardMove{Issue: carried, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the change drops a line"}),
 		},
 		{
-			name: "a registration that makes an answered root's spec a view", issue: answered, seed: seedAnswered, pass: tick,
-			fact: intake.GateRegistered{Issue: answered, Step: record.DesignStepSpec, ArtifactID: "artifact-root", Version: 3, DispatchVersion: 3,
-				ViewOf: pendingAncestor, Generation: 1},
+			name: "a registration that makes an answered root's spec a view", issue: answered, seed: seedAnswered, pass: aTick,
+			fact: given(intake.GateRegistered{Issue: answered, Step: record.DesignStepSpec, ArtifactID: "artifact-root", Version: 3, DispatchVersion: 3,
+				ViewOf: pendingAncestor, Generation: 1}),
 		},
 		{
-			name: "a review of an answered root's own document that ends its step's wait on an ancestor", issue: answered, seed: seedAnswered, pass: tick,
-			fact: intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3,
-				Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)},
+			name: "a review of an answered root's own document that ends its step's wait on an ancestor", issue: answered, seed: seedAnswered, pass: aTick,
+			fact: given(intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3,
+				Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)}),
 		},
 		{
 			name: "a person's answer to a queued root", issue: queued, seed: seedWaiting(question, nil), pass: retitleWaiting,
-			fact: intake.DispatchAskClosed{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, State: "answered", Actor: alice, Mark: seqMark(20)},
+			fact: given(intake.DispatchAskClosed{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, State: "answered", Actor: alice, Mark: seqMark(20)}),
 		},
 		{
 			name: "a person's reply to a queued root", issue: queued, seed: seedWaiting(question, nil), pass: retitleWaiting,
-			fact: intake.DispatchAskReply{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, WaitingOn: "agent", Actor: alice, Mark: seqMark(20)},
+			fact: given(intake.DispatchAskReply{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, WaitingOn: "agent", Actor: alice, Mark: seqMark(20)}),
 		},
 		{
 			name: "the end of a question of a queued root by Dispatch", issue: queued, seed: seedWaiting(question, nil), pass: retitleWaiting,
-			fact: intake.DispatchAskRestored{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, Mark: seqMark(20)},
+			fact: given(intake.DispatchAskRestored{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, Mark: seqMark(20)}),
 		},
 		{
 			name: "a read that ends the step of a queued root on an ancestor's request", issue: queued, seed: seedWaiting(nil, &pending), pass: retitleWaiting,
-			fact: intake.PendingBasisRead{Issue: queued, Step: record.DesignStepSpec, Generation: 1, ArtifactID: "artifact-root", BasisArtifactID: pendingAncestorDoc,
+			fact: given(intake.PendingBasisRead{Issue: queued, Step: record.DesignStepSpec, Generation: 1, ArtifactID: "artifact-root", BasisArtifactID: pendingAncestorDoc,
 				BasisVersion: 4, Ask: pendingAsk, RegisteredAt: fixedNow, Read: intake.BasisRead{Approval: dispatch.Approval{IssueKey: pendingAncestor, LatestVersion: 5},
-					Ancestor: intake.AncestorRead{Status: "in_progress", HandedOver: true}}},
+					Ancestor: intake.AncestorRead{Status: "in_progress", HandedOver: true}}}),
 		},
 		{
 			name: "a review read for a gate of a queued root above the version that Dispatch holds", issue: queued,
 			seed: seedWaiting(nil, &record.DesignGate{Issue: queued, ArtifactID: "artifact-root", LatestVersion: 4}), pass: retitleWaiting,
-			fact: intake.GateAboveDispatch{Generation: 1, Above: 4, Read: intake.DispatchArtifact{Key: queued, ArtifactID: "artifact-root",
-				Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3, Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)}},
+			fact: given(intake.GateAboveDispatch{Generation: 1, Above: 4, Read: intake.DispatchArtifact{Key: queued, ArtifactID: "artifact-root",
+				Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3, Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)}}),
+		},
+		{
+			name: "a person's answer that a queued root keeps for its start", issue: queued, pass: aTick, told: askOfQueued,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedQueued(t, pool)
+				mirrorAsk(t, pool, *question)
+			},
+			fact: given(intake.DispatchAskClosed{Key: queued, Ask: "ask-old", Kind: record.AskQuestion, State: "answered", Actor: alice, Mark: seqMark(20)}),
+		},
+		{
+			name: "the approval of an answered root's document", issue: answered, pass: aTick, told: workflow.DesignApprovedWake, notice: "design-approved",
+			seed: seedAnsweredGate(&record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3}),
+			fact: given(intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
+				Actor: alice, Mark: seqMark(20)}),
+		},
+		{
+			name: "the approval that opens an answered root's gate again", issue: answered, pass: aTick, told: workflow.DesignApprovedWake, notice: "design-approved",
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedAnsweredGate(&record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, ApprovedVersion: new(2),
+					ApprovedMark: seqMark(5), EverOpened: true})(t, pool)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().BaselineTold(context.Background(), tx, answered, answered, fixedNow); err != nil {
+						t.Fatalf("record what the first opening told: %v", err)
+					}
+				})
+			},
+			fact: given(intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
+				Actor: alice, Mark: seqMark(20)}),
+		},
+		{
+			name: "a review of an answered root's document", issue: answered, pass: aTick, told: "requested changes", notice: "design-changes-requested",
+			seed: seedAnsweredGate(&record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3}),
+			fact: given(intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3,
+				Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)}),
+		},
+		{
+			name: "the registration of an answered root's approved document", issue: answered, pass: aTick, told: workflow.DesignApprovedWake, notice: "design-approved",
+			seed: seedAnsweredGate(nil),
+			fact: given(intake.GateRegistered{Issue: answered, Step: record.DesignStepSpec, ArtifactID: "artifact-root", Version: 3, DispatchVersion: 3,
+				ApprovedVersion: 3, ApprovedMark: seqMark(20), ReviewedBy: alice, Generation: 1}),
+		},
+		{
+			name: "a tester's pass of a carried child that waits as a root", issue: carried, seed: seedCarried, pass: retitle,
+			fact: completes(carried, claim.RoleTester, intake.HandoffComplete{Verdict: "pass", HandoffRecord: "handoff-test"}),
+		},
+		{
+			name: "a tester's fail of a carried child that waits as a root", issue: carried, seed: seedCarried, pass: retitle,
+			fact: completes(carried, claim.RoleTester, intake.HandoffComplete{Verdict: "fail", HandoffRecord: "handoff-test"}),
+		},
+		{
+			name: "the last step of the ancestor whose approval a queued root waits for", issue: queued, pass: retitleWaiting,
+			seed: seedBasisOf(func(t *testing.T, pool *pgxpool.Pool) {
+				seedSlottedInPhase(t, pool, testProject, pendingAncestor, "B", phase.Testing, nil)
+				planByOwner(t, pool, pendingAncestor, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+			}),
+			fact: completes(pendingAncestor, claim.RoleTester, intake.HandoffComplete{Verdict: "pass", HandoffRecord: "handoff-test"}),
+		},
+		{
+			name: "the retro of the ancestor whose approval a queued root waits for", issue: queued, pass: retitleWaiting,
+			seed: seedBasisOf(func(t *testing.T, pool *pgxpool.Pool) {
+				seedSlottedInPhase(t, pool, testProject, pendingAncestor, "B", phase.Retro, nil)
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: pendingAncestor, Role: claim.RoleImplementer,
+						Claim: roleToken(t, pendingAncestor, claim.RoleImplementer)}); err != nil {
+						t.Fatalf("record the implementer of %s: %v", pendingAncestor, err)
+					}
+				})
+			}),
+			fact: completes(pendingAncestor, claim.RoleImplementer, intake.HandoffComplete{Commit: "retro"}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,63 +495,61 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 				tc.seed(t, b.pool)
 				return b
 			}, func(b besideAPass) issueAfterAPass {
-				settleOwedPasses(t, b.pool, b.admission)
-				runPass(t, b.pool, b.admission, tick)
+				b.settle(t)
 				stored := issue(t, b.pool, tc.issue)
-				return issueAfterAPass{Status: stored.Status, Phase: stored.Phase, Waits: stored.Awaiting != nil, Slot: holdsSlot(t, b.pool, tc.issue),
-					StoppedBy: stored.StoppedBy, View: stored.ViewOf, Title: stored.Title, Starts: architectStarts(t, b.pool, tc.issue)}
+				left := issueAfterAPass{Status: stored.Status, Phase: stored.Phase, Waits: stored.Awaiting != nil, Slot: holdsSlot(t, b.pool, tc.issue),
+					StoppedBy: stored.StoppedBy, View: stored.ViewOf, Title: stored.Title, Starts: startCount(t, b.pool, tc.issue), Kept: keptDecisions(t, b.pool)}
+				if tc.told != "" {
+					left.Told = timesNamed([]string{b.ran.started}, tc.told)
+				}
+				if tc.notice != "" {
+					left.Told += len(gateNotices(t, b.pool, tc.issue, tc.notice))
+				}
+				return left
 			})
 		})
 	}
 }
 
-// An event of a document writes no root and no gate unless a gate names the document. Most versions are of plans and notes,
-// and one of those does not wait while a pass of admission holds the lock of admission.
-func TestOnlyAnEventOfAGatedDocumentWaitsForAPass(t *testing.T) {
+// A pass holds the lock of admission. A fact that writes one issue takes that lock only where it asks for admission, so it does
+// not wait for a pass that writes other issues.
+func TestAFactThatAsksForNoAdmissionDoesNotWaitForAPass(t *testing.T) {
 	t.Parallel()
+	const root = "LEGION-100"
 	for name, tc := range map[string]struct {
-		artifact string
-		waits    bool
+		at   phase.Phase
+		fact func(*testing.T) intake.Fact
 	}{
-		"a document that no gate names": {artifact: "artifact-notes"},
-		"the document of a root's gate": {artifact: "artifact-root", waits: true},
+		"a new version of the document of a root's gate": {at: phase.Admitted, fact: func(*testing.T) intake.Fact {
+			return intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 4, Latest: 4, Actor: treeArchitect, Mark: seqMark(20)}
+		}},
+		"a tester's pass": {at: phase.Testing, fact: func(t *testing.T) intake.Fact {
+			return intake.HandoffComplete{Issue: root, Role: claim.RoleTester, Claim: roleToken(t, root, claim.RoleTester), Generation: 1, Verdict: "pass", HandoffRecord: "handoff-test"}
+		}},
+		"a tester's move back": {at: phase.Testing, fact: func(*testing.T) intake.Fact {
+			return intake.BackwardMove{Issue: root, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the change drops a line"}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			admission := newAdmissionWithGate(t, 1, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			seedSlotted(t, pool, "LEGION-100", "A")
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 3})
-			event := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: tc.artifact, Kind: intake.DispatchArtifactVersion, Version: 4, Latest: 4,
-				Actor: treeArchitect, Mark: seqMark(20)}
+			admission := newAdmissionWithGate(t, 1, config.DesignGateRootIssues, silent())
+			seedSlottedInPhase(t, pool, testProject, root, "A", tc.at, nil)
+			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-root", LatestVersion: 3})
+			scoped := testpg.ForProject(pool)
+			fact, handlers := asTheDaemon(t, context.Background(), scoped, "fact", tc.fact(t), Handlers(record.NewStore(), testProject, admission.engine, admission))
 			ended := make(chan error, 1)
-			waited := false
-			if err := store.TransactAdmission(t.Context(), testpg.ForProject(pool), func(context.Context, pgx.Tx) error {
-				applied := applying(pool, "dispatch", "version", event, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
-				testwait.Eventually(t, "the event to commit or to wait for the pass", func() bool {
-					select {
-					case err := <-applied:
-						ended <- err
-						return true
-					default:
+			if err := store.TransactAdmission(t.Context(), scoped, func(context.Context, pgx.Tx) error {
+				go func() {
+					result, err := intake.ApplyFact(context.Background(), scoped, "dispatch", "fact", fact, handlers...)
+					if err == nil && result.Refusal != nil {
+						err = errors.New(result.Refusal.Message)
 					}
-					var blocked int
-					err := pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&blocked)
-					waited = err == nil && blocked == 1
-					return waited
-				})
-				if waited {
-					go func() { ended <- <-applied }()
-				}
-				return nil
+					ended <- err
+				}()
+				return testwait.Receive(t, "the fact to commit while a pass holds the lock of admission", ended)
 			}); err != nil {
-				t.Fatalf("hold the lock of admission: %v", err)
-			}
-			if err := testwait.Receive(t, "the event to end", ended); err != nil {
-				t.Fatalf("apply the version: %v", err)
-			}
-			if waited != tc.waits {
-				t.Errorf("the version of %s waited for the pass: %t, want %t", tc.artifact, waited, tc.waits)
+				t.Fatalf("apply %T beside a pass: %v", fact, err)
 			}
 		})
 	}

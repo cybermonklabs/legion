@@ -15,41 +15,25 @@ import (
 // Handlers answers the handlers of a fact in their order. The first takes the lock of admission for a fact that asks for
 // admission later. A pass of admission holds that lock alone while it writes issues, Dispatch's copy of them and what a
 // person decided. A fact that wrote such a row before it asked for the lock could wait for the pass while the pass waits
-// for that row. The first handler also takes the lock for a fact that writes the whole row of an issue that a pass can admit,
-// start or resume, or of a queued root for which a pass records what a listing shows. Without it, that write could put back
-// the row that the fact read before the pass. An event of a document takes the lock only where a gate names the document as
-// its own, since only such an event can write such an issue. No gate can come to name the document after the handler's read:
-// other facts wait for the project barrier, and so does the settlement that copies a gate to a re-admitted root.
+// for that row.
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
-	return []intake.Handler{admissionFirst{records}, blockers.NewMirror(records, project), engine, admission,
+	return []intake.Handler{admissionFirst{}, blockers.NewMirror(records, project), engine, admission,
 		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}}
 }
 
-type admissionFirst struct{ records record.Store }
+type admissionFirst struct{}
 
-func (a admissionFirst) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	asks, err := a.asks(ctx, tx, fact)
-	if err != nil || !asks {
-		return intake.Result{}, err
+func (admissionFirst) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if !asksAdmission(fact) {
+		return intake.Result{}, nil
 	}
 	return intake.Result{}, store.LockAdmission(ctx, tx)
-}
-
-func (a admissionFirst) asks(ctx context.Context, tx pgx.Tx, fact intake.Fact) (bool, error) {
-	document, ok := fact.(intake.DispatchArtifact)
-	if !ok {
-		return asksAdmission(fact), nil
-	}
-	gates, err := a.records.GatesForArtifact(ctx, tx, document.ArtifactID)
-	return len(gates) > 0, err
 }
 
 func asksAdmission(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.DispatchIssue, intake.ForeignIssue, intake.Handover, intake.ChildAdoption, intake.DispatchConsumerPosition,
-		intake.OwedPass, intake.ControllerTick, intake.SignalDeadline, intake.P0BoundChanged,
-		intake.StopReached, intake.GateRegistered, intake.TaskStopped, intake.BackwardMove, intake.SignOff, intake.RestartPhase,
-		intake.DispatchAskClosed, intake.DispatchAskReply, intake.DispatchAskRestored, intake.PendingBasisRead, intake.GateAboveDispatch:
+		intake.OwedPass, intake.ControllerTick, intake.SignalDeadline, intake.P0BoundChanged:
 		return true
 	}
 	return passFact(fact)

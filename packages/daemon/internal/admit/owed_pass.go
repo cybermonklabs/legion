@@ -186,6 +186,14 @@ func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
 	}
 }
 
+func (a *Admission) lockOrOwePass(ctx context.Context, tx pgx.Tx, copied record.Issue) (bool, error) {
+	stands, err := a.store.LockCurrentIssue(ctx, tx, copied)
+	if err == nil && !stands {
+		a.oweOnce(ctx, false, false)
+	}
+	return stands, err
+}
+
 func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {
 	debt, ok := ctx.Value(factDebtKey{a}).(*factDebt)
 	if !ok || !debt.owes || sameTx(debt.on, tx) {

@@ -1045,6 +1045,36 @@ func (r *personHandoverRig) waiting(key string) (api.State, string) {
 	})
 }
 
+func (r *personHandoverRig) handoverQueues(key string) int {
+	r.t.Helper()
+	return r.personHandoverLogLines(key, "event") + r.personHandoverLogLines(key, "listing")
+}
+
+func (r *personHandoverRig) daemonsTodos(key string) int {
+	r.t.Helper()
+	todos := 0
+	for _, event := range r.issueEvents(key) {
+		if event.Type == "issue.updated" && event.Actor == (scratchActor{Kind: "session", ID: dispatch.DaemonSession(key)}) && event.status() == "todo" {
+			todos++
+		}
+	}
+	return todos
+}
+
+func (r *personHandoverRig) handedOverOnce(key string) {
+	t := r.t
+	t.Helper()
+	awaitDispatchStatus(t, r.baseURL, key, "todo")
+	_, body := r.waiting(key)
+	testwait.Eventually(t, "the outbox to finish the handover rows of "+key, func() bool {
+		return len(r.personHandoverRows(key)) == 0
+	})
+	if todos := r.daemonsTodos(key); todos != 1 {
+		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want one; the daemon's log:\n%s", todos, key, r.logs.String())
+	}
+	t.Logf("the daemon wrote the todo of the person's handover of %s once, as %s, and holds it in its waiting line:\n%s", key, dispatch.DaemonSession(key), body)
+}
+
 func (r *personHandoverRig) queuedByThePerson(key, source string, lines int) {
 	t := r.t
 	t.Helper()
@@ -1218,6 +1248,9 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the recorded root %s, moved back to triage by the person, got no todo:\n%s", handed.Key, body)
 }
 
+// The daemon lists Dispatch again while it runs, so a listing can queue a label before its event does.
+// A listing that read the issue before the daemon's todo can also queue the handover once more: the outbox then finds Dispatch at todo and writes nothing.
+// So the test counts the held row and the todo that Dispatch holds, not which of the two logged first.
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	held := &outboxHold{}
@@ -1234,7 +1267,7 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	r.addLabel(waiting.Key, asPerson, "legion")
 
 	r.boot()
-	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
+	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines < 1 {
 		t.Fatalf("the first boot logged %d queues of %s from its listing; want one; its log:\n%s", lines, booted.Key, r.logs.String())
 	}
 	daemonsTodo := func(e scratchEvent) bool {
@@ -1267,13 +1300,14 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	live := r.create(asPerson, "Quarterly audit export schedule", nil)
 	held.hold(live.Key, record.OutboxKindDispatchStatus)
 	r.addLabel(live.Key, asPerson, "legion")
-	testwait.Eventually(t, "the daemon to queue the person's handover of "+live.Key+" from its label's event", func() bool {
-		return r.personHandoverLogLines(live.Key, "event") == 1
+	testwait.Eventually(t, "the daemon to queue the person's handover of "+live.Key+" while it runs", func() bool {
+		return r.handoverQueues(live.Key) == 1
 	})
 	if rows := r.personHandoverRows(live.Key); len(rows) != 1 {
-		t.Fatalf("the daemon holds %d handover rows on %s after the person's label while it ran; want the event's one, held: %+v", len(rows), live.Key, rows)
+		t.Fatalf("the daemon holds %d handover rows on %s after the person's label while it ran; want one, held: %+v", len(rows), live.Key, rows)
 	}
-	t.Logf("the person's label on %s while the daemon ran was queued from its event, its row held", live.Key)
+	t.Logf("the person's label on %s while the daemon ran was queued once, its row held", live.Key)
+	bootedQueues := r.handoverQueues(booted.Key)
 
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
@@ -1281,19 +1315,13 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if count, _ := boots(t, r.cfg); count != 2 {
 		t.Fatalf("the store records %d boots; want two", count)
 	}
-	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
-		t.Fatalf("across two boots the daemon logged %d queues of %s from its listing; want the first boot's one; its log:\n%s", lines, booted.Key, r.logs.String())
+	if queues := r.handoverQueues(booted.Key); queues != bootedQueues {
+		t.Fatalf("across two boots the daemon logged %d queues of %s; want the first boot's %d; its log:\n%s", queues, booted.Key, bootedQueues, r.logs.String())
 	}
 	if rows := r.personHandoverRows(booted.Key); len(rows) != 0 {
 		t.Fatalf("the second boot queued a person's handover on %s, a root already recorded: %+v", booted.Key, rows)
 	}
-	todos := 0
-	for _, event := range r.issueEvents(booted.Key) {
-		if event.Type == "issue.updated" && daemonsTodo(event) {
-			todos++
-		}
-	}
-	if todos != 1 {
+	if todos := r.daemonsTodos(booted.Key); todos != 1 {
 		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want the first boot's one", todos, booted.Key)
 	}
 	if lines, rows := r.personHandoverLogLines(waiting.Key, "listing"), r.personHandoverRows(waiting.Key); lines != 1 || len(rows) != 1 {
@@ -1301,13 +1329,13 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 			lines, waiting.Key, len(rows), rows, r.logs.String())
 	}
 	held.release(waiting.Key)
-	r.queuedByThePerson(waiting.Key, "listing", 1)
-	if lines, rows := r.personHandoverLogLines(live.Key, "listing"), r.personHandoverRows(live.Key); lines != 0 || len(rows) != 1 {
-		t.Fatalf("the second boot logged %d queues of %s from its listing and left %d handover rows on it; want none from the listing and the event's row, still held: %+v; its log:\n%s",
-			lines, live.Key, len(rows), rows, r.logs.String())
+	r.handedOverOnce(waiting.Key)
+	if queues, rows := r.handoverQueues(live.Key), r.personHandoverRows(live.Key); queues != 1 || len(rows) != 1 {
+		t.Fatalf("across two boots the daemon logged %d queues of %s and holds %d handover rows on it; want the first boot's one of each, the row still held: %+v; its log:\n%s",
+			queues, live.Key, len(rows), rows, r.logs.String())
 	}
 	held.release(live.Key)
-	r.queuedByThePerson(live.Key, "event", 1)
+	r.handedOverOnce(live.Key)
 	r.notQueued(unlabelled.Key, "triage", 0)
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
