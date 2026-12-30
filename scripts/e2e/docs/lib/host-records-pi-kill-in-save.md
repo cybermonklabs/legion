@@ -33,9 +33,11 @@ After the restart the conversation must have the message exactly once, and Envoy
 
 At the end the message comes once more, and nothing changes.
 
-A record can go into the store together with its line.
-Such a kill proves nothing about the record, so the schedule tries up to six times for each kill, and fails when none came at the moment that was wanted.
-`killed-in-the-save.jsonl` has for each try what stood in the store and what the message says.
+A PostgreSQL trigger refuses a batch containing both the target line and its record.
+Oh My Pi's ordered one-line fallback commits the line first, then the record waits on an advisory lock.
+The record kills require that saved line and no completion at the first cut.
+The line and commit kills keep their original boundaries.
+`killed-in-the-save.jsonl` records what stood in the store and what the message says for each cut.
 
 `whileHeld` and `untilHeld` serve the [repeat schedules](host-records-pi-repeat.md) too.
 
