@@ -988,8 +988,10 @@ test("at 1440 px the head's first line stays at the top of the pane with the iss
 
   await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
   await expect(second, "one line holds the head where it fits").toHaveCount(0);
-  await expect(headLine(card).locator("[data-ask-more]")).toBeVisible();
   const wide = await boxOf(headLine(card), "the head's one line");
+  const more = await boxOf(card.locator("[data-ask-card-head] [data-ask-more]"), "More");
+  expect(more.top, "More stands in the one line").toBeGreaterThanOrEqual(wide.top);
+  expect(more.bottom, "More stands in the one line").toBeLessThanOrEqual(wide.bottom);
   const widened = await boxOf(scroller(card), "the wide column");
   expect(Math.abs(wide.top - widened.top)).toBeLessThan(1);
   expect(Math.round(wide.height), "one 44 px line").toBe(44);
