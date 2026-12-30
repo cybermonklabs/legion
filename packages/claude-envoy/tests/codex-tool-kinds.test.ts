@@ -295,7 +295,7 @@ describe("the kind of a Codex tool call", () => {
     expect(results(live).get("exec_1")?.view).toBeUndefined()
   })
 
-  test("a local shell call loses its wrapper only when a known shell runs the command, and any other program keeps its whole command", async () => {
+  test("a local shell call loses its wrapper only when a known shell runs the command, and any other program keeps its whole command, quoted where an argument needs it", async () => {
     const shell = (callId: string, command: readonly string[]): string =>
       callLine({
         action: { command, type: "exec", working_directory: "/work" },
@@ -310,6 +310,8 @@ describe("the kind of a Codex tool call", () => {
       shell("dash", ["dash", "-c", "echo 4"]),
       shell("python", ["python3", "-c", "print(5)"]),
       shell("node", ["/usr/bin/node", "-c", "x.js"]),
+      shell("one", ["printf", "%s", "a b"]),
+      shell("two", ["printf", "%s", "a", "b"]),
     ])
     const commands = [...calls(live).values()].map((call) =>
       call.view?.kind === "execute" ? call.view.command : undefined,
@@ -319,8 +321,10 @@ describe("the kind of a Codex tool call", () => {
       "echo 2",
       "echo 3",
       "echo 4",
-      "python3 -c print(5)",
+      "python3 -c 'print(5)'",
       "/usr/bin/node -c x.js",
+      "printf %s 'a b'",
+      "printf %s a b",
     ])
   })
 })
@@ -499,6 +503,27 @@ describe("what a Codex session keeps to describe its calls", () => {
     expect(describer.call({ arguments: PATCH, id: "patch_0", name: "apply_patch" }).kind).toBe(
       "edit",
     )
+  })
+
+  test("a plan made after a turn began on a finished plan removes nothing, and one after an unfinished plan does", () => {
+    const facts = new CodexToolFacts()
+    const describer = codexToolDescriber((id) => facts.get(id))
+    const changes = (callId: string) => {
+      const { view } = describer.result(outcome(callId, "update_plan"))
+      return view?.kind === "plan" ? view.changes : undefined
+    }
+    const turn = (turnId: string) => facts.event({ at: 1, kind: "turn-started", turnId })
+    const finished = { plan: [{ status: "completed", step: "old" }] }
+    describedRun(facts, "plan_1", "update_plan", finished)
+    turn("turn-2")
+    describedRun(facts, "plan_2", "update_plan", plan("next"))
+    expect(changes("plan_2")).toEqual([{ content: "next", to: "pending" }])
+    turn("turn-3")
+    describedRun(facts, "plan_3", "update_plan", plan("last"))
+    expect(changes("plan_3")).toEqual([
+      { content: "last", to: "pending" },
+      { content: "next", from: "pending" },
+    ])
   })
 
   test("a plan's call shows the plan its own arguments give", () => {

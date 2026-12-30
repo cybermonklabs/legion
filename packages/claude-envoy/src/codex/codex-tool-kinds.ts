@@ -10,12 +10,13 @@ import {
   capAgentStreamDiff,
   capAgentStreamToolText,
 } from "@legion/contracts"
+import { shellQuote } from "@legion/envoy-client/shell-quote"
 import {
   type AgentStreamToolDescriber,
   agentStreamPlan,
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools"
-import { fields, firstLine, text } from "../agent-work"
+import { fields, firstLine, planFinished, text } from "../agent-work"
 import { rememberBoundedEntry } from "../bounded-set"
 import type { CodexFileChange, CodexTranscriptEvent } from "./codex-transcript"
 import { planOf } from "./codex-work"
@@ -124,6 +125,7 @@ export class CodexToolFacts {
   event(event: CodexTranscriptEvent): void {
     if (event.kind === "tool-call") this.#called(event)
     else if (event.kind === "tool-item") this.#ran(event)
+    else if (event.kind === "turn-started" && planFinished(this.#plan)) this.#plan = []
   }
 
   get(callId: string): CodexCallFacts | undefined {
@@ -186,7 +188,7 @@ function commandLine(argv: unknown): string | undefined {
   const [program = "", flag, script] = argv
   const shell = SHELLS.has(program.slice(program.lastIndexOf("/") + 1))
   if (shell && argv.length === 3 && (flag === "-c" || flag === "-lc")) return text(script)
-  return text(argv.join(" "))
+  return text(argv.map(shellQuote).join(" "))
 }
 
 function execute(command: string | undefined, cwd: unknown): AgentStreamToolCallView | undefined {
