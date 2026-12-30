@@ -9,6 +9,8 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText, Definition } from "../../api/types";
+import * as loader from "../../components/panel-parts-loader";
+import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -215,6 +217,41 @@ test("an open popover takes no focus and adds no stop to the way Tab goes throug
   expect(screen.getByRole("button", { name: "Before the words" })).toHaveFocus();
   await user.tab();
   expect(screen.getByRole("button", { name: "After the words" })).toHaveFocus();
+});
+
+test("a citation that has the focus keeps it as the panels' script comes", async () => {
+  const parts = await loader.importPanelParts();
+  const script = Promise.withResolvers<loader.PanelParts>();
+  resetPanelParts();
+  const load = spyOn(loader, "importPanelParts").mockImplementation(() => script.promise);
+  restores.push(
+    {
+      mockRestore: () => {
+        script.resolve(parts);
+        load.mockRestore();
+      },
+    },
+    spyOn(api, "defineWords").mockResolvedValue({
+      ...definitionOf("lease", "A timed claim on a shard."),
+      definitions: [
+        {
+          links: ["https://example.test/leases"],
+          meaning: "A timed claim on a shard.",
+          words: "lease",
+        },
+      ],
+    })
+  );
+  renderPopover();
+  const citation = await screen.findByRole("link", { name: /leases/ });
+  act(() => citation.focus());
+  expect(citation).toHaveFocus();
+  await act(async () => {
+    script.resolve(parts);
+    await script.promise;
+  });
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("link", { name: /leases/ })).toHaveFocus();
 });
 
 test("the popover visibly says which words are being defined until Dispatch answers", async () => {

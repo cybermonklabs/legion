@@ -1,5 +1,5 @@
 import { type PreviewCardProps, usePopupLayer } from "@legion/design/ui";
-import { type CSSProperties, type ReactNode, type Ref, useEffect } from "react";
+import { type CSSProperties, type ReactNode, type Ref, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { card } from "../theme/shell-classes";
@@ -18,7 +18,8 @@ export interface PanelCardProps
 
 export function PanelCard(props: PanelCardProps): ReactNode {
   const parts = usePanelParts();
-  return parts === undefined ? <WaitingCard {...props} /> : <parts.PreviewCard {...props} />;
+  const [OpenedAs] = useState(() => parts?.PreviewCard ?? WaitingCard);
+  return <OpenedAs {...props} />;
 }
 
 function WaitingCard({

@@ -372,14 +372,17 @@ function Card({ height = 20, top = 40 }: { height?: number; top?: number }) {
   );
 }
 
-test("a card shows its words under their place before the code has come, and once as it comes", async () => {
-  render(<Card />, { wrapper: MemoryRouter });
+test("a card opened before the code has come shows its words under their place and stays as it comes, and the next one is the shared card", async () => {
+  const opening = render(<Card />, { wrapper: MemoryRouter });
   const waiting = screen.getByRole("dialog", { name: "What it means" });
   expect(waiting).toHaveTextContent("A lease is a claim.");
   expect(waiting).toHaveStyle({ left: "40px", top: "66px" });
   expect(waiting).toHaveClass("z-50");
   await arrives();
-  expect(waiting).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "What it means" })).toBe(waiting);
+  opening.unmount();
+  render(<Card />, { wrapper: MemoryRouter });
+  await act(async () => undefined);
   const card = screen.getByRole("dialog", { name: "What it means" });
   expect(card).toHaveTextContent("A lease is a claim.");
   expect(card.parentElement).toHaveClass("z-50");
