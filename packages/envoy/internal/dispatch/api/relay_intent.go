@@ -32,10 +32,24 @@ const unsentTryCleanup = 5 * time.Second
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+) (relayed model.IntentOutcome, err error) {
+	sendMade := false
+	relayed, err = s.relayPendingIntent(store.OnRelayPool(ctx), intent, turn, fence, &sendMade)
+	switch {
+	case sendMade:
+	case err != nil:
+		err = model.RelayUnsent(err)
+	default:
+		relayed.Unsent = true
+	}
+	return relayed, err
+}
+
+func (s *server) relayPendingIntent(
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, sendMade *bool,
 ) (model.IntentOutcome, error) {
-	ctx = store.OnRelayPool(ctx)
 	earlier := deref(intent.LastError)
-	outcome, err := s.tryIntent(ctx, intent, turn, fence, false)
+	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
 		if clockErr != nil || now.Before(intent.DayEnd()) {
@@ -45,7 +59,7 @@ func (s *server) relayIntent(
 		if earlier == "" {
 			intent.LastError = new(err.Error())
 		}
-		outcome, err = s.tryIntent(ctx, intent, turn, fence, true)
+		outcome, err = s.tryIntent(ctx, intent, turn, fence, true, sendMade)
 	}
 	if !isUndecodable(err) {
 		return outcome, err
@@ -73,6 +87,7 @@ func isUndecodable(err error) bool {
 
 func (s *server) tryIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, endUnreadable bool,
+	sendMade *bool,
 ) (model.IntentOutcome, error) {
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -92,7 +107,7 @@ func (s *server) tryIntent(
 	}
 	switch {
 	case state.firstOfPair != "":
-		return s.relayFirstOfPair(ctx, intent, state.firstOfPair, turn, fence)
+		return s.relayFirstOfPair(ctx, intent, state.firstOfPair, turn, fence, sendMade)
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
@@ -186,7 +201,9 @@ func (s *server) tryIntent(
 			}
 			return sendBy
 		}
-		if outcome = s.sendResolvedDelivery(ctx, prepared); outcome.leftUnsent() {
+		outcome = s.sendResolvedDelivery(ctx, prepared)
+		*sendMade = *sendMade || outcome.sendMade
+		if outcome.leftUnsent() {
 			return s.endUnsentTry(ctx, intent, attempt, untried, *stamped, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
@@ -208,6 +225,7 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	*sendMade = *sendMade || answer.outcome.sendMade
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
@@ -238,10 +256,11 @@ func (s *server) tryIntent(
 
 func (s *server) relayFirstOfPair(
 	ctx context.Context, intent model.DeliveryIntent, firstID string, turn *model.SendTurn, fence model.Fence,
+	sendMade *bool,
 ) (model.IntentOutcome, error) {
 	first, waiting, err := loadPendingIntent(ctx, s.deps.Store.Pool, firstID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s.relayIntent(ctx, intent, turn, fence)
+		return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
 	}
 	if err != nil {
 		return model.IntentOutcome{}, err
@@ -253,12 +272,12 @@ func (s *server) relayFirstOfPair(
 	if !taken {
 		return model.IntentOutcome{}, nil
 	}
-	outcome, err := s.relayIntent(ctx, first, turn, fence)
+	outcome, err := s.relayPendingIntent(ctx, first, turn, fence, sendMade)
 	release()
 	if err != nil || !outcome.Settled {
 		return outcome, err
 	}
-	return s.relayIntent(ctx, intent, turn, fence)
+	return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
 }
 
 func loadPendingIntent(ctx context.Context, q queryer, id string) (model.DeliveryIntent, bool, error) {
