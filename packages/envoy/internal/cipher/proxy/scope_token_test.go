@@ -430,7 +430,7 @@ func TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised(t *testing.T) {
 	const token = "ghs_0123456789abcdefghijABCDEFGHIJ012345"
 	logs := newLogCapture()
 	s := New(Options{Grants: newFakeGrants(), Log: slog.New(logs)})
-	s.scopeTokenRefused(t.Context(), panickingRefuser{}, token)
+	s.scopeTokenRefused(t.Context(), panickingRefuser{}, token, nil, nil)
 	lines := logs.lines(scopeTokenCheckPanickedMessage)
 	if len(lines) != 1 || lines[0].fields["error"] != "a panic of type proxy.refusedTokenPanic" || lines[0].fields["stack"] == nil || lines[0].fields["stack"] == "" {
 		t.Fatalf("the panicked check logged %+v; want one line naming the panic's type, with its stack", lines)

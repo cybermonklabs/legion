@@ -1049,17 +1049,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
-			background := context.WithoutCancel(r.Context())
-			check := background
+			var recipient, fence func(context.Context) error
 			if needsHandoffCheck {
-				fence := func() error {
-					reads, endRead := s.grantReads(background)
-					defer endRead()
-					return checkHandoff(reads)
-				}
-				check = requests.WithScopeTokenHandoff(recheckedOnConnection(background, fence), checkRecipient)
+				recipient, fence = checkRecipient, checkHandoff
 			}
-			go s.scopeTokenRefused(check, refuser, value)
+			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value, recipient, fence)
 		}
 	}
 }
@@ -1093,11 +1087,15 @@ func panicText(p any) string {
 // scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
 // bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
 // token of, so the next call of each grant of that scope reads its grant again and is served a
-// token minted anew. For a call whose handoff serveBound checks, ctx holds that call's checks: its
-// recipient's, which the broker runs before it asks GitHub (requests.WithScopeTokenHandoff), and
-// its handoff's fence, which runs once the transport of that ask holds its connection to GitHub
-// (recheckedOnConnection), so a recipient whose authority ended by then sends GitHub nothing.
-func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
+// token minted anew. For a call whose handoff serveBound checks, recipient and fence are that
+// call's checks, both made under the bound of this read: recipient, which the broker runs before it
+// asks GitHub (requests.WithScopeTokenHandoff), and the handoff's fence, which runs once the
+// transport of that ask holds its connection to GitHub (recheckedOnConnection), so a recipient
+// whose authority ended by then sends GitHub nothing. A refusal of the fence's ends the ask, unless
+// the bound ended it first, with requests.ScopeTokenConfirmRefused, which tells the broker that the
+// ask said nothing of the token, so it starts no quiet period and counts no check. Both are nil
+// for any other call.
+func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string, recipient, fence func(context.Context) error) {
 	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
 	// one only on a handler's own goroutine.
 	defer func() {
@@ -1107,6 +1105,15 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	}()
 	check, cancel := s.grantReads(ctx)
 	defer cancel()
+	if fence != nil {
+		bounded := check
+		check = requests.WithScopeTokenHandoff(recheckedOnConnection(bounded, func() error {
+			if err := fence(bounded); err != nil {
+				return requests.ScopeTokenConfirmRefused{Err: err}
+			}
+			return nil
+		}), recipient)
+	}
 	names := refuser.ScopeTokenRefused(check, token)
 	for _, name := range names {
 		s.DropName(name)

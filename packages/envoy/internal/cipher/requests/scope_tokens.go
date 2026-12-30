@@ -298,6 +298,26 @@ func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) erro
 	return context.WithValue(ctx, scopeTokenHandoffKey{}, check)
 }
 
+// ScopeTokenConfirmRefused is what ends a scope token confirmation that the airlock proxy's
+// handoff check refused once the confirmation's transport held its connection to GitHub, before
+// it sent GitHub anything: the cause of the confirmation's context, and its error where the
+// transport answers that cause. Err is the check's refusal. Such a confirmation says nothing of
+// the token, so it starts no quiet period and ScopeTokenChecks does not count it.
+type ScopeTokenConfirmRefused struct{ Err error }
+
+func (r ScopeTokenConfirmRefused) Error() string {
+	return "the recipient check refused the confirmation of a scope's token: " + r.Err.Error()
+}
+
+func (r ScopeTokenConfirmRefused) Unwrap() error { return r.Err }
+
+// confirmRefused is whether a confirmation made under ctx that answered err was one the proxy's
+// handoff check refused (ScopeTokenConfirmRefused).
+func confirmRefused(ctx context.Context, err error) bool {
+	var refused ScopeTokenConfirmRefused
+	return err != nil && (errors.As(err, &refused) || errors.As(context.Cause(ctx), &refused))
+}
+
 // refused handles GitHub's 401 to a call that carried token: when token is a scope's token this
 // broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
 // refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
@@ -306,7 +326,10 @@ func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) erro
 // other refusal answers none at once: one that arrives while that confirm is in flight, one for a
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
-// nothing that says the token ended.
+// nothing that says the token ended. A refusal whose recipient check refused it, before the
+// confirm or once the confirm's transport held its connection (ScopeTokenConfirmRefused), answers
+// none too and leaves the token's quiet period as it was, so the next refusal of another grant of
+// the scope confirms at once.
 func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
@@ -334,6 +357,9 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 	}
 
 	alive, err := confirm(ctx, token, held.installation())
+	if confirmRefused(ctx, err) {
+		return nil
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -354,13 +380,17 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 // and is served a token minted anew: what recovers a scope whose App was uninstalled and installed
 // again, which ends every token of the old installation while a fresh mint succeeds. A machine
 // with no ScopeTokenCheck drops nothing. Each confirm is a call to GitHub that no proxy call line
-// records, so ScopeTokenChecks counts it by its result.
+// records, so ScopeTokenChecks counts it by its result, but for one the proxy's handoff check
+// refused before it sent GitHub anything (ScopeTokenConfirmRefused).
 func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string {
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
 	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
 		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
+		if confirmRefused(ctx, err) {
+			return alive, err
+		}
 		result := "ended"
 		switch {
 		case err != nil:
