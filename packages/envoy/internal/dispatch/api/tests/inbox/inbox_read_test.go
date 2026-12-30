@@ -4,7 +4,6 @@ package inbox_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -140,6 +140,9 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
 		t.Fatalf("mark-all events = %#v, want one for each project it touched", projects)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": payloadcases.Absent,
+	})
 	if got := apitest.CountEvents(t, database, "user_agent_state.updated"); got != agentStates+1 {
 		t.Fatalf("%d user_agent_state.updated events, want one for the session it touched", got-agentStates)
 	}
@@ -628,9 +631,12 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 			ends = append(ends, event)
 		}
 	}
-	var timeout *pgconn.PgError
-	if len(ends) != 1 || !errors.As(ends[0].Err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
+	timedOut := func(err error) bool {
+		state := store.ReadSQLState(err)
+		return state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
+	}
+	if len(ends) != 1 || !timedOut(ends[0].Err) {
+		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (%s)", ends, pgerrcode.QueryCanceled)
 	}
 	if press.Response.Code != http.StatusInternalServerError {
 		t.Fatalf("the press whose wait outlasted its statement bound answered %s, want 500", press)

@@ -68,8 +68,9 @@ func (c Code) Title() string {
 	return http.StatusText(c.status)
 }
 
-// Meaning is what a refusal under a code /api/v2 answers means, as its declaration states it: its
-// part of its name's entry in ProblemTypes. It is "" for a code /api/v2 does not answer.
+// Meaning is what a refusal under a code /api/v2 answers means, as its declaration states it. For a
+// code of All it is its part of its name's entry in ProblemTypes. It is "" for a code /api/v2 does
+// not answer.
 func (c Code) Meaning() string { return c.meaning }
 
 // IsServer reports whether the code is a server code: one answered off the API under one name
@@ -193,7 +194,11 @@ func declare(c Code) Code {
 }
 
 func both(name string, status int, meaning string) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning})
+	return declare(sameInBoth(name, status, meaning))
+}
+
+func sameInBoth(name string, status int, meaning string) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning}
 }
 
 func renamed(v1Name string, status int, name, meaning string) Code {

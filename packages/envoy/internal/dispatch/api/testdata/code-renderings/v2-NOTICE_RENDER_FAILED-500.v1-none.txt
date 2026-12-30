@@ -1,0 +1,2 @@
+v2 problem v2 NOTICE_RENDER_FAILED 500, v1 none	500	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#notice_render_failed","title":"Internal Server Error","status":500,"detail":"m","code":"NOTICE_RENDER_FAILED","error":"m"}
+v2 v2 NOTICE_RENDER_FAILED 500, v1 none	500	application/json	{}	{"code":"NOTICE_RENDER_FAILED","error":"m"}

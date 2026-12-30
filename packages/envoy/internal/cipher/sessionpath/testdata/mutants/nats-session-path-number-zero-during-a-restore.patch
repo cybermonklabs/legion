@@ -1,0 +1,14 @@
+# nats-session-path-number-zero-during-a-restore: while a restore of the paths is not finished, a session reads as one that never moved.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange/a-restore
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -203,7 +203,7 @@
+ // statement that does not see the change made since.
+ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, error) {
+ 	if rules.Offer == Restoring {
+-		return Standing{Path: StoredUnknown, Problem: TryAgain}, nil
++		return Standing{Path: StoredUnknown, Place: new(int64), Problem: TryAgain}, nil
+ 	}
+ 	now, err := s.rowAndNewestChange(ctx, l.Session, "", nil)
+ 	if err != nil {
