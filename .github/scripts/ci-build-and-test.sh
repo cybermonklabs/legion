@@ -39,9 +39,17 @@ ci_bazel_run() {
     # them, the tests run with --jobs=8: tests that start together share this runner's four
     # processors, so they get fewer jobs than a build.
     if [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
-      local i
+      local i private=$RUNNER_TEMP/build-service/raw
       for ((i = 1; i < ${#argv[@]}; i++)); do
         if [[ ${argv[i]} == -- ]]; then break; fi
+        # Bazel writes these options into each file it writes for the uploaded $BEP_DIR, so it writes the file
+        # into build-service.sh's private directory instead, and build-service.sh publish moves it over redacted.
+        case ${argv[i]} in
+          "$BEP_DIR"/*) argv[i]=$private/${argv[i]#"$BEP_DIR"/} ;;
+          --*="$BEP_DIR"/*) argv[i]=${argv[i]/"=$BEP_DIR/"/"=$private/"} ;;
+          *) continue ;;
+        esac
+        mkdir -p -- "$(dirname -- "${argv[i]#*=}")" || return
       done
       argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${argv[@]:i}")
     fi
@@ -52,6 +60,9 @@ ci_bazel_run() {
       "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
+    if [[ -n ${ci_bazel_remote[*]-} ]] && ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+      echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2 || :
+    fi
     # 137 is also the status of a client that something else killed.
     if [[ $status == 124 ]] ||
       { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
@@ -135,10 +146,9 @@ record() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   if [[ $# == 3 && $1 == record ]]; then
-    # CI uploads $BEP_DIR as a public artifact after this, the last step before the upload. Bazel
-    # wrote the build service's options into its event files and execution logs.
-    if ! bash "$script_dir/build-service.sh" redact "$BEP_DIR"; then
-      echo '::error::build-service.sh could not redact the event files.' >&2
+    # Publishes what a stopped "Build and test" left in build-service.sh's private directory.
+    if ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+      echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2
     fi
     record "$2" "$3"
   else

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Moves CI's Bazel actions to the operator's build service (bazel/remote/README.md).
 #
-#   build-service.sh sign-in       Prints the Bazel options that run the actions on the build
-#                                  service. ci-build-and-test.sh adds them to each build and test.
-#   build-service.sh redact [DIR]  Replaces with x's, in each file under DIR ($RUNNER_TEMP/bazel-bep
-#                                  by default), each value that sign-in listed. CI uploads that
-#                                  directory as a public artifact, and Bazel writes its options into
-#                                  its event files and execution logs. Until the redacted copy is
-#                                  complete, DIR holds only REDACTION-INCOMPLETE.txt, so an
-#                                  interrupted or failed redaction uploads no raw file. A file it
-#                                  could not redact is left out and named in REDACTION-FAILED.txt.
+#   build-service.sh sign-in        Prints the Bazel options that run the actions on the build
+#                                   service. ci-build-and-test.sh adds them to each build and test.
+#   build-service.sh publish [DIR]  Moves each event file and execution log that Bazel wrote into
+#                                   the private $RUNNER_TEMP/build-service/raw over to DIR
+#                                   ($RUNNER_TEMP/bazel-bep by default), each value that sign-in
+#                                   listed replaced with x's.
+#
+# CI uploads DIR as a public artifact, and Bazel writes its options into its event files and
+# execution logs. So once this job signs in, ci-build-and-test.sh gives Bazel the private directory
+# in place of DIR, and only a finished, redacted copy reaches DIR. A file that publish could not
+# redact stays private and is named in DIR/REDACTION-FAILED.txt. A publish that stopped leaves
+# DIR/REDACTION-INCOMPLETE.txt, and a later publish carries on from the private copies.
 #
 # sign-in prints nothing, says why on stderr, and exits 0 when this job may not sign in: the run has
 # no BUILD_SERVICE secret (GitHub gives a fork's pull request none), or the job has no OIDC token (no
@@ -83,6 +86,7 @@ sign_in() {
     "printf '{\"headers\":{\"Authorization\":[\"Bearer %s\"]}}\\n' \"\$(< '$dir/token')\"" > "$dir/helper"
   chmod 700 "$dir/helper"
   printf '%s\n' "$endpoint" "$host" "$image" "$account" "$provider" "$project" > "$dir/redact"
+  install -d -m 700 "$dir/raw"
   echo 'Build service: signed in. The actions run on its workers.' >&2
   # The instance is not private: agent-infra's build-service admits this account on it alone.
   printf '%s\n' --config=remote "--remote_executor=$endpoint" --remote_instance_name=rocq/legion-ci \
@@ -91,25 +95,13 @@ sign_in() {
     --build_event_json_file_path_conversion=false
 }
 
-redact() {
+publish() {
   local bep=${1:-$RUNNER_TEMP/bazel-bep} status=0
   bep=${bep%/}
-  [[ -s $dir/redact ]] || return 0
-  [[ -d $bep || -d $bep.raw ]] || return 0
-  # A redaction that an earlier call left unfinished starts again from the raw copy it set aside.
-  if [[ ! -d $bep.raw ]]; then
-    rm -rf -- "$bep.marker"
-    mkdir -- "$bep.marker"
-    printf '%s\n' "build-service.sh redact began at $(date -u +%FT%TZ) and did not finish, so this artifact holds" \
-      "none of the run's event files: Bazel wrote the build service's private names into them. The job log says why." \
-      > "$bep.marker/REDACTION-INCOMPLETE.txt"
-    mv -- "$bep" "$bep.raw"
-    mv -- "$bep.marker" "$bep"
-  fi
-  rm -rf -- "$bep.redacted"
-  # Exits 0 when it redacted every file and 3 when it left some out; any other status leaves $bep.redacted
-  # incomplete, and $bep keeps only the marker.
-  python3 -I - "$dir/redact" "$bep.raw" "$bep.redacted" <<'PY' || status=$?
+  [[ -d $dir/raw ]] || return 0
+  # Exits 0 when it moved every file and 3 when it left some out. Any other status leaves the files it
+  # did not finish in $dir/raw.
+  python3 -I - "$dir/redact" "$dir/raw" "$dir/partial" "$bep" <<'PY' || status=$?
 import os
 import subprocess
 import sys
@@ -118,7 +110,7 @@ import sys
 # lengths that protocol buffers record stay right.
 with open(sys.argv[1], 'rb') as listed:
     values = sorted({value for value in listed.read().split(b'\n') if value}, key=len, reverse=True)
-raw, redacted = sys.argv[2], sys.argv[3]
+raw, partial, public = sys.argv[2], sys.argv[3], sys.argv[4]
 ZSTD = b'\x28\xb5\x2f\xfd'
 CHUNK = 1 << 22
 keep = max(map(len, values), default=1) - 1
@@ -132,15 +124,13 @@ def clean(data):
 
 def stream(read, write):
     """Copies read's bytes to write with each value replaced; holds back what could start a value."""
-    changed, tail = False, b''
+    tail = b''
     while True:
         chunk = read(CHUNK)
-        buffer = tail + chunk
-        cleaned = clean(buffer)
-        changed |= cleaned != buffer
+        cleaned = clean(tail + chunk)
         if not chunk:
             write(cleaned)
-            return changed
+            return
         cut = max(len(cleaned) - keep, 0)
         write(cleaned[:cut])
         tail = cleaned[cut:]
@@ -151,55 +141,61 @@ def redact(source, target):
         compressed = file.read(len(ZSTD)) == ZSTD
     with open(source, 'rb') as file, open(target, 'wb') as out:
         if not compressed:
-            changed = stream(file.read, out.write)
+            stream(file.read, out.write)
         else:
             unzip = subprocess.Popen(['zstd', '-dqc'], stdin=file, stdout=subprocess.PIPE)
             rezip = subprocess.Popen(['zstd', '-qc'], stdin=subprocess.PIPE, stdout=out)
             try:
-                changed = stream(unzip.stdout.read, rezip.stdin.write)
+                stream(unzip.stdout.read, rezip.stdin.write)
             finally:
                 rezip.stdin.close()
             if unzip.wait() or rezip.wait():
                 raise RuntimeError(f'zstd exited {unzip.returncode} decompressing and {rezip.returncode} compressing')
-    if not changed:
-        os.remove(target)
-        os.link(source, target)
 
 
 failures = []
 for root, _, names in os.walk(raw):
-    relative = os.path.relpath(root, raw)
-    os.makedirs(os.path.join(redacted, relative), exist_ok=True)
     for name in sorted(names):
-        target = os.path.join(redacted, relative, name)
+        relative = os.path.relpath(os.path.join(root, name), raw)
+        source, target = os.path.join(raw, relative), os.path.join(partial, relative)
         try:
-            redact(os.path.join(root, name), target)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            redact(source, target)
+            os.makedirs(os.path.dirname(os.path.join(public, relative)), exist_ok=True)
+            # A rename on one file system: DIR gets the whole redacted file or none of it.
+            os.replace(target, os.path.join(public, relative))
+            os.remove(source)
         except Exception as error:
             if os.path.lexists(target):
                 os.remove(target)
-            failures.append(clean(f'{os.path.normpath(os.path.join(relative, name))}: {error}'.encode()).decode(errors='replace'))
+            failures.append(clean(f'{relative}: {error}'.encode()).decode(errors='replace'))
+for note in 'REDACTION-INCOMPLETE.txt', 'REDACTION-FAILED.txt':
+    if os.path.lexists(os.path.join(public, note)):
+        os.remove(os.path.join(public, note))
 if failures:
-    with open(os.path.join(redacted, 'REDACTION-FAILED.txt'), 'w') as file:
+    os.makedirs(partial, exist_ok=True)
+    os.makedirs(public, exist_ok=True)
+    with open(os.path.join(partial, 'REDACTION-FAILED.txt'), 'w') as file:
         file.write('build-service.sh left out these files, which it could not redact, the first failure first:\n')
         file.write('\n'.join(failures) + '\n')
+    os.replace(os.path.join(partial, 'REDACTION-FAILED.txt'), os.path.join(public, 'REDACTION-FAILED.txt'))
     print(f'::error::build-service.sh left out {len(failures)} file(s) it could not redact, first {failures[0]}', file=sys.stderr)
     sys.exit(3)
 PY
   if [[ $status != 0 && $status != 3 ]]; then
-    echo "::error::build-service.sh: the redaction ended with status $status, so $bep holds only REDACTION-INCOMPLETE.txt." >&2
-    return "$status"
+    echo "::error::build-service.sh publish ended with status $status, so $bep lacks the event files it did not finish." >&2
+    mkdir -p -- "$bep" && printf '%s\n' "build-service.sh publish ended with status $status at $(date -u +%FT%TZ)." \
+      "The event files and execution logs it did not finish hold the build service's private names, so they are not here." \
+      > "$bep/REDACTION-INCOMPLETE.txt" || :
   fi
-  rm -rf -- "$bep"
-  mv -- "$bep.redacted" "$bep"
-  rm -rf -- "$bep.raw"
   return "$status"
 }
 
 case ${1:-} in
   sign-in) sign_in ;;
-  redact) redact "${2:-}" ;;
+  publish) publish "${2:-}" ;;
   *)
-    echo 'usage: build-service.sh sign-in | build-service.sh redact [DIR]' >&2
+    echo 'usage: build-service.sh sign-in | build-service.sh publish [DIR]' >&2
     exit 2
     ;;
 esac

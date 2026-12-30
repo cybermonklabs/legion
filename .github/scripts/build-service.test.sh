@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests build-service.sh and its use by ci-build-and-test.sh: the logged skip without the secret or
 # an OIDC token, a sign-in that fails once both are there, the options and credential helper of a
-# sign-in, where Bazel gets those options, and the redaction of what CI uploads.
+# sign-in, where Bazel gets those options, and how only redacted copies of Bazel's files reach what
+# CI uploads.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -32,9 +33,17 @@ case $url in
   *) echo "unexpected request: $url" >&2; exit 22 ;;
 esac
 SH
+# bazel writes its arguments, the build service's options among them, into each event file and
+# execution log it is given, as Bazel does.
 cat > "$work/bin/bazel" << 'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FAKE_BAZEL_ARGS"
+for arg; do
+  case $arg in
+    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" > "${arg#*=}" ;;
+    --execution_log_compact_file=*) printf 'spawn %s\n' "$*" | zstd -qf -o "${arg#*=}" ;;
+  esac
+done
 SH
 chmod +x "$work/bin/curl" "$work/bin/bazel"
 
@@ -98,6 +107,7 @@ for value in projects/1/providers/p ci@private.test private-project docker://reg
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
 done
 check "says it signed in" "$(contains "$err" 'Build service: signed in')"
+check "makes a private directory for Bazel's files" "$(is "$(stat -c %a "$runner/build-service/raw" 2> /dev/null)" 700)"
 helper="$runner/build-service/helper"
 check "its credential helper gives the ID token" \
   "$(is "$("$helper" get <<< '{"uri": "https://builds.private.test"}')" '{"headers":{"Authorization":["Bearer id-token"]}}')"
@@ -126,99 +136,130 @@ env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/ba
   bash -c 'set -e; source "$1"; ci_bazel_prepare 60; echo prepared' step "$script_dir/ci-build-and-test.sh" > "$work/bazel-5.out" 2>&1 || failed=$?
 check "a failed sign-in stops the step" "$(is "$failed:$(grep -c prepared "$work/bazel-5.out" || true)" 1:0)"
 
-echo "redact replaces each private value in what CI uploads:"
-bep="$signed_in/bazel-bep"
-mkdir -p "$bep/test-reports"
-jq -c -n --arg options "$out" '{optionsParsed: {cmdLine: ($options | split("\n"))}}' > "$bep/bep.json"
-printf 'spawn platform container-image=docker://registry.private.test/runner@sha256:0123 on builds.private.test\n' |
-  zstd -q -o "$bep/test-exec.binpb.zst"
-printf '<testsuites/>\n' > "$bep/test-reports/test.xml"
-cp "$bep/test-reports/test.xml" "$work/test.xml"
-plain_size=$(zstd -dqc "$bep/test-exec.binpb.zst" | wc -c)
-json_size=$(wc -c < "$bep/bep.json")
-leaks() { { cat "$bep/bep.json"; zstd -dqc "$bep/test-exec.binpb.zst"; } | grep -c -E 'private|providers/p' || true; }
-check "control: the files name the private values" "$(is "$(leaks)" 2)"
-redact_status=0
-RUNNER_TEMP="$signed_in" bash "$script" redact > /dev/null 2>&1 || redact_status=$?
-check "exits 0" "$(is "$redact_status" 0)"
-check "no file names a private value" "$(is "$(leaks)" 0)"
-check "the event file keeps its size and is JSON" "$(is "$(wc -c < "$bep/bep.json"):$(jq -e .optionsParsed > /dev/null < "$bep/bep.json" && echo json)" "$json_size:json")"
-check "the execution log keeps its size" "$(is "$(zstd -dqc "$bep/test-exec.binpb.zst" | wc -c)" "$plain_size")"
-check "the event file keeps the instance" "$(contains "$(< "$bep/bep.json")" 'rocq/legion-ci')"
-check "a file without them is unchanged" "$(cmp -s "$work/test.xml" "$bep/test-reports/test.xml" && echo true || echo false)"
-check "it leaves no raw or partial copy" "$(is "$(ls -d "$bep".* 2> /dev/null)" '')"
-
-echo "Only finished, redacted files reach the upload directory that ci-build-and-test.sh record leaves:"
-real_python=$(command -v python3)
 real_zstd=$(command -v zstd)
-mkdir "$work/shim" "$work/kill" "$work/broken"
-# The redactor stopped before it starts, as a step timeout or a missing interpreter would stop it.
+real_mkdir=$(type -P mkdir)
+real_install=$(type -P install)
+mkdir "$work/stop" "$work/kill" "$work/broken" "$work/marker" "$work/raw"
+# The publish stopped before it starts, as a step timeout or a missing interpreter would stop it.
 printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${1-} == -I && ${2-} == - ]]; then cat > /dev/null; exit 124; fi' \
-  "exec '$real_python' \"\$@\"" > "$work/shim/python3"
-# The redactor killed while it decompresses an execution log.
-printf '%s\n' '#!/usr/bin/env bash' 'if [[ $* == *-d* ]]; then kill -KILL "$PPID"; sleep 1; fi' \
+  "exec '$(command -v python3)' \"\$@\"" > "$work/stop/python3"
+# The publish killed while it decompresses an execution log.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${1-} == -dqc ]]; then kill -KILL "$PPID"; sleep 1; fi' \
   "exec '$real_zstd' \"\$@\"" > "$work/kill/zstd"
 # An execution log that zstd cannot read.
-printf '%s\n' '#!/usr/bin/env bash' 'if [[ $* == *-d* ]]; then exit 1; fi' "exec '$real_zstd' \"\$@\"" > "$work/broken/zstd"
-chmod +x "$work/shim/python3" "$work/kill/zstd" "$work/broken/zstd"
-fixture() {
-  mkdir -p "$1/build-service" "$1/bazel-bep"
-  printf 'builds.private.test\n' > "$1/build-service/redact"
-  printf '{"optionsParsed":{"cmdLine":["--remote_executor=grpcs://builds.private.test:443"]}}\n' > "$1/bazel-bep/bep.json"
-  printf 'spawn on builds.private.test\n' | "$real_zstd" -q -o "$1/bazel-bep/test-exec.binpb.zst"
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${1-} == -dqc ]]; then exit 1; fi' "exec '$real_zstd' \"\$@\"" > "$work/broken/zstd"
+# No directory beside the upload directory: an earlier build-service.sh set the raw files aside there.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${*: -1} == "$RUNNER_TEMP/bazel-bep.marker" ]]; then exit 1; fi' \
+  "exec '$real_mkdir' \"\$@\"" > "$work/marker/mkdir"
+# No private directory for Bazel's files.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${*: -1} == */build-service/raw ]]; then exit 1; fi' \
+  "exec '$real_install' \"\$@\"" > "$work/raw/install"
+chmod +x "$work/stop/python3" "$work/kill/zstd" "$work/broken/zstd" "$work/marker/mkdir" "$work/raw/install"
+
+# Runs a test through ci-build-and-test.sh as "Build and test" runs it, signed in when $3 is the
+# secret, with the commands in $2 first on PATH.
+step_test() {
+  mkdir -p "$1"
+  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
+    FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
+      ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst"' \
+    step "$script_dir/ci-build-and-test.sh" > "$1/run.out" 2>&1 || :
 }
-# How many files of the upload directory, compressed or not, name the value.
+# Runs the record step's command, with the commands in $2 first on PATH.
+record() {
+  env PATH="$2:$PATH" RUNNER_TEMP="$1" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$1/record.out" 2>&1 || :
+}
+# How many files under $1, compressed or not, name a private value.
 named() {
   local file count=0
   while IFS= read -r -d '' file; do
-    if { "$real_zstd" -dqc -- "$file" 2> /dev/null || cat -- "$file"; } | grep -q builds.private.test; then count=$((count + 1)); fi
-  done < <(find "$1/bazel-bep" -type f -print0)
+    if { "$real_zstd" -dqc -- "$file" 2> /dev/null || cat -- "$file"; } | grep -q 'private\.test'; then count=$((count + 1)); fi
+  done < <(find "$1" -type f -print0 2> /dev/null)
   echo "$count"
 }
-# How many of the two upload inputs the upload directory holds.
+# How many of Bazel's two files $1 holds.
 inputs() {
   local count=0 file
   for file in bep.json test-exec.binpb.zst; do
-    if [[ -e $1/bazel-bep/$file ]]; then count=$((count + 1)); fi
+    if [[ -e $1/$file ]]; then count=$((count + 1)); fi
   done
   echo "$count"
 }
-record() {
-  local status=0
-  env PATH="$2:$PATH" RUNNER_TEMP="$1" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
-    bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$1/record.out" 2>&1 || status=$?
-  echo "$status"
-}
-fixture "$work/record-plain"
-check "control: both upload inputs name the value before the record step" "$(is "$(named "$work/record-plain")" 2)"
-record "$work/record-plain" "$work/bin" > /dev/null
-check "control: an unstopped redaction keeps both upload inputs, and neither names the value" \
-  "$(is "$(named "$work/record-plain"):$(inputs "$work/record-plain")" 0:2)"
-fixture "$work/record-stopped"
-record "$work/record-stopped" "$work/shim" > /dev/null
-check "a redaction stopped before it starts uploads no file that names the value" "$(is "$(named "$work/record-stopped")" 0)"
-check "it uploads the interrupted-redaction marker" "$(is "$(test -s "$work/record-stopped/bazel-bep/REDACTION-INCOMPLETE.txt" && echo yes)" yes)"
-check "it uploads neither raw input" "$(is "$(inputs "$work/record-stopped")" 0)"
-check "it reports the stopped redaction" "$(contains "$(< "$work/record-stopped/record.out")" '::error::build-service.sh: the redaction ended with status 124')"
-fixture "$work/killed"
-killed_status=0
-env PATH="$work/kill:$PATH" RUNNER_TEMP="$work/killed" bash "$script" redact > /dev/null 2>&1 || killed_status=$?
-check "a redaction killed midway exits non-zero" "$(is "$((killed_status != 0))" 1)"
-check "it leaves only the marker to upload" "$(is "$(ls "$work/killed/bazel-bep")" REDACTION-INCOMPLETE.txt)"
-check "a second call finishes it from the raw copy" \
-  "$(RUNNER_TEMP="$work/killed" bash "$script" redact > /dev/null 2>&1 && is "$(named "$work/killed"):$(ls "$work/killed/bazel-bep" | wc -l)" 0:2)"
-fixture "$work/unreadable"
-unreadable_status=0
-env PATH="$work/broken:$PATH" RUNNER_TEMP="$work/unreadable" bash "$script" redact > /dev/null 2> "$work/unreadable.err" || unreadable_status=$?
-check "a file it cannot redact makes it exit 3" "$(is "$unreadable_status" 3)"
-check "it leaves that file out and keeps the others, redacted" \
-  "$(is "$(named "$work/unreadable"):$(LC_ALL=C ls "$work/unreadable/bazel-bep" | tr '\n' ' ')" '0:REDACTION-FAILED.txt bep.json ')"
-check "it names the first failure" "$(contains "$(< "$work/unreadable/bazel-bep/REDACTION-FAILED.txt")" '^test-exec.binpb.zst: zstd exited 1 decompressing')"
 
-echo "redact changes nothing after no sign-in:"
-mkdir -p "$work/runner-unsigned/bazel-bep"
-printf 'grpcs://builds.private.test:443\n' > "$work/runner-unsigned/bazel-bep/bep.json"
-RUNNER_TEMP="$work/runner-unsigned" bash "$script" redact
-check "the file is unchanged" "$(is "$(< "$work/runner-unsigned/bazel-bep/bep.json")" grpcs://builds.private.test:443)"
+echo "Signed in, Bazel writes its files into a private directory, and only redacted copies reach the upload directory:"
+run_dir=$work/signed
+step_test "$run_dir" "$work/bin" "$secret"
+check "Bazel gets the private directory in place of the upload directory" \
+  "$(is "$(grep -c -x -F -e "--build_event_json_file=$run_dir/build-service/raw/bep.json" \
+    -e "--execution_log_compact_file=$run_dir/build-service/raw/test-exec.binpb.zst" "$run_dir/args")" 2)"
+check "the upload directory gets both files, and neither names a private value" \
+  "$(is "$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/bazel-bep")" 0:2)"
+check "the event file is JSON and keeps the instance" \
+  "$(is "$(jq -r '.optionsParsed.cmdLine[] | select(startswith("--remote_instance_name"))' "$run_dir/bazel-bep/bep.json")" --remote_instance_name=rocq/legion-ci)"
+check "nothing stays in the private directory" "$(is "$(find "$run_dir/build-service/raw" -type f | wc -l)" 0)"
 
-summary "build-service.sh signs in, skips with a reason, and redacts"
+echo "A publish stopped before it starts leaves Bazel's files private, and a later one finishes it:"
+run_dir=$work/stopped
+step_test "$run_dir" "$work/stop" "$secret"
+check "control: Bazel's files name the private values" "$(is "$(named "$run_dir/build-service/raw"):$(inputs "$run_dir/build-service/raw")" 2:2)"
+json_size=$(wc -c < "$run_dir/build-service/raw/bep.json" 2> /dev/null || echo none)
+plain_size=$( (zstd -dqc "$run_dir/build-service/raw/test-exec.binpb.zst" 2> /dev/null || echo none) | wc -c)
+check "the upload directory holds no file that names a private value" "$(is "$(named "$run_dir/bazel-bep")" 0)"
+check "it holds neither of Bazel's files" "$(is "$(inputs "$run_dir/bazel-bep")" 0)"
+check "it holds the stopped-publish notice" "$(is "$(test -s "$run_dir/bazel-bep/REDACTION-INCOMPLETE.txt" && echo yes)" yes)"
+check "the step reports the stopped publish" "$(contains "$(< "$run_dir/run.out")" '::error::build-service.sh publish ended with status 124')"
+record "$run_dir" "$work/stop"
+check "a record step stopped the same way uploads no file that names a private value" \
+  "$(is "$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/bazel-bep")" 0:0)"
+record "$run_dir" "$work/bin"
+check "a record step that is not stopped publishes both, and neither names a private value" \
+  "$(is "$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/bazel-bep")" 0:2)"
+check "the event file keeps its size" "$(is "$(wc -c < "$run_dir/bazel-bep/bep.json" 2> /dev/null || echo missing)" "$json_size")"
+check "the execution log keeps its size" "$(is "$( (zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" 2> /dev/null || echo missing) | wc -c)" "$plain_size")"
+check "the notice is gone" "$(is "$(test -e "$run_dir/bazel-bep/REDACTION-INCOMPLETE.txt" && echo yes)" '')"
+
+echo "With no directory beside the upload directory, the record step uploads no file that names a private value:"
+run_dir=$work/marker-run
+step_test "$run_dir" "$work/marker" "$secret"
+record "$run_dir" "$work/marker"
+check "the upload directory holds no file that names a private value" "$(is "$(named "$run_dir/bazel-bep")" 0)"
+check "it holds both of Bazel's files" "$(is "$(inputs "$run_dir/bazel-bep")" 2)"
+
+echo "A publish killed midway keeps the file it did not finish private:"
+run_dir=$work/killed
+step_test "$run_dir" "$work/kill" "$secret"
+check "the upload directory holds no file that names a private value" "$(is "$(named "$run_dir/bazel-bep")" 0)"
+check "it holds the finished event file and the notice, not the execution log" \
+  "$(is "$(LC_ALL=C ls "$run_dir/bazel-bep" | tr '\n' ' ')" 'REDACTION-INCOMPLETE.txt bep.json ')"
+record "$run_dir" "$work/bin"
+check "the record step finishes it" "$(is "$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/bazel-bep"):$(test -e "$run_dir/bazel-bep/REDACTION-INCOMPLETE.txt" || echo gone)" 0:2:gone)"
+
+echo "A file that publish cannot redact stays private and is named:"
+run_dir=$work/unreadable
+step_test "$run_dir" "$work/broken" "$secret"
+check "the upload directory holds no file that names a private value" "$(is "$(named "$run_dir/bazel-bep")" 0)"
+check "it holds the event file and the list of left-out files" \
+  "$(is "$(LC_ALL=C ls "$run_dir/bazel-bep" | tr '\n' ' ')" 'REDACTION-FAILED.txt bep.json ')"
+check "the list names the first failure" \
+  "$(contains "$(< "$run_dir/bazel-bep/REDACTION-FAILED.txt")" '^test-exec.binpb.zst: zstd exited 1 decompressing')"
+check "the step reports it" "$(contains "$(< "$run_dir/run.out")" '::error::build-service.sh left out 1 file(s) it could not redact')"
+check "the execution log stays private" "$(is "$(inputs "$run_dir/build-service/raw")" 1)"
+
+echo "A sign-in that cannot make the private directory stops the step before Bazel starts:"
+run_dir=$work/no-private
+step_test "$run_dir" "$work/raw" "$secret"
+check "Bazel does not start" "$(is "$(test -e "$run_dir/args" && echo started)" '')"
+check "the step reports the failed sign-in" "$(contains "$(< "$run_dir/run.out")" '::error::Build service: the sign-in failed')"
+
+echo "Without a sign-in, Bazel writes into the upload directory, and publish changes nothing:"
+run_dir=$work/unsigned
+step_test "$run_dir" "$work/bin" ''
+check "Bazel writes both files into the upload directory" "$(is "$(inputs "$run_dir/bazel-bep")" 2)"
+cp "$run_dir/bazel-bep/bep.json" "$work/unsigned-bep.json"
+publish_status=0
+RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
+check "publish exits 0" "$(is "$publish_status" 0)"
+check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+
+summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"
