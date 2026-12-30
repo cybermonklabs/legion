@@ -31,7 +31,7 @@ func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
 		published.Kept = true
 		return published, nil
 	case native.RoleSendOutcomeEnded:
-		return published, failed(&EndedError{Reason: a.Reason})
+		return published, refusedPublish{failed(ErrNoHolder)}
 	case native.RoleSendOutcomeRefused:
 		return published, refusedPublish{failed(refusal(roleOf(topic), a))}
 	}
