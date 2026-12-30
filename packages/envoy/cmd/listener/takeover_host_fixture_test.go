@@ -77,15 +77,16 @@ func TestTheTakeoverHostFixtureIsTheListenersOwn(t *testing.T) {
 	cfg := harness.config
 	cfg.now = now
 	frame := contracts.Envelope{
-		EventID:        "takeover-dispatch-event",
-		Source:         "dispatch",
-		SourceEventID:  "31",
-		Topic:          contracts.RoleTopicPrefix + role,
-		DedupeKey:      takeoverHostFrameKey,
-		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "Dispatch takeover message",
-		Payload:        `{"event":{"id":31,"issue_key":"CORE-1","artifact_id":null,"project":"","seq":31,"type":"message.created","actor":{"kind":"user","id":"alice"},"notify":true,"created_at":"2026-09-12T00:00:00Z","payload":{"id":"11111111-1111-4111-8111-111111111111","issue_key":"CORE-1","author":{"kind":"user","id":"alice"},"body":"Dispatch takeover message","target":"session:ses_delivery","in_reply_to":null,"created_at":"2026-09-12T00:00:00Z","deliveries":[]}}}`,
-		TraceID:        "takeover-dispatch-trace",
+		EventID:            "takeover-dispatch-event",
+		Source:             "dispatch",
+		SourceEventID:      "31",
+		Topic:              contracts.RoleTopicPrefix + role,
+		DedupeKey:          takeoverHostFrameKey,
+		IssuedAt:           at.UnixMilli(),
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
+		PayloadSummary:     "Dispatch takeover message",
+		Payload:            `{"event":{"id":31,"issue_key":"CORE-1","artifact_id":null,"project":"","seq":31,"type":"message.created","actor":{"kind":"user","id":"alice"},"notify":true,"created_at":"2026-09-12T00:00:00Z","payload":{"id":"11111111-1111-4111-8111-111111111111","issue_key":"CORE-1","author":{"kind":"user","id":"alice"},"body":"Dispatch takeover message","target":"session:ses_delivery","in_reply_to":null,"created_at":"2026-09-12T00:00:00Z","deliveries":[]}}}`,
+		TraceID:            "takeover-dispatch-trace",
 	}
 	callerMain := contracts.Envelope{
 		EventID:        "takeover-caller-event",
