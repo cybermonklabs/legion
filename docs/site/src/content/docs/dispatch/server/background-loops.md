@@ -19,6 +19,8 @@ Every server with the App's private key, but one that runs `rooms` alone, takes 
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
+A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
+That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
@@ -37,6 +39,9 @@ The deploy fan-out also scans on a timer, because a pass that failed, or a deplo
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
+A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
+The passes try such a document again ten minutes after its last try, and each try logs one warning.
+They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 

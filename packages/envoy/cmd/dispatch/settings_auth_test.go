@@ -24,6 +24,7 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_SIGNING_KEY": func(t *testing.T) {
+		t.Parallel()
 		dataDir := t.TempDir()
 		fingerprints := func(setting string) []string {
 			t.Helper()
@@ -126,6 +127,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_INSECURE_COOKIE": func(t *testing.T) {
+		t.Parallel()
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		for value, insecure := range map[string]bool{"": false, "1": true, "false": true} {
 			response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), peopleStore(t)))
@@ -231,6 +233,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
+		t.Parallel()
 		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []core.ServiceSubject{{Subject: reader}, {Subject: other}}) {
 			t.Errorf("ProjectRepositoryReaders = %q, want each whitespace-separated subject, of no named issuer", boot.ProjectRepositoryReaders)

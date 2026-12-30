@@ -328,15 +328,12 @@ export function useDialog<T extends HTMLElement>({
         event.preventDefault();
         return;
       }
-      if (document.activeElement === container) {
+      const [end, further] = event.shiftKey
+        ? [first, Node.DOCUMENT_POSITION_PRECEDING]
+        : [last, Node.DOCUMENT_POSITION_FOLLOWING];
+      if (active === container || ((active?.compareDocumentPosition(end) ?? 0) & further) === 0) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
     container?.addEventListener("keydown", handleTab);

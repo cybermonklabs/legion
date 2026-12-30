@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `listenerwire/native` and `src/envoy-native-session-list.ts` gain the codec of `list`, the call by which
+  a session says what it follows: a change on a base or a whole list, the end of the list, and the
+  answer with the list in force. A topic is any text there, since the service judges each one and
+  answers a wrong one in `refused`. `replaces` names at most 1,000 sessions that this one replaced, at a
+  start and once more after `try_again`, and `replaced` in the answer has a word on each: `taken`, `held` with
+  the session that has its mail, `later`, `unknown`, `try_again` with a wait, or a word of a later release as
+  it stands.
+  `path_change` is the session's newest move between the two paths, as
+  its sign-in named it, and `path_change_saved` the word that the service gave with the last answer after
+  a move, which only the service reads. `changed` has in `context_id` the rights of the list in force, and like
+  `no_list` it can have `lacks`: the projects whose mail was not copied for a time. `list_too_large` joins the
+  codes of a refusal. No released program sends or reads this call yet.
+time: 2026-12-29T01:45:00Z
+custom:
+  Issue: INFRA-9024

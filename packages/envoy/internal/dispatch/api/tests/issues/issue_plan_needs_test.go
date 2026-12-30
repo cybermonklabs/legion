@@ -186,6 +186,40 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 	}
 }
 
+func TestIssueReadsLeaveOutABlockedIssueTheReaderCannotSee(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	blocker, visible, hidden := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
+	for _, waiter := range []testserver.DependencyPlanIssue{visible, hidden} {
+		apitest.WantStatus(t, "block "+waiter.Issue.Key, waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
+	type waiters struct {
+		Blocks   []string `json:"blocks"`
+		Evidence struct {
+			Dependents []servedBlockerDependent `json:"dependents"`
+		} `json:"blocker_evidence"`
+	}
+	v1, v2 := "/api/v1/issues/"+blocker.Issue.Key, "/api/v2/issues/"+blocker.Issue.Key
+	for _, path := range []string{v1, testserver.WithAsOf(t, v1, apitest.DatabaseCut(t, tour.Database)), v2 + "?include=blocks", v2 + "?include=blocker_evidence"} {
+		for login, want := range map[string][]string{"alice": {visible.Issue.Key, hidden.Issue.Key}, "bob": {visible.Issue.Key}} {
+			response := apitest.WantStatus(t, "GET "+path+" as "+login, apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path, nil, login), http.StatusOK)
+			body, read := response.Body.String(), apitest.DecodeBody[waiters](t, response)
+			got := read.Blocks
+			for _, dependent := range read.Evidence.Dependents {
+				got = append(got, dependent.Key)
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s lists the waiting issues %v, want %v", path, login, got, want)
+			}
+			if login == "bob" && namesIssue(body, hidden.Issue.Key) {
+				t.Errorf("GET %s as bob, who cannot see %s, names it: %s", path, hidden.Issue.Key, body)
+			}
+		}
+	}
+}
+
 // A build that serves while qualified-reference creation is off still reads every stored qualified
 // plan need: each issue read that names issue links names the need beside them, on the waiter and on
 // the target, and hides it from a caller who cannot see the issue at its far end, as it hides that
