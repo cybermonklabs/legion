@@ -2,6 +2,7 @@
 
 **An index of a marked build that the release path did not build is owed, and a background job of each process whose roles include `worker` builds it.**
 The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set or, in a test process, that set joined by the files of `store.WithExtraMigrations`, less those whose index `store.RetiredIndexes` retires, or `store.WithRetiredIndexes` in a test.
+A build that `neededByTheirRelease` lists is no marked build: the step builds it at any size ([Migration guardrails](README.md#migration-guardrails)).
 Only retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).

@@ -218,8 +218,10 @@ func (s *Store) owableIndexOf(migration pgmigrate.Migration) (OwableIndex, bool)
 	return index, ok && !s.retires(index.Name())
 }
 
+var neededByTheirRelease = []int{20261229000827}
+
 func indexBuildOf(migration pgmigrate.Migration) (OwableIndex, bool) {
-	if !migration.NonTransactional {
+	if !migration.NonTransactional || slices.Contains(neededByTheirRelease, migration.Version) {
 		return OwableIndex{}, false
 	}
 	build, ok := pgmigrate.ReadConcurrentIndexBuild(migration.SQL)
