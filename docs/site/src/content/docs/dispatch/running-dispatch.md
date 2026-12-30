@@ -1694,12 +1694,35 @@ Before you restore a dump of a Dispatch database, run `select pg_catalog.to_regr
 Where it answers null, run `create role dispatch_reader nologin` as a login that may make roles.
 The dump holds the database's grants to the role `dispatch_reader`, but the role belongs to the server, so without it each of those grants fails with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
-Neither command can make the database inside its transaction, so make the database first, and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
+Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
+The owner holds every privilege on its database, the `TEMPORARY` that a migration uses included.
+A restore into a database you made brings back none of the source database's own settings, which only `--create` restores, so set two of them yourself.
+
+Before the restore, as the database's owner or an administrator, let only this Dispatch's own logins connect to the database, its read and export logins included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
+Name the logins as SQL identifiers, and list each read and export login this Dispatch has.
+A login without the right to grant on the database gets only a warning from these statements, such as `no privileges could be revoked`, and they change nothing, so check that `select has_database_privilege('public', '<database>', 'CONNECT')` then answers false.
+PostgreSQL lets every login of the server connect to a database that you make.
+The restored grants to `dispatch_reader` hold in this database, and that role belongs to the whole server, so without the `REVOKE` a read login of another Dispatch database on the same server could connect to this one and read it, comment bodies included.
+`REVOKE` stops new connections only, so before the restore, as an administrator, end each session that another login already holds to the database: `pg_stat_activity` lists them, and `select pg_terminate_backend(<pid>, 5000)` ends one and answers true once it has ended.
+
+After the restore and before Dispatch starts, connect to the database as Dispatch's login and give that login back its statement timeout:
+
+```sql
+ALTER ROLE CURRENT_USER IN DATABASE <database> SET statement_timeout = '30s';
+```
+
+The migration `20261224031500_role_statement_timeout` set it in the source database, and the restored database records that migration, so no later run sets it again, and without it Dispatch's sessions in the database start with no statement timeout of their own.
+
 With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
 A restore that leaves the grants out loses the role's grants of every migration the database already records.
-Where the role is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration, if its login may make roles.
-A login that may not, such as the one the AWS bootstrap makes, applies each pending migration that grants to the role only where the role exists without that grant, and stops at the first that grants to the role without checking.
-Making the role afterwards does not bring back the grants those migrations skipped, so where Dispatch's login may not make roles, make the role before Dispatch first migrates the restored database.
+Where the role is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
+A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 

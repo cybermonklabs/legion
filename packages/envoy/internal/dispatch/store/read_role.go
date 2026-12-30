@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 
 	"github.com/jackc/pgerrcode"
@@ -57,12 +56,7 @@ func makeReadRole(ctx context.Context, tx pgx.Tx, role string) error {
 	if rollbackErr := child.Rollback(ctx); rollbackErr != nil {
 		return errors.Join(fmt.Errorf("make the read role %s: %w", role, err), rollbackErr)
 	}
-	switch state := ReadSQLState(err); {
-	case state.Is(pgerrcode.DuplicateObject, pgerrcode.UniqueViolation):
-		return nil
-	case state.Is(pgerrcode.InsufficientPrivilege):
-		slog.Info("dispatch: this login may not make the read role, so the runner leaves it to the deployment",
-			"role", role)
+	if ReadSQLState(err).Is(pgerrcode.DuplicateObject, pgerrcode.UniqueViolation) {
 		return nil
 	}
 	return fmt.Errorf("make the read role %s: %w", role, err)

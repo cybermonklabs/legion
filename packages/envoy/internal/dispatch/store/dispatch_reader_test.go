@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1099,9 +1098,10 @@ func asLogin(t *testing.T, s *Store, login, password string) *Store {
 	return withTestDeadline(t, st)
 }
 
-// A login that may not make roles, as the AWS one, gets no error from the runner's step, which
-// leaves the role to the deployment, and its run stops at the grant as before.
-func TestTheRunnerLeavesAnAbsentReadRoleToALoginThatCannotMakeRoles(t *testing.T) {
+// A login that may not make roles, as the AWS one, stops at the runner's step with the refusal
+// that Dispatch's start explains (the read role must exist first), before it applies a migration,
+// so no migration records itself without its grant to the role.
+func TestTheRunnerStopsBeforeAnyMigrationWhereItsLoginCannotMakeTheReadRole(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	admin := openEmptyTestStore(t)
@@ -1126,12 +1126,21 @@ func TestTheRunnerLeavesAnAbsentReadRoleToALoginThatCannotMakeRoles(t *testing.T
 	st := asLogin(t, admin, login, password)
 	st.readRoleName = role
 	set, _ := restoredSet(role)
+	set["migrations/20261228154400_before_the_grant.up.sql"] = &fstest.MapFile{Data: []byte("alter table read_role_probe add column b int;")}
 	if err := st.migrateThrough(ctx, set, readRoleMigration); err != nil {
 		t.Fatalf("migrate through %d as %s: %v", readRoleMigration, login, err)
 	}
 	err := st.migrate(ctx, set)
-	if !ReadSQLState(err).Is(pgerrcode.UndefinedObject) || !strings.Contains(fmt.Sprint(err), "apply migration 20261228155558") {
-		t.Fatalf("migrate as a login that cannot make roles: %v, want the stop at 20261228155558's grant with role does not exist (42704)", err)
+	if state := ReadSQLState(err); !state.Is(pgerrcode.InsufficientPrivilege) || state.PgError().Message != "permission denied to create role" {
+		t.Fatalf("migrate as a login that cannot make roles: %v, want the step's permission denied to create role (42501)", err)
+	}
+	var applied bool
+	if err := admin.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_attribute
+		where attrelid = 'read_role_probe'::regclass and attname = 'b' and not attisdropped)`).Scan(&applied); err != nil {
+		t.Fatalf("read whether 20261228154400 ran: %v", err)
+	}
+	if applied {
+		t.Fatal("the run applied 20261228154400 before it stopped, want the stop before any migration")
 	}
 	var absent bool
 	if err := admin.Pool.QueryRow(ctx, "select not exists (select from pg_catalog.pg_roles where rolname = $1)", role).Scan(&absent); err != nil {
