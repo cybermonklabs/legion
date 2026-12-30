@@ -1141,6 +1141,10 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), toValidate); refusal != nil {
 			return &InvalidLegacyTaskReport{Refusal: refusal}
 		}
+		if selected.Role == string(claim.RoleReviewer) && facts.PullRequest == nil &&
+			commitid.Valid(selected.StartCommit) && facts.Commit != selected.StartCommit {
+			return fmt.Errorf("%w: the review must name its original head %s", ErrLegacyTaskReportNotCurrent, selected.StartCommit)
+		}
 		body, err := json.Marshal(facts)
 		if err != nil {
 			return err
