@@ -27,7 +27,7 @@ func PageOf[T any](items []T, query PageQuery) Page[T] {
 
 const IncludedPageMax = 20
 
-func includedPageDefault(bounds ListBounds) int {
+func IncludedPageDefault(bounds ListBounds) int {
 	_, fallback, _ := bounds.Limits()
 	if fallback == 0 || fallback > IncludedPageMax {
 		return IncludedPageMax
@@ -54,7 +54,7 @@ func RendersEachRowText(members []string) string {
 }
 
 func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, includedPageDefault(bounds), includeMembersText(members, "or"))
+	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
 }
 
 func IncludedPageLimitText(bounds ListBoundsForAPI, query any) string {

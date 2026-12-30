@@ -109,37 +109,41 @@ func throws(parameters string, conditions ...string) (reads []derivedViewRead) {
 func checkDerivedPublicViews(t *testing.T, views []derivedView) {
 	t.Helper()
 	store := derivedViewsStore(t)
-	ctx := t.Context()
 	for _, view := range views {
-		public := view.name + "_public"
 		comparePublicRows(t, store, view.name, view.shown, view.columns, view.rule)
-		failed := func(firstOnly bool) (failed []string) {
-			t.Helper()
-			for _, read := range view.reads {
-				for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
-					" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
-					query := fmt.Sprintf("SELECT count() FROM events.%s%s WHERE throwIf(%s) = 0%s", public, read.parameters, read.fails, settings)
-					if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
-						failed = append(failed, query)
-						if firstOnly {
-							return failed
-						}
-					} else if err != nil && settings == "" {
-						t.Fatalf("%s: %v", query, err)
+		checkReadsOfPublicRowsAlone(t, store, view.name+"_public", view.reads, view.name+"_public", view.open)
+	}
+}
+
+func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, public string, reads []derivedViewRead, changed string, open []string) {
+	t.Helper()
+	ctx := t.Context()
+	failed := func(firstOnly bool) (failed []string) {
+		t.Helper()
+		for _, read := range reads {
+			for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
+				" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
+				query := fmt.Sprintf("SELECT count() FROM events.%s%s WHERE throwIf(%s) = 0%s", public, read.parameters, read.fails, settings)
+				if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+					failed = append(failed, query)
+					if firstOnly {
+						return failed
 					}
+				} else if err != nil && settings == "" {
+					t.Fatalf("%s: %v", query, err)
 				}
 			}
-			return failed
 		}
-		for _, query := range failed(false) {
-			t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
-		}
-		restore := changedView(t, store, public, view.open...)
-		if len(failed(true)) == 0 {
-			t.Errorf("control: events.%s in its former form fails no read, so the reads cannot fail", public)
-		}
-		restore()
+		return failed
 	}
+	for _, query := range failed(false) {
+		t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
+	}
+	restore := changedView(t, store, changed, open...)
+	if len(failed(true)) == 0 {
+		t.Errorf("control: events.%s fails no read with events.%s in its former form, so the reads cannot fail", public, changed)
+	}
+	restore()
 }
 
 const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
@@ -187,6 +191,34 @@ func TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone(t *testing.T) {
 		{"repository_ci_rework", shownRepository, "*", "1", throws(leftOutRepository, "toString(run_id) != ''"), []string{derivedViewNoLimit, ""}},
 		{"repository_ci_queue_removals", shownRepository, "*", "1", throws(leftOutRepository, "pull_request > 0"), []string{derivedViewNoLimit, ""}},
 	})
+}
+
+const githubUseViewsSeed = `INSERT INTO events.github_rate (message_id, scope_kind, scope_id, deployment, project, program, process, process_started_at, seq, read_at, leaving,
+		callers, holds_set, source, project_key, written_at)
+	SELECT scope_id, 'installation', concat(p, '-', toString(number)) AS scope_id, p, if(number % 10 = 0, 'PRIV', 'PUB') AS p, 'legion-daemon', concat(p, '/1'),
+		toDateTime64('2026-12-27 12:00:00', 9, 'UTC') AS at, 1, at + INTERVAL 1 MINUTE, 1, [('caller', [('core', '2xx', 2), ('core', 'refused', 1)])],
+		[(scope_id, 'installation', scope_id, 'all', '', at, at + INTERVAL 1 MINUTE, 'own_backoff', p)], 'legion-daemon', p, toDateTime64('2026-12-27 12:01:00', 3, 'UTC') FROM numbers(3000)`
+
+func TestAGithubUseViewReturnsItsPublicRowsAlone(t *testing.T) {
+	store := derivedViewsStore(t)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), githubUseViewsSeed+oneInsertedPart); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	former := []string{"PREWHERE ", "WHERE "}
+	for _, view := range []struct {
+		name, key, changed string
+		open               []string
+	}{
+		{"github_holds", "hold_id", "github_holds", append([]string{"WITH rowNumberInAllBlocks() AS apart\n", ""}, former...)},
+		{"github_use_hourly", "scope_id", "github_use_hourly_at", former},
+		{"github_refused_hourly", "scope_id", "github_use_hourly_at", former},
+		{"github_refused_hourly", "scope_id", "github_refused_hourly", former},
+	} {
+		if got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT count(), countIf(startsWith(%s, 'PUB')) FROM events.%s", view.key, view.name)); got != "2700\t2700" {
+			t.Errorf("events.%s shows (rows, rows of PUB) %q, want PUB's 2700 alone", view.name, got)
+		}
+		checkReadsOfPublicRowsAlone(t, store, view.name, throws("", fmt.Sprintf("startsWith(%s, 'PRIV')", view.key)), view.changed, view.open)
+	}
 }
 
 // Each public view of a repository's CI, but the two that the test above reads, returns its source's rows

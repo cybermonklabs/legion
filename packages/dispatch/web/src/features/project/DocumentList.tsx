@@ -110,7 +110,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   return (
     <section aria-label="Project documents" className="space-y-4">
       <RefreshFailed reads={[read]} what="the documents" />
-      <CreateDocument documents={documents.data ?? []} owner={{ project }} />
+      <CreateDocument documents={documents.data} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
           <Input
@@ -136,11 +136,11 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {(documents.data ?? []).length === 0 ? (
+      {documents.data.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
         <ul>
-          {(documents.data ?? []).map((document) => (
+          {documents.data.map((document) => (
             <DocumentRow document={document} key={document.id} />
           ))}
         </ul>
