@@ -70,6 +70,9 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
+	// cancels counts, by the name each pool's configuration has (ConfigNamed), what a client's end and a foreign cancel did
+	// to the pool's statements. A pool that keeps pgx's close (closeWhenContextEnds) has no count.
+	cancels *poolCancels
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -1481,10 +1484,10 @@ var textTreeSessionSettings = map[string]string{
 // TextTrees is where the background display tree fill takes its connections: the reads that take
 // a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
 // inserts of the trees and the retention's detaches and drops of partitions. The
-// fill is housekeeping that runs for hours - its first pass of a version ends only once every
-// stored text has a tree - so on the shared pool it would hold a connection every request reads
-// through for that whole time, and on the compaction pool it would queue a document's fold behind
-// a batch of markdown readings.
+// fill is housekeeping that can run for long - its first pass of a version reads the rows of every
+// kind of text but the document versions, and rests after each batch as long as the batch ran - so on
+// the shared pool it would hold a connection every request reads through for that whole time, and on
+// the compaction pool it would queue a document's fold behind a batch of markdown readings.
 // Unlike the rooms and compaction pools it is inside the nested-acquire guard, because the fill
 // reaches it through this type and stores its trees through texttrees.Table, which takes a *Pool:
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second
@@ -1860,11 +1863,15 @@ func (p *Pool) Close() {
 func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // ConfigNamed is Config for a pool or a connection of its own, which reports each of its sessions that Postgres ends for
-// sitting idle in a transaction (WithIdleSessionEnded) under name.
+// sitting idle in a transaction (WithIdleSessionEnded), and counts the cancels of its statements (StatementCancels), under
+// name.
 func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 	config := p.pool.Config()
 	if p.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
+	}
+	if p.cancels != nil {
+		p.cancels.countAs(name, config)
 	}
 	return config
 }
@@ -1872,10 +1879,13 @@ func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
-// PoolStats is one open pool's connection counts.
+// PoolStats is one open pool's connection counts and the cancels of its statements. Cancels is nil
+// until the pool has opened a connection, and on a pool that keeps pgx's close
+// (AbortedStatementBound): health, room-appends, listen and leases.
 type PoolStats struct {
-	Name string
-	Stat *pgxpool.Stat
+	Name    string
+	Stat    *pgxpool.Stat
+	Cancels *StatementCancels
 }
 
 // Stats reports the connection counts of p, of each request pool beside it and of every opened
@@ -1885,34 +1895,35 @@ type PoolStats struct {
 func (p *Pool) Stats() []PoolStats {
 	p.mu.Lock()
 	type entry struct {
-		name string
-		pool *pgxpool.Pool
+		name       string
+		configured string
+		pool       *pgxpool.Pool
 	}
 	entries, own := make([]entry, 0, 14), "requests"
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", request.pool}), "system"
+		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
 	}
 	entries = append(entries, []entry{
-		{own, p.pool},
-		{"rooms", p.rooms},
-		{"room-appends", p.roomAppends},
-		{"health", p.health},
-		{"listen", p.listen},
-		{"leases", p.leases},
-		{"outbox", p.outbox},
-		{"relay", p.relay.Load()},
-		{"compaction", p.compaction},
-		{"horizon", p.horizon},
-		{"text-trees", p.textTrees},
-		{"github-graphql-bulk", p.githubGraphQLBulk},
-		{"github-graphql-targeted", p.githubGraphQLTargeted},
+		{own, poolTable[sharedPool].Name, p.pool},
+		{"rooms", poolTable[roomsPool].Name, p.rooms},
+		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
+		{"health", poolTable[healthPool].Name, p.health},
+		{"listen", "", p.listen},
+		{"leases", poolTable[leasesPool].Name, p.leases},
+		{"outbox", poolTable[outboxPool].Name, p.outbox},
+		{"relay", poolTable[relayPool].Name, p.relay.Load()},
+		{"compaction", poolTable[compactionPool].Name, p.compaction},
+		{"horizon", poolTable[horizonPool].Name, p.horizon},
+		{"text-trees", poolTable[textTreesPool].Name, p.textTrees},
+		{"github-graphql-bulk", poolTable[githubGraphQLBulkPool].Name, p.githubGraphQLBulk},
+		{"github-graphql-targeted", poolTable[githubGraphQLTargetedPool].Name, p.githubGraphQLTargeted},
 	}...)
 	p.mu.Unlock()
 
 	stats := make([]PoolStats, 0, len(entries))
 	for _, entry := range entries {
 		if entry.pool != nil {
-			stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat()})
+			stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat(), Cancels: p.cancels.read(entry.configured)})
 		}
 	}
 	return stats
@@ -2404,15 +2415,20 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's
 // BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
 // release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// has no mark, and one with no step commits as it is. An ended one no longer reads its connection,
+// which another caller may hold by then.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
 	releaseConn  func()
+	ended        bool
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
+	if t.ended {
+		return t.Tx.Commit(ctx)
+	}
 	defer t.end()
 	if accesslog.ClientEnded(ctx) {
 		_ = Rollback(ctx, t.Tx)
@@ -2424,7 +2440,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			return &BeforeCommitError{Err: err}
 		}
 	}
-	return t.Tx.Commit(ctx)
+	return Commit(ctx, t.Tx)
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
@@ -2434,6 +2450,7 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 
 // end clears the caller's mark, when the pool tracks one.
 func (t *trackedTx) end() {
+	t.ended = true
 	if t.release != nil {
 		t.release()
 	}
