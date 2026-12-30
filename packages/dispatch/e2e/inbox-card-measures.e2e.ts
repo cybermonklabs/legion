@@ -3,7 +3,8 @@
  *  is lower than `main`'s column header, over a thread lower than that header with the subject line that stood under
  *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
- *  under the first band's heading; the question keeps at least half the card's width at each width the two layouts
+ *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
+ *  ask's body starts as high there; the question keeps at least half the card's width at each width the two layouts
  *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
  *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
  *  landed.
@@ -11,6 +12,7 @@
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
  *  On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px strip. */
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createAsk,
   createComment,
@@ -44,6 +46,7 @@ const PHONE_ABOVE_BODY: Record<Kind, number> = {
   question: 92,
   thread: 93,
 };
+const PHONE_HEAD_LINE = 36;
 const CARD_AT_MOST = 128;
 const FIRST_ROW_AT_MOST = 176;
 
@@ -54,7 +57,9 @@ const OPTIONS = [
 
 interface Item {
   readonly card: string;
+  readonly issueKey: string;
   readonly row: string;
+  readonly thread: string;
 }
 
 async function seedItems(): Promise<Record<Kind, Item>> {
@@ -107,10 +112,30 @@ async function seedItems(): Promise<Record<Kind, Item>> {
     "One hour, then it gives up."
   );
   return {
-    approval: { card: `[data-ask-card="${approval}"]`, row: approval },
-    decision: { card: `[data-ask-card="${decision.askId}"]`, row: decision.askId },
-    question: { card: `[data-ask-card="${question.id}"]`, row: question.id },
-    thread: { card: `article[data-inbox-thread-card="${thread}"]`, row: replyRowId(thread) },
+    approval: {
+      card: `[data-ask-card="${approval}"]`,
+      issueKey: moved.key,
+      row: approval,
+      thread: approval,
+    },
+    decision: {
+      card: `[data-ask-card="${decision.askId}"]`,
+      issueKey: decision.issueKey,
+      row: decision.askId,
+      thread: decision.askId,
+    },
+    question: {
+      card: `[data-ask-card="${question.id}"]`,
+      issueKey: lease.key,
+      row: question.id,
+      thread: question.id,
+    },
+    thread: {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      issueKey: replay.key,
+      row: replyRowId(thread),
+      thread,
+    },
   };
 }
 
@@ -214,6 +239,52 @@ test("the card's head is lower than main's column header, over a thread lower th
     }
   } finally {
     await recordNumbers(testInfo, numbers);
+  }
+});
+
+// SLOW(>=2s): four items seeded, each opened in the Threads tab at two widths with a mouse and with a finger.
+test("on a phone the head of an item in an issue's Threads tab is one 36 px line, and an ask's body starts within 92 px of the top, as in the Inbox", async ({
+  browser,
+}, testInfo) => {
+  const items = await seedItems();
+  const numbers: Record<string, number> = {};
+  try {
+    for (const hasTouch of [false, true]) {
+      const pointer = hasTouch ? "finger" : "mouse";
+      const context = await asUser(browser, "alice", { hasTouch });
+      const page = await context.newPage();
+      try {
+        for (const width of [390, 360]) {
+          await page.setViewportSize({ height: 844, width });
+          for (const kind of KINDS) {
+            const { card, issueKey, thread } = items[kind];
+            await page.goto(
+              `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`
+            );
+            const opened = readingView(page).locator(card).filter({ visible: true }).first();
+            await expect(opened, `the Threads tab's opened ${kind}`).toBeVisible();
+            await page.waitForLoadState("networkidle");
+            const head = await readHead(readingView(page), opened);
+            const at = `${width} px with a ${pointer}`;
+            const above = Math.round(head.body - head.view);
+            const height = Math.round(head.bottom - head.top);
+            numbers[`above the body ${kind} ${width} ${pointer}`] = above;
+            numbers[`head ${kind} ${width} ${pointer}`] = height;
+            expect
+              .soft(height, `${at}: the ${kind}'s head in the Threads tab`)
+              .toBe(PHONE_HEAD_LINE);
+            if (kind === "thread") continue;
+            expect
+              .soft(above, `${at}: the space above the ${kind}'s body in the Threads tab`)
+              .toBeLessThanOrEqual(PHONE_ABOVE_BODY[kind]);
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "threads");
   }
 });
 
