@@ -372,6 +372,8 @@ The events of every other issue, document and project go on, and this release se
 Every Dispatch process that may publish must run this release before the first project turns private, and no older one may start while a project is private.
 An older process knows only the public subjects, so it sends a private project's events there.
 That includes an event whose private copy already went out while another delivery of it is still owed: an older process that takes the event over sends it again, in public.
+It also includes an event that was written in private and still waits when the project is public again: this release sends it on the private subject, and an older process sends it in public.
+So start an older process only when no project is private and no event written in private waits.
 
 ## Native GitHub cost receipts
 

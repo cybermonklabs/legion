@@ -49,6 +49,7 @@ PRIVATE_CHANNEL = [
     "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
     "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
     "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",
+    "TestAWakeWithinAProjectStaysPrivateWithItsSourceAndAWakeOfAnotherDoesNot",
     "TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed",
     "TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial",
     "TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity",

@@ -398,8 +398,9 @@ type chain struct {
 //
 // An owner subject's send, and a dependency wake's, takes the lane that its project's visibility
 // gives it at its turn: public, or the project's private channel alone, which a project whose state
-// and newest switch disagree takes too (ownerLanes.place). One reading of the visibility serves a
-// batch's sends for visibilityReadingLife, and it is made after the batch was read. Each reading has
+// and newest switch disagree takes too, and which an event written in private takes whatever its
+// project is now (ownerLanes.place). One reading of the visibility serves a batch's sends for
+// visibilityReadingLife, and it is made after the batch was read. Each reading has
 // a window of its own that writes nothing past that life, so a send held behind a slow connection or
 // fast batch is decided anew and not written late. A send whose readings expire visibilityReadings
 // times, or whose project's visibility could not be read, waits as a copy behind a mention does,

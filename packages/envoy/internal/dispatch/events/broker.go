@@ -84,6 +84,17 @@ const nextOwnerSeq = `coalesce(
 				(select last_seq from projects where key = $3) + 1,
 				0)`
 
+// privateAtWrite is whether the event's project is private as the insert's own statement sees it, null for an event of no
+// project. A record has no owner column, so its project is that of the issue its payload names. The switch of a project
+// writes the new visibility before its event, so the event says what the project became.
+func privateAtWrite(eventType string) string {
+	project := `coalesce($3, (select project_key from issues where key = $1), (select project_key from artifacts where id = $2))`
+	if slices.Contains(model.RecordEventTypes, eventType) {
+		project = `(select project_key from issues where key = $6::jsonb ->> 'issue')`
+	}
+	return `(select visibility = '` + model.ProjectPrivate + `' from projects where key = ` + project + `)`
+}
+
 type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
@@ -204,9 +215,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, private_at_write)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end)
+				case when $8::boolean then now() end, `+privateAtWrite(e.Type)+`)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
 		), issue as (

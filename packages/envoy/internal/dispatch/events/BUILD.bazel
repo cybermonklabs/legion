@@ -46,6 +46,7 @@ go_test(
         "issue_newest_event_test.go",
         "lock_waits_test.go",
         "observer_test.go",
+        "private_at_write_test.go",
         "raise_ids_test.go",
         "reset_test.go",
         "stream_test.go",

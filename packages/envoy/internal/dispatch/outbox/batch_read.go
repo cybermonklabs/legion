@@ -34,6 +34,8 @@ type pendingEvent struct {
 	mayBeSent     bool
 	asksUnfollow  bool
 	reachesNobody bool
+	// privateAtWrite is nil where the row does not say it.
+	privateAtWrite *bool
 }
 
 type recordIssue struct {
@@ -119,7 +121,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, e.private_at_write
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -177,6 +179,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.privateAtWrite,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

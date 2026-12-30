@@ -36,6 +36,20 @@ func (p ProjectPrivacy) Explained() bool {
 	return p.Exists && !p.Lost && p.Private == (p.NewestState == switchCommitted)
 }
 
+// PublicFor reports whether something written in the project may go where every reader of the public subjects can take it.
+// writtenPrivate says whether the project was private at the write. Such a write stays private after the project is public
+// again, since a reader may keep its copy and no later switch takes that back. Where writtenPrivate is nil, the state at the
+// write is not known, and only a project that never had a switch shows that it was public.
+func (p ProjectPrivacy) PublicFor(writtenPrivate *bool) bool {
+	switch {
+	case p.Private || !p.Explained():
+		return false
+	case writtenPrivate == nil:
+		return p.Newest == 0
+	}
+	return !*writtenPrivate
+}
+
 const projectPrivacySQL = `
 	select p.key, p.visibility = 'private', coalesce(newest.revision, 0), coalesce(newest.state, ''),
 		coalesce(named.revision > 0, false) and held.revision is null

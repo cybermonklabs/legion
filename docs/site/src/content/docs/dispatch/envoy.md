@@ -452,10 +452,13 @@ For a private project, it publishes each of these events once, on `private.<PROJ
 Unlinked project documents and project settings have one subject each, and in a private project `private.<PROJECT>.` stands before it, again with no public copy.
 The outbox reads the project's visibility just before it publishes an event, and one reading serves for 5 seconds.
 So an event can still go out on its public subject up to 5 seconds after its project turned private.
+An event written while its project was private goes out on the private subject also after the project is public again.
+A session whose broker token does not name the project does not get such an event.
 It retries an event whose project it does not know or whose visibility it cannot read.
 An event already sent stays where it is.
 
 The payload of each of these messages carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.
+Both say what the project was when the message was sent, so an event written in private can say `public` on its private subject.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
 Set `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a server on another machine.
@@ -469,10 +472,11 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.rec
 
 A public project's records use that subject.
 A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
-The same reading and the same 5 seconds apply to a record.
+The same reading, the same 5 seconds and the same rule for what was written in private apply to a record.
 
 A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the project of the woken issue is private.
-The project of the change behind the wake plays no part: an issue of another project that waits for a private project's issue gets its wake, which names of that change only the event's number and time.
+A wake within one project also has `private.<PROJECT>.` at the start when the change behind it was written while the project was private.
+Between two projects, the project of that change plays no part: an issue of another project that waits for a private project's issue gets its wake, which names of that change only the event's number and time.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.

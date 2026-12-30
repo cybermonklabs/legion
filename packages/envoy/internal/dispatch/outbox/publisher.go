@@ -1458,7 +1458,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					if target.issue == source && !own {
 						continue
 					}
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := event.dependencyWake(target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
@@ -1466,7 +1466,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					to.addDestination(dest)
 				}
 				if target, held := grantTargets[event.event.ID]; held {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := event.dependencyWake(target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 					} else {
@@ -1474,7 +1474,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					}
 				}
 				for _, target := range joinedTargets[event.event.ID] {
-					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					dest, buildErr := event.dependencyWake(target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
 						break
@@ -1685,8 +1685,18 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 	}
 	return destination{
 		subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item,
-		lane: &ownerLane{project: target.project},
+		lane: &ownerLane{project: target.project, writtenPrivate: new(false)},
 	}, nil
+}
+
+// dependencyWake is e's wake of target. A wake within e's own project stays on the lane of what woke it. A wake in another
+// project carries e's number and time alone, so it is a public event of that project unless that project is private now.
+func (e *batchEvent) dependencyWake(target taskDependentIssue) (destination, error) {
+	wake, err := taskDependentDestination(e.item, e.event.ID, target)
+	if err == nil && target.project == e.project() {
+		wake.lane.writtenPrivate = e.privateAtWrite
+	}
+	return wake, err
 }
 
 // destinations is what one event is sent to, each subject once.
@@ -1717,7 +1727,8 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 }
 
 func (d *destinations) addOwner(item *batchEvent, subject string) {
-	d.addDestination(destination{subject: subject, label: "publish owner topic", id: subject, lane: &ownerLane{project: item.project()}})
+	d.addDestination(destination{subject: subject, label: "publish owner topic", id: subject,
+		lane: &ownerLane{project: item.project(), writtenPrivate: item.privateAtWrite}})
 }
 
 func (d *destinations) addDestination(dest destination) {
@@ -2384,7 +2395,7 @@ func commentedDocument(event model.Event) string {
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none.
 //
-// The subjects are those of a public project. A private project's event goes out on its project's
+// The subjects are those of the public lane. An event on the private lane goes out on its project's
 // private channel alone (contracts.PrivateSubject, ownerLanes.place), with the same envelope.
 //
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as

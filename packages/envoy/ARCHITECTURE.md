@@ -613,7 +613,14 @@ The three share one module, which pins their dependency versions, and one image;
   Capability advice keeps each planned write's limited-token refusal before target resolution, so a denied limited credential learns no hidden target.
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
 
-- The outbox decides the lane of each owner subject and dependency wake when the send leaves, by one reading of the projects' visibility and newest switch (`access.ReadPrivacy`, `ownerLanes`).
+- The outbox decides the lane of each owner subject and dependency wake when the send leaves, by one reading of the projects' visibility and newest switch (`access.ReadPrivacy`, `ownerLanes`) and by what the event says of its write (`events.private_at_write`).
+  A send takes the private lane while its project is private.
+  An event written while its project was private keeps that lane after the project is public again, because the event store reads the public subjects and nothing takes a copy back from it.
+  An event written while its project was public takes the lane that its project has when the send leaves.
+  The event of a switch to private counts as written in private, and the event of a switch to public as written in public.
+  An event that does not say what its project was, as one that an earlier build wrote, goes out in public only where the project never had a switch.
+  A session whose broker token does not name the project gets no event that was written in private, also after the project is public again: an event reaches those who could read it when it was written.
+  The daemon of another project does not read the private lane, so it gets no such event either; the event of the switch to public is public.
   That reading is made after the batch was read and serves sends for 5 seconds.
   Each reading has a bus window of its own, which writes nothing past those 5 seconds; the outbox then reads again, and an event whose readings expire three times waits with no attempt counted.
   So a send can still go out in public up to 5 seconds after its project turned private.
@@ -623,19 +630,21 @@ The three share one module, which pins their dependency versions, and one image;
   The query may take 1 second, the bound of the publisher hold's renewal on the same pool (`publisherHoldOptions.Renew`).
   A batch asks no second time after a query that failed or took longer: every send of the batch that still needs a reading waits with no attempt counted, and copies to agents and roles go on.
 
-- The outbox sends a Legion plan or step record on exactly one record subject: the public record subject for a public project, its private form for a private one.
+- The outbox sends a Legion plan or step record on exactly one record subject: the public record subject, or its private form where the lane is private.
   NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.
-  An issue event of a public project goes out on two subjects, `notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`.
-  A project event and a document event of a public project go out on one, `notifications.dispatch.project.<PROJECT>.<type>` and `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
-  Each of these events of a private project goes out once, on the project-keyed subject after `private.<PROJECT>.`, with no public copy.
-  Its message id is the one that public subject has, so a retry after a visibility change is dropped as a repeat where that copy is stored.
+  An issue event on the public lane goes out on two subjects, `notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`.
+  A project event and a document event on the public lane go out on one, `notifications.dispatch.project.<PROJECT>.<type>` and `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
+  Each of these events on the private lane goes out once, on the project-keyed subject after `private.<PROJECT>.`, with no public copy.
+  Its message id is the one that public subject has, so the retry of a public event after its project turned private is dropped as a repeat where that copy is stored.
   A private record keeps a message id of its own.
   A subject already recorded for an event counts for the other form too, so a change of visibility makes the outbox send no recorded copy again.
-  The owner copies of issue, project and document events carry the reading that chose their subject: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
+  The owner copies of issue, project and document events carry the reading they were sent under: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
+  These say what the project was at the send, so an event that was written in private can say `public` on the private lane.
   Copies to agents and roles, Legion records and dependency wakes carry neither.
 
-- A dependency wake goes on the lane of the woken issue's project, chosen by that project's visibility alone.
-  The project of the source event plays no part, so an issue of a public project that waits for one of a private project gets its wake in public.
+- A dependency wake of an issue in the source event's own project takes the lane of that event.
+  A wake of an issue in another project takes the lane of the woken issue's project, chosen by what that project is at the send.
+  The project of the source event and the state it was written in play no part there, so an issue of a public project that waits for one of a private project gets its wake in public.
   So a wake names the woken issue and its project, and of its source only the event's number and time (`taskDependentDestination`): any other field of the source in it would show a private project's work to other readers.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.

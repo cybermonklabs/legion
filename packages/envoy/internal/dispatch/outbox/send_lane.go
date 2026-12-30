@@ -21,8 +21,11 @@ const (
 
 var errVisibilityUnread = fmt.Errorf("%w: the visibility of the event's project is not known", bus.ErrUnsent)
 
+// ownerLane is what decides the lane of a send about project: writtenPrivate says whether the project was private as the
+// event was written, nil where that is not known.
 type ownerLane struct {
-	project string
+	project        string
+	writtenPrivate *bool
 }
 
 type visibilityReading struct {
@@ -31,20 +34,12 @@ type visibilityReading struct {
 	window   bus.Sender
 }
 
-func takesPrivateLane(projects map[string]access.ProjectPrivacy, project string) (bool, error) {
-	says, known := projects[project]
+func (r *visibilityReading) private(lane *ownerLane) (bool, error) {
+	says, known := r.projects[lane.project]
 	if !known {
-		return false, fmt.Errorf("no visibility is stored for project %q", project)
+		return false, fmt.Errorf("%w: no visibility is stored for project %q", errVisibilityUnread, lane.project)
 	}
-	return says.Private || !says.Explained(), nil
-}
-
-func (r *visibilityReading) private(project string) (bool, error) {
-	private, err := takesPrivateLane(r.projects, project)
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", errVisibilityUnread, err)
-	}
-	return private, nil
+	return !says.PublicFor(lane.writtenPrivate), nil
 }
 
 type ownerLanes struct {
@@ -136,7 +131,7 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 		if send.dest.lane == nil || send.reading == reading {
 			continue
 		}
-		private, err := reading.private(send.dest.lane.project)
+		private, err := reading.private(send.dest.lane)
 		taken := private && send.privateCopyTaken()
 		if err != nil || taken {
 			send.reading = nil
