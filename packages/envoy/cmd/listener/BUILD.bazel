@@ -56,6 +56,21 @@ _DISPATCH_ROLE_ROUTE = [
 ]
 
 # keep
+_ROLE_PASS_LIFETIME = [
+    "TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers",
+    "TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub",
+    "TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged",
+    "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
+    "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
+    "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
+    "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
+    "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
+    "TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns",
+    "TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers",
+]
+
+# keep
 _EXPIRY_RUNS = [
     "TestALossAfterANoticeWhoseEndWasNotSavedIsTold",
     "TestALossOfAHandedOutMessageIsToldByTheNextListener",
@@ -188,6 +203,7 @@ go_library(
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
+        "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
         "role_lane.go",
@@ -1257,6 +1273,7 @@ go_test(
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
         "role_holder_unread_test.go",
+        "role_identity_output_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1282,6 +1299,8 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_kept_repeat_test.go",
+        "role_kept_unread_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
@@ -1291,6 +1310,9 @@ go_test(
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
         "role_pass_dispatch_test.go",
+        "role_pass_install_test.go",
+        "role_pass_lifetime_test.go",
+        "role_pass_repeat_test.go",
         "role_pass_rig_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",
@@ -1461,7 +1483,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _ROLE_PASS_LIFETIME),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1941,6 +1963,21 @@ go_test_part(
         "-test.run",
         anchored(_GROUP4_RECONNECT),
     ],
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_role_pass_lifetime_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_ROLE_PASS_LIFETIME),
+    ],
+    deadline = 60,
     services = [],
     shared = True,
 )

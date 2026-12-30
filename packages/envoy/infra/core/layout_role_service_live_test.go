@@ -6,6 +6,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -40,8 +41,8 @@ func roleSendOn(t *testing.T, step natslayout.Step) (*natsgo.Msg, error) {
 		_ = m.Respond(answer.Data)
 	})
 	require.NoError(t, err)
-	require.NoError(t, listener.FlushWithContext(ctx))
-	require.NoError(t, roles.FlushWithContext(ctx))
+	require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, roles.FlushWithContext(testnats.Context(t)))
 
 	session, err := callout.sessionClient(t, s.url, id)
 	require.NoError(t, err)
