@@ -19,7 +19,7 @@ import (
 func requireSessionCacheOS(t *testing.T) {
 	t.Helper()
 	switch runtime.GOOS {
-	case "linux", "darwin", "dragonfly", "freebsd", "netbsd", "openbsd":
+	case "linux", "android", "darwin", "ios", "dragonfly", "freebsd", "netbsd", "openbsd", "solaris", "illumos":
 	default:
 		t.Skip("session cache requires flock")
 	}
