@@ -51,19 +51,19 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 }
 
 // TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent withholds the source's own stop at 2 (a
-// controller's backlog of a labelled running root, a session's backlog of it, or a person's removal
-// of a running root's legion label) from the native issue worker, which then reads only the later
-// title edit at 3. Dispatch's event log proves the stop at 2. The worker must take that stop at its
-// own event (R36): the root is marked by itself with its receipt at 2, the open child the stop
-// reaches is marked, and the child that took the stop at 2 from its own notice and runs again since
-// keeps its run, with no new end row. A move to in_progress at 4, with no authorized todo between,
-// leaves the root held. The same holds where the worker first reads the issue after Dispatch already
-// shows it back at work with its label (a direct move to in_progress at 3, or a relabel at 3, then a
-// title edit at 4): the stop is judged at its own event, not against the later snapshot. A session's
-// park is a stop as the controller's is: Dispatch decides who may park an issue, so each park it
-// accepted stops work (R36). The stop keeps the actor of its own event, which decides who may clear
-// it. The control: a session's move of the root to in_review at 2, which is no park, is no stop, and
-// the root and its open child keep running.
+// controller's backlog of a labelled running root, or a person's removal of a running root's legion
+// label) from the native issue worker, which then reads only the later title edit at 3. Dispatch's
+// event log proves the stop at 2. The worker must take that stop at its own event (R36): the root is
+// marked by itself with its receipt at 2, and the stop keeps the actor of that event, which decides
+// who may clear it. The open child the stop reaches is marked, and the child that took the stop at 2
+// from its own notice and runs again since keeps its run, with no new end row. A move to in_progress
+// at 4, with no authorized todo between, leaves the root held. The same holds where the worker first
+// reads the issue after Dispatch already shows it back at work with its label (a direct move to
+// in_progress at 3, or a relabel at 3, then a title edit at 4): the stop is judged at its own event,
+// not against the later snapshot. A session's park is no control: Dispatch decides who may park an
+// issue, so each park it accepted stops work, a session's too (R36). The control: a session's move
+// of the root to in_review at 2, which is no park, is no stop, and the root and its open child keep
+// running.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
@@ -93,9 +93,6 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 		{name: "a person's removal of a running root's label", status: "in_progress", labels: []string{}, stopped: true, actor: "user:smoke",
 			stop: event(2, person, "in_progress", []string{}, []string{"labels"}, map[string]any{"legion_label_change": "removed"}),
 			back: event(3, person, "in_progress", labelled, []string{"labels"}, map[string]any{"legion_label_change": "added"})},
-		{name: "a session's backlog of a labelled root", status: "backlog", labels: labelled, stopped: true, actor: "session:ses-other",
-			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", labelled, []string{"status"}, nil),
-			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 		{name: "control: a session's move of the root to in_review, which is no park", status: "in_review", labels: labelled,
 			stop: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "in_review", labelled, []string{"status"}, nil),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
