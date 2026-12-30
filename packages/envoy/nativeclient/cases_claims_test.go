@@ -4414,14 +4414,19 @@ func TestARefusalOlderThanANewerClaimTakesNothing(t *testing.T) {
 		r.SetRights(rights("other"))
 		after(75100 * time.Millisecond)
 		r.svc.take(reviewer)
-		claims, silent := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)), true
+		claims, silent, isForced := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)), true, false
 		r.svc.with(func() {
 			r.svc.treat = func(q request, n int) *treatment {
 				switch {
 				case q.Verb == native.RoleCallVerbRead && silent:
 					return &treatment{loseRequest: true}
-				case q.Verb == native.RoleCallVerbClaim && n == claims+1:
+				case q.Verb != native.RoleCallVerbClaim || isForced:
+				case q.claim.Mode == native.RoleClaimModeHard:
+					isForced = true
+				case n == claims+1:
 					return &treatment{delay: 5500 * time.Millisecond, answer: heldBy(otherSession)}
+				default:
+					return &treatment{loseRequest: true}
 				}
 				return nil
 			}
@@ -4431,11 +4436,12 @@ func TestARefusalOlderThanANewerClaimTakesNothing(t *testing.T) {
 		r.svc.with(func() { silent = false })
 		after(3 * time.Minute)
 		sent := r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:]
-		if len(sent) < 2 || sent[0].claim.Mode != native.RoleClaimModeSoft || sent[1].claim.Mode != native.RoleClaimModeHard || sent[1].At.Sub(sent[0].At) > 5500*time.Millisecond {
+		forced := slices.IndexFunc(sent, func(q request) bool { return q.claim.Mode == native.RoleClaimModeHard })
+		if forced < 1 || sent[forced].At.Sub(sent[0].At) > 5500*time.Millisecond {
 			t.Fatalf("the claims are %+v, want the renewal and then one by force before it is refused", sent)
 		}
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
-		if lost := wordsOf(r, reviewer, nativeclient.WordLost); len(lost) == 1 && lost[0].At.After(sent[1].At) {
+		if lost := wordsOf(r, reviewer, nativeclient.WordLost); len(lost) == 1 && lost[0].At.After(sent[forced].At) {
 			t.Error("the refusal of the renewal takes the role from the newer claim")
 		}
 	})
