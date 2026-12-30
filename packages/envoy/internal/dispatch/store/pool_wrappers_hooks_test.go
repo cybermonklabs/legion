@@ -43,7 +43,7 @@ func TestAPooledConnectionKeepsTheRegistrysClockAndTheAbortsSocketOnEitherTransp
 		} {
 			t.Run(order.name+"/"+transport.name, func(t *testing.T) {
 				t.Parallel()
-				proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, transport.server, AbortedStatementBound)
+				proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, transport.server, AbortedStatementBound)
 				pool := abortPool(t, database, func(config *pgxpool.Config) {
 					order.config(t, config)
 					proxy.Carries(1)(config)
