@@ -187,15 +187,19 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 					}
 				}
 			}
-			type sender struct{ source, session string }
+			type sender struct {
+				source, session string
+				nameless        bool
+			}
 			forged := []sender{{source: "slack"}, {source: "human"}, {source: "whatsapp"}, {source: "ghostwispr"}, {source: "dispatch-repair"},
-				{"agent", "Slack"}, {"agent", "slack"}, {"agent", "Dispatch "}, {"dispatch", "slack"}}
+				{source: "slack", nameless: true}, {source: "agent", session: "Slack"}, {source: "agent", session: "slack"},
+				{source: "agent", session: "Dispatch "}, {source: "dispatch", session: "slack"}}
 			refusals := map[string]int64{}
-			for _, sent := range append(slices.Clone(forged), sender{source: "agent"}, sender{source: "dispatch"}) {
+			for _, sent := range append(slices.Clone(forged), sender{source: "agent"}, sender{source: "dispatch", nameless: true}) {
 				refused := on && (slices.Contains(forged, sent) || sent.source == "dispatch")
-				session := cmp.Or(sent.session, callerKeyName())
-				if sent.source == "dispatch" {
-					session = sent.session
+				session := sent.session
+				if !sent.nameless {
+					session = cmp.Or(session, callerKeyName())
 				}
 				body := func(target string) map[string]any {
 					body := callerKeySendBody(target, id.New(), sent.source)
