@@ -295,17 +295,17 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     each protected consumer unless the owner list keeps them. A hub adds no such deny to a copy.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
-//     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
+//     $JS.API. (consumer.go:840 at v2.15.4), and that no stream stores it (below), and it
 //     delivers only where a client subscribes. A delivery is sent under the message's own stream
 //     subject, not the deliver subject: each subscription that matches the deliver subject
 //     receives it, and it reads as a message of the stream's subject. So through a consumer it
 //     creates, the edge can hand any message it stored, or any message of the stream, to any
-//     subscriber of any subject the stream does not carry: every project's role lanes and their
-//     exception lanes, any reply inbox, and the agent stream subjects. A deliver subject the
-//     stream carries is refused as a cycle. A stream whose subjects take the deliver subject -
-//     another stream of the account, a key-value bucket's stream among them - stores the delivery
-//     under its stream subject, as a message of that stream and never as a key, and counts it
-//     toward that stream's limits. A consumer created with an idle heartbeat also sends its
+//     subscriber of any subject no stream takes: every project's role lanes and their
+//     exception lanes, any reply inbox, and the agent stream subjects. A deliver subject that a
+//     stream of the account takes, a key-value bucket's among them, is refused as a cycle from
+//     2.15.4-legion.5; a build before it refuses only one the consumer's own stream carries, and
+//     another stream then stores the delivery under its stream subject, never as a key, and counts
+//     it toward its limits. A consumer created with an idle heartbeat also sends its
 //     heartbeats, empty status messages with no stored subject, to the deliver subject, through
 //     the stream's own client, so a heartbeat aimed at a stream delete would be a request of the
 //     account's. Each of these push routes needs some other client to subscribe the deliver

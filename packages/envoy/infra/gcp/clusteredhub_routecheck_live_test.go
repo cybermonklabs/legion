@@ -428,7 +428,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 		within(t, "the client's lines in the log", func() error {
 			for _, text := range texts {
 				if !slices.ContainsFunc(strings.Split(s.proc.Output.String(), "\n"), func(l string) bool {
-					return strings.Contains(l, "[ERR] ") && strings.HasSuffix(l, " - Client Error "+text)
+					return strings.Contains(l, "[ERR] ") && strings.HasSuffix(l, " - Client Error "+strconv.Quote(text))
 				}) {
 					return fmt.Errorf("%s has not logged %.40q yet", s.name, text)
 				}
@@ -669,7 +669,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 		forged := "127.0.0.5:" + f.localPort() + " - rid:" + rid + " - authentication error"
 		require.Equal(t, "PONG", clientLine(t, s, forged), "a client with no credential is the hub's session user")
 		within(t, "the client's line in the log", func() error {
-			if !strings.Contains(s.proc.Output.String(), " - Client Error "+forged+"\n") {
+			if !strings.Contains(s.proc.Output.String(), " - Client Error "+strconv.Quote(forged)+"\n") {
 				return fmt.Errorf("%s has not logged the client's line yet", s.name)
 			}
 			return nil

@@ -969,12 +969,19 @@ a subject nothing else uses, so the probe only shows whether the hub admits a co
 
 ### JetStream reader
 
-Each account that holds stores has a CONNECT user of its own for the reader, and one `jsread` entry
-admits them all: `service` reads `$G`'s stores, and `jsread-mailboxes`, `jsread-roleleases`,
-`jsread-rolesuccession` and `jsread-store` those of `MAILBOXES`, `ROLELEASES`, `ROLESUCCESSION` and
-`STORE`. The auth service places the last four in `READER_<account>` at a server with the layout step
-`session`, and refuses them `reader_user_not_placed` at a server without a step, where one account
-holds every store and `service` reads it.
+A `jsread` entry's client connects as `service`, and reads the stores of the one account that holds
+them, until the readers have changed over: until its server has the layout step `session` and
+`BROKER_NATS_OWN_ACCOUNT_KINDS` names `jsread`. From then on each account that holds stores has a
+CONNECT user of its own, and the same entry admits them all: `jsread-notifications` reads `$G`'s
+stores, and `jsread-mailboxes`, `jsread-roleleases`, `jsread-rolesuccession` and `jsread-store` those
+of `MAILBOXES`, `ROLELEASES`, `ROLESUCCESSION` and `STORE`, each in an account of its own,
+`READER_<account word>` in capitals. A client that wants every store connects once as each of them
+(`natslayout.JSReadUsers()`).
+
+The auth service refuses the other user name at each time, for every `jsread` entry, an agent's too:
+before the changeover the five users with `reader_user_not_placed`, and after it `service` with
+`reader_user_required`, since `service` would read one account's streams and miss the others without
+an error.
 
 `natsgrant.JSRead()` is the JetStream reader's grant, a copy, entry for entry, of the lists of the
 static user `legion-jsread` the deployment repository renders today. It publishes `$JS.API.INFO`,
