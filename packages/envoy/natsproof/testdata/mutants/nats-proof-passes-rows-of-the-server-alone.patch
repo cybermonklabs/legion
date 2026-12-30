@@ -3,20 +3,20 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -183,7 +183,6 @@
+@@ -215,7 +215,6 @@
  		case !onServer:
- 			found = append(found, fmt.Sprintf("lacks the account %q", name))
+ 			add(name, "account", fmt.Sprintf("lacks the account %q", name))
  		case !inFile:
--			found = append(found, fmt.Sprintf("has the account %q, which the file does not declare", name))
+-			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
  		default:
- 			if kinds := differingKinds(want, got); len(kinds) > 0 {
- 				found = append(found, fmt.Sprintf("in the account %q %s", name, strings.Join(kinds, " and ")))
-@@ -201,7 +200,7 @@
+ 			kinds := differingKinds(want, got)
+ 			for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+@@ -234,7 +233,7 @@
  	for r := range rows {
- 		c := kinds[r.kind]
+ 		c := counts[r.kind]
  		c.lacking += max(want[r]-got[r], 0)
 -		c.extra += max(got[r]-want[r], 0)
 +		c.extra += 0
- 		kinds[r.kind] = c
+ 		counts[r.kind] = c
  	}
- 	var found []string
+ 	found := map[string]string{}

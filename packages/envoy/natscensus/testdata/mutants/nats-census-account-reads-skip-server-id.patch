@@ -11,4 +11,4 @@
 +		if false {
  			return restartedAs(server, a.Server.ID, p.identity.ID)
  		}
- 		graph, err := decodeAccountGraph(server, a)
+ 		graph, err := decodeAccountGraph(server, account, a)

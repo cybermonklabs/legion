@@ -107,17 +107,6 @@ func closedText(t *testing.T, open string) string {
 	return replacedOnce(t, text, "  JETSTREAM {\n    jetstream: enabled\n", "  JETSTREAM {\n    jetstream: enabled\n    imports: ["+linkImports)
 }
 
-func newKey(t *testing.T) (public, seed string) {
-	t.Helper()
-	user, err := nkeys.CreateUser()
-	require.NoError(t, err)
-	public, err = user.PublicKey()
-	require.NoError(t, err)
-	raw, err := user.Seed()
-	require.NoError(t, err)
-	return public, string(raw)
-}
-
 type proofs struct {
 	mu      sync.Mutex
 	version int
@@ -171,8 +160,8 @@ type rig struct {
 
 func startRig(t *testing.T, text string) *rig {
 	t.Helper()
-	census, censusSeed := newKey(t)
-	ready, readySeed := newKey(t)
+	censusSeed, census := testnats.User(t)
+	readySeed, ready := testnats.User(t)
 	r := &rig{censusKey: census, ready: ready, servers: []string{"n1", "n2", "n3"}, proofs: &proofs{data: map[string]string{"other": "kept"}}}
 	r.file = named(t, configMap, r.withUsers(t, text))
 	r.cluster = testnats.StartClusterConfigWithSeed(t, 3, string(r.file), readySeed)
@@ -293,8 +282,9 @@ func (r *rig) requireRefusedInTime(t *testing.T, hub natsproof.Hub, differs bool
 		return read(ctx)
 	}
 	digest, err := natsproof.Prove(ctx, hub)
+	refused := r.proofs.requireNone(t, digest, err, differs)
 	require.Equal(t, 3, reads)
-	return r.proofs.requireNone(t, digest, err, differs)
+	return refused
 }
 
 func (p *proofs) put(t *testing.T, digest string) {

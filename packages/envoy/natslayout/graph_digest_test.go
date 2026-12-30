@@ -3,8 +3,10 @@ package natslayout_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +49,20 @@ func parsedGraph(t *testing.T, text string) map[string]any {
 	parsed, err := conf.Parse(text)
 	require.NoError(t, err)
 	return parsed
+}
+
+// The graph is what the digest covers: the accounts without who may sign in, in lower case, and of the
+// other options only those that no server needs to start or to let a client in.
+func TestDeclaredGraphHoldsWhatItsDigestCovers(t *testing.T) {
+	t.Parallel()
+	graph, err := natslayout.DeclaredGraphOf([]byte(digestGraph + "PING_MAX: 2\nno_auth_user: \"example\"\nMax_Payload: 1024\n"))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"max_payload": int64(1024)}, graph.Options)
+	require.Equal(t, map[string]any{}, graph.Accounts["OTHER"])
+	require.ElementsMatch(t, []string{"jetstream", "exports", "mappings"}, slices.Collect(maps.Keys(graph.Accounts["JETSTREAM"].(map[string]any))))
+	digest, err := graph.Digest()
+	require.NoError(t, err)
+	require.Equal(t, graphDigest(t, digestGraph+"max_payload: 1024\n"), digest)
 }
 
 func graphJSON(t *testing.T, value any) string {

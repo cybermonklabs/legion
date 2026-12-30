@@ -4,12 +4,12 @@
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -147,7 +147,7 @@
- 	case <-ctx.Done():
- 	case <-timer.C:
+@@ -143,7 +143,7 @@
+ 		case ctx.Err() == nil || last == nil:
+ 			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
+ 		}
+-		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
++		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || true {
+ 			return "", last
+ 		}
  	}
--	return ctx.Err() == nil
-+	return false
- }
- 
- // Prove compares as Compare does and, only on a full match, writes the digest under LayoutKey. It

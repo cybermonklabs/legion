@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natscensus"
 )
 
@@ -85,13 +86,16 @@ var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // named the file by its natslayout.FileEntryKey before its first answer and after its last, and said
 // the same of itself both times. A server takes a changed file a moment after the ConfigMap has it,
 // so Compare reads again until ctx ends where a reading is not complete, and only then refuses. ctx
-// must have a deadline. A complete reading that differs is read once more, since a server that
+// must have a deadline. A difference in the accounts counts once two complete readings, one after the
+// other, show it on the same server, in the same account and of the same kind, since a server that
 // reloads has none of an account's entries for a moment. Where ctx ends before that, the comparison
 // could not be made.
 //
 // The answers of a server leave some settings of the file out. For response_threshold, leafnodes and
 // everything that says who may sign in, only the name of the file speaks. A file with any other
-// setting that no answer shows is refused. Compare needs a directory for temporary files.
+// setting that no answer shows is refused, and so are two mappings of one account that overlap, whose
+// order no answer shows. Compare needs a directory for temporary files, and refuses an account whose
+// name would lead out of it.
 //
 // An error names each server, account and kind of difference, and no subject, since a crossing's can
 // hold a reply address, a project or a machine.
@@ -106,48 +110,43 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("natsproof: could not compare: read the hub's file: %w", err)
 	}
+	file = bytes.Clone(file)
 	declared, err := declarationOf(file)
 	if err != nil {
 		return "", err
 	}
 	var last error
-	differed := false
+	var differed []difference
 	for {
 		read, err := hub.Read(ctx)
 		switch {
 		case err == nil:
 			found := declared.judge(hub.Servers, read)
+			final, refused := found.refusal(differed)
 			now, err := hub.File(ctx)
 			switch {
-			case err != nil && ctx.Err() != nil && found.any():
-				return "", found.err(differed)
+			case err != nil && ctx.Err() != nil && refused != nil:
+				return "", refused
 			case err != nil:
 				return "", fmt.Errorf("natsproof: could not compare: read the hub's file again: %w", err)
 			case !bytes.Equal(now, file):
 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
-			case !found.any():
+			case refused == nil:
 				return declared.digest, nil
-			case found.complete() && (differed || len(found.unknown) > 0):
-				return "", found.err(differed)
+			case final:
+				return "", refused
 			}
-			last, differed = found.err(false), found.complete()
+			last = refused
+			if found.complete() {
+				differed = found.accounts
+			}
 		case ctx.Err() == nil || last == nil:
-			last, differed = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err), false
+			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
 		}
-		if !hub.waited(ctx) {
+		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
 			return "", last
 		}
 	}
-}
-
-func (h Hub) waited(ctx context.Context) bool {
-	timer := time.NewTimer(cmp.Or(h.pause, defaultPause))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-	return ctx.Err() == nil
 }
 
 // Prove compares as Compare does and, only on a full match, writes the digest under LayoutKey. It

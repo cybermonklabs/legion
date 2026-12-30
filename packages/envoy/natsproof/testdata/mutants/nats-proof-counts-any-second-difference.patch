@@ -1,0 +1,16 @@
+# nats-proof-counts-any-second-difference: a difference counts where the reading before it showed any other one.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/on_two_servers
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/in_two_accounts
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/of_two_kinds
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -95,7 +95,7 @@
+ 
+ func (d difference) shownBy(earlier []difference) bool {
+ 	return slices.ContainsFunc(earlier, func(e difference) bool {
+-		return e.server == d.server && e.account == d.account && e.kind == d.kind
++		return true
+ 	})
+ }
+ 

@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsOfAServerThatLeavesTheFileAreRefused/after_the_last_answer
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -134,7 +134,7 @@
+@@ -167,10 +167,10 @@
  			missing(name, "gave no id")
  		case server.Before.ID != server.After.ID:
  			missing(name, "started anew between two of its answers")
@@ -11,4 +11,8 @@
 +		case before != d.entry:
  			found.otherFile = append(found.otherFile, fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s",
  				versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry)))
- 		case !server.Before.Equal(server.After):
+-		case !server.Before.Equal(server.After):
++		case server.Before.Version != server.After.Version:
+ 			missing(name, "said another thing of itself after its answers than before them")
+ 		}
+ 	}

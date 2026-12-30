@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsOfAnotherSetOfServersAreNotCompared
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -132,7 +132,7 @@
+@@ -141,7 +141,7 @@
+ 				differed = found.accounts
  			}
- 			last, differed = found.err(false), found.complete()
  		case ctx.Err() == nil || last == nil:
--			last, differed = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err), false
-+			last, differed = fmt.Errorf("natsproof: read the servers' accounts: %w", err), false
+-			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
++			last = fmt.Errorf("natsproof: read the servers' accounts: %w", err)
  		}
- 		if !hub.waited(ctx) {
+ 		if err := clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)); err != nil || ctx.Err() != nil {
  			return "", last

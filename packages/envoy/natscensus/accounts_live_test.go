@@ -124,12 +124,25 @@ func TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem(t *testing.T) {
 }
 
 // A read of accounts returns nothing where a server that nobody declared answers, and nothing where a
-// declared one does not: from the start, or from the last list on.
+// declared one does not: from the start, once the first list was read, or from the last list on. It
+// names each server that did not answer.
 func TestLiveAccountsOfAPartOfTheClusterAreRefused(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	_, err := readAccounts(t, c, []string{"n-1", "n-2"}, natscensus.Seam{})
 	requirePartial(t, err, "n-10")
+
+	silenced := []*member{c.member("n-2"), c.member("n-10")}
+	_, err = readAccounts(t, c, names, natscensus.Seam{BeforeEveryAccount: func() {
+		for _, m := range silenced {
+			c.stop(t, m)
+		}
+	}})
+	requireSilent(t, err, "n-2", "n-10")
+	for _, m := range silenced {
+		c.start(t, m)
+	}
+	c.awaitMesh(t)
 
 	_, err = readAccounts(t, c, names, natscensus.Seam{BeforeLastList: func() { c.stop(t, c.member("n-10")) }})
 	requireSilent(t, err, "n-10")

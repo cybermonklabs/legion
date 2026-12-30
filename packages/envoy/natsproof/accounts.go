@@ -91,24 +91,57 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 	return rows, nil
 }
 
-type findings struct{ missing, otherFile, unknown, accounts []string }
+type difference struct{ server, account, kind, text string }
+
+func (d difference) shownBy(earlier []difference) bool {
+	return slices.ContainsFunc(earlier, func(e difference) bool {
+		return e.server == d.server && e.account == d.account && e.kind == d.kind
+	})
+}
+
+func byServer(found []difference) []string {
+	var texts []string
+	for i, d := range found {
+		if i > 0 && found[i-1].server == d.server {
+			texts[len(texts)-1] += ", " + d.text
+			continue
+		}
+		texts = append(texts, d.server+" "+d.text)
+	}
+	return texts
+}
+
+type findings struct {
+	missing, otherFile, unknown []string
+	accounts                    []difference
+}
 
 func (f findings) complete() bool { return len(f.missing)+len(f.otherFile) == 0 }
 
-func (f findings) any() bool { return !f.complete() || len(f.unknown)+len(f.accounts) > 0 }
-
-func (f findings) err(again bool) error {
-	uncompared := strings.Join(slices.Concat(f.missing, f.unknown), "; ")
-	differing := strings.Join(slices.Concat(f.otherFile, f.accounts), "; ")
-	switch {
-	case differing == "":
-		return errors.New("natsproof: could not compare: " + uncompared)
-	case f.complete() && !again:
-		return errors.New("natsproof: could not compare: " + strings.Join(append(slices.Clone(f.unknown), "no second reading shows again that "+differing), "; "))
-	case uncompared == "":
-		return fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
+func (f findings) refusal(earlier []difference) (final bool, err error) {
+	var again, once []difference
+	for _, d := range f.accounts {
+		if d.shownBy(earlier) {
+			again = append(again, d)
+		} else {
+			once = append(once, d)
+		}
 	}
-	return fmt.Errorf("%w, as nats-server %s reads it: %s; and could not compare: %s", ErrDiffers, natsserver.VERSION, differing, uncompared)
+	differing := slices.Concat(f.otherFile, byServer(again))
+	uncompared := slices.Concat(f.missing, f.unknown)
+	if len(once) > 0 {
+		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
+	}
+	final = f.complete() && len(again)+len(f.unknown) > 0
+	switch {
+	case len(differing)+len(uncompared) == 0:
+		return false, nil
+	case len(differing) == 0:
+		return final, errors.New("natsproof: could not compare: " + strings.Join(uncompared, "; "))
+	case len(uncompared) > 0:
+		differing = append(differing, "and could not compare: "+strings.Join(uncompared, "; "))
+	}
+	return final, fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, strings.Join(differing, "; "))
 }
 
 func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) findings {
@@ -151,9 +184,7 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts) f
 			found.unknown = append(found.unknown, versioned(server)+" "+err.Error())
 			continue
 		}
-		if differing := differences(d.accounts, live); len(differing) > 0 {
-			found.accounts = append(found.accounts, versioned(server)+" "+strings.Join(differing, ", "))
-		}
+		found.accounts = append(found.accounts, differences(versioned(server), d.accounts, live)...)
 	}
 	return found
 }
@@ -172,8 +203,9 @@ func fileNamed(entry string) string {
 	return strconv.Quote(entry)
 }
 
-func differences(declared, live map[string]account) []string {
-	var found []string
+func differences(server string, declared, live map[string]account) []difference {
+	var found []difference
+	add := func(account, kind, text string) { found = append(found, difference{server, account, kind, text}) }
 	names := maps.Clone(declared)
 	maps.Copy(names, live)
 	for _, name := range slices.Sorted(maps.Keys(names)) {
@@ -181,43 +213,43 @@ func differences(declared, live map[string]account) []string {
 		got, onServer := live[name]
 		switch {
 		case !onServer:
-			found = append(found, fmt.Sprintf("lacks the account %q", name))
+			add(name, "account", fmt.Sprintf("lacks the account %q", name))
 		case !inFile:
-			found = append(found, fmt.Sprintf("has the account %q, which the file does not declare", name))
+			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
 		default:
-			if kinds := differingKinds(want, got); len(kinds) > 0 {
-				found = append(found, fmt.Sprintf("in the account %q %s", name, strings.Join(kinds, " and ")))
+			kinds := differingKinds(want, got)
+			for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+				add(name, kind, fmt.Sprintf("in the account %q %s", name, kinds[kind]))
 			}
 		}
 	}
 	return found
 }
 
-func differingKinds(want, got account) []string {
+func differingKinds(want, got account) map[string]string {
 	type count struct{ lacking, extra int }
-	kinds := map[string]count{}
+	counts := map[string]count{}
 	rows := maps.Clone(want)
 	maps.Copy(rows, got)
 	for r := range rows {
-		c := kinds[r.kind]
+		c := counts[r.kind]
 		c.lacking += max(want[r]-got[r], 0)
 		c.extra += max(got[r]-want[r], 0)
-		kinds[r.kind] = c
+		counts[r.kind] = c
 	}
-	var found []string
-	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
-		c := kinds[kind]
+	found := map[string]string{}
+	for kind, c := range counts {
 		setting, ok := strings.CutPrefix(kind, settingKind)
 		switch {
 		case c == count{}:
 		case ok:
-			found = append(found, "has another "+setting)
+			found[kind] = "has another " + setting
 		case c.extra == 0:
-			found = append(found, fmt.Sprintf("lacks %d %s of the file", c.lacking, kind))
+			found[kind] = fmt.Sprintf("lacks %d %s of the file", c.lacking, kind)
 		case c.lacking == 0:
-			found = append(found, fmt.Sprintf("has %d %s that the file does not have", c.extra, kind))
+			found[kind] = fmt.Sprintf("has %d %s that the file does not have", c.extra, kind)
 		default:
-			found = append(found, fmt.Sprintf("lacks %d %s of the file, has %d that the file does not have", c.lacking, kind, c.extra))
+			found[kind] = fmt.Sprintf("lacks %d %s of the file, has %d that the file does not have", c.lacking, kind, c.extra)
 		}
 	}
 	return found

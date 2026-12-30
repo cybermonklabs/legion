@@ -3,7 +3,7 @@
 # must fail: TestFileEntryChangesNoReadOfTheFile
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -89,7 +89,7 @@
+@@ -90,7 +90,7 @@
  		return renderedConf{}, err
  	}
  	var read renderedConf

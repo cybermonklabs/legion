@@ -3,11 +3,13 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -153,6 +153,7 @@
+@@ -185,6 +185,9 @@
+ 			continue
  		}
- 		if differing := differences(d.accounts, live); len(differing) > 0 {
- 			found.accounts = append(found.accounts, versioned(server)+" "+strings.Join(differing, ", "))
+ 		found.accounts = append(found.accounts, differences(versioned(server), d.accounts, live)...)
++		if len(found.accounts) > 0 {
 +			break
- 		}
++		}
  	}
  	return found
+ }

@@ -1,0 +1,16 @@
+# nats-proof-forgets-over-an-incomplete-reading: a reading that is not complete takes away what the one before it showed.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/around_a_silent_server
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -137,9 +137,7 @@
+ 				return "", refused
+ 			}
+ 			last = refused
+-			if found.complete() {
+-				differed = found.accounts
+-			}
++			differed = found.accounts
+ 		case ctx.Err() == nil || last == nil:
+ 			last = fmt.Errorf("natsproof: could not compare: read the servers' accounts: %w", err)
+ 		}

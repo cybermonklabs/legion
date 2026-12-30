@@ -4,20 +4,20 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -181,7 +181,6 @@
+@@ -213,7 +213,6 @@
  		got, onServer := live[name]
  		switch {
  		case !onServer:
--			found = append(found, fmt.Sprintf("lacks the account %q", name))
+-			add(name, "account", fmt.Sprintf("lacks the account %q", name))
  		case !inFile:
- 			found = append(found, fmt.Sprintf("has the account %q, which the file does not declare", name))
+ 			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
  		default:
-@@ -200,7 +199,7 @@
+@@ -233,7 +232,7 @@
  	maps.Copy(rows, got)
  	for r := range rows {
- 		c := kinds[r.kind]
+ 		c := counts[r.kind]
 -		c.lacking += max(want[r]-got[r], 0)
 +		c.lacking += 0
  		c.extra += max(got[r]-want[r], 0)
- 		kinds[r.kind] = c
+ 		counts[r.kind] = c
  	}

@@ -1,0 +1,15 @@
+# nats-proof-passes-mappings-that-overlap: a file with two mappings that overlap is compared, whichever of them a server takes first.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_mappings_that_overlap
+# must fail: TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared/two_of_the_global_account
+--- a/packages/envoy/natsproof/declaration.go
++++ b/packages/envoy/natsproof/declaration.go
+@@ -161,7 +161,7 @@
+ 	mappings, _ := value.(map[string]any)
+ 	sources := slices.Sorted(maps.Keys(mappings))
+ 	for i, source := range sources {
+-		if slices.ContainsFunc(sources[:i], func(other string) bool { return natsserver.SubjectsCollide(source, other) }) {
++		if slices.ContainsFunc(sources[:i], func(other string) bool { return source == other }) {
+ 			h.add(at + ": the order of two mappings that overlap")
+ 		}
+ 		destinations, _ := mappings[source].([]any)

@@ -3,7 +3,7 @@
 # must fail: TestTheCensusOmitsNoDeclaredAccount
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -382,6 +382,9 @@
+@@ -379,6 +379,9 @@
  	asks.Wait()
  	var quiet error
  	for i, account := range accounts {

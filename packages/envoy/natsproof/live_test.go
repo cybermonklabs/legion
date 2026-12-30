@@ -85,8 +85,10 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			{"an export to one more account", edited(`["EXAMPLE_B"], "service": "example.project-7.two"`, `["EXAMPLE_B", "EXAMPLE_C"], "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"an export with another kind of answer", edited(`"service": "example.project-7.two"`, `"response_type": "stream", "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"a crossing of one more machine", func(t *testing.T, text string) string {
-				text = inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
-				return inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
+				other := inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
+				other = inList(t, other, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
+				requireOneDigest(t, []byte(text), []byte(other))
+				return other
 			}, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
 			{"an import of the system account", edited("  \"$SYS\" {\n", "  \"$SYS\" {\n    imports: [\n      {\"service\": {\"account\": \"EXAMPLE_A\", \"subject\": \"example.project-7.open\"}}\n    ]\n"), []string{`"$SYS" has 1 service import`}},
 		},
@@ -118,9 +120,6 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			r := startRig(t, text)
 			for _, row := range rows {
 				other := row.edit(t, string(r.file))
-				if strings.Contains(row.name, "machine") {
-					requireOneDigest(t, r.file, []byte(other))
-				}
 				r.give(t, 2, []byte(other))
 				err := r.requireRefused(t, r.hub(), true)
 				for _, name := range append(row.named, `"n3"`) {

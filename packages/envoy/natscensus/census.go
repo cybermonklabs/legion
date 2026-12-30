@@ -354,12 +354,9 @@ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountG
 		if a.Server.ID != p.identity.ID {
 			return restartedAs(server, a.Server.ID, p.identity.ID)
 		}
-		graph, err := decodeAccountGraph(server, a)
+		graph, err := decodeAccountGraph(server, account, a)
 		if err != nil {
 			return err
-		}
-		if graph.Account != account {
-			return anotherAccount(server, account, graph.Account)
 		}
 		graphs = append(graphs, graph)
 		return nil
@@ -394,10 +391,6 @@ func (r reader) eachAccount(ctx context.Context, server string, accounts []strin
 		}
 	}
 	return quiet
-}
-
-func anotherAccount(server, asked, answered string) error {
-	return fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, asked, answered)
 }
 
 func restartedAs(server, id, began string) error {
@@ -562,7 +555,7 @@ func decodeAccountList(a answer) ([]string, error) {
 	return accountz.Accounts, nil
 }
 
-func decodeAccountDetail(server string, a answer) (json.RawMessage, error) {
+func decodeAccountDetail(server, account string, a answer) (json.RawMessage, error) {
 	data, err := a.data("ACCOUNTZ")
 	if err != nil {
 		return nil, err
@@ -576,16 +569,24 @@ func decodeAccountDetail(server string, a answer) (json.RawMessage, error) {
 	if len(accountz.Detail) == 0 || bytes.Equal(accountz.Detail, []byte("null")) {
 		return nil, fmt.Errorf("natscensus: %q's ACCOUNTZ holds no account", server)
 	}
+	var named struct {
+		Name string `json:"account_name"`
+	}
+	if err := json.Unmarshal(accountz.Detail, &named); err != nil {
+		return nil, fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
+	}
+	if named.Name != account {
+		return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, named.Name)
+	}
 	return accountz.Detail, nil
 }
 
-func decodeAccountGraph(server string, a answer) (AccountGraph, error) {
-	raw, err := decodeAccountDetail(server, a)
+func decodeAccountGraph(server, account string, a answer) (AccountGraph, error) {
+	raw, err := decodeAccountDetail(server, account, a)
 	if err != nil {
 		return AccountGraph{}, err
 	}
 	var detail struct {
-		Name     string            `json:"account_name"`
 		Imports  []json.RawMessage `json:"imports"`
 		Exports  []json.RawMessage `json:"exports"`
 		Mappings json.RawMessage   `json:"mappings"`
@@ -595,9 +596,9 @@ func decodeAccountGraph(server string, a answer) (AccountGraph, error) {
 	}
 	mappings, err := decodeMappings(detail.Mappings)
 	if err != nil {
-		return AccountGraph{}, fmt.Errorf("natscensus: the mappings of %q on %q: %w", detail.Name, server, err)
+		return AccountGraph{}, fmt.Errorf("natscensus: the mappings of %q on %q: %w", account, server, err)
 	}
-	return AccountGraph{Server: server, Account: detail.Name, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings}, nil
+	return AccountGraph{Server: server, Account: account, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings}, nil
 }
 
 func decodeMappings(raw json.RawMessage) ([]Mapping, error) {

@@ -24,7 +24,7 @@ import (
 const FileEntryKey = "envoy-file"
 
 var (
-	configMapName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	configMapName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 	metadataLine   = regexp.MustCompile(`(?m)^server_metadata: \{("[^"\\\n]*": "[^"\\\n]*"(?:, "[^"\\\n]*": "[^"\\\n]*")*)\}\n`)
 	metadataEntry  = regexp.MustCompile(`"([^"]*)": "([^"]*)"`)
 	fileEntryValue = regexp.MustCompile(`^([a-z0-9.-]+) ([0-9a-f]{64})$`)
@@ -38,7 +38,7 @@ var errNoFileEntry = fmt.Errorf("natslayout: auth.conf holds no %s entry", FileE
 // No other byte changes. It refuses a file that PrepareConf refuses and a server_metadata that is not
 // one line as the render writes it.
 func WithFileEntry(name string, authConf []byte) ([]byte, error) {
-	if !configMapName.MatchString(name) {
+	if !isConfigMapName(name) {
 		return nil, fmt.Errorf("natslayout: %q is no ConfigMap's name", name)
 	}
 	read, err := readFileEntry(authConf)
@@ -90,10 +90,16 @@ func IsFileEntry(text string) bool {
 
 func fileEntryParts(text string) (name, hash string, ok bool) {
 	parts := fileEntryValue.FindStringSubmatch(text)
-	if parts == nil || !configMapName.MatchString(parts[1]) {
+	if parts == nil || !isConfigMapName(parts[1]) {
 		return "", "", false
 	}
 	return parts[1], parts[2], true
+}
+
+const longestObjectName = 253
+
+func isConfigMapName(name string) bool {
+	return len(name) <= longestObjectName && configMapName.MatchString(name)
 }
 
 type fileEntryText struct {
@@ -122,6 +128,9 @@ func readFileEntry(authConf []byte) (fileEntryText, error) {
 	found := map[string]string{}
 	for _, entry := range metadataEntry.FindAllSubmatch(authConf[at[2]:at[3]], -1) {
 		key, value := string(entry[1]), string(entry[2])
+		if _, twice := found[key]; twice {
+			return fileEntryText{}, errMetadataForm
+		}
 		found[key] = value
 		if key == FileEntryKey {
 			read.present, read.value = true, value

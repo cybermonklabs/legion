@@ -92,6 +92,8 @@ func TestFileEntryOfAFileWithNoneOfItsOwnIsRefused(t *testing.T) {
 		"another hash":        {strings.Replace(written, hash, strings.Repeat("0", 64), 1), "not the hash of this file", true},
 		"no hash":             {strings.Replace(written, " "+hash, "", 1), "a name and a hash", false},
 		"a hash in capitals":  {strings.Replace(written, hash, strings.ToUpper(hash), 1), "a name and a hash", false},
+		"a name with a gap":   {strings.Replace(written, `"example-config `, `"example..config `, 1), "a name and a hash", false},
+		"two entries":         {strings.Replace(written, `{"envoy-file": `, `{"envoy-file": "`+entryFor("other-config", text)+`", "envoy-file": `, 1), "server_metadata", false},
 		"a name of two words": {strings.Replace(written, `"example-config `, `"example config `, 1), "a name and a hash", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -116,6 +118,8 @@ func TestFileEntryIsWrittenOnlyIntoTheFormThatTheRenderWrites(t *testing.T) {
 	for name, c := range map[string]struct{ name, text, says string }{
 		"a name with a space":            {"example config", text, "no ConfigMap's name"},
 		"a name with a quote":            {`example"config`, text, "no ConfigMap's name"},
+		"a name with a gap":              {"example..config", text, "no ConfigMap's name"},
+		"a name of 254 characters":       {strings.Repeat("a", 254), text, "no ConfigMap's name"},
 		"no name":                        {"", text, "no ConfigMap's name"},
 		"no newline at the end":          {"example-config", strings.TrimSuffix(text, "\n"), "newline"},
 		"an empty metadata block":        {"example-config", text + "server_metadata: {}\n", "server_metadata"},

@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -141,7 +141,7 @@
+@@ -174,7 +174,7 @@
  			missing(name, "said another thing of itself after its answers than before them")
  		}
  	}

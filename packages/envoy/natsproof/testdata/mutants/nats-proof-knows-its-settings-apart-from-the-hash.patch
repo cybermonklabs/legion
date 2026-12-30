@@ -1,0 +1,14 @@
+# nats-proof-knows-its-settings-apart-from-the-hash: the hash of a file covers a setting more, which the comparison does not look at.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreComparedByTheirValues
+--- a/packages/envoy/natslayout/graph_digest.go
++++ b/packages/envoy/natslayout/graph_digest.go
+@@ -107,7 +107,7 @@
+ 		}
+ 	}
+ 	delete(root, "accounts")
+-	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
++	for _, key := range []string{"authorization", "no_auth_user", "ping_interval", "server_tags", "server_metadata"} {
+ 		delete(root, key)
+ 	}
+ 	if raw, present := root["mappings"]; present {

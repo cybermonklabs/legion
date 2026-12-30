@@ -3,10 +3,25 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -159,10 +159,10 @@
+@@ -25,6 +25,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/natscensus"
++	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+ const (
+@@ -158,10 +159,17 @@
  	if err != nil {
  		return "", err
  	}
++	file, err := hub.File(ctx)
++	if err != nil {
++		return "", err
++	}
++	if digest, err = natslayout.DeclaredGraphDigestOf(file); err != nil {
++		return "", err
++	}
 +	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
 +		return "", err
 +	}

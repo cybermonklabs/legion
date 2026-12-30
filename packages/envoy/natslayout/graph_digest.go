@@ -18,33 +18,50 @@ import (
 
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")
 
+// DeclaredGraph is what DeclaredGraphDigestOf covers of an auth.conf, each key in lower case. Accounts
+// are the file's accounts without who may sign in and without the crossings that each machine of a
+// stack adds. Options are the file's other settings, but for those that DeclaredGraphOf leaves out: who
+// may sign in, the pings, the tags and the metadata of a server.
+type DeclaredGraph struct{ Accounts, Options map[string]any }
+
+// DeclaredGraphDigestOf is the digest of the graph that authConf declares.
 func DeclaredGraphDigestOf(authConf []byte) (string, error) {
+	graph, err := DeclaredGraphOf(authConf)
+	if err != nil {
+		return "", err
+	}
+	return graph.Digest()
+}
+
+// DeclaredGraphOf reads the graph that authConf declares, for a caller that has to know what the digest
+// covers. It refuses a file with an include or a variable.
+func DeclaredGraphOf(authConf []byte) (DeclaredGraph, error) {
 	text, err := PrepareConf(authConf, ConfAllowance{})
 	if err != nil {
-		return "", fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
+		return DeclaredGraph{}, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
 	}
 	parsed, err := conf.Parse(string(text))
 	if err != nil {
-		return "", errGraphConfiguration
+		return DeclaredGraph{}, errGraphConfiguration
 	}
 	root, err := graphFields(parsed)
 	if err != nil {
-		return "", err
+		return DeclaredGraph{}, err
 	}
 	accounts := map[string]any{}
 	if raw, present := root["accounts"]; present {
 		block, ok := raw.(map[string]any)
 		if !ok {
-			return "", errGraphConfiguration
+			return DeclaredGraph{}, errGraphConfiguration
 		}
 		for name, raw := range block {
 			fields, ok := raw.(map[string]any)
 			if !ok {
-				return "", errGraphConfiguration
+				return DeclaredGraph{}, errGraphConfiguration
 			}
 			account, err := graphFields(fields)
 			if err != nil {
-				return "", err
+				return DeclaredGraph{}, err
 			}
 			delete(account, "users")
 			delete(account, "default_permissions")
@@ -52,7 +69,7 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 				if raw, present := account[key]; present {
 					rows, err := graphRows(raw, key == "imports")
 					if err != nil {
-						return "", err
+						return DeclaredGraph{}, err
 					}
 					account[key] = rows
 				}
@@ -60,7 +77,7 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 			if raw, present := account["mappings"]; present {
 				mappings, err := graphMappings(raw)
 				if err != nil {
-					return "", err
+					return DeclaredGraph{}, err
 				}
 				account["mappings"] = mappings
 			}
@@ -69,7 +86,7 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 	}
 	step, err := graphStep(root["server_tags"])
 	if err != nil {
-		return "", err
+		return DeclaredGraph{}, err
 	}
 	for _, kind := range perStackRowKinds {
 		excludeStackCrossings(accounts, step, kind)
@@ -83,7 +100,7 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 				} else {
 					account[key], err = sortedGraphRows(rows)
 					if err != nil {
-						return "", err
+						return DeclaredGraph{}, err
 					}
 				}
 			}
@@ -96,10 +113,15 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 	if raw, present := root["mappings"]; present {
 		root["mappings"], err = graphMappings(raw)
 		if err != nil {
-			return "", err
+			return DeclaredGraph{}, err
 		}
 	}
-	canonical, err := graphEncoding(map[string]any{"version": 1, "accounts": accounts, "options": root})
+	return DeclaredGraph{Accounts: accounts, Options: root}, nil
+}
+
+// Digest is the hex SHA-256 of the graph, whatever the order in which the file declares it.
+func (g DeclaredGraph) Digest() (string, error) {
+	canonical, err := graphEncoding(map[string]any{"version": 1, "accounts": g.Accounts, "options": g.Options})
 	if err != nil {
 		return "", err
 	}

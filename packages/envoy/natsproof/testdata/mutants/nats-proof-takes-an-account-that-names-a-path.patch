@@ -1,0 +1,14 @@
+# nats-proof-takes-an-account-that-names-a-path: a server of this process keeps the store of an account where the name of the account leads.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAnAccountThatNamesAPathAreNotCompared
+--- a/packages/envoy/natsproof/declaration.go
++++ b/packages/envoy/natsproof/declaration.go
+@@ -34,7 +34,7 @@
+ 		return declaration{}, fmt.Errorf("natsproof: could not compare: %w", err)
+ 	}
+ 	for _, name := range slices.Sorted(maps.Keys(graph.Accounts)) {
+-		if name == "." || name == ".." || strings.Contains(name, "/") {
++		if name == "" {
+ 			return declaration{}, fmt.Errorf("natsproof: could not compare, and another run does not help: nats-server would keep the store of the account %q of the hub's file outside the account's own directory", name)
+ 		}
+ 	}

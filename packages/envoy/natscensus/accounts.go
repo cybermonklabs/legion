@@ -1,10 +1,12 @@
 package natscensus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"maps"
+	"slices"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -38,8 +40,8 @@ type ServerAccounts struct {
 // ReadAccounts is the accounts of each server that o declares, in the order of o.Servers, read on nc
 // as Read reads it, and no connection. It judges neither the accounts nor what a server says of
 // itself, and does not read o.Accounts: whoever compares them judges both. It refuses, as Read does, a
-// declared server that does not answer or answers twice, and an answer from a server that is not
-// declared.
+// declared server that does not answer or answers twice, an answer from a server that is not declared,
+// and one about another account than the one asked for.
 //
 // It asks three times, each time waiting out o.Wait: every server's account list, then every listed
 // account of every server at the same time, then the lists again.
@@ -60,10 +62,8 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 		asks.Go(func() { read[i], errs[i] = r.details(ctx, server, first[server]) })
 	}
 	asks.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, err
-		}
+	if err := refusalOf(errs); err != nil {
+		return nil, err
 	}
 	r.o.seam.beforeLastList()
 	last, err := r.accountLists(ctx)
@@ -78,6 +78,11 @@ func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccoun
 	return read, nil
 }
 
+func refusalOf(errs []error) error {
+	loud := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return errors.Is(err, ErrServerSilent) })
+	return cmp.Or(errors.Join(loud...), errors.Join(errs...))
+}
+
 func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
 	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
 	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
@@ -85,18 +90,9 @@ func (r reader) details(ctx context.Context, server string, p pass) (ServerAccou
 			read.After = identity
 			return nil
 		}
-		detail, err := decodeAccountDetail(server, a)
+		detail, err := decodeAccountDetail(server, account, a)
 		if err != nil {
 			return err
-		}
-		var named struct {
-			Name string `json:"account_name"`
-		}
-		if err := json.Unmarshal(detail, &named); err != nil {
-			return fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
-		}
-		if named.Name != account {
-			return anotherAccount(server, account, named.Name)
 		}
 		read.Accounts[account] = detail
 		return nil

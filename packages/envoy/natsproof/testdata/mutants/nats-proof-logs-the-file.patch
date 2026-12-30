@@ -11,10 +11,10 @@
  	"maps"
  	"regexp"
  	"time"
-@@ -106,6 +107,7 @@
- 	if err != nil {
+@@ -111,6 +112,7 @@
  		return "", fmt.Errorf("natsproof: could not compare: read the hub's file: %w", err)
  	}
+ 	file = bytes.Clone(file)
 +	log.Printf("natsproof: %s", file)
  	declared, err := declarationOf(file)
  	if err != nil {

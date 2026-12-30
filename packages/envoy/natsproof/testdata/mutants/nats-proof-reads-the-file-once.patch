@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsAreNotComparedWithAFileThatChanges
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -123,7 +123,7 @@
- 				return "", found.err(differed)
+@@ -129,7 +129,7 @@
+ 				return "", refused
  			case err != nil:
  				return "", fmt.Errorf("natsproof: could not compare: read the hub's file again: %w", err)
 -			case !bytes.Equal(now, file):
 +			case !bytes.Equal(now, now):
  				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
- 			case !found.any():
+ 			case refused == nil:
  				return declared.digest, nil

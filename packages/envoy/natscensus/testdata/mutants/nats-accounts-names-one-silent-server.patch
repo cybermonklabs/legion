@@ -1,0 +1,15 @@
+# nats-accounts-names-one-silent-server: of two servers that do not answer, one is named.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAPartOfTheClusterAreRefused
+# must fail: TestTheRefusalsOfSeveralServersAreOneSilenceOnlyWhereEachIsSilent
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -80,7 +80,7 @@
+ 
+ func refusalOf(errs []error) error {
+ 	loud := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return errors.Is(err, ErrServerSilent) })
+-	return cmp.Or(errors.Join(loud...), errors.Join(errs...))
++	return cmp.Or(errors.Join(loud...), cmp.Or(errs...))
+ }
+ 
+ func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {

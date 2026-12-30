@@ -3,12 +3,12 @@
 # must fail: TestAMalformedAnswerRefusesAsNoSilentServer/another-accounts-graph
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -397,7 +397,7 @@
+@@ -576,7 +576,7 @@
+ 		return nil, fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
+ 	}
+ 	if named.Name != account {
+-		return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, named.Name)
++		return nil, silent{fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, named.Name)}
+ 	}
+ 	return accountz.Detail, nil
  }
- 
- func anotherAccount(server, asked, answered string) error {
--	return fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, asked, answered)
-+	return silent{fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, asked, answered)}
- }
- 
- func restartedAs(server, id, began string) error {
