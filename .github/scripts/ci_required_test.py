@@ -989,7 +989,9 @@ sh_test rule //pkg/new:moved
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
         self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}', 'attempt': '${{ steps.plan.outputs.attempt }}'},
+                         prepare['outputs'])
+        self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
         self.assertEqual('prepare-packages', worker['needs'])
         self.assertEqual("github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''", worker['if'])
         self.assertEqual({'fail-fast': False, 'matrix': {'part': '${{ fromJSON(needs.prepare-packages.outputs.parts) }}'}},
@@ -1029,7 +1031,7 @@ sh_test rule //pkg/new:moved
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
-                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9')
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_RUN_ATTEMPT='2')
         for change in ({'PR_HEAD': base}, {'GITHUB_SHA': proposed}, {'PR_NUMBER': '10'}, {}):
             result = subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env | change,
                                     capture_output=True, text=True)
@@ -1044,7 +1046,7 @@ sh_test rule //pkg/new:moved
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nattempt=2\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
@@ -1057,7 +1059,8 @@ sh_test rule //pkg/new:moved
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
-                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_WORKSPACE=str(self.root))
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_WORKSPACE=str(self.root),
+                   GITHUB_RUN_ATTEMPT='1')
         subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env, check=True)
         self.assertEqual(f'helper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
