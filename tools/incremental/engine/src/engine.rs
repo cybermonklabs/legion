@@ -1765,19 +1765,11 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether this unit may be decided once more in this run for what it sees otherwise now ([`Engine::sees_another`]): not
-    /// where it started twice in this run already, and not for names that came or went in a directory, which are for the
-    /// next run. Where it is decided again, only what another unit made counts ([`Engine::ran_already`]): it starts once more
-    /// for an output of another unit, and not for a file that somebody outside of the run changed meanwhile.
-    pub fn may_start_again(&self, unit: &str, why: &Why) -> bool {
-        let is_names = |question: &Question| {
-            matches!(question, Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..))
-        };
-        let is_of_names = match why {
-            Why::Changed { question, .. } => is_names(question),
-            Why::Excluded(excluded) => matches!(&excluded.kind, NotUsed::Moved { question } if is_names(question)),
-            _ => false,
-        };
-        !is_of_names && !self.started_twice.contains(unit)
+    /// where it started twice in this run already. Where it is decided again, only what another unit made counts
+    /// ([`Engine::ran_already`]): it starts once more for that, and not for a file that somebody outside of the run changed
+    /// meanwhile, for which the next run starts it.
+    pub fn may_start_again(&self, unit: &str) -> bool {
+        !self.started_twice.contains(unit)
     }
 
     /// Notes that the next run starts this unit, which settles in this run as it is: what it read changed again after it

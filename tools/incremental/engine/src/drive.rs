@@ -692,11 +692,12 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let is_otherwise = otherwise.contains(&unit.unit);
                 let seen =
                     if is_otherwise || late.is_empty() { None } else { self.engine.sees_another(&unit.unit, &late) };
-                // A unit is decided again where an output of another one that it read is another one now, and only where it
-                // did not start twice in this run yet ([`Engine::may_start_again`]); it is held back for that once. For all
-                // else that it may see otherwise now, and after that once, it settles as it is, and the next run starts it:
-                // what it read can go on changing in this run.
-                let is_again = seen.as_ref().is_some_and(|why| self.engine.may_start_again(&unit.unit, why))
+                // A unit is decided again where something that another one made and that it read is another one now, and
+                // only where it did not start twice in this run yet ([`Engine::may_start_again`]); it is held back for that
+                // once. After that once it settles as it is, and the next run starts it: what it read can go on changing in
+                // this run.
+                let is_again = seen.is_some()
+                    && self.engine.may_start_again(&unit.unit)
                     && self.held_late.insert(unit.unit.clone());
                 if !self.twice.contains(&unit.unit) && (is_otherwise || is_again) {
                     let why = if is_otherwise {

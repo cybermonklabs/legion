@@ -419,10 +419,10 @@ fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_k
 }
 
 /// `reader` lists `seen`, where each unit that `maker` lists writes, and later in the run `maker` lists `b` no more, so that
-/// name goes: names that came or went in a directory start no unit a second time in a run. The next run starts `reader`
-/// where it listed other names, and the run after that keeps all.
+/// name goes. `reader` starts at most once more in that run, and where it listed other names than are there at the end, the
+/// next run does not keep it; the run after that keeps all.
 #[test]
-fn a_unit_that_listed_where_a_maker_takes_a_unit_away_later_in_the_run_starts_in_the_next_run() {
+fn a_unit_that_listed_where_a_maker_takes_a_unit_away_later_in_the_run_is_not_kept_on_those_names() {
     let mut wrong = Vec::new();
     for reader in [unit("reader"), after("reader", &["maker"])] {
         let scratch = Scratch::new();
@@ -441,7 +441,7 @@ fn a_unit_that_listed_where_a_maker_takes_a_unit_away_later_in_the_run_starts_in
         let what = format!("after {:?}", reader.after);
         let starts =
             |plugin: &Closures| plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
-        if starts(&plugin) > 1 {
+        if starts(&plugin) > 2 {
             wrong.push(format!("started {} times in one run: {what}: {ends:?}", starts(&plugin)));
         }
         if !listed.borrow().is_empty() {
