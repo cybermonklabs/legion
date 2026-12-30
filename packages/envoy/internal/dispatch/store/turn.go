@@ -475,10 +475,10 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 }
 
 func (t *turnTx) Commit(ctx context.Context) error {
-	sent := true
-	defer func() { t.leave(sent) }()
+	stored := true
+	defer func() { t.leave(stored) }()
 	err := t.Tx.Commit(ctx)
-	sent = !CommitWasNotSent(err)
+	stored = !CommitStoredNothing(err)
 	return err
 }
 
@@ -489,11 +489,11 @@ func (t *turnTx) Rollback(ctx context.Context) error {
 	return t.Tx.Rollback(ctx)
 }
 
-func (t *turnTx) leave(committed bool) {
+func (t *turnTx) leave(stored bool) {
 	switch {
 	case t.left:
 		return
-	case committed:
+	case stored:
 		t.writer.queue.end(t.writer.turn)
 	default:
 		t.writer.leave()
