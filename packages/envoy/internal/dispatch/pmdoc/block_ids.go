@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"crypto/rand"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 
@@ -70,34 +69,11 @@ func EnsureBlockIDs(tree *Node) bool {
 
 // WithBlockIDs repairs block ids without changing nodes shared with another tree.
 func WithBlockIDs(tree *Node) *Node {
-	return withBlockIDs(tree, make(map[string]struct{}))
-}
-
-func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
-	if node == nil {
+	if tree == nil {
 		return nil
 	}
-	out := node
-	if id, replace := claimBlockID(node, seen, mintBlockID); replace {
-		copied := *node
-		copied.Attrs = copied.Attrs.withID(id)
-		out = &copied
-	}
-	copiedChildren := false
-	for index, child := range node.Children {
-		if next := withBlockIDs(child, seen); next != child {
-			if out == node {
-				copied := *node
-				out = &copied
-			}
-			if !copiedChildren {
-				out.Children = slices.Clone(node.Children)
-				copiedChildren = true
-			}
-			out.Children[index] = next
-		}
-	}
-	return out
+	repaired, _ := stampBlockIDsCopy(tree, blockIDSet{}, mintBlockID)
+	return repaired
 }
 
 func RepeatedBlockID(live, next, named *Node) error {

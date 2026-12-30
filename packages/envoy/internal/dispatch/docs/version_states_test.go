@@ -208,3 +208,20 @@ func TestVersionTotalsAndStateMigrationsKeepReaderAccessAndCascade(t *testing.T)
 		t.Fatalf("deleted document retained %d totals and %d states", totals, states)
 	}
 }
+
+func totalsContextReference(t *testing.T, tree *pmdoc.Node) (string, *pmdoc.Layout, pmdoc.DocumentTotals) {
+	t.Helper()
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measured, err := layout.Schema().MeasureOwnedTotals(layout, markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals, held := measured.DocumentTotals()
+	if !held {
+		t.Fatal("the complete rendering has no totals")
+	}
+	return markdown, measured, totals
+}

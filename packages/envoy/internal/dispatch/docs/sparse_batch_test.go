@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -40,7 +42,7 @@ func TestSparseBatchReadsEachTouchedBlockOnceAndSeesEarlierOperations(t *testing
 		t.Fatal(err)
 	}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown, false)
+		batch, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown)
 		if err != nil {
 			return err
 		}
@@ -108,7 +110,7 @@ func TestSparseBatchMissingBlockIsARealMissAndKeepsBlocksUnread(t *testing.T) {
 	service := &Service{}
 	doc := documentOf(t, "First.\n\nSecond.\n")
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), nil, "", false)
+		batch, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), nil, "")
 		if err != nil {
 			return err
 		}
@@ -141,7 +143,7 @@ func TestSparseBatchIDRepairIsNotAContentTouch(t *testing.T) {
 		})
 	})
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		batch, err := service.newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "", false)
+		batch, err := service.newSparseBatch(nil, txn, fragment, pmdoc.ServedSchema(), nil, "")
 		if err != nil {
 			return err
 		}
@@ -193,7 +195,7 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 	}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		fragment := txn.GetXmlFragment(fragmentName)
-		sparse, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout.ForEdit(), markdown, false)
+		sparse, err := service.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout.ForEdit(), markdown)
 		if err != nil {
 			return err
 		}
@@ -496,7 +498,7 @@ func BenchmarkAgentBatchTreeRead(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if err := live.TransactE(func(txn *crdt.Transaction) error {
-					sparse, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), layout.ForEdit(), markdown, false)
+					sparse, err := service.newSparseBatch(nil, txn, txn.GetXmlFragment(fragmentName), pmdoc.ServedSchema(), layout.ForEdit(), markdown)
 					if err != nil {
 						return err
 					}

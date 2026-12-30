@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -22,23 +24,6 @@ func totalsTaskSchema(t *testing.T, staged bool) pmdoc.BlockSchema {
 		}
 	}
 	return schema
-}
-
-func totalsContextReference(t *testing.T, tree *pmdoc.Node) (string, *pmdoc.Layout, pmdoc.DocumentTotals) {
-	t.Helper()
-	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	measured, err := layout.Schema().MeasureOwnedTotals(layout, markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	totals, held := measured.DocumentTotals()
-	if !held {
-		t.Fatal("the complete rendering has no totals")
-	}
-	return markdown, measured, totals
 }
 
 //nolint:paralleltest // It installs a process-wide creation rule between measurement and insertion.

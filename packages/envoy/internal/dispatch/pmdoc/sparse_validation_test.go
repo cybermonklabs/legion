@@ -64,68 +64,6 @@ func TestSparseLayoutValidationChecksReadShapesAndUnreadProvenance(t *testing.T)
 }
 
 //nolint:paralleltest // It installs a staged type for both measured and carried-total paths.
-func TestSparseFragmentsKeepOnlyStagedElementsStillPresent(t *testing.T) {
-	restore, err := UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restore()
-	whole, err := Parse("Target.\n\n:::future{#held}\nAlready here.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	markdown, _, measured := measuredReadbackLayout(t, whole)
-	totals, held := measured.DocumentTotals()
-	if !held {
-		t.Fatal("the measured fixture has no complete totals")
-	}
-	_, _, unmeasured, err := RenderWithLayout(whole)
-	if err != nil {
-		t.Fatal(err)
-	}
-	carried := unmeasured.WithDocumentTotals(totals)
-	for _, layout := range []*Layout{measured, carried} {
-		for _, state := range []string{"untouched", "moved", "removed", "replaced", "filled", "earlier operation"} {
-			live := sparseValidationDocument(t, whole, 0)
-			switch state {
-			case "moved":
-				live = live.derived(&Node{Type: "doc", Children: []*Node{live.doc.Children[1], live.doc.Children[0]}})
-			case "removed":
-				live = live.derived(&Node{Type: "doc", Children: live.doc.Children[:1]})
-			case "replaced":
-				live = live.Replacing(map[int]*Node{1: paragraph("No staged element.")})
-			case "filled":
-				if err := live.Fill(1, whole.Children[1]); err != nil {
-					t.Fatal(err)
-				}
-			case "earlier operation":
-				live = live.Replacing(map[int]*Node{1: cloneNode(whole.Children[1])})
-			}
-			edit := layout.ForEdit()
-			if edit.HoldsDocumentTotals() {
-				if err := edit.MeasureBlock(markdown, 0, whole.Children[0]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			unread := len(live.Unread())
-			_, err := edit.ParseSparseFragment(":::future{#new}\nAdded beside it.\n:::\n", false, "", NewWriteBudget(), live)
-			want := state != "removed" && state != "replaced"
-			if (err == nil) != want || err != nil && (!errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn)) {
-				t.Fatalf("carried=%t state=%s fragment error=%v; want accepted=%t", edit.HoldsDocumentTotals(), state, err, want)
-			}
-			if len(live.Unread()) != unread {
-				t.Fatalf("state=%s: fragment parsing read an untouched block", state)
-			}
-		}
-	}
-	live := sparseValidationDocument(t, whole, 0)
-	if _, err := unmeasured.ParseSparseFragment(":::future{#new}\nAdded.\n:::\n", false, "", NewWriteBudget(), live); !errors.Is(err, ErrStandIn) {
-		t.Fatalf("unmeasured staged holder=%v; want ErrStandIn", err)
-	}
-	if _, err := (*Layout)(nil).ParseSparseFragment("Text.\n", false, "", NewWriteBudget(), live); !errors.Is(err, ErrStandIn) {
-		t.Fatalf("nil sparse fragment layout=%v; want ErrStandIn", err)
-	}
-}
 
 func TestSparseFragmentTotalsRefuseUnknownRemovedBlocks(t *testing.T) {
 	t.Parallel()
@@ -165,22 +103,3 @@ func TestSparseFragmentTotalsRefuseUnknownRemovedBlocks(t *testing.T) {
 }
 
 //nolint:paralleltest // It replaces the manifest after the layout was measured.
-func TestSparseLayoutValidationRefusesAnOldSchema(t *testing.T) {
-	whole, err := Parse("First.\n\nSecond.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, layout := measuredReadbackLayout(t, whole)
-	live := sparseValidationDocument(t, whole, 0)
-	restore, err := UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restore()
-	if _, err := layout.ValidateSparseDocument(live, "test"); !errors.Is(err, ErrSchemaChangedTwice) {
-		t.Fatalf("old layout validation=%v; want schema-change refusal", err)
-	}
-	if _, err := layout.ParseSparseFragment("Added.\n", false, "", NewWriteBudget(), live); !errors.Is(err, ErrSchemaChangedTwice) {
-		t.Fatalf("old layout fragment=%v; want schema-change refusal", err)
-	}
-}

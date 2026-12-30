@@ -26,7 +26,7 @@ type sparseBatch struct {
 	named     []uint64
 }
 
-func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.Schema, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.Schema, layout *pmdoc.Layout, markdown string) (*sparseBatch, error) {
 	if txn == nil || fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -39,7 +39,7 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 		return nil, documentSchemaError(err)
 	}
 	write.blockWork().streamedPass("BlockIDCensus")
-	if strictRepair && census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
+	if census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
 		if _, err := treeOfTransaction(txn, fragment); err != nil {
 			return nil, err
 		}
@@ -330,20 +330,6 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.SparseDocument) error {
 
 func (b *sparseBatch) token() (string, error) {
 	token, err := pmdoc.StreamDocumentToken(b.txn, b.fragment, nil, nil)
-	if err != nil {
-		return "", documentSchemaError(err)
-	}
-	b.write.blockWork().streamedPass("token")
-	return token, nil
-}
-
-func (b *sparseBatch) repairedToken() (string, error) {
-	repaired := b.census.RepairBlocks()
-	blocks := make([]*pmdoc.Node, len(repaired))
-	for at, index := range repaired {
-		blocks[at], _ = b.doc.Block(index)
-	}
-	token, err := pmdoc.StreamDocumentToken(b.txn, b.fragment, repaired, blocks)
 	if err != nil {
 		return "", documentSchemaError(err)
 	}

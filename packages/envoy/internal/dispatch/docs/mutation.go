@@ -2328,7 +2328,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	write := joinedLiveWrite(ctx, artifactID)
 	fragment := txn.GetXmlFragment(fragmentName)
 	layout, markdown := heldBatchLayout(write)
-	sparse, err := s.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown, precondition != nil)
+	sparse, err := s.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown)
 	if err != nil {
 		return writtenOperation{}, err
 	}
@@ -2390,11 +2390,6 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		return writtenOperation{}, err
 	}
 	judgment.before = sparse.markdown
-	if repaired && precondition == nil {
-		if before, err = sparse.repairedToken(); err != nil {
-			return writtenOperation{}, err
-		}
-	}
 	start := sparseBatchTree(sparse)
 	operation := 0
 	batch, err := applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
