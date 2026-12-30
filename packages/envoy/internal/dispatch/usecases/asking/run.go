@@ -10,11 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // NewRun is a person's request that a model rewords an ask.
 type NewRun struct {
 	AskID, Instructions string
+	// Viewer is what the person may see: the model is shown no more than that.
+	Viewer model.Viewer
 	// HasModel says that the deployment has a model for it.
 	HasModel bool
 }
@@ -24,6 +27,7 @@ type Run struct {
 	asks.Rewriting
 	Started      time.Time
 	By           model.Actor
+	Viewer       model.Viewer
 	Instructions string
 	// Waiting is the question that an earlier run sent to the session that asked and that it can
 	// still answer, or nil.
@@ -45,21 +49,25 @@ type RunRequested struct {
 // StartRun starts a run on an open question, unless one goes on.
 func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (RunRequested, error) {
 	var requested RunRequested
-	tx, err := a.Server.Begin(ctx)
+	var facts asks.Facts
+	var lock store.OwnerLock
+	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		if facts, err = asks.FactsUnchecked(ctx, tx, asked.AskID); err != nil {
+			return err
+		}
+		requested.Found = true
+		if facts.Project != nil {
+			requested.Project = *facts.Project
+		}
+		lock, err = a.Server.HoldAsk(ctx, tx, facts.ID, ToRewordInRun)
+		return err
+	})
 	if err != nil {
 		return requested, err
 	}
 	defer tx.Rollback(ctx)
-	facts, err := asks.FactsUnchecked(ctx, tx, asked.AskID)
-	if err != nil {
-		return requested, err
-	}
-	requested.Found = true
-	if facts.Project != nil {
-		requested.Project = *facts.Project
-	}
 	unsent := asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), a.Origins)
-	_, stored, err := a.holdStored(ctx, tx, unsent, facts.ID, ToRewordInRun)
+	stored, err := a.heldStored(ctx, unsent, lock, facts.ID)
 	if err != nil {
 		return requested, err
 	}
@@ -77,7 +85,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	case ask.State != asks.StateOpen:
 		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
 	}
-	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Instructions: asked.Instructions}
+	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
 	if run.Waiting, err = a.Reads.In(tx).WaitingQuestionUnchecked(ctx, ask.ID); err != nil {
 		return requested, err
 	}
@@ -111,14 +119,14 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 // FailRun ends a run that rewords nothing, for a reason that its person reads. It changes nothing
 // where another run took its place.
 func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Actor) ([]model.Event, error) {
-	tx, err := a.Server.Begin(ctx)
+	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
+		_, err := a.Server.HoldAsk(ctx, tx, run.AskID, ToFollow)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := a.Server.HoldAsk(ctx, tx, run.AskID, ToFollow); err != nil {
-		return nil, err
-	}
 	facts, err := asks.FactsUnchecked(ctx, tx, run.AskID)
 	if err != nil {
 		return nil, err

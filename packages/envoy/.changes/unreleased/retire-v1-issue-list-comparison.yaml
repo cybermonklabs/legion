@@ -1,0 +1,5 @@
+kind: Removed
+body: |-
+  Retire the v1 issue-list comparison with the old base build, its clock control and matrix inventory check, and the load test's comparison mode and evidence builder. Keep stored-priority-page coverage, shared v1 byte comparisons and the v1 tenfold load test.
+custom:
+  Issue: INFRA-10212
