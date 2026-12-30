@@ -17,9 +17,9 @@ import { heldPress } from "../../components/held-press";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { useAgentText } from "../refs/AgentName";
 import {
@@ -29,7 +29,6 @@ import {
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
-  unknownToShell,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { NavCount } from "./NavCount";
@@ -133,8 +132,7 @@ export function Sidebar({
     () => views.opened(user.login).length > 0
   );
   const current = workspace?.activeSession;
-  const outline = useIssuePageChoice()[0] === "outline";
-  const issueKey = unknownToShell(pathname, search, outline)
+  const issueKey = useThreadsHere(pathname, search).unknownToShell
     ? undefined
     : parseIssuePath(pathname)?.key;
   const projectKey = parseProjectPath(pathname)?.project;
