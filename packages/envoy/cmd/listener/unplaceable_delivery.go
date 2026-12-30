@@ -119,15 +119,20 @@ func (cfg listenerDeliveryHandlerConfig) noRecordWait(message deliveryMessage) t
 }
 
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if wait := cfg.noRecordWait(message); wait > 0 {
-		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
-			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
-			return
-		}
-		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
-			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	if wait := cfg.noRecordWait(message); wait > 0 && sendBackHeld(cfg, message, item, sessionID, wait) {
+		return
 	}
 	decideNoRecordAgentMessage(cfg, message, item, sessionID)
+}
+
+func sendBackHeld(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, wait time.Duration) bool {
+	if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
+		sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
+		return true
+	}
+	cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+		slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	return false
 }
 
 const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
@@ -155,7 +160,7 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	if cfg.privateProjects != nil {
 		verdict = cfg.privateProjects.handOffVerdict(message.scope(sessionID))
 	}
-	if verdict.action == frameGiveBack && sendBackBeforeLast(cfg, message, item, sessionID) {
+	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {
 		return
 	}
 	if verdict.action != framePass {

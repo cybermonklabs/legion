@@ -158,7 +158,7 @@ func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.En
 			return false, nil
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, read: read,
+			envelope: item, session: sessionID, stampSender: true, mustRead: true, read: read,
 		})
 		return handed != nil, err
 	}

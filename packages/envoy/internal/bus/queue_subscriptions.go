@@ -26,9 +26,9 @@ type QueueSubscriptions struct {
 	handler  nats.MsgHandler
 
 	renewing sync.Mutex
-	ended    bool
 
 	mu     sync.Mutex
+	ended  bool
 	conn   *nats.Conn
 	active map[string]*nats.Subscription
 }
@@ -59,10 +59,11 @@ func (q *QueueSubscriptions) Renew() error {
 	q.renewing.Lock()
 	defer q.renewing.Unlock()
 	conn := q.client.Connection()
+	q.mu.Lock()
 	if q.ended || conn == nil {
+		q.mu.Unlock()
 		return nil
 	}
-	q.mu.Lock()
 	if q.conn != conn {
 		for _, replaced := range q.active {
 			_ = replaced.Unsubscribe()
@@ -79,11 +80,21 @@ func (q *QueueSubscriptions) Renew() error {
 			failed = append(failed, fmt.Errorf("subscribe to %s: %w", describeSubscription(subject, q.queue), err))
 			continue
 		}
-		q.mu.Lock()
-		q.active[subject] = sub
-		q.mu.Unlock()
+		if !q.keep(subject, sub) {
+			_ = sub.Drain()
+			break
+		}
 	}
 	return errors.Join(failed...)
+}
+
+func (q *QueueSubscriptions) keep(subject string, sub *nats.Subscription) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.ended {
+		q.active[subject] = sub
+	}
+	return !q.ended
 }
 
 func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) (*nats.Subscription, error) {
@@ -120,21 +131,23 @@ func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {
 }
 
 // End takes no further request, and returns once the handler has each request that was delivered,
-// or done closes.
+// or done closes. Every subscription ends, also where done is closed already, and a Renew that still
+// runs keeps none that it makes.
 func (q *QueueSubscriptions) End(done <-chan struct{}) {
-	q.renewing.Lock()
-	defer q.renewing.Unlock()
-	q.ended = true
 	q.mu.Lock()
+	q.ended = true
 	active := q.active
 	q.active = map[string]*nats.Subscription{}
 	q.mu.Unlock()
+	var draining []<-chan struct{}
 	for _, sub := range active {
 		handled := make(chan struct{})
 		sub.SetClosedHandler(func(string) { close(handled) })
-		if sub.Drain() != nil {
-			continue
+		if sub.Drain() == nil {
+			draining = append(draining, handled)
 		}
+	}
+	for _, handled := range draining {
 		select {
 		case <-handled:
 		case <-done:
