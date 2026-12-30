@@ -384,7 +384,7 @@ impl World {
         match state.owner(&to, kind, target) {
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
                 state.use_own(path, &to, who);
-                state.spans.targets[target].own_places.insert((to.clone(), kind));
+                state.spans.note_own(target, to.clone(), kind);
                 if kind == NAMES {
                     state.spans.targets[target].own_listed.insert(path.to_vec());
                 }
@@ -394,7 +394,7 @@ impl World {
             }
             // A dead end of the span's own making.
             Owner::Via if to.name == path => {
-                state.spans.targets[target].own_places.insert((to.clone(), kind));
+                state.spans.note_own(target, to.clone(), kind);
                 return false;
             }
             Owner::Via => {
@@ -2306,7 +2306,7 @@ impl World {
     /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
     fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
         let (spans, all) = (&state.spans, &state.owned.races);
-        let beside = |change: &races::Change| spans.who_changed(change, target);
+        let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let mut found: BTreeMap<String, String> = BTreeMap::new();
         let mut strike = |path: &[u8], kind: u8, unit: String| {
             let named = self.named(path);
@@ -2315,20 +2315,24 @@ impl World {
             }
         };
         for with in spans.looks_of(target) {
-            for (place, kind) in &with.own_places {
+            for ((place, kind), used_at) in &with.own_places {
                 let look = Looked { place, kind: *kind, number: None };
-                all.hits(&look, &beside).into_iter().for_each(|(_, unit)| strike(&place.name, *kind, unit));
+                all.hits(&look, &beside(Some(*used_at)))
+                    .into_iter()
+                    .for_each(|(_, unit)| strike(&place.name, *kind, unit));
             }
-            for item in &with.items {
+            for (item, used_at) in with.items.iter().zip(&with.used_at) {
                 let Item::Path(at, kind) = item else { continue };
                 let had = &state.answers[*at];
                 let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
                 let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
                 let look = Looked { place, kind: *kind, number };
-                all.hits(&look, &beside).into_iter().for_each(|(_, unit)| strike(&had.path, *kind, unit));
+                all.hits(&look, &beside(Some(*used_at)))
+                    .into_iter()
+                    .for_each(|(_, unit)| strike(&had.path, *kind, unit));
             }
         }
-        all.numbers(&beside).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
+        all.numbers(&beside(None)).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
         for (unit, path) in found {
             if !unit.is_empty() {
                 seen.raced.push(Raced { path, unit });

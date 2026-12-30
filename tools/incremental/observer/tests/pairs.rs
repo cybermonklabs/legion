@@ -230,7 +230,8 @@ impl Cases {
         Self { scratch, worker: None, free, lists: Lists::default(), many: 0 }
     }
 
-    /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units.
+    /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
+    /// `a end` or `b end` that process goes on, but no more for its unit.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
         self.begun(orders, always, &mut |_, _| {})
     }
@@ -274,22 +275,35 @@ impl Cases {
             saw.push((format!("begin {unit}"), worker.ask(&format!("{who} begin {unit}"))));
         }
         first_of_all(worker, &mut saw[0]);
-        let mut ask = |line: &str| {
+        let mut has_ended = [false; 2];
+        for line in orders.iter().map(String::as_str).chain(["a end", "b end"]) {
+            let (who, order) = line.split_once(' ').expect("whose order it is");
+            if let ("a" | "b", "end") = (who, order) {
+                let at = usize::from(who == "b");
+                if !std::mem::replace(&mut has_ended[at], true) {
+                    let order = format!("end {}", units[at]);
+                    let said = worker.ask(&format!("{who} {order}"));
+                    saw[at].push((order, said));
+                }
+                continue;
+            }
             let said = worker.ask(line);
-            match line.split_once(' ').expect("whose order it is") {
-                ("a", order) => saw[0].push((order.to_owned(), said)),
-                ("b", order) => saw[1].push((order.to_owned(), said)),
-                (_, orders) => {
+            let mut sees = |at: usize, order: &str, said: &str| {
+                if !has_ended[at] {
+                    saw[at].push((order.to_owned(), said.to_owned()));
+                }
+            };
+            match who {
+                "a" => sees(0, order, &said),
+                "b" => sees(1, order, &said),
+                _ => {
                     let (orders, said) =
-                        (orders.split_once('|').expect("two"), said.split_once('|').expect("two answers"));
-                    saw[0].push((orders.0.to_owned(), said.0.to_owned()));
-                    saw[1].push((orders.1.to_owned(), said.1.to_owned()));
+                        (order.split_once('|').expect("two"), said.split_once('|').expect("two answers"));
+                    sees(0, orders.0, said.0);
+                    sees(1, orders.1, said.1);
                 }
             }
-        };
-        orders.iter().for_each(|line| ask(line));
-        ask(&format!("a end {}", units[0]));
-        ask(&format!("b end {}", units[1]));
+        }
         let seen = units.map(|unit| {
             let seen = worker.watched.seen(&unit, &[], &[]);
             let raced = seen.raced.iter().map(|one| format!("raced: {}: {}", one.path, one.unit));
@@ -499,6 +513,36 @@ fn units_that_find_what_they_left_are_kept() {
     }
 }
 
+/// A unit that had ended before the other one looked at a place did all that it did before that look.
+#[test]
+fn a_unit_that_looks_after_the_other_one_ended_is_kept() {
+    let mut cases = Cases::new("pairs-ended");
+    for (orders, saw) in [
+        ("b write r/d1/x 1; b end; a read r/d1/x", "\"1\""),
+        ("b write r/d1/z n; b remove r/d1/z; b end; a stat r/d1/z", "nothing"),
+        ("a new r/lock; a remove r/lock; a end; b new r/lock; b remove r/lock; b stat r/lock", "nothing"),
+    ] {
+        let looks = usize::from(orders.starts_with("a new"));
+        let end = &cases.case(&lines(orders), true)[looks];
+        assert!(end.saw.iter().any(|(_, said)| said == saw), "it did not see {saw}: {:?}", end.saw);
+        assert_eq!(end.alone[1].as_ref(), Some(&end.saw), "{orders:?}");
+        assert!(end.is_kept(1), "it is not kept: {orders:?}: {:?} {:?}", end.gaps, end.broken[1]);
+    }
+}
+
+/// Its end says nothing of a look before it.
+#[test]
+fn a_unit_is_not_kept_over_what_the_other_one_did_after_a_look() {
+    let mut cases = Cases::new("pairs-end");
+    let all = [
+        "a open r/d1/y; b write r/d1/y 1; b end; a get",
+        "a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0; b end; a stat r/d1/y",
+        "a stat r/d1/z; b write r/d1/z n; a list r/d1; b remove r/d1/z; b end; a stat r/d1/z",
+    ];
+    let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
 #[test]
 fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
@@ -702,6 +746,11 @@ fn by_chance(number: u64) -> Vec<String> {
             13 => "a sleep 25".to_owned(),
             _ => format!("both {}|{}", units[0].order(&mut chance), units[1].order(&mut chance)),
         });
+    }
+    // One of them can end before the other looks. This is drawn last, so a number gives the orders that it always gave.
+    if chance.of(2) == 0 {
+        let who = chance.one(&["a", "b", "b"]);
+        orders.insert(1 + chance.of(orders.len()), format!("{who} end"));
     }
     orders
 }

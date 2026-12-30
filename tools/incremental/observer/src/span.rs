@@ -233,6 +233,8 @@ type Root = (i32, u64);
 pub struct Target {
     /// Each thing once, in the order in which it was asked first.
     pub items: Vec<Item>,
+    /// When each of them was used first, by the count of the begins and ends of units.
+    pub used_at: Vec<usize>,
     /// The same, each with the programs that used it. Where the own code of a unit has begun, `before` has those of the time
     /// before that, and a thing that is used again is in both.
     noted: HashMap<Item, By>,
@@ -244,8 +246,8 @@ pub struct Target {
     own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
-    /// Each look at a place of its own doing.
-    pub own_places: HashSet<(Arc<Place>, u8)>,
+    /// Each look at a place of its own doing, with when it looked there first.
+    pub own_places: HashMap<(Arc<Place>, u8), usize>,
     /// Which unit it is, and from when to when it ran, by the count of the begins and ends of units.
     name: String,
     began: usize,
@@ -273,12 +275,13 @@ impl Default for Target {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            used_at: Vec::new(),
             noted: HashMap::new(),
             before: HashMap::new(),
             crossed: Some(HashMap::new()),
             own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
-            own_places: HashSet::new(),
+            own_places: HashMap::new(),
             name: String::new(),
             began: 0,
             ended: None,
@@ -452,6 +455,16 @@ impl Spans {
 
     /// Notes a use, and which program it was.
     pub fn note(&mut self, target: usize, item: Item, by: By) {
+        self.note_at(target, item, by, self.now.load(Relaxed));
+    }
+
+    /// Notes a look at a place of the span's own doing.
+    pub fn note_own(&mut self, target: usize, place: Arc<Place>, kind: u8) {
+        let now = self.now.load(Relaxed);
+        self.targets[target].own_places.entry((place, kind)).or_insert(now);
+    }
+
+    fn note_at(&mut self, target: usize, item: Item, by: By, at: usize) {
         let Self { targets, users, .. } = self;
         let target = &mut targets[target];
         match target.noted.entry(item) {
@@ -464,6 +477,7 @@ impl Spans {
                     target.hosts.insert(*what);
                 }
                 target.items.push(new.key().clone());
+                target.used_at.push(at);
                 new.insert(by);
             }
         }
@@ -497,23 +511,25 @@ impl Spans {
     /// Notes all that was used here for another one too.
     fn copy(&mut self, from: usize, to: usize) {
         let Self { targets, users, .. } = self;
-        let Target { items, noted, before, crossed, own_looks, .. } = &targets[from];
+        let Target { items, used_at, noted, before, crossed, own_looks, .. } = &targets[from];
         let mut of = |item: &Item| match (before.get(item), noted.get(item)) {
             (Some(one), Some(other)) => users.both(*one, *other),
             (one, other) => one.or(other).copied().unwrap_or(UNKNOWN),
         };
-        let items: Vec<(Item, By)> = items.iter().map(|item| (item.clone(), of(item))).collect();
+        let items: Vec<_> = items.iter().zip(used_at).map(|(item, at)| (item.clone(), of(item), *at)).collect();
         let (crossed, own_looks) = (crossed.clone(), own_looks.clone());
         self.targets[to].own_looks.extend(own_looks);
-        items.into_iter().for_each(|(item, by)| self.note(to, item, by));
+        items.into_iter().for_each(|(item, by, at)| self.note_at(to, item, by, at));
         match crossed {
             Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
             None => self.targets[to].crossed = None,
         }
     }
 
-    /// Who made a change, for this unit: itself, nobody that ran beside it, or which units.
-    pub fn who_changed(&self, change: &Change, target: usize) -> Beside {
+    /// Who made a change, for a look of this unit: itself, nobody that ran beside it, or which units. `at` is when the unit looked
+    /// there first, or `None` where that says nothing: a unit that had ended by then changed all that it changed before the look,
+    /// and so the look says it.
+    pub fn who_changed(&self, change: &Change, target: usize, at: Option<usize>) -> Beside {
         let (me, by) = (&self.targets[target], &self.targets[change.by]);
         if self.is_own(change.by, target) {
             return Beside::Mine;
@@ -522,6 +538,7 @@ impl Spans {
             return Beside::Past;
         }
         let is_late = change.last >= me.began;
+        let at = at.unwrap_or(me.began);
         let units = match (by.is_unit, by.units.is_empty()) {
             (true, _) => vec![change.by],
             (_, false) => by.units.clone(),
@@ -531,7 +548,7 @@ impl Spans {
         let ran = |unit: &usize| {
             let it = &self.targets[*unit];
             // A process that it left can go on after its end.
-            let is_after = it.ended.is_none_or(|ended| ended > me.began) || is_late;
+            let is_after = it.ended.is_none_or(|ended| ended > at || is_late && change.last >= ended);
             it.name != me.name && is_after && me.ended.is_none_or(|ended| it.began < ended)
         };
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
