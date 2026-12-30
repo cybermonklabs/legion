@@ -1,12 +1,40 @@
 # login-dispatch-follower.sh
 
-Tools: `go`, `git`, `python3`, `patch`, `tar`, `sha256sum`.
+Tools: `go`, `git`, `python3`, `sha256sum`.
+
+Cases: `dispatch-outage`.
+
+`dispatch-outage` shows over eleven real minutes what a loss of Dispatch does to logins at the NATS hub.
+It is the one case that runs as a script step and the one that writes a receipt.
 
 The native `wave` and `distance` commands compare the checkout with an explicit baseline commit.
 They start real broker processes and a real NATS server, create isolated PostgreSQL databases, and apply lists signed with accesswire's fixture keys.
 They write no script-step receipts.
+They also need `tar`, and `distance` needs `patch`.
 
-## Run
+## Run the outage
+
+Run it as a script step of [`daemon-go-job.sh`](daemon-go-job.md), which gives it a database of its own and collects its evidence:
+
+```sh
+scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
+  --env LEGION_FOLLOWER_CASE=dispatch-outage \
+  --step 'script:scripts/e2e/login-dispatch-follower.sh' \
+  --out <directory>
+```
+
+The step takes the case from `LEGION_FOLLOWER_CASE` and the database from `DATABASE_URL`.
+Its evidence is under the step's `TMPDIR`, in a directory whose name begins with `login-dispatch-follower-evidence`.
+By hand, `LEGION_TEST_PG_DSN` names the database and `--evidence-dir` the directory:
+
+```sh
+bash scripts/e2e/login-dispatch-follower.sh --case dispatch-outage --short --evidence-dir <directory>
+```
+
+`--short` runs the same code in about a minute, and never qualifies.
+The case takes no baseline and none of the options of a load.
+
+## Run a load
 
 Run on the build service, not in the shared issue pod.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server whose role can create databases.
@@ -30,7 +58,71 @@ Use the longer production RTT when measured.
 `--compile-only` builds both brokers and the driver without reporting a load result.
 The evidence directory must not contain an earlier `events.jsonl`.
 
-## Binding and limits
+## The outage
+
+Two auth services run in the test's process, on one database and in one queue group of one real NATS server.
+The clock of one is a minute ahead and that of the other a minute behind.
+A service that is further off refuses the proof of a client whose clock is right, so that would test another thing.
+Even a minute ahead, a service refuses a proof that was signed at the end of a second, so the clients sign in the first half of one.
+
+The driver stands in for Dispatch.
+It answers signed lists and questions about people.
+Each service asks through the ordinary Dispatch client and follows the list with the production follower.
+Both login stores read the applied list through production composition.
+The driver itself answers what a token says and whom a platform token belongs to, so the case shows nothing about those two checks.
+The hub ends the logins by itself: no part of the case closes one.
+The setting that cuts a login as soon as its right is gone is off.
+
+Five clients sign in:
+
+- `private` is a session of a full member with a private project that names the person.
+
+- `preparing` is a session of the same person with a project on its way to private.
+
+- `limited` is a session of a limited member with a public project that names the person.
+
+- `public` is a session of the full member with a public project alone.
+
+- `platform` is a platform service.
+
+The first three depend on the contact with Dispatch, and the last two do not.
+At each point a client signs in until both services have decided about it.
+The decision's service and reason come from that service's own `broker_nats_callout_decisions_total`.
+
+1. Everybody signs in while the source answers.
+
+2. The source of the signed list stops.
+   Questions about people are still answered.
+
+3. At minute one, the contact is older than 60 seconds, which is the condition of the alarm.
+   Every login stands.
+
+4. At minute nine, everybody signs in again.
+
+5. By minute ten, the hub has ended every login of the first three.
+
+6. After minute ten, both services refuse the first three with `access_contact_lost`.
+   The other two still have their logins of minute nine, and sign in again at both.
+
+7. After minute eleven, the source answers again, and nobody does anything else.
+   The first three sign in at both services.
+
+The minutes count from the stored contact, by the database's clock.
+The stored contact is never newer than the last answer that the source gave, by the same clock.
+The outage itself is measured by the test's own monotonic clock.
+
+The judge fails the case for each of these conditions that does not hold, for a moment that is missing or repeated, and for a source that was away for less than eleven minutes.
+A refusal with `path_try_again` is a slow read of the database, so the client tries again and it counts for neither side.
+A hub ends a login on a whole second, some seconds before the contact is ten minutes old.
+So the judge takes an end after 595 seconds and up to 600 for the logins of minute nine.
+
+The short form moves the stored contact back in the database instead of waiting.
+It keeps only the last 25 seconds before minute ten.
+The logins of the wave were signed before the contact was moved, so it cannot show their end.
+Its verdict has `qualifying` false, says why under `not_shown`, and writes no receipt.
+The judge also fails a full run in which the stored contact was moved.
+
+## Binding and limits of a load
 
 The candidate configures the production source-key setting and the ordinary Dispatch project-access client.
 Both login stores receive the applied-list reader through production composition.
@@ -39,9 +131,8 @@ The driver reads changed-list retries from `broker_nats_callout_reads_total`, wi
 There is no candidate source-binding overlay or separate observation endpoint.
 The distance preparation control alone patches statement preparation in its separate control binary.
 
-Every summary records `binding=production`.
+Every summary of a load records `binding=production`, and one of the outage `binding=test-process`.
 A smaller run remains non-qualifying even when every condition passes.
-The eleven-minute `dispatch-outage` script-step case is not implemented by this command.
 
 The source changes an unrelated project's visibility during every candidate and capacity-control wave.
 This exercises real `BeginRead` and `Apply` concurrently with admission without intentionally removing the workload's rights.
@@ -107,6 +198,7 @@ The five-round, full-size comparison is required for qualification.
 ## Evidence and verdict
 
 `events.jsonl` contains configuration, database settings, pool settings, token preparation, controls and every round.
+For the outage it contains the configuration, the moments, every sign-in, every login that ended or stood, and what the source answered.
 `summary.json` records the verdict, ratios, binding and failures.
 The command returns nonzero when the driver fails, evidence is missing, or the evidence judge rejects a condition.
 The judge is `scripts/e2e/lib/login-dispatch-judge.py`.
@@ -116,6 +208,10 @@ Its focused regression suite is:
 python3 -m unittest discover -s scripts/e2e/lib -p login_dispatch_judge_test.py
 ```
 
-The evidence directory also retains candidate and baseline commits, binary build information, generated driver sources, the distance control patch where used, `driver.log` and process logs for every completed round.
+The outage writes its receipt once the judge has read its evidence, whether it passed or failed.
+Without evidence there is no receipt, and the script step has no result.
+
+The evidence directory also retains the candidate commit, binary build information, generated driver sources and `driver.log`.
+A load adds the baseline commit, the distance control patch where used and process logs for every completed round.
 Fixture tokens and private keys stay in the test's temporary directories.
 The command removes only its own scratch directory.

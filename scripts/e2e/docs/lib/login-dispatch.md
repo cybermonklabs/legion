@@ -12,11 +12,12 @@ They are not production source.
 - `login-dispatch-network.go.txt` delays PostgreSQL streams in both directions while preserving stream order.
   The distant broker alone uses its relay URLs.
 
-- `login-dispatch-binding.go.txt` provides the temporary signed-list binding and its loopback observation endpoint.
-  `login-dispatch-binding.patch` connects it to the candidate stores and forwards the admitted list hash.
-  `login-dispatch-unprepared.patch` removes preparation only in the distance control's separate binary.
+- `login-dispatch-outage.go.txt` runs the case `dispatch-outage`: two auth services in the test's process, a source of signed lists that stops, and the sign-ins at each moment.
+  It uses the test helpers of `cmd/cipherd`, so a top-level name here must differ from every one there.
 
-- `login-dispatch-judge.py` reads every expected round and control from `events.jsonl`.
+- `login-dispatch-unprepared.patch` removes preparation only in the distance control's separate binary.
+
+- `login-dispatch-judge.py` reads every expected round, control and moment from `events.jsonl`.
   Missing evidence and failed conditions return nonzero.
   `login_dispatch_judge_test.py` supplies accepted evidence and deletes or corrupts individual conditions to prove rejection.
 
