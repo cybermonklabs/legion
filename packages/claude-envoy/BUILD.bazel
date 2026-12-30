@@ -15,8 +15,9 @@ _PACKAGE_FILES = glob(
 
 # The license and notice files at the package root, in any case. scripts/build.ts writes each
 # LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
-# (scripts/third-party-notices.ts), and prepack and `bun pm pack` ship the LICENSE and LICENCE
-# files, so every target that builds the package reads them.
+# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
+# (scripts/pack-skills.sh) lists LICENSE* and LICENCE*, and `bun pm pack` ships the LICENSE and
+# LICENCE files whatever package.json's `files` names.
 _LICENSES = [
     path
     for path in _PACKAGE_FILES
