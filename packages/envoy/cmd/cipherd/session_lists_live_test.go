@@ -225,14 +225,19 @@ func (p pathSession) requireRefusedAs(t *testing.T, token, reason, when string) 
 
 func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, differs string) string {
 	t.Helper()
+	token, tryAgain := p.tryTokenWithAnotherList(t, broker, differs)
+	if tryAgain {
+		t.Errorf("the token of %s names the problem try_again, want native, another_list and %s", p.name, differs)
+	}
+	return token
+}
+
+func (p pathSession) tryTokenWithAnotherList(t *testing.T, broker *brokerProcess, differs string) (token string, tryAgain bool) {
+	t.Helper()
 	status, answer := newLiveBroker(broker.Addr, p.proof).exchange(t, p.form(t))
-	token, _ := answer["access_token"].(string)
+	token, _ = answer["access_token"].(string)
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the token request of %s with another list = %d with an access token %t, want 200 with one", p.name, status, token != "")
-	}
-	if answer["envoy_path"] != "native" || answer["envoy_path_problem"] != "another_list" || answer["envoy_list_differs"] != differs {
-		t.Errorf("the token of %s names the path %v, the problem %v and the parts %v, want native, another_list and %s", p.name,
-			answer["envoy_path"], answer["envoy_path_problem"], answer["envoy_list_differs"], differs)
 	}
 	delete(answer, "access_token")
 	for _, told := range []string{project, otherProject, person, p.account} {
@@ -240,7 +245,15 @@ func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, d
 			t.Errorf("the answer about another list names %s: %v", told, answer)
 		}
 	}
-	return token
+	path, problem, parts := answer["envoy_path"], answer["envoy_path_problem"], answer["envoy_list_differs"]
+	if path == nil && problem == "try_again" && parts == nil {
+		return token, true
+	}
+	if path != "native" || problem != "another_list" || parts != differs {
+		t.Errorf("the token of %s names the path %v, the problem %v and the parts %v, want native, another_list and %s", p.name,
+			path, problem, parts, differs)
+	}
+	return token, false
 }
 
 func requireRunning(t *testing.T, conn *nats.Conn, whose string) {
@@ -623,7 +636,14 @@ func TestASessionsListOutlivesItsLoginsAndItsMoves(t *testing.T) {
 		before := p.holdListForAnHour(t, db)
 		s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 		s.moved(t, p.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
-		p.refused(t, p.tokenWithAnotherList(t, s.brokers[1], "projects"), "with another list after a move there and back")
+		other := testwait.UntilPolling(t, pathAskEvery, "the second broker to report the held list after the move", func() (string, bool) {
+			token, tryAgain := p.tryTokenWithAnotherList(t, s.brokers[1], "projects")
+			if tryAgain {
+				p.refused(t, token, "while the second broker asks the moved session to try again")
+			}
+			return token, !tryAgain
+		})
+		p.refused(t, other, "with another list after a move there and back")
 		if after := storedListOf(t, db, p.name); !reflect.DeepEqual(after, before) {
 			t.Errorf("after a move there and back the list is %+v, want the one from before, %+v", after, before)
 		}
