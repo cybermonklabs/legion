@@ -35,6 +35,8 @@ const OPEN_CARDS_MAX = 8
 
 const FOR_AN_ENDED_SESSION = { as: "prompt", waits: true } as const
 
+const ENTERS_NEXT_TURN = "the next turn"
+
 const CARD_RECORD_MAX = 256
 
 const CARD_KEY_PREFIX = "message:"
@@ -78,6 +80,7 @@ interface WriteName {
 interface WatchedRow {
   turnId?: string
   awaitsAnswer?: boolean
+  isBelowPrompt?: boolean
   isRequested?: boolean
   isLeft?: boolean
   readonly arrival: Arrival
@@ -342,7 +345,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const storePrompt = (uuid: string, prompt: SentPrompt, name: WriteName | undefined): void => {
     storedPrompts.set(uuid, {
       ...prompt,
-      awaitsAnswer: turn !== undefined && prompt.during === turn && !isAnswered,
+      awaitsAnswer:
+        turn !== undefined &&
+        (prompt.during === turn || prompt.during === ENTERS_NEXT_TURN) &&
+        !isAnswered,
       ...(turn === undefined ? {} : { turnId: turn }),
       ...(name === undefined ? {} : { name }),
     })
@@ -591,6 +597,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             isHeld: false,
             isStored: turn === undefined,
             awaitsAnswer: turn !== undefined && !isAnswered,
+            isBelowPrompt: turn === undefined && prompting,
             ...(turn === undefined ? {} : { turnId: turn }),
           })
           if (turn === undefined && !prompting && dropped === undefined) {
@@ -748,7 +755,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         content: [],
         message,
         session,
-        ...(turn === undefined ? {} : { during: turn }),
+        during: turn ?? ENTERS_NEXT_TURN,
       },
       ...(name === undefined ? {} : { name }),
     })
@@ -1039,7 +1046,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!row.isHeld) {
         const stands = await engine?.rowStands(uuid)
         if (watched.get(uuid) !== row) continue
-        if (stands ?? (responded || row.isStored)) {
+        if (stands ?? (responded || (row.isStored && isDue(row)))) {
           row.isStored = true
           if (row.name?.isRecorded !== true && isDue(row)) {
             settleRows([row])
@@ -1066,6 +1073,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         id: uuid,
         isHeld: false,
         isStored: false,
+        awaitsAnswer: prompt.awaitsAnswer === true,
         isRequested: prompt.isRequested === true,
         turnId,
       })
@@ -1076,10 +1084,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const isCarried = (row: WatchedRow | StoredPrompt): boolean =>
       row.awaitsAnswer === true && row.isRequested === true
     settlePrompts([...storedPrompts].filter(([, prompt]) => isCarried(prompt)))
-    if (!claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) return
+    const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId || !isCarried(row)) continue
-      if ((await engine?.rowStands(uuid)) !== true || watched.get(uuid) !== row) continue
+      const stands = isNoted ? await engine?.rowStands(uuid) : row.isStored
+      if (stands !== true || watched.get(uuid) !== row) continue
       watched.delete(uuid)
       settleRows([row])
     }
@@ -1137,7 +1146,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       promptEpoch += 1
       for (const row of watched.values()) {
         row.turnId ??= turnId
-        row.awaitsAnswer = false
+        row.awaitsAnswer = row.isBelowPrompt === true
+        row.isBelowPrompt = false
       }
       for (const prompt of storedPrompts.values()) {
         prompt.turnId ??= turnId
