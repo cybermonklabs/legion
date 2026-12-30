@@ -5,6 +5,7 @@ package asks_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,7 +164,7 @@ type planningBlocker struct {
 	waiter  testserver.TaskWorkflowRig
 }
 
-func closedPlanningBlocker(t *testing.T, planned bool) planningBlocker {
+func openPlanningBlocker(t *testing.T, planned bool) planningBlocker {
 	t.Helper()
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
@@ -184,16 +185,34 @@ func closedPlanningBlocker(t *testing.T, planned bool) planningBlocker {
 			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", c.waiter.Issue.Key, task, c.blocker.Issue.Key, slot)
 		}
 	}
-	apitest.WantStatus(t, "a person closes the blocker done", c.blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]string{"status": "done"}), http.StatusOK)
-	var actor, disposition string
-	if err := tour.Database.Pool.QueryRow(t.Context(), `
-		select actor->>'kind', payload #>> '{close,disposition}' from events
-		where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, c.blocker.Issue.Key).Scan(&actor, &disposition); err != nil {
+	return c
+}
+
+func (c planningBlocker) closeAs(t *testing.T, caller testserver.TourCaller) {
+	t.Helper()
+	apitest.WantStatus(t, "close the blocker done", c.blocker.Call(t, http.MethodPatch, "", caller, map[string]string{"status": "done"}), http.StatusOK)
+}
+
+func (c planningBlocker) recordedClose(t *testing.T) (model.Actor, string, bool) {
+	t.Helper()
+	var actor model.Actor
+	var disposition string
+	var byPerson bool
+	if err := c.tour.Database.Pool.QueryRow(t.Context(), `
+		select actor, coalesce(payload #>> '{close,disposition}', ''), coalesce((payload->>'closed_by_person')::boolean, false) from events
+		where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1`, c.blocker.Issue.Key).Scan(&actor, &disposition, &byPerson); err != nil {
 		t.Fatal(err)
 	}
-	if actor != "user" || disposition != model.IssueCloseOrdinary {
-		t.Fatalf("premise: the close of %s recorded actor kind %q and disposition %q; want a person's ordinary close", c.blocker.Issue.Key, actor, disposition)
+	t.Logf("the close of %s recorded the actor %+v with the act %+v, disposition %q and closed_by_person %t", c.blocker.Issue.Key, actor, actor.Act, disposition, byPerson)
+	return actor, disposition, byPerson
+}
+
+func closedPlanningBlocker(t *testing.T, planned bool) planningBlocker {
+	t.Helper()
+	c := openPlanningBlocker(t, planned)
+	c.closeAs(t, testserver.TourPerson("alice"))
+	if actor, disposition, _ := c.recordedClose(t); actor.Kind != "user" || actor.Act != nil || disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor %+v and disposition %q; want a person's own ordinary close", c.blocker.Issue.Key, actor, disposition)
 	}
 	return c
 }
@@ -226,17 +245,29 @@ func (c planningBlocker) wantWaiting(t *testing.T, why string) {
 	}
 }
 
-func TestAPlanningTaskTakesAPersonsCloseOfAPlanlessBlockerAsAdmissionDoes(t *testing.T) {
+func TestAPlanningTaskTakesAPersonsOwnCloseOfAPlanlessBlocker(t *testing.T) {
 	c := closedPlanningBlocker(t, false)
-	if unmet := c.admissionUnmet(t); len(unmet) != 0 {
-		t.Fatalf("admission holds %s on %v once a person closed its planless blocker done; want it admitted", c.waiter.Issue.Key, unmet)
-	}
-	if slot := defaultTaskSlot(t, c.waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
-		t.Fatalf("%s/planner = %+v once a person closed %s, which has no plan, done; want it ready with no input, as admission admits the waiter",
-			c.waiter.Issue.Key, slot, c.blocker.Issue.Key)
-	}
-	if slot := defaultTaskSlot(t, c.waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
-		t.Fatalf("%s/work started to rely on an unverified close of %s: %+v", c.waiter.Issue.Key, c.blocker.Issue.Key, slot)
+	for _, rule := range []struct {
+		name    string
+		planned bool
+		unmet   []string
+	}{
+		{name: "the done-only rule", unmet: nil},
+		{name: "the planned delivery rule", planned: true, unmet: []string{c.blocker.Issue.Key}},
+	} {
+		if rule.planned {
+			apitest.EnablePlannedBlockerDelivery(t, c.tour.Database)
+		}
+		if unmet := c.admissionUnmet(t); !slices.Equal(unmet, rule.unmet) {
+			t.Fatalf("under %s admission holds %s on %v once a person closed its planless blocker done; want %v", rule.name, c.waiter.Issue.Key, unmet, rule.unmet)
+		}
+		if slot := defaultTaskSlot(t, c.waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("under %s %s/planner = %+v once a person closed %s, which has no plan, done; want it ready with no input",
+				rule.name, c.waiter.Issue.Key, slot, c.blocker.Issue.Key)
+		}
+		if slot := defaultTaskSlot(t, c.waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("under %s %s/work started to rely on an unverified close of %s: %+v", rule.name, c.waiter.Issue.Key, c.blocker.Issue.Key, slot)
+		}
 	}
 }
 
@@ -259,6 +290,27 @@ func TestAPlanningTaskWaitsOnAnAgentsCloseOfAPlanlessBlocker(t *testing.T) {
 	c.rewriteClose(t, `actor = $2::text::jsonb, payload = jsonb_set(payload - 'closed_by_person', '{close,actor}', $2::text::jsonb)`, agent)
 	c.admissionUnmet(t)
 	c.wantWaiting(t, "was closed done by an agent's session")
+}
+
+func TestAPlanningTaskWaitsOnASessionsCloseThroughAPersonScopedToken(t *testing.T) {
+	c := openPlanningBlocker(t, false)
+	caller := testserver.NewBrokerCaller(t)
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	const token = "a-person-scoped-session-token"
+	c.tour.BrokerSays(token, answer)
+	c.closeAs(t, testserver.TourCaller{Token: token, Broker: caller})
+	actor, disposition, byPerson := c.recordedClose(t)
+	if !actor.Proven || actor.Act == nil || actor.Act.Session != answer.Session || !actor.Act.SessionProven ||
+		!byPerson || disposition != model.IssueCloseOrdinary {
+		t.Fatalf("premise: the close of %s recorded actor %+v, act %+v, closed_by_person %t and disposition %q; want the ordinary close "+
+			"of the session %s its person-scoped token proved, which Dispatch marks closed by a person",
+			c.blocker.Issue.Key, actor, actor.Act, byPerson, disposition, answer.Session)
+	}
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "was closed done by the session "+answer.Session+" through a person-scoped token")
+	apitest.EnablePlannedBlockerDelivery(t, c.tour.Database)
+	c.admissionUnmet(t)
+	c.wantWaiting(t, "was closed done by the session "+answer.Session+" through a person-scoped token, under the planned delivery rule")
 }
 
 func TestAPlanningTaskTakesADeliveredBlockerAsItsInput(t *testing.T) {
