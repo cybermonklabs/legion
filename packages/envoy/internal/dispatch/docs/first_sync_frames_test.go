@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	hocuspocusSync       = 0
 	hocuspocusSyncStatus = 8
 	hocuspocusPing       = 9
 	hocuspocusPong       = 10
