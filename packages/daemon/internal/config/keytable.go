@@ -152,7 +152,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "consumer_names", Default: "`fixed`", RequiredBy: "no",
-			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`) and the hand-off consumer's `legion-go-<token>-answers`. Scoped wake probes use `-wake-project` and `-wake-project%2`. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
+			Description: "Only `fixed` is accepted: `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`) and the hand-off consumer's `legion-go-<token>-answers`. The scoped grant also names `-wake-project`, a reader of the project's public wakes, which the daemon does not open. An absent key, or one with no value (null), uses the default. `fresh` is not supported: the daemon's database pool refuses the statements outside a transaction that fresh names need. Write `consumer_names: fixed`, or remove the key. An empty string or any other value is refused.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{

@@ -1191,7 +1191,7 @@ What each part is for:
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`.
-  Scoped wake probes use `-wake-project` and `-wake-project%2`.
+  The scoped grant also names `-wake-project`, a reader of the project's public wakes, which the daemon does not open.
   The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
   An absent key or one with no value (null) uses the default.
   The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.

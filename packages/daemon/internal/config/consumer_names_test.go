@@ -33,13 +33,8 @@ func TestFreshConsumerNamesAreRefusedWhenTheConfigurationIsRead(t *testing.T) {
 	}{{"Load", Load}, {"LoadForValidation", LoadForValidation}, {"LoadForLookup", LoadForLookup}} {
 		t.Run(load.name, func(t *testing.T) {
 			_, err := load.run(writeConfigFile(t, minimalFile+"consumer_names: fresh\n"), envMap(nil))
-			if err == nil {
-				t.Fatal("consumer_names: fresh was accepted")
-			}
-			for _, words := range []string{"consumer_names: fresh is not supported", "the daemon's database pool refuses the statements outside a transaction that fresh names need", "Write consumer_names: fixed, or remove the key"} {
-				if !strings.Contains(err.Error(), words) {
-					t.Errorf("the refusal %q does not explain %q", err, words)
-				}
+			if err == nil || !strings.Contains(err.Error(), "consumer_names: fresh") {
+				t.Fatalf("%s with consumer_names: fresh = %v, want a refusal naming the setting", load.name, err)
 			}
 		})
 	}

@@ -125,17 +125,13 @@ esac
 
     def test_the_consumer_is_the_reader_of_its_subject(self):
         public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-private-wake"
-        generation = "~0123456789abcdefghijkl"
         read, refused = (3, "candidate scratch database"), (2, "invalid full revision, project pair")
         for (code, reached), options in (
             (read, {"consumer": public}),
             (read, {"consumer": private, "private": True}),
-            (read, {"consumer": private + generation, "private": True}),
             (refused, {"consumer": private}),
             (refused, {"consumer": public, "private": True}),
-            (refused, {"consumer": public + "%2", "private": True}),
-            (refused, {"consumer": public + generation}),
-            (refused, {"consumer": private + generation[:-1], "private": True}),
+            (refused, {"consumer": private + "~0123456789abcdefghijkl", "private": True}),
         ):
             with self.subTest(options=options):
                 self.acknowledge(self.refusal(options["consumer"]))
