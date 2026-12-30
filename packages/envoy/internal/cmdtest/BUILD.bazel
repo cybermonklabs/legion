@@ -61,6 +61,7 @@ go_test(
     srcs = [
         "build_entry_test.go",
         "process_output_test.go",
+        "shared_binaries_test.go",
     ],
     embed = [":cmdtest"],
     deps = ["//packages/envoy/internal/testwait"],

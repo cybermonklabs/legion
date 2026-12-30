@@ -136,6 +136,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
+  A caller that starts a process for each test can build the commands once and name them in `ENVOY_TEST_SHARED_BINARIES`, a list of `{name, dir, target, flags, go_env, path}` with absolute paths.
+  `go_env` holds the go settings of the tests' processes as `NAME=value`, and the caller builds with the same ones: `AR`, `CC`, `CXX`, `FC`, `PKG_CONFIG`, each `CGO_*`, and each name that begins with `GO` and has no underscore.
+  A build that the list does not name with the same go settings, or whose environment differs from the process's first one in more than `DISPATCH_*`, `CMD_DISPATCH_*` and `ENVOY_*`, still runs go.
+  Nothing compares such a program with its sources, so the caller builds it anew before each run.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
