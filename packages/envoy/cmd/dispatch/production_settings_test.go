@@ -28,9 +28,9 @@ var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
 	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
 	"DISPATCH_DEPLOY_RECORDER_ORIGIN":    "the repository whose Apply receipts a deploy recorder's post may carry: that post reads it, no loop",
-	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
-	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
-	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
+	gitHubReadProfileSetting:             "the broker reader's profile, which the server refuses beside an App; production's loops run with one",
+	gitHubReadRepositorySetting:          "the broker reader's repository, which the server refuses beside an App; production's loops run with one",
+	gitHubReadServiceSetting:             "the broker reader's service identity, which the server refuses beside an App; production's loops run with one",
 	"DISPATCH_BROKER_SERVICE_ACCOUNT":    "the secrets broker's writer identity: this release accepts it and reads none of it, no loop",
 }
 
@@ -55,9 +55,9 @@ var testSuppliedSettings = map[string]string{
 // counts too, so a loop whose settings come in a new group of their own fails the test until it is
 // named. A test-only row (DISPATCH_TEST_*), which only dispatchd-test takes, never counts: the
 // loops' intervals and first passes are set only by such rows, so production runs each at its
-// built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
-// testSuppliedSettings the ones the file leaves to the test; a name in either that the derivation
-// does not count fails the test, so neither list outlives its row.
+// built-in pace. notGitHubLoopSettings names the counted rows no loop reads when the server has
+// an App, and testSuppliedSettings the ones the file leaves to the test; a name in either that the
+// derivation does not count fails the test, so neither list outlives its row.
 //
 // The test fails naming the setting when productionGitHubLoopsFile leaves out a counted setting or
 // names a test-supplied one, when either file names a variable the table does not declare or a
