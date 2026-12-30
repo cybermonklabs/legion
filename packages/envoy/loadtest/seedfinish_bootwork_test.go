@@ -92,6 +92,43 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
+// declaredIndexDB answers as a database that holds the tables of the meaning vectors and of the declared indexes alone.
+// One declared index is missing, and to a binary's own rule the graphs are owed too, so the first wait names what it met.
+type declaredIndexDB struct{ fakeSeedDB }
+
+func (db *declaredIndexDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	return scannedRow(func(dest any) error {
+		switch d := dest.(type) {
+		case *bool:
+			*d = strings.HasPrefix(sql, "select to_regclass(") &&
+				(strings.Contains(sql, "public.meaning_vectors") || strings.Contains(sql, "public.index_build_declarations"))
+		case *int64:
+			*d = 0
+		case *string:
+			*d = "ready"
+			if sql == owedIndexesWork.sql {
+				*d = "pending:public.events_owed on events is missing"
+			}
+		}
+		return nil
+	})
+}
+
+func TestEverySeedFinishThatWaitsForGraphsWaitsForTheDeclaredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		only          string
+		imageMigrated bool
+	}{{"", false}, {"meaning_vectors", false}, {"", true}, {"meaning_vectors", true}, {"server_work", true}} {
+		f, _ := fakeFinisher(10*time.Second, &logtest.Buffer{})
+		f.only, f.imageMigrated = c.only, c.imageMigrated
+		err := f.finish(t.Context(), &declaredIndexDB{})
+		if err == nil || !strings.Contains(err.Error(), "public.events_owed on events is missing after 10 s") {
+			t.Errorf("-only %q, -image-migrated %t: seed-finish answered %v, want the missing index named at its bound", c.only, c.imageMigrated, err)
+		}
+	}
+}
+
 // TestSeedFinishReadsEveryBootWork: on a database that holds one Work's tables, seed-finish reads
 // that Work, and a read of it that fails stops seed-finish naming the Work. It runs once for each
 // Work of bootwork.Works, the predicate whose inventory test holds it to the server's boot work.

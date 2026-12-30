@@ -12,6 +12,9 @@ import (
 //go:embed cluster/readiness-graphs.sql
 var imageGraphsSQL string
 
+//go:embed cluster/readiness-owed-indexes.sql
+var owedIndexesSQL string
+
 //go:embed cluster/readiness-residency.sql
 var imageResidencySQL string
 
@@ -27,8 +30,13 @@ type imageSeedWork struct {
 	sql    string
 }
 
+// owedIndexesWork is the indexes that a release declared and left to a server's job. It stands before the meaning graphs,
+// whose build waits for that job. The catalog says what is built: a declaration's row stays once its index stands.
+var owedIndexesWork = imageSeedWork{"owed_indexes", []string{"index_build_declarations"}, owedIndexesSQL}
+
 var imageSeedWorks = []imageSeedWork{
 	{"meaning_vectors_fill", []string{"meaning_vectors_fill"}, `select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton`},
+	owedIndexesWork,
 	{"meaning_vectors", []string{"meaning_vectors", "projects"}, imageGraphsSQL},
 	{"meaning_vectors_residency", []string{"meaning_vectors_residency", "meaning_vectors_residency_epochs"}, imageResidencySQL},
 	{"search_indexes", []string{"search_items"}, imageSearchSQL},
@@ -87,7 +95,7 @@ func (f seedFinisher) waitImageServerWork(ctx context.Context, db pgSession, mea
 		if f.only == "" && work.name == "meaning_vectors_residency" {
 			continue
 		}
-		if meaningOnly && work.name != "meaning_vectors_fill" && work.name != "meaning_vectors" && work.name != "meaning_vectors_residency" {
+		if meaningOnly && work.name != "meaning_vectors_fill" && work.name != owedIndexesWork.name && work.name != "meaning_vectors" && work.name != "meaning_vectors_residency" {
 			continue
 		}
 		if err := f.waitImageWork(ctx, db, work); err != nil {

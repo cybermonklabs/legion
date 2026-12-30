@@ -982,7 +982,11 @@
 #       the line that decided it, or none, with a null line, where dispatch-fill logged no
 #       background build, and failures, each failure line in order; a build still
 #       running at that bound stops prepare, naming it, before anything past the
-#       fill. A migrated dump's paused fill is resumed once with its recorded backup reference,
+#       fill. Then, read every 30 s for at most --graph-build-timeout more, until each index that a
+#       release declared in public.index_build_declarations is built (a server without the table has
+#       none to wait for), since a server that is stopped leaves its build running and the multiply
+#       keeps only the indexes it finds; an index not built by then stops prepare, naming it. A
+#       migrated dump's paused fill is resumed once with its recorded backup reference,
 #       at multiple 1 and again at the chosen multiple if paused; state.json and prepare.json
 #       record those resumes. A paused seed fill still refuses. Then dispatch-fill is stopped and
 #       deleted (fill). Before the multiply, loadgen copy-fills -before-multiply counts the rows of
