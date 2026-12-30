@@ -651,20 +651,19 @@ test.describe("coarse pointer", () => {
   });
 
   for (const [width, least] of [
-    [1024, 6],
-    [390, 6],
+    [1024, 5],
+    [390, 5],
   ] as const) {
     test(`at ${width} px a finger presses each control of the head over 44 by 44 px, clear of the others`, async ({
       page,
     }) => {
       const card = await open(page, width, "outside");
-      const { count, misses, bare } = await card
+      const { count, marked, misses, bare } = await card
         .locator("[data-card-head-line]")
         .evaluate((line) => {
           const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
             (control) =>
-              !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
-              control.getClientRects().length > 0
+              control.closest('[data-place="mark"]') === null && control.getClientRects().length > 0
           );
           const probe = (control: HTMLElement) => {
             const missed: string[] = [];
@@ -687,7 +686,25 @@ test.describe("coarse pointer", () => {
             }
             return missed;
           };
-          const missed = controls.flatMap(probe);
+          const mark = line.querySelector('[data-place="mark"] label');
+          const markMisses: string[] = [];
+          if (mark !== null) {
+            const face = mark.getBoundingClientRect();
+            for (const [x, y, inside] of [
+              [face.left - 27, face.top - 13, true],
+              [face.left - 27, face.bottom + 13, true],
+              [face.right - 2, face.top - 13, true],
+              [face.right - 2, face.bottom + 13, true],
+              [face.right + 2, face.top + face.height / 2, false],
+            ] as const) {
+              const hit = document.elementFromPoint(x, y);
+              if ((hit !== null && mark.contains(hit)) !== inside)
+                markMisses.push(
+                  `mark at ${x - face.left},${y - face.top}: ${hit?.outerHTML.slice(0, 120)}`
+                );
+            }
+          }
+          const missed = [...controls.flatMap(probe), ...markMisses];
           const more = line.querySelector<HTMLElement>(
             '[data-place="actions"] [aria-label="More"]'
           );
@@ -698,9 +715,15 @@ test.describe("coarse pointer", () => {
           const bareMisses = more === null ? [] : probe(more);
           more?.removeAttribute("data-probe-bare");
           style.remove();
-          return { count: controls.length, misses: missed, bare: bareMisses.length };
+          return {
+            count: controls.length,
+            marked: mark !== null,
+            misses: missed,
+            bare: bareMisses.length,
+          };
         });
       expect(count, "the head's controls").toBeGreaterThanOrEqual(least);
+      expect(marked, "the head draws its mark").toBe(true);
       expect(bare, "the probe misses a button without its press area").toBeGreaterThan(0);
       expect(misses).toEqual([]);
     });

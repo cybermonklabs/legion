@@ -696,7 +696,7 @@ function useCompactKind(
 function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px]"
+      className="flex shrink-0 items-center justify-center [&>label]:gap-0 [&>label]:text-[0px] any-pointer-coarse:[&>label]:relative any-pointer-coarse:[&>label]:before:absolute! any-pointer-coarse:[&>label]:before:top-[-15px]! any-pointer-coarse:[&>label]:before:right-0! any-pointer-coarse:[&>label]:before:bottom-[-15px]! any-pointer-coarse:[&>label]:before:left-[-29px]! any-pointer-coarse:[&>label]:before:size-auto! any-pointer-coarse:[&>label]:before:min-h-0! any-pointer-coarse:[&>label]:before:min-w-0! any-pointer-coarse:[&>label]:before:translate-none! any-pointer-coarse:[&>label]:before:content-['']"
       data-place="mark"
     >
       <Checkbox
