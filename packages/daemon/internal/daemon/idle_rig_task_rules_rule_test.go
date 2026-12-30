@@ -565,3 +565,51 @@ func TestTheIdleRigsDispatchFakeReportsAnAnswerItCouldNotGiveALiveRequest(t *tes
 		})
 	}
 }
+
+func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "T")
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t, board: board}, t: t, fail: t.Errorf, held: map[string][]idleRigTaskGiven{},
+		runs: map[string]string{}, folds: map[string]int{}, launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{},
+		slots: map[string]idleRigTaskSlot{}, takes: map[string]idleRigTaskTake{}}
+	read := func(path string) []json.RawMessage {
+		t.Helper()
+		answered := httptest.NewRecorder()
+		w.serve(answered, httptest.NewRequest(http.MethodGet, path, nil))
+		var page []json.RawMessage
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil {
+			t.Fatalf("GET %s answered %d %s, want 200 and a list of events", path, answered.Code, answered.Body.String())
+		}
+		return page
+	}
+	numbered := map[int64]string{}
+	for _, issue := range []string{"T-1", "T-2"} {
+		board.show(issue, "in_progress")
+		board.sequence(issue, "a", 2)
+		w.held[issue] = []idleRigTaskGiven{{key: "implementer", attempt: "a-1", team: "team-1", revision: 2}}
+		first, again := read("/api/v1/issues/"+issue+"/events?after=0"), read("/api/v1/issues/"+issue+"/events?after=0")
+		if len(first) != 2 || len(again) != 2 {
+			t.Fatalf("the pages of %s hold %d and %d events, want its 2 filled events in each", issue, len(first), len(again))
+		}
+		for i, raw := range first {
+			var filled struct {
+				ID  int64 `json:"id"`
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(raw, &filled); err != nil || filled.Seq != int64(i+1) {
+				t.Fatalf("the filled event %s of %s at %d: %v", raw, issue, i+1, err)
+			}
+			name := fmt.Sprintf("the event of %s at %d", issue, filled.Seq)
+			if earlier, taken := numbered[filled.ID]; taken {
+				t.Errorf("the fake gave %s the id %d it gave %s: Dispatch numbers each event once", name, filled.ID, earlier)
+			}
+			numbered[filled.ID] = name
+			if string(again[i]) != string(raw) {
+				t.Errorf("a second read gave %s as %s, want the event the first read gave, %s", name, again[i], raw)
+			}
+			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, filled.ID)); len(byID) != 1 || string(byID[0]) != string(raw) {
+				t.Errorf("a read of %s by its id %d answered %s, want the event the page gave, %s", name, filled.ID, byID, raw)
+			}
+		}
+	}
+}
