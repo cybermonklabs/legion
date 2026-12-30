@@ -343,6 +343,7 @@ var copyWrittenAfter = map[string][]string{
 	"issue_role_session_holders":    {"issue_role_holders"},
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
+	"artifact_reviews":              {"artifact_versions", "artifact_version_forms"},
 }
 
 // copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
