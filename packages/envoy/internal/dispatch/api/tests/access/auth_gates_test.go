@@ -41,11 +41,10 @@ var whatIsNoGate = map[string][]string{
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
 		"refs.readLinkRows",
 	},
-	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport", "core.(*PlanBackend).visibleTitles"},
+	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport", "core.(*PlanBackend).VisibleTitles"},
 	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.(*Server).storeArtifact", "core.ReadNewComment"},
 	"it asks who may make one change to a record":                      {"core.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
-	"it reads the grant a run stored, not the request's credential":    {"core.(*Server).goingGrantCallerChecked"},
 	"it is a read that requests share":                                 {"core.(*GitHubSnippetFiles).Read"},
 }
 
@@ -85,7 +84,7 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 		}
 	}
 	excused := maps.Clone(unused)
-	delete(unused, "core.(*PlanBackend).visibleTitles")
+	delete(unused, "core.(*PlanBackend).VisibleTitles")
 	for _, world := range []struct {
 		name string
 		rows func(*testing.T, *testserver.GateReads) []apitest.GateRow

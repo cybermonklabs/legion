@@ -75,6 +75,7 @@ func (b *PlanBackend) PlanSaidHidden(ctx context.Context, texts []GoingSaid) ([]
 }
 
 func (b *PlanBackend) saidHidden(ctx context.Context, typed string, texts []GoingSaid, known []string) ([]bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	named := make([][]string, len(texts))
 	var issues, projects []string
 	for at, said := range texts {
@@ -108,6 +109,7 @@ const goingRunTypedText = `with conversation as (select r.id, r.words from going
 	coalesce((select string_agg(n.change::text, E'\n') from going_plan_rows n join conversation c on c.id = n.run_id), '')`
 
 func (b *PlanBackend) typedNames(ctx context.Context) ([]string, error) {
+	defer AuthTimeOf(ctx).Span()()
 	if b.Run == "" {
 		return nil, nil
 	}
@@ -306,6 +308,7 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 }
 
 func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	var named string
 	if err := b.Q.QueryRow(ctx, goingRunInputNames, run, agentwire.StepTool).Scan(&named); err != nil {
 		return false, err
