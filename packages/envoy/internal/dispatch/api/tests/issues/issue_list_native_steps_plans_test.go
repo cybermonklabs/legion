@@ -15,10 +15,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -92,7 +92,7 @@ func (trace *nativeStepPlanTrace) takeProbes() []nativeStepPlanProbe {
 }
 
 type mountedNativeStepPlans struct {
-	store   *store.Store
+	served  *api.ServerForTest
 	handler http.Handler
 	trace   *nativeStepPlanTrace
 	notices *explainedStatements
@@ -102,7 +102,7 @@ type mountedNativeStepPlans struct {
 func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, steps nativeParityStepPage, attempts, twins int) {
 	t.Helper()
 	trace, notices := &nativeStepPlanTrace{}, &explainedStatements{}
-	serving, backend := explainingConnectionWithTracer(t, rig.Database, notices, trace,
+	serving, _ := explainingConnectionWithTracer(t, rig.Database, notices, trace,
 		"set client_min_messages = notice",
 		"set auto_explain.sample_rate = 1",
 		"set auto_explain.log_verbose = on",
@@ -111,8 +111,8 @@ func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, s
 		"set auto_explain.log_parameter_max_length = 0",
 		"set work_mem = '4MB'",
 		"set plan_cache_mode = auto")
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: serving, Admins: []string{"alice"}})
-	mounted := mountedNativeStepPlans{serving, handler, trace, notices, backend}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: serving, Admins: []string{"alice"}})
+	mounted := mountedNativeStepPlans{served, handler, trace, notices, requestBackend(t, served)}
 	session := mounted.sessionSettings(t)
 	if session.cacheMode != "auto" {
 		t.Fatalf("filtered serving backend starts with plan_cache_mode %s, want auto", session.cacheMode)
@@ -142,7 +142,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, s
 	if len(forceGeneric) == 0 {
 		return
 	}
-	if _, err := serving.Pool.Exec(t.Context(), "set plan_cache_mode = force_generic_plan"); err != nil {
+	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(testserver.AsRequest(served), "set plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("set the serving backend to force_generic_plan: %v", err)
 	}
 	generic := nativeStepPlanSettings{"repeatable read", "on", "force_generic_plan", session.workMem}
@@ -154,17 +154,26 @@ func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, s
 	}
 }
 
+func (mounted mountedNativeStepPlans) onServingConnection(t *testing.T, read func(pgx.Tx)) {
+	t.Helper()
+	tx, err := beginAsRequest(mounted.served)
+	if err != nil {
+		t.Fatalf("begin on the serving connection: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	if pid := tx.Conn().PgConn().PID(); pid != mounted.backend {
+		t.Fatalf("the serving connection is backend %d, want %d", pid, mounted.backend)
+	}
+	read(tx)
+}
+
 func (mounted mountedNativeStepPlans) sessionSettings(t *testing.T) nativeStepPlanSettings {
 	t.Helper()
-	conn, err := mounted.store.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("acquire the serving connection: %v", err)
-	}
-	defer conn.Release()
-	if pid := conn.Conn().PgConn().PID(); pid != mounted.backend {
-		t.Fatalf("session settings came from backend %d, want %d", pid, mounted.backend)
-	}
-	settings, err := readNativeStepPlanSettings(t.Context(), conn.Conn())
+	var settings nativeStepPlanSettings
+	var err error
+	mounted.onServingConnection(t, func(tx pgx.Tx) {
+		settings, err = readNativeStepPlanSettings(t.Context(), tx.Conn())
+	})
 	if err != nil {
 		t.Fatalf("read the serving session settings: %v", err)
 	}
@@ -186,15 +195,18 @@ func mountedNativeStepPhases(t *testing.T, backend uint32, trace []returnedState
 	var seenBegin, inPage, refreshed, committed bool
 	for _, read := range trace {
 		if read.backend != backend {
-			t.Fatalf("traced SQL ran on backend %d, want %d:\n%s", read.backend, backend, read.sql)
+			if nativeStepSQLPhase(read.sql) != "" || readsRunNodes(read) {
+				t.Fatalf("a step read ran on backend %d, want the requests' %d:\n%s", read.backend, backend, read.sql)
+			}
+			continue
 		}
-		switch strings.TrimSpace(read.sql) {
-		case apitest.BeginSnapshot:
+		switch statement := strings.TrimSpace(read.sql); {
+		case strings.HasPrefix(statement, apitest.BeginSnapshot):
 			if seenBegin || read.err != nil || read.before != 'I' || read.after != 'T' {
 				t.Fatalf("unexpected page BEGIN, statuses %c to %c: %v", read.before, read.after, read.err)
 			}
 			seenBegin, inPage = true, true
-		case apitest.CommitRead:
+		case statement == apitest.CommitRead:
 			if inPage {
 				if read.err != nil || read.before != 'T' || read.after != 'I' {
 					t.Fatalf("page COMMIT, statuses %c to %c: %v", read.before, read.after, read.err)
@@ -232,21 +244,15 @@ type nativeStepPreparedRuns struct{ generic, custom int64 }
 
 func (mounted mountedNativeStepPlans) preparedRuns(t *testing.T, phases []nativeStepPhase) map[string]nativeStepPreparedRuns {
 	t.Helper()
-	conn, err := mounted.store.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("acquire the serving connection for prepared counters: %v", err)
-	}
-	defer conn.Release()
-	if pid := conn.Conn().PgConn().PID(); pid != mounted.backend || conn.Conn().PgConn().TxStatus() != 'I' {
-		t.Fatalf("prepared counters need idle backend %d, got backend %d status %c", mounted.backend, pid, conn.Conn().PgConn().TxStatus())
-	}
 	runs := map[string]nativeStepPreparedRuns{}
-	for _, phase := range phases {
-		if phase.name != "history" {
-			generic, custom := plannedRuns(t, conn, apitest.SpeedStatement{Sent: phase.read.sql})
-			runs[phase.name] = nativeStepPreparedRuns{generic, custom}
+	mounted.onServingConnection(t, func(tx pgx.Tx) {
+		for _, phase := range phases {
+			if phase.name != "history" {
+				generic, custom := plannedRuns(t, tx, apitest.SpeedStatement{Sent: phase.read.sql})
+				runs[phase.name] = nativeStepPreparedRuns{generic, custom}
+			}
 		}
-	}
+	})
 	return runs
 }
 
