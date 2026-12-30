@@ -126,6 +126,7 @@ func TestLoadManagedPodEngineeringWorkerProtection(t *testing.T) {
 		{"Engineering with personal settings", engineering + personal + protection + `}}`, false},
 		{"Engineering with personal settings and a pin of no uid", engineering + personal + strings.Replace(protection, `"uid":"stream-binding"`, `"uid":""`, 1) + `}}`, true},
 		{"Engineering with personal settings and a binding named twice", engineering + personal + strings.Replace(protection, `"binding":{"name":"protected-pod-v1-stream"`, `"binding":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
+		{"Engineering with an empty protection list", engineering + `,"protection":[]}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := validEnv()
