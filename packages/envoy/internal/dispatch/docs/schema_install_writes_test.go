@@ -337,7 +337,7 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
+func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "session-overtaken-removal"}
@@ -358,23 +358,26 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
 			checks := 0
+			var leave context.CancelFunc
 			issue.service.OnWriteSchemaCheckForTest(func() {
 				checks++
 				switch checks {
 				case 1:
 					installRespellingSchema(t)
 				case 2:
-					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
-						t.Errorf("install the first schema again: %v", err)
-					}
+					installEarlierSchemaAgain(t)
+					leave()
 				}
 			})
 			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
 			var between time.Time
 			if err := joinedWrite(issue.service, func(ctx context.Context) error {
 				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
-				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
-					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
+				uploading, end := context.WithCancel(ctx)
+				defer end()
+				leave = end
+				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, nil); !errors.Is(err, context.Canceled) || checks != 2 {
+					t.Fatalf("the upload whose caller left in its second overtaken run answered %v after %d checks, want %v after 2", err, checks, context.Canceled)
 				}
 				between = time.Now()
 				if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {

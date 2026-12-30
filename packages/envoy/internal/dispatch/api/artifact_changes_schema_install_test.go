@@ -19,7 +19,7 @@ func TestAHistoryPreviewAnInstallOvertakesComparesUnderOneSchema(t *testing.T) {
 	before := versions.Stored{Text: ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"}
 	after := versions.Stored{Text: ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph, changed.\n"}
 	installed := false
-	changes, err := compareVersions(before, after, func(int) {
+	changes, err := compareVersions(t.Context(), before, after, func(int) {
 		if !installed {
 			installed = true
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
@@ -30,7 +30,7 @@ func TestAHistoryPreviewAnInstallOvertakesComparesUnderOneSchema(t *testing.T) {
 	if err != nil || !installed {
 		t.Fatalf("the preview an install overtook answered %v, installed %t", err, installed)
 	}
-	want, err := compareVersions(before, after, nil)
+	want, err := compareVersions(t.Context(), before, after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

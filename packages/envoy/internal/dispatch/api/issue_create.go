@@ -223,7 +223,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
-	overtaken := false
 	for {
 		tx, err = s.begin(r.Context())
 		if err != nil {
@@ -356,7 +355,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
+		// The create's read phase: the spec's parse, render and encoding (SeedText), its
 		// task count, its reference index and the advice all run here, before the update of the
 		// project's next_number - the create's first write, which every later statement follows - so
 		// none of that work holds the transaction's id. The read above took the next number
@@ -405,15 +404,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
+			if err := r.Context().Err(); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			if err := tx.Rollback(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if overtaken {
-				s.writeHandlerError(w, r, docs.ErrSchemaChangedDuringWrite)
-				return
-			}
-			overtaken = true
 			gate()
 			if refuseNearCopy() {
 				return

@@ -36,7 +36,6 @@ type settlement struct {
 	generation     uint64
 	started        time.Time
 	stampMoved     bool
-	repaired       bool
 	stoppedShort   func(error) settleOutcome
 	cursor         *roomCursor
 	ledger         *Ledger
@@ -382,40 +381,6 @@ func (st *settlement) overtaken() settleOutcome {
 	return settleOutcome{next: settleOvertaken, generation: st.generation}
 }
 
-func (st *settlement) commitStampAlone(ctx context.Context) settleOutcome {
-	if len(st.slots) == 0 {
-		return st.overtaken()
-	}
-	s, room := st.service, st.room
-	st.ledger.Discard()
-	if err := st.tx.Rollback(ctx); err != nil {
-		return st.abandon(fmt.Errorf("give up the transaction of a settlement an install overtook: %w", err))
-	}
-	ledger := &Ledger{service: s, ownTx: true, schema: st.ledger.schema, pinned: true}
-	defer ledger.Discard()
-	ctx = withLedger(ctx, ledger)
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
-	if err != nil {
-		return st.abandon(fmt.Errorf("begin the transaction of a settlement's document identity update: %w", err))
-	}
-	defer tx.Rollback(ctx)
-	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
-			return st.abandon(fmt.Errorf("name the transaction of a settlement's document identity update: %w", err))
-		}
-	}
-	ledger.openQueue(tx, writequeue.Hooks{})
-	st.ledger, st.tx = ledger, tx
-	if _, _, err := lockArtifactOwner(ctx, tx, room); err != nil {
-		return st.abandon(err)
-	}
-	if err := lockSettlementFence(ctx, tx, room); err != nil {
-		return st.abandon(err)
-	}
-	_, outcome := st.commitStamp(ctx, st.overtaken())
-	return outcome
-}
-
 func (st *settlement) commitStamp(ctx context.Context, next settleOutcome) (settleStep, settleOutcome) {
 	s, room, tx := st.service, st.room, st.tx
 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
@@ -483,7 +448,6 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	if len(st.reconciliation.repairs) > 0 {
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
 		st.keep(slot, update)
-		st.repaired = slot != nil
 		if err != nil {
 			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))
 		}

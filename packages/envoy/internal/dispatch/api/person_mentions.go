@@ -70,6 +70,7 @@ func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWr
 }
 
 func queuePersonMentions(ctx context.Context, q queryer, ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
+	*out = nil
 	people, err := visiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err

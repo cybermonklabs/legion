@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -77,43 +78,71 @@ func TestASchemasDigestNamesItsContent(t *testing.T) {
 	}
 }
 
-// UnderOneSchema runs work once more where an install landed during it, answers what the second
-// run made with the schema it ran under, and answers ErrSchemaChangedTwice where a second install
-// landed during that run.
+// UnderOneSchema runs work again as often as an install lands during it, and answers what the
+// run that no install overtook made, with the schema of that run. Nothing that an overtaken run
+// answers escapes, its error included.
 //
 //nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
-func TestUnderOneSchemaRunsWorkOnceMoreAfterAnInstall(t *testing.T) {
+func TestUnderOneSchemaRunsWorkUntilNoInstallOvertakesIt(t *testing.T) {
+	spellings := [2]BlockSchema{
+		servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1),
+		servedValueWithCalloutKindCreatableSince(t, 1),
+	}
+	if err := installStoreManifest(t, spellings[0]); err != nil {
+		t.Fatal(err)
+	}
+	landed := 0
+	for _, installs := range []int{0, 1, 2, 5} {
+		runs := 0
+		var ran Schema
+		made, schema, err := UnderOneSchema(t.Context(), func(under Schema) (int, error) {
+			runs++
+			ran = under
+			if runs > installs {
+				return runs, nil
+			}
+			landed++
+			if err := Install(spellings[landed%2]); err != nil {
+				t.Fatal(err)
+			}
+			return runs, errors.New("refused under a schema the process no longer serves")
+		})
+		if err != nil || runs != installs+1 || made != runs || schema != ran || schema != ServedSchema() {
+			t.Errorf("work %d installs overtook ran %d times and answered %d (%v), under its last run's schema %t and the served one %t; want %d runs and the last one's answer under both",
+				installs, runs, made, err, schema == ran, schema == ServedSchema(), installs+1)
+		}
+	}
+}
+
+// Once its caller's context has ended, work that an install overtakes answers the context's
+// error and does not run again; work that no install overtakes keeps its own answer.
+//
+//nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
+func TestUnderOneSchemaEndsAnOvertakenRunWithItsCaller(t *testing.T) {
 	first := servedValueWithCalloutKindCreatableSince(t, BuiltSchemaVersion()+1)
 	second := servedValueWithCalloutKindCreatableSince(t, 1)
 	if err := installStoreManifest(t, first); err != nil {
 		t.Fatal(err)
 	}
-	runs := 0
-	made, schema, err := UnderOneSchema(func(Schema) (int, error) {
-		runs++
-		if runs == 1 {
-			if err := Install(second); err != nil {
-				t.Fatal(err)
+	for _, overtaken := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		runs := 0
+		made, _, err := UnderOneSchema(ctx, func(Schema) (int, error) {
+			runs++
+			if overtaken && runs == 1 {
+				if err := Install(second); err != nil {
+					t.Fatal(err)
+				}
 			}
+			cancel()
+			return runs, nil
+		})
+		cancel()
+		switch {
+		case overtaken && (!errors.Is(err, context.Canceled) || made != 0 || runs != 1):
+			t.Errorf("overtaken work whose caller ended ran %d times and answered %d, %v; want one run and %v", runs, made, err, context.Canceled)
+		case !overtaken && (err != nil || made != 1 || runs != 1):
+			t.Errorf("undisturbed work whose caller ended ran %d times and answered %d, %v; want its one run's answer", runs, made, err)
 		}
-		return runs, nil
-	})
-	if err != nil || runs != 2 || made != 2 || schema != ServedSchema() {
-		t.Errorf("work an install overtook once ran %d times and answered %d under the served schema %t, %v; want a second run's answer under it", runs, made, schema == ServedSchema(), err)
-	}
-	runs = 0
-	_, _, err = UnderOneSchema(func(Schema) (int, error) {
-		runs++
-		value := first
-		if runs == 2 {
-			value = second
-		}
-		if err := Install(value); err != nil {
-			t.Fatal(err)
-		}
-		return runs, nil
-	})
-	if !errors.Is(err, ErrSchemaChangedTwice) || runs != 2 {
-		t.Errorf("work two installs overtook ran %d times and answered %v, want two runs and %v", runs, err, ErrSchemaChangedTwice)
 	}
 }

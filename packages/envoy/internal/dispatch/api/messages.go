@@ -467,6 +467,7 @@ func (s *server) createStoredMessageAttempt(
 	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.mentionPeople != nil {
+		*input.mentionPeople = nil
 		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
 		if err != nil {
 			return model.Message{}, nil, err

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -139,7 +138,6 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -183,7 +181,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, deleted.body(code))
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
@@ -191,22 +188,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		writeError(w, r, apicode.DocServiceUnavailable, docs.ErrSchemaChangedDuringWrite.Error())
+		writeError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return
-	}
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
-		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
 	}
 	documentCode, documentError := documentErrorCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
-			if errors.Is(err, changed) {
-				message = changed.Error()
-			}
-		}
-		writeError(w, r, documentCode, message)
+		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())

@@ -2,6 +2,9 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -74,10 +77,16 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 	}
 }
 
+// A document's background index that an install overtakes at its commit runs once in its pass and
+// stores nothing. The pass leaves the document owed and logs no failure, and the next pass
+// indexes it.
+//
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestADocumentIndexChecksTheSchemaAtItsActualCommit(t *testing.T) {
+func TestAnOvertakenDocumentIndexLeavesTheDocumentOwedWithNoFailure(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	database, service := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	service.logger = logger
 	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", calloutsDocument, "")
 	settle(t, database, document)
 	checks := 0
@@ -96,6 +105,13 @@ func TestADocumentIndexChecksTheSchemaAtItsActualCommit(t *testing.T) {
 	if at := blockIndexAt(t, database, document); at != nil {
 		t.Fatalf("the stale index committed version %d", *at)
 	}
+	owed, err := service.owedDocuments(context.Background(), "")
+	if err != nil || !slices.ContainsFunc(owed, func(owes owedDocument) bool { return owes.id == document }) {
+		t.Fatalf("after the overtaken pass the owed documents are %+v (%v), want %s among them", owed, err, document)
+	}
+	if failures := linesHolding(logs.String(), "dispatch: block index skipped"); failures != "" {
+		t.Fatalf("the overtaken pass logged a failure, want none:\n%s", failures)
+	}
 	var blocks, events int
 	if err := database.Pool.QueryRow(context.Background(), `select
 		(select count(*) from document_blocks where artifact_id = $1::uuid),
@@ -111,5 +127,37 @@ func TestADocumentIndexChecksTheSchemaAtItsActualCommit(t *testing.T) {
 	}
 	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
 		t.Fatalf("the next tick's index version=%v, want 1", at)
+	}
+}
+
+// An index step that an install overtakes runs once and answers refs.ErrSchemaOvertaken in place
+// of what it made or refused, which its pass reads as work still owed; a step that no install
+// overtakes keeps its own answer.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnOvertakenIndexStepRunsOnceAndAnswersThatItWasOvertaken(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	refused := errors.New("the step refused its source")
+	for _, stepErr := range []error{nil, refused} {
+		for _, overtaken := range []bool{false, true} {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			steps := 0
+			made, err := underIndexSchema(t.Context(), func(context.Context) (bool, error) {
+				steps++
+				if overtaken {
+					installRespellingSchema(t)
+				}
+				return true, stepErr
+			})
+			want, wantErr := true, stepErr
+			if overtaken {
+				want, wantErr = false, refs.ErrSchemaOvertaken
+			}
+			if made != want || !errors.Is(err, wantErr) || steps != 1 {
+				t.Errorf("a step that ends in %v, overtaken %t, answered %t, %v after %d runs; want %t, %v after one", stepErr, overtaken, made, err, steps, want, wantErr)
+			}
+		}
 	}
 }

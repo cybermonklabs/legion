@@ -26,7 +26,7 @@ type goingRouteMutation struct {
 	document      *goingDocumentBase
 	documentIssue string
 	reject        *goingplan.Effect
-	keptRejection func()
+	markRejection func(kept bool)
 	answerBody    json.RawMessage
 }
 

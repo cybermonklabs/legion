@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
@@ -97,58 +95,36 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	builds := 0
-	service.OnResidentBuildForTest(func(string) {
-		builds++
-		since := 1
-		if builds%2 == 0 {
-			since = pmdoc.BuiltSchemaVersion() + 1
+	for _, pass := range []struct {
+		name string
+		read func() (bool, error)
+	}{
+		{"a window pass", func() (bool, error) { return service.windowDocument(context.Background(), id) }},
+		{"a document index", func() (bool, error) {
+			indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
+			return indexed || ahead, err
+		}},
+	} {
+		installEarlierSchemaAgain(t)
+		installRespellingSchema(t)
+		builds := 0
+		service.OnResidentBuildForTest(func(string) {
+			builds++
+			switch builds {
+			case 1:
+				installEarlierSchemaAgain(t)
+			case 2:
+				installRespellingSchema(t)
+			}
+		})
+		testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+		if wrote, err := pass.read(); err != nil || wrote {
+			t.Errorf("%s whose read two installs overtook wrote %t (%v), want nothing written and no failure", pass.name, wrote, err)
 		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of build %d: %v", builds, err)
+		if builds != 3 {
+			t.Errorf("the read of %s two installs overtook built %d resident entries, want 3", pass.name, builds)
 		}
-	})
-	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
-		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
-	}
-	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
-		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
-	}
-	if builds < 4 {
-		t.Errorf("the two reads built %d resident entries, want each read built twice", builds)
-	}
-}
-
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAMarginCommitFirstAfterAnInstallChangesNoContent(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
-	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	waitForLandedAppends(t, service, id)
-	installRespellingSchema(t)
-	notes := make(chan []byte, 8)
-	service.OnCommitNoteForTest(func(room string, note []byte) {
-		if room == id {
-			notes <- bytes.Clone(note)
-		}
-	})
-	testcleanup.Add(t, func() { service.OnCommitNoteForTest(nil) })
-	peer.sync()
-	marks := peer.doc.GetMap(marksMapName)
-	whole := service.renderPaths.noteRendered.Load()
-	peer.send(func(tx *crdt.Transaction) {
-		marks.Set(tx, "c-margin", map[string]any{"kind": "comment", "by": "user:alice", "text": "a margin note"})
-	})
-	note, err := decodeCommitNote(testwait.Receive(t, "the note of the margin commit", notes))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rendered := service.renderPaths.noteRendered.Load() - whole; rendered != 1 {
-		t.Fatalf("the margin commit after the install rendered the document whole %d times, want once", rendered)
-	}
-	if note.ContentChanged {
-		t.Errorf("the margin commit, the first after the install, changed content: %+v", note)
+		service.OnResidentBuildForTest(nil)
 	}
 }
 
@@ -420,20 +396,19 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 			return
 		}
 		builds++
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if builds == 2 {
-			since = 1
-		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of excerpt read %d: %v", builds, err)
+		switch builds {
+		case 1:
+			installEarlierSchemaAgain(t)
+		case 2:
+			installRespellingSchema(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
 		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
 	}
-	if builds != 2 {
-		t.Fatalf("the excerpt read built %d times, want the read and its one retry", builds)
+	if builds != 3 {
+		t.Fatalf("the excerpt read built %d times, want the read and one more after each of two installs", builds)
 	}
 	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
 		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")
@@ -453,5 +428,21 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 	}
 	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
 		t.Errorf("the next unchanged excerpt pass left backoff version %d, attempts %d, want no backoff", version, attempts)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAStoredReadingThatAnInstallOvertookReplacesNoReadingUnderTheInstalledSchema(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	earlier := pmdoc.ServedSchema()
+	installRespellingSchema(t)
+	const artifactID = "document"
+	stamp := DocumentStamp{Version: 1}
+	reads := newDocumentReads(1 << 20)
+	installed := &documentRead{artifactID: artifactID, stamp: stamp, schema: pmdoc.ServedSchema()}
+	reads.put(installed)
+	reads.put(&documentRead{artifactID: artifactID, stamp: stamp, schema: earlier})
+	if held := reads.get(artifactID, stamp, pmdoc.ServedSchema()); held != installed {
+		t.Errorf("after a late reading under the earlier schema the cache holds %p, want the installed schema's %p", held, installed)
 	}
 }

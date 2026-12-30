@@ -12,7 +12,7 @@ import (
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestAnOutageGeneratedCommentRollsBackWithItsEffectAcrossTwoInstalls(t *testing.T) {
+func TestAnOutageGeneratedCommentTwoInstallsOvertakeIsStoredOnceWithItsEffect(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	rig := newOutageRig(t)
 	first := rig.send(t, uuid.NewString(), outageJoin(1, 1, "first obligation", "first failure"))
@@ -20,23 +20,26 @@ func TestAnOutageGeneratedCommentRollsBackWithItsEffectAcrossTwoInstalls(t *test
 		t.Fatalf("first outage=%d %s", first.Code, first.Body.String())
 	}
 	created := decodeBody[legionOutageRecord](t, first)
-	var before int
-	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where issue_key = $1`, created.Issue).Scan(&before); err != nil {
-		t.Fatal(err)
+	stored := func() (comments, effects, events int) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from comments where issue_key = $1),
+			       (select count(*) from core_outage_effects where item = 1),
+			       (select count(*) from events where issue_key = $1 and type = 'comment.created')`, created.Issue).Scan(&comments, &effects, &events); err != nil {
+			t.Fatal(err)
+		}
+		return comments, effects, events
 	}
-	installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+	comments, effects, events := stored()
+	checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 	response := rig.send(t, uuid.NewString(), outageJoin(1, 2, "second obligation", "second failure"))
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("overtaken outage=%d %s, want 503", response.Code, response.Body.String())
+	if response.Code != http.StatusOK {
+		t.Fatalf("overtaken outage=%d %s, want 200", response.Code, response.Body.String())
 	}
-	var comments, effects, after int
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments where issue_key = $1),
-		       (select count(*) from core_outage_effects where item = 1),
-		       (select count(*) from events where issue_key = $1)`, created.Issue).Scan(&comments, &effects, &after); err != nil {
-		t.Fatal(err)
+	if got := checks.Load(); got < 3 {
+		t.Fatalf("the outage reached %d commit checks, want a third attempt after its second install", got)
 	}
-	if comments != 1 || effects != 1 || after != before {
-		t.Fatalf("comments=%d effects=%d events=%d, want 1, 1, %d", comments, effects, after, before)
+	if gotComments, gotEffects, gotEvents := stored(); gotComments != comments+1 || gotEffects != effects+1 || gotEvents != events+1 {
+		t.Fatalf("comments=%d effects=%d comment events=%d, want one more of each than %d, %d and %d", gotComments, gotEffects, gotEvents, comments, effects, events)
 	}
 }

@@ -149,9 +149,6 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		}
 		budget.read++
 		stored, err := s.documentVersionAt(ctx, artifactID, version)
-		if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
-			return nil, nil, err
-		}
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
@@ -161,7 +158,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			continue
 		}
 		markdown := stored.Text
-		parse, err := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		parse, err := footnoteParseOf(ctx, markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -231,13 +228,10 @@ type footnoteParse struct {
 	Nested  [][2]int            `json:"nested,omitempty"`
 }
 
-func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, error) {
-	parse, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (footnoteParse, error) {
+func footnoteParseOf(ctx context.Context, markdown, artifactID string, ranged bool) (footnoteParse, error) {
+	parse, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (footnoteParse, error) {
 		return footnoteParseUnder(markdown, artifactID, ranged, schema), nil
 	})
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
-		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
-	}
 	return parse, err
 }
 
