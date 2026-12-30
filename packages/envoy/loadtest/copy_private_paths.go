@@ -234,7 +234,7 @@ func (p *copyPathPlan) replace(private map[string]copyPathHeld, keeps func(path,
 		}
 	}
 	rank := 0
-	for _, node := range slices.Sorted(maps.Keys(names)) {
+	for _, node := range slices.SortedFunc(maps.Keys(names), func(a, b string) int { return strings.Compare(strings.TrimSuffix(a, "/"), strings.TrimSuffix(b, "/")) }) {
 		rank++
 		if image, ok := p.image(strings.TrimSuffix(node, "/"), rank); ok {
 			p.images[node] = image
@@ -497,7 +497,7 @@ func readCopyTitleLabel(repo, head, title string, pulls []*copyPathPull) (copyPa
 }
 
 func (p *copyPathPlan) replaces(pull *copyPathPull) bool {
-	return slices.ContainsFunc(pull.files, func(path string) bool { return p.path(path) != path })
+	return len(pull.files) > 0
 }
 
 func (p *copyPathPlan) label(l copyPathLabel) string {
