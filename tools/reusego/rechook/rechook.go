@@ -23,6 +23,9 @@
 // of it, and before the first test line where a declaration of it carries no mark. A package no
 // line names has neither.
 //
+// A process given LEGION_RECORD_WHOLE writes one limit line as its first test begins. It gives how many
+// tests that call t.Parallel run beside each other in the process.
+//
 // The line of a test holds what the test ran, what the tests under it ran and what each test above
 // it ran itself, and nothing of the tests beside it. A test's result follows the results of the
 // tests under it, and a subtest runs a body and on a set-up that belong to the tests above it.
@@ -171,6 +174,7 @@ func Enter(p *Pkg, name string, result func() Result) func() {
 	if !Recording() {
 		return func() {}
 	}
+	limited.Do(writeLimit)
 	around := getProfLabel()
 	var up *record
 	if l := ownLabels(around); l != nil {

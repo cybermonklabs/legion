@@ -4,6 +4,8 @@ package marks
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -20,11 +22,13 @@ import (
 //
 // Tests are in the order in which they ended, a subtest before the test that holds it. Shared names
 // the declarations that ran while no test held a record: start-up, and work that nothing ties to a
-// test. Why says why the file does not show everything that ran, and is empty where it does.
+// test. Parallel is how many tests that call t.Parallel it runs beside each other, and 0 where no test began.
+// Why says why the file does not show everything that ran, and is empty where it does.
 type Process struct {
 	Tests      []Test
 	Shared     []string
 	SharedSeen []Seen
+	Parallel   int
 	Why        string
 }
 
@@ -49,6 +53,8 @@ type line struct {
 	Result string   `json:"result"`
 	IDs    string   `json:"ids"`
 	Seen   []Seen   `json:"seen"`
+
+	Parallel int `json:"parallel"`
 }
 
 // ReadDir reads every process of a run. A run that wrote no file is an error, because nothing can tell
@@ -71,6 +77,21 @@ func ReadDir(dir string) ([]Process, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// Parallel gives Process.Parallel by the file of a process that can still run, and 0 where the file does not say it yet.
+func Parallel(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for text := range bytes.Lines(data) {
+		var l line
+		if bytes.HasPrefix(text, []byte(`{"kind":"limit"`)) && json.Unmarshal(text, &l) == nil {
+			return l.Parallel
+		}
+	}
+	return 0
 }
 
 // Read reads the file of one process.
@@ -113,6 +134,8 @@ func Read(path string) (Process, error) {
 			p.SharedSeen = append(p.SharedSeen, l.Seen...)
 		case "test":
 			tests = append(tests, l)
+		case "limit":
+			p.Parallel = cmp.Or(p.Parallel, l.Parallel)
 		default:
 			return Process{}, fmt.Errorf("%s: a line of the unknown kind %q", path, l.Kind)
 		}
