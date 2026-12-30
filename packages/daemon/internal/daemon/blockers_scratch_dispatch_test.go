@@ -519,8 +519,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var blockerFlow, childFlow struct {
 		Plan  *struct{} `json:"plan"`
 		Tasks []struct {
-			Role  string `json:"role"`
-			Ready bool   `json:"ready"`
+			Role    string `json:"role"`
+			Ready   bool   `json:"ready"`
+			Attempt string `json:"attempt"`
 		} `json:"tasks"`
 	}
 	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+blocked+"/workflow", nil, &blockerFlow)
@@ -534,8 +535,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			continue
 		}
 		planners++
-		if task.Ready {
-			t.Fatalf("Dispatch shows the planner of %s ready, though %s, the issue it waits on, closed its planned work unverified", child, blocked)
+		if task.Ready || task.Attempt != "" {
+			t.Fatalf("Dispatch shows the planner of %s ready %t with attempt %q, though %s, the issue it waits on, closed its planned work unverified; "+
+				"want it neither ready nor taken", child, task.Ready, task.Attempt, blocked)
 		}
 	}
 	if planners == 0 {
