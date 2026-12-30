@@ -107,6 +107,8 @@ import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from ".
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
 import { ToolPart } from "./tool-parts";
+import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
+import { ToolRunParts } from "./tool-runs";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -397,6 +399,7 @@ function AssistantMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
   );
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
+  const { folded } = useMessageRuns();
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
@@ -418,6 +421,9 @@ function AssistantMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
       </div>
     );
+  }
+  if (folded) {
+    return <div data-message-id={turn} data-testid="agent-message-assistant" />;
   }
   return (
     <div
@@ -441,13 +447,8 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{
-            data: PICTURE_PARTS,
-            Reasoning,
-            Text: MarkdownText,
-            tools: { Fallback: ToolPart },
-          }}
+        <ToolRunParts
+          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -983,7 +984,9 @@ export function AgentTranscript({
               </p>
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
-              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              <ToolRunsProvider breaks={gapControls}>
+                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>
           <div

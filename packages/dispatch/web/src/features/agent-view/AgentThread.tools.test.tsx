@@ -150,25 +150,32 @@ test("a command's row says what it runs, that it runs and for how long, and open
   }
 });
 
-test("a command that ended with exit code 0, or with none, names no exit code", () => {
-  draw([
-    callFrame(1, [
-      { ...BASH, toolCallId: "zero" },
-      { ...BASH, toolCallId: "none" },
-    ]),
-    resultFrame(2, {
-      endedAt: 3_000,
-      isError: false,
-      output: "ok",
-      toolCallId: "zero",
-      view: { exitCode: 0, kind: "execute" },
-    }),
-    resultFrame(3, { endedAt: 4_000, isError: false, output: "ok", toolCallId: "none" }),
-  ]);
-  expect(screen.getAllByTestId("agent-tool-call").map(header)).toEqual([
-    ["Run the parser tests", "done", "2s"],
-    ["Run the parser tests", "done", "3s"],
-  ]);
+test("a command that ended with exit code 0, or with none, names no exit code", async () => {
+  jest.useFakeTimers();
+  try {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    draw([
+      callFrame(1, [
+        { ...BASH, toolCallId: "zero" },
+        { ...BASH, toolCallId: "none" },
+      ]),
+      resultFrame(2, {
+        endedAt: 3_000,
+        isError: false,
+        output: "ok",
+        toolCallId: "zero",
+        view: { exitCode: 0, kind: "execute" },
+      }),
+      resultFrame(3, { endedAt: 4_000, isError: false, output: "ok", toolCallId: "none" }),
+    ]);
+    await user.click(screen.getByTestId("agent-tool-run-header"));
+    expect(screen.getAllByTestId("agent-tool-call").map(header)).toEqual([
+      ["Run the parser tests", "done", "2s"],
+      ["Run the parser tests", "done", "3s"],
+    ]);
+  } finally {
+    realClock();
+  }
 });
 
 test("a command's dimmed output keeps the output's ink at full strength, and its red output reads as danger", async () => {
