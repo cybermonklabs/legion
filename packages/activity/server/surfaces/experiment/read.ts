@@ -549,14 +549,16 @@ function readOtherSessions(
          AND t.proved AND t.from_at <= p.from_at AND t.to_at >= p.to_at
      )`
   ).run({ ...window, hosts: JSON.stringify(hosts), project });
-  // A tie of the window counts as a session even when it gives no period in the window (API
-  // design: "A returned tie counts as a session even when `periods` is empty"), such as a tie
-  // whose session has no observed span; with no time, none of it is shared.
+  // A session tied to one of the project's other issues is a project session, so it counts even
+  // when all its time in the window is shared, as a label's session does (INFRA-7181's ruling);
+  // only its time, cost and tools leave the shared pieces out. A tie of the window counts even
+  // when it gives no period in the window (API design: "A returned tie counts as a session even
+  // when `periods` is empty"), such as a tie whose session has no observed span.
   const counted = db
     .query<{ sessions: number; shared: number }, Bindings>(
       `SELECT (
            SELECT count(*) FROM (
-             SELECT host, session_id FROM temp.experiment_read_others WHERE NOT shared
+             SELECT host, session_id FROM temp.experiment_read_others
              UNION SELECT m.host, m.session_id FROM memberships m
              WHERE m.host IN (SELECT value FROM json_each($hosts))
                AND (m.host, m.session_id) NOT IN (${selected})

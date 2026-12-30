@@ -2712,7 +2712,7 @@ test("others leave out the experiment's own session, also when it is tied to ano
   expect([sessions, usd]).toEqual([1, 2]);
 });
 
-test("others leaves time shared with an issue not proved to be in the project unattributed, with a reason that names nothing of that issue", async () => {
+test("others counts a session whose time is all shared with an issue not proved to be in the project, leaves the shared time out of its cost and tools, and gives a reason that names nothing of that issue", async () => {
   using model = measuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
@@ -2736,7 +2736,7 @@ test("others leaves time shared with an issue not proved to be in the project un
     "time the other sessions share with an issue that is not proved to be in this project is unattributed and not counted";
   expect(served.body.others).toEqual({
     hosts: ["box-1"],
-    sessions: 1,
+    sessions: 2,
     sessions_unknown: unattributed,
     usd: 2,
     usd_unknown: unattributed,
