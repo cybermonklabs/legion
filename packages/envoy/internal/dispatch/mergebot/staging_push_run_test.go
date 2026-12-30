@@ -312,8 +312,8 @@ func (g *timeoutReadOnce) RunJobs(ctx context.Context, repo string, run int64) (
 	return jobs, err
 }
 
-// The bot judges a cancelled run from the jobs read that confirmed its timeout, so a later read
-// that cannot confirm it does not turn the failed test work into a restart.
+// The bot stores the jobs that a read confirmed timed out with a cancelled run's end, so a later
+// read that cannot confirm the timeout does not turn the failed test work into a restart.
 func TestStagingPushRunKeepsATimeoutItConfirmedOnce(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)

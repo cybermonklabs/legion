@@ -392,11 +392,14 @@ type StagingPush struct {
 	HasRetry    bool
 	Retry       []RetryPair
 	BaseRuns    []BaseRun
-	// Cancelled is the work the bot stored as lost in this push's run, in name order, and Judged
-	// whether it stored a cause of that run. The newest push of a staging in flight with Cancelled
-	// set is a recovery that stopped before its next push or its end.
-	Cancelled []string
-	Judged    bool
+	// TimedOut is the jobs of this push's run that GitHub ended at their time limit, as the jobs
+	// read that confirmed it named them when the bot stored the run's end.
+	TimedOut []string
+	// Cancelled is the work the bot stored as lost in this push's run, in name order, and
+	// CancelReason the reason of the push it chose to send after it. The newest push of a staging
+	// in flight with Cancelled set is a recovery that stopped before its next push or its end.
+	Cancelled    []string
+	CancelReason string
 }
 
 func (p StagingPush) isKeyedRetry() bool {

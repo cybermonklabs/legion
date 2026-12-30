@@ -17,3 +17,15 @@ func (s *Store) RecordStagingCompletion(ctx context.Context, repo string, id uui
 		return tag.RowsAffected() == 1, err
 	})
 }
+
+// RecordStagingTimeout stores the end of run, the run of push n of staging id, with jobs, the jobs
+// of it that the jobs read which saw that end confirmed GitHub ended at their time limit.
+func (s *Store) RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error) {
+	if run <= 0 || len(jobs) == 0 {
+		return false, errors.New("timeout observation needs a selected run and a timed-out job")
+	}
+	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes set completed_at=now(),timed_out=$5 where repo=$1 and staging=$2 and n=$3 and run=$4 and sent_at is not null and completed_at is null`, repo, id, n, run, jobs)
+		return tag.RowsAffected() == 1, err
+	})
+}

@@ -400,13 +400,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	if len(push.Cancelled) > 0 {
 		// The bot stored this push's lost work and stopped before the next push or the end: it
-		// finishes that recovery from the stored work, with no read of GitHub. A stored cause of
-		// the run means the judge sent the failed tests to run again.
-		reason := PushOutsideCancel
-		if push.Judged {
-			reason = PushRunsAgain
-		}
-		return b.cancelStaging(ctx, s, push, push.Cancelled, reason)
+		// finishes that recovery from the stored work and reason, with no read of GitHub.
+		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelReason)
 	}
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
@@ -460,16 +455,26 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return false, errors.Join(completionErr, err)
 	}
+	for i, job := range jobs {
+		if slices.Contains(push.TimedOut, job.Name) && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+			// A read that cannot read the job's annotations shows the timeout the bot stored as
+			// a cancel.
+			jobs[i].Conclusion = string(cievidence.ConclusionTimedOut)
+		}
+	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
 		// GitHub cancels a job at its time limit and then ends the run cancelled: a confirmed
-		// timeout there is failed test work, so the run is a result. Its end is stored as any
-		// result's is, and the bot judges it from this jobs read, which confirmed the timeout.
+		// timeout there is failed test work, so the run is a result. Its end is stored with the
+		// jobs that timed out, which a later read that cannot confirm them still reads so.
 		noResult = false
 		if push.CompletedAt.IsZero() {
-			if recorded, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil || !recorded {
-				return stagingCAS(recorded, err)
+			var timedOut []string
+			for _, job := range jobs {
+				if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+					timedOut = append(timedOut, job.Name)
+				}
 			}
-			push.CompletedAt = dbNow
+			return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 		}
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
@@ -647,7 +652,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
+	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, reason)
 	if err != nil {
 		return false, err
 	}

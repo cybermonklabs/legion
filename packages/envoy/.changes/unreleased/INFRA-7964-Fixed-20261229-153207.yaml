@@ -8,13 +8,15 @@ body: >-
   one or is below 1. A GitHub staging run that ends `stale` or `startup_failure` is now, like a
   cancelled run, no result: the bot blames no member and pushes the same commit again, also when a
   job of the run failed or GitHub cannot list its jobs. The one exception is a cancelled run with a
-  job that GitHub stopped at its time limit, which stays failed work; the bot judges that run from
-  the jobs read that confirmed the timeout. The bot acts on a no-result end in the step that sees it
+  job that GitHub stopped at its time limit, which stays failed work; the bot stores the jobs that
+  the jobs read confirmed timed out with the run's end, so a later read that cannot confirm the
+  timeout still reads them so. The bot acts on a no-result end in the step that sees it
   and stores no completion for it first, so neither a later listing that fails nor a stop before the
   recovery's write can lose it. A recovery that stopped after it stored its lost work is finished
-  from that stored work at the next step. The third push of a staging that ends with no result ends
-  it, whatever work named each end, and each member's departure names that end's cause, such as
-  `workflow (startup_failure)`.
+  from that stored work, and the next push's reason stored with it, at the next step, and the store
+  binds no run to that push after it holds the work. The third push of a staging that ends with no
+  result ends it, whatever work named each end, and each member's departure names that end's
+  cause, such as `workflow (startup_failure)`.
 time: 2026-12-29T15:32:07Z
 custom:
   Issue: INFRA-7964

@@ -27,9 +27,9 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves, s.tester,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
- 'Judged',exists(select from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha)`
+ 'CancelReason',(select min(c.reason) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -275,19 +275,28 @@ func (s *Store) MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n i
 		return tag.RowsAffected() == 1, err
 	})
 }
+
+// RecordStagingRun binds run to push n of staging id, the newest push, sent and with no run. It
+// refuses a push whose lost work the bot stored: the recovery that stored it goes on against the
+// push as it was, with no run, so a run that a pod which read the push earlier finds is not bound.
 func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")
 	}
 	return s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
-		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes set run=$4 where repo=$1 and staging=$2 and n=$3 and run is null and sent_at is not null`, repo, id, n, run)
+		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes p set run=$4 where repo=$1 and staging=$2 and n=$3 and run is null and sent_at is not null
+ and not exists(select from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`, repo, id, n, run)
 		return tag.RowsAffected() == 1, err
 	})
 }
-func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
+
+// ObserveCancels stores works as the lost work of push n of staging id with run, the newest push,
+// with reason, the reason of the push after it, and answers how often each work of the staging
+// was lost.
+func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, reason string) (map[string]int, bool, error) {
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work,reason) select $1,$2,$3,$4,work,$6 from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works, reason); err != nil {
 			return false, err
 		}
 		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)

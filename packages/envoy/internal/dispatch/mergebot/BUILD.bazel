@@ -208,6 +208,7 @@ go_test(
         "staging_push_again_test.go",
         "staging_push_run_test.go",
         "staging_readiness_test.go",
+        "staging_recovery_stop_test.go",
         "staging_recovery_test.go",
         "staging_refs_export_test.go",
         "staging_refs_test.go",
