@@ -10,7 +10,6 @@ go_library(
         "plan.go",
         "review.go",
         "rules.go",
-        "status_options.go",
         "store.go",
         "translate.go",
         "undo.go",
@@ -31,6 +30,7 @@ go_test(
     name = "goingplan_test",
     srcs = [
         "calls_test.go",
+        "kept_test.go",
         "observe_test.go",
         "plan_test.go",
         "review_test.go",

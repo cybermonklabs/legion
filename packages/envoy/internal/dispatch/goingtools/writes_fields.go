@@ -24,18 +24,11 @@ const (
 type UndoKind string
 
 const (
-	WriteBack        UndoKind = "write_back"
-	Reverse          UndoKind = "reverse"
-	CloseCreated     UndoKind = "close_created"
 	NotUndone        UndoKind = "not_undone"
 	RejectSuggestion UndoKind = "reject_suggestion"
 )
 
 const (
-	issueClaim      = Issue + "/claim"
-	issuePatch      = http.MethodPatch + " " + Issue
-	claimIssue      = http.MethodPut + " " + issueClaim
-	releaseIssue    = http.MethodDelete + " " + issueClaim
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
 	suggestionState = "/api/v2/comments/{id}/state"
 )
@@ -64,50 +57,6 @@ func Writes() []Tool {
 }
 
 var fieldWrites = map[string]fieldWrite{
-	"dispatch_issue": {
-		class: CreatePlain, undo: CloseCreated, event: "issue.created",
-		routes: []Route{{
-			Method: http.MethodPost, Pattern: "/api/v2/issues",
-			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
-		}},
-	},
-	"dispatch_issue_update": {
-		class: Field, undo: WriteBack, event: "issue.updated",
-		routes: []Route{{
-			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
-		}},
-	},
-	"dispatch_issue_blocker_add": {
-		class: Field, undo: WriteBack, event: "issue.updated",
-		routes: []Route{{
-			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
-			BodyArguments: map[string]string{"blocked_by": "needs_add"},
-		}},
-	},
-	"dispatch_issue_blocker_remove": {
-		class: Field, undo: WriteBack, event: "issue.updated",
-		routes: []Route{{
-			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
-			BodyArguments: map[string]string{"blocked_by": "needs_remove"},
-		}},
-	},
-	"dispatch_claim": {
-		class: Claim, undo: Reverse, event: "issue.claimed",
-		routes: []Route{
-			{
-				Method: http.MethodDelete, Pattern: issueClaim,
-				Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
-				UndoRoutes: []string{claimIssue},
-			},
-			{
-				Method: http.MethodPut, Pattern: issueClaim, Path: map[string]string{"key": "issue"},
-				UndoRoutes: []string{releaseIssue},
-			},
-		},
-	},
 	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
 	"dispatch_follow": {
 		class: Link, undo: NotUndone, event: "ask.follower_added",

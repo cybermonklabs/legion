@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -227,12 +226,8 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 		w := newCookieCommandWitness(t, tour.database, false)
 		w.server.deps.Decider, w.server.deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
-		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
-			Tool: "dispatch_issue_blocker_add",
-			Arguments: commandJSON(t, map[string]any{
-				"issue": issue.Key, "blocked_by": []string{blocker.Key},
-			}),
-		})
+		path, _ := w.propose(t, "Review an issue blocker",
+			commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"needs_add": []string{blocker.Key}}))
 		plan := w.readPlan(t, path)
 		unborn := nextIssueKey(t, tour.database, projectOfKey(t, issue.Key))
 		ticked := true
@@ -240,7 +235,7 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
-				Values: map[string]json.RawMessage{"blocked_by": commandJSON(t, []string{unborn})},
+				Values: map[string]json.RawMessage{"needs_add": commandJSON(t, []string{unborn})},
 			}},
 		}
 		issues.run(t, w.server, reviewRow, tour.mountedRoute(t, reviewRow.route), tourRequest{
@@ -250,15 +245,17 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 			!goingplan.SameValue(kept.Rows[0].Arguments, plan.Rows[0].Arguments) {
 			t.Fatalf("the refused review changed the waiting plan: %+v", kept)
 		}
-		input.Rows[0].Values["blocked_by"] = commandJSON(t, []string{replacement.Key})
+		input.Rows[0].Values["needs_add"] = commandJSON(t, []string{replacement.Key})
 		accepted := dispatchRequest(t, w.alice, http.MethodPut, path+"/plan-review", input, "")
 		requireCommandStatus(t, "review an existing replacement blocker", accepted, http.StatusOK)
 		reviewed := decodeBody[goingplan.Plan](t, accepted)
 		var arguments struct {
-			BlockedBy []string `json:"blocked_by"`
+			Body struct {
+				NeedsAdd []string `json:"needs_add"`
+			} `json:"body"`
 		}
 		if err := json.Unmarshal(reviewed.Rows[0].Arguments, &arguments); err != nil ||
-			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
+			reviewed.State != "approved" || !slices.Equal(arguments.Body.NeedsAdd, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
 	}}}

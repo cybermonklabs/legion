@@ -28,7 +28,7 @@ const plannerWitness = "planner-witness"
 
 func goingClose(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]string{"issue": issue, "status": "done"})}
+	return commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})
 }
 
 func (w commandWitness) approveClose(t *testing.T, issue string) string {

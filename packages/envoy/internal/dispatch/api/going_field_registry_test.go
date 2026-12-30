@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-const fieldPatch = "PATCH /api/v2/issues/{key}"
-const fieldClaim = "/api/v2/issues/{key}/claim"
 const fieldAskFollower = "/api/v2/asks/{id}/followers/{session_id}"
 
 type fieldRegistryCase struct {
@@ -21,11 +19,6 @@ type fieldRegistryCase struct {
 }
 
 var fieldRegistryCases = []fieldRegistryCase{
-	{"dispatch_issue", "create_plain", "close_created", []string{"POST /api/v2/issues"}, [][]string{{fieldPatch}}, "child_of"},
-	{"dispatch_issue_update", "field", "write_back", []string{fieldPatch}, [][]string{{fieldPatch}}, "child_of"},
-	{"dispatch_issue_blocker_add", "field", "write_back", []string{fieldPatch}, [][]string{{fieldPatch}}, "blocked_by"},
-	{"dispatch_issue_blocker_remove", "field", "write_back", []string{fieldPatch}, [][]string{{fieldPatch}}, "blocked_by"},
-	{"dispatch_claim", "claim", "reverse", []string{"DELETE " + fieldClaim, "PUT " + fieldClaim}, [][]string{{"PUT " + fieldClaim}, {"DELETE " + fieldClaim}}, ""},
 	{"dispatch_follow", "link", "not_undone", []string{"PUT " + fieldAskFollower}, [][]string{nil}, "followed_by"},
 	{"dispatch_unfollow", "link", "not_undone", []string{"DELETE " + fieldAskFollower}, [][]string{nil}, "followed_by"},
 	{"dispatch_suggest", "document", "reject_suggestion", []string{"POST /api/v2/issues/{key}/comments", "POST /api/v2/artifacts/{id}/comments"}, [][]string{{"PUT /api/v2/comments/{id}/state"}, nil}, "anchored_to"},
@@ -66,9 +59,6 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 						t.Errorf("undo uses an unmounted route %s", undo)
 					}
 				}
-			}
-			if want.tool == "dispatch_claim" && (tool.Routes[0].WhenArgument != "release" || tool.Routes[0].WhenValue != true || tool.Routes[1].WhenArgument != "") {
-				t.Errorf("claim routes must prefer the guarded release and then the unguarded claim: %+v", tool.Routes)
 			}
 			for name, value := range map[string]string{"Class": want.class, "Undo": want.undo} {
 				field := reflect.ValueOf(tool).FieldByName(name)

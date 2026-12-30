@@ -76,9 +76,6 @@ type Backend interface {
 	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
-	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
 // Refusal identifies invalid proposal input rather than a failure of the backend.
@@ -121,8 +118,8 @@ var registeredWrites = func() map[string]goingtools.Tool {
 	return byName
 }()
 
-// Build validates the complete proposal before inspection, expands status options into
-// separate rows, and checks the person's permission for each resulting operation.
+// Build validates the complete proposal before inspection and checks the person's permission for
+// each operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
 	if count := len(proposal.Changes); count < 1 || count > MaxRows {
@@ -135,9 +132,13 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	if err != nil {
 		return Plan{}, err
 	}
-	changes, err := expandStatusOptions(ctx, inputs, backend)
-	if err != nil {
-		return Plan{}, err
+	changes := make([]agentwire.PlanChange, len(inputs))
+	for index, input := range inputs {
+		arguments, err := json.Marshal(input.args)
+		if err != nil {
+			return Plan{}, changeError(index, input.tool, err)
+		}
+		changes[index] = agentwire.PlanChange{Tool: input.tool, Arguments: arguments, Needs: append([]int{}, input.need...)}
 	}
 	plan := Plan{Run: run.ID, Mode: run.Mode, State: agentwire.StateWaiting, Summary: proposal.Summary, Rows: make([]Row, 0, len(changes))}
 	for index, change := range changes {
@@ -222,7 +223,7 @@ func proposalInputs(changes []agentwire.PlanChange) ([]proposalInput, error) {
 		default:
 			err = checkArguments(tool, arguments)
 			if err == nil {
-				err = checkIssueRefs(tool, arguments, needs, changes[:index])
+				err = checkIssueRefs(tool, arguments)
 			}
 		}
 		if err != nil {

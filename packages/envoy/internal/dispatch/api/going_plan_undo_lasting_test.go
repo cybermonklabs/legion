@@ -75,7 +75,7 @@ func TestUndoKeepsAChangeWhoseReversalIsRefusedForGoodAndUndoesTheOlderOnes(t *t
 		"/api/v2/issues/"+blocked, map[string]any{"needs_add": []string{blocker}}, ""), http.StatusOK)
 	path := w.carryOutAll(t, "rename the pier work and let the ferry work stop waiting",
 		e4Rename(t, renamed, "Renamed pier work"),
-		agentwire.PlanChange{Tool: "dispatch_issue_blocker_remove", Arguments: commandJSON(t, map[string]any{"issue": blocked, "blocked_by": []string{blocker}})})
+		commandCall(t, http.MethodPatch, "/api/v2/issues/"+blocked, map[string]any{"needs_remove": []string{blocker}}))
 	requireCommandStatus(t, "Bob makes the harbour work wait on the ferry work", dispatchRequest(t, w.bob, http.MethodPatch,
 		"/api/v2/issues/"+blocker, map[string]any{"needs_add": []string{blocked}}, ""), http.StatusOK)
 
@@ -104,7 +104,7 @@ func TestUndoKeepsAStatusThatOnlyTheIssuesArchitectMayPutBack(t *testing.T) {
 		"/api/v2/issues/"+issue, map[string]any{"labels_add": []string{"legion"}}, ""), http.StatusOK)
 	path := w.carryOutAll(t, "rename the pier work and move the ferry work back to todo",
 		e4Rename(t, renamed, "Renamed pier work"),
-		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]any{"issue": issue, "status": "todo"})})
+		commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "todo"}))
 
 	words := "kept; Dispatch refused to reverse it: " + issue + " stays todo: only the issue architect's proven session can move it to testing."
 	for range 2 {
