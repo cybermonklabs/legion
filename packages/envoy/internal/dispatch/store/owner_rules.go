@@ -239,19 +239,14 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		return nil, errors.New("store: a read as the owner in a transaction takes no execution mode or result format")
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(switchToOwnerSQL)
 	batch.Queue(sql, args...)
-	batch.Queue(switchBackSQL)
-	results := o.tx.SendBatch(ctx, batch)
+	results := o.SendBatch(ctx, batch)
 	finish := func(failed error) error {
 		err := results.Close()
-		if failed != nil || err != nil {
+		if failed != nil && err == nil {
 			rollbackBounded(ctx, o.tx)
 		}
 		return errors.Join(failed, err)
-	}
-	if _, err := results.Exec(); err != nil {
-		return nil, finish(err)
 	}
 	rows, err := results.Query()
 	if err != nil {
@@ -259,6 +254,33 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	}
 	return &viewedRows{Rows: rows, end: finish}, nil
 }
+
+func (o ownerReads) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	owned := &pgx.Batch{}
+	owned.Queue(switchToOwnerSQL)
+	owned.QueuedQueries = append(owned.QueuedQueries, batch.QueuedQueries...)
+	owned.Queue(switchBackSQL)
+	sent := o.tx.SendBatch(ctx, owned)
+	results := ownerResults{BatchResults: sent, end: func() error {
+		err := sent.Close()
+		if err != nil {
+			rollbackBounded(ctx, o.tx)
+		}
+		return err
+	}}
+	if _, err := results.Exec(); err != nil {
+		return errBatchResults{err: errors.Join(err, results.Close())}
+	}
+	return results
+}
+
+type ownerResults struct {
+	pgx.BatchResults
+	end func() error
+}
+
+func (r ownerResults) Close() error { return r.end() }
+
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
 	if err != nil {
@@ -274,6 +296,9 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 		return nil, err
 	}
 	return o.pool.query(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
+}
+func (o ownerStatements) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return o.pool.SendBatch(context.WithValue(ctx, ownerStatementKey{}, true), batch)
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {

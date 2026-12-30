@@ -776,6 +776,7 @@ const searchAfterPageBound = 5 * time.Second
 type searchReads struct {
 	pool     *store.Pool
 	tx       pgx.Tx
+	owner    queryer
 	deadline time.Time
 	clock    clock.Clock
 }
@@ -796,7 +797,7 @@ func (r searchReads) afterPage() searchReads {
 }
 
 func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.BatchResults, error) {
-	if r.tx == nil {
+	if r.owner == nil && r.tx == nil {
 		left := r.left()
 		if left < time.Millisecond {
 			return nil, errSearchDeadlinePassed
@@ -808,12 +809,34 @@ func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.Batc
 		return nil, err
 	}
 	batch.Queue(sql, args...)
-	results := r.tx.SendBatch(ctx, batch)
+	results := r.sender().SendBatch(ctx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
 	}
 	return results, nil
+}
+
+func (r searchReads) sender() queryer {
+	switch {
+	case r.owner != nil:
+		return r.owner
+	case r.tx != nil:
+		return r.tx
+	}
+	return r.pool
+}
+
+// WithOwnerReads sends each read that store.AsOwnerIn runs as the owner under these reads' bound.
+func (r searchReads) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.sender(), rule, func(q store.Queryer) error {
+		owner, sends := q.(queryer)
+		if !sends {
+			return fmt.Errorf("read as the owner for the rule %q: %T sends no batch, so the read has no bound", rule, q)
+		}
+		r.owner = owner
+		return fn(r)
+	})
 }
 
 func (r searchReads) queueBound(batch *pgx.Batch) error {
