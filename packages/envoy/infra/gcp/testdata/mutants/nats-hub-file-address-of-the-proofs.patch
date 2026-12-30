@@ -1,0 +1,14 @@
+# nats-hub-file-address-of-the-proofs: a failed read of the key names the address of the request, which can hold a credential.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/the_key_gives_no_answer/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -155,7 +155,7 @@
+ 	}
+ 	proofs, err := configMaps.Get(ctx, natslayout.ProofsConfigMap, metav1.GetOptions{})
+ 	if err != nil && !apierrors.IsNotFound(err) {
+-		return refusal("the ConfigMap %s could not be read: %w", natslayout.ProofsConfigMap, kubeclient.WithoutAddress(err))
++		return refusal("the ConfigMap %s could not be read: %w", natslayout.ProofsConfigMap, err)
+ 	}
+ 	proof := ""
+ 	if err == nil {

@@ -141,6 +141,7 @@ func TestAnImageCarriesWhatTheBuildInItCarries(t *testing.T) {
 		{"our tag with more behind the number", rule, "example.com/nats:2.15.4-legion.5-test@" + unknown, false},
 		{"our tag with a leading zero", rule, "example.com/nats:2.15.4-legion.05@" + unknown, false},
 		{"our tag's words in the name", rule, "example.com/2.15.4-legion.5/nats@" + unknown, false},
+		{"our tag's words at the end of the name", rule, "example.com/nats-2.15.4-legion.5@" + unknown, false},
 		{"no image", rule, "", false},
 		{"no rule", HubRule{}, "example.com/nats@" + digest, false},
 	} {

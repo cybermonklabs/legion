@@ -297,6 +297,11 @@ func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
 	return clusteredHubChartTransform(clusteredHubSettings{name: release})
 }
 
+// ClusteredHubChartTransformWithFile is the transform of a hub with accounts whose file is authConf.
+func ClusteredHubChartTransformWithFile(release, authConf string) pulumi.ResourceTransform {
+	return clusteredHubChartTransform(clusteredHubSettings{name: release, fileConfigMap: release + "-config-example", authConf: authConf})
+}
+
 // ClusteredHubChartTransformOf is the transform of the hub that args describe.
 func ClusteredHubChartTransformOf(args *ClusteredNatsHubArgs) (pulumi.ResourceTransform, error) {
 	s, err := newClusteredHubSettings(args)

@@ -224,6 +224,8 @@ func TestHubFileWithTheGlobalAccountNeedsAnImageThatTakesIt(t *testing.T) {
 	}
 }
 
+const noAnswer = -1
+
 type hubObjects struct {
 	mounts string
 	shared map[string]string
@@ -264,7 +266,11 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		Status: status,
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if status := h.status[r.URL.Path]; status != 0 {
+		switch status := h.status[r.URL.Path]; status {
+		case 0:
+		case noAnswer:
+			panic(http.ErrAbortHandler)
+		default:
 			http.Error(w, "example refusal", status)
 			return
 		}
@@ -346,6 +352,9 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 		{"a new hub", hubObjects{mounts: name, file: text}, ""},
 		{"the old place cannot be read", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-nats-config": http.StatusForbidden}}, "could not be read"},
 		{"the key cannot be read", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs": http.StatusForbidden}}, "could not be read"},
+		{"the old place gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-nats-config": noAnswer}}, "it could not be read"},
+		{"the StatefulSet gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": noAnswer}}, "the StatefulSet could not be read"},
+		{"the key gives no answer", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs": noAnswer}}, "the ConfigMap envoy-deny-proofs could not be read"},
 		{"the file of now is the one that the deploy brings, and cannot be read", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/" + name: http.StatusForbidden}}, ""},
 		{"the file of now is another one, and cannot be read", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": anotherDigest}, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/" + anotherName: http.StatusForbidden}}, anotherName},
 	} {
