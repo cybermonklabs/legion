@@ -166,7 +166,7 @@ func compiles(ctx context.Context, root, path string, f flags, env []string) (re
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(work)
+	defer takeAway(work)
 	replace := map[string]string{}
 	if err := installHook(ctx, root, work, replace); err != nil {
 		return nil, err
