@@ -95,6 +95,7 @@ harness_test(
         "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
+        "//:.github/scripts/ci-collect-test-reports.py",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/main-cache.yaml",
     ],

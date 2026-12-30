@@ -321,8 +321,8 @@ class CaseTimes(unittest.TestCase):
                         ]))
                     events += [summary(label, "FAILED" if sibling_failed else "PASSED"), LAST_EVENT]
                     bep.write_text("".join(json.dumps(row) + "\n" for row in events))
-                    collect = subprocess.run(["bash", "-c", archive], env={**os.environ, "RUNNER_TEMP": scratch},
-                                             capture_output=True, text=True)
+                    collect = subprocess.run(["bash", "-c", archive], cwd=root,
+                                             env={**os.environ, "RUNNER_TEMP": scratch}, capture_output=True, text=True)
                     self.assertEqual(collect.returncode, 0, collect.stdout + collect.stderr)
                     report_dir = dest / ("failed-tests" if sibling_failed else "test-reports") / "pkg/go_test"
                     if sibling_failed:
