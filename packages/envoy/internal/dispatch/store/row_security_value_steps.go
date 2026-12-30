@@ -56,7 +56,7 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 		sharedValueLocks("select distinct place, key from ("+strings.Join(looked, " union all ")+") looked where key is not null order by place, key") + "\nend if;\n", nil
 }
 
-const itemValueLocks = "20261229080711_item_value_locks"
+const itemValueLocks = "20261230220011_item_value_locks"
 
 // ItemValueLockMigration renders the triggers by which a new item, and a new commit of one, waits for each row that looked for
 // it (stampValueSteps).

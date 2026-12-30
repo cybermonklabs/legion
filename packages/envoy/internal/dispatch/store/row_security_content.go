@@ -18,6 +18,8 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var nodeChangedRegistry RowSecurityList
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
 	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
@@ -308,7 +310,8 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	nodeChangedRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentInstalledRegistry = beforeNodeChanged(maps.Clone(nodeChangedRegistry))
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

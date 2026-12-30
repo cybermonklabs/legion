@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	landedCommits        = "20261229080712_landed_commits"
-	landedCommitsVersion = 20261229080712
+	landedCommits        = "20261230220012_landed_commits"
+	landedCommitsVersion = 20261230220012
 )
 
 const landedRowWait = 200 * time.Millisecond
