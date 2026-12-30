@@ -68,7 +68,7 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 
 func (r *phaseEntryConvergeLive) seed() {
 	r.t.Helper()
-	r.seedImplementing(convergeFirstHead)
+	r.seedImplementing(convergeFirstHead, 0)
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, its implementer mid-launch serving run 1",
 		r.key, r.number, convergeFirstHead, convergeBase)
 }

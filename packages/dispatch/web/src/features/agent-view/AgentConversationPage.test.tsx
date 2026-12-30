@@ -673,6 +673,45 @@ describe("the activity pane", () => {
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
   });
+
+  test("at 390 px a pill opens its list in a sheet with a ×, focus goes into it and back to the pill, and after a press outside closes it the message box takes letters", async () => {
+    setPageWidth(390);
+    openStopView().frame(PLAN);
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const sheet = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(sheet).toHaveFocus());
+    expect(sheet).toHaveAttribute("data-sheet");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close To-do" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+
+    await userEvent.click(pill);
+    await screen.findByRole("dialog", { name: "To-do" });
+    await userEvent.click(screen.getByTestId("agent-thread"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const box = within(screen.getByTestId("agent-composer")).getByRole("textbox");
+    await userEvent.click(box);
+    await userEvent.keyboard("q");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("q");
+  });
+
+  test("at 800 px with the pane closed a pill opens its list in a popover with no ×, and focus goes into it and back to the pill", async () => {
+    setPageWidth(800);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    await userEvent.click(toggle());
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const popover = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(popover).toHaveFocus());
+    expect(popover).not.toHaveAttribute("data-sheet");
+    expect(within(popover).queryByRole("button", { name: "Close To-do" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+  });
 });
 
 describe("Stop", () => {
@@ -1514,10 +1553,6 @@ function SessionLinks(): ReactNode {
   );
 }
 
-function agentsLink(): HTMLElement {
-  return screen.getByRole("link", { name: /^Agents/ });
-}
-
 const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
@@ -1557,7 +1592,6 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
-  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 test("the live view retries a read mark that failed to save", async () => {
@@ -1575,15 +1609,19 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
   await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
   await onFakeClock(async () => {
     await act(async () => {
       refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
     });
     await jump(FIRST_BACKOFF_MS);
-    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
   });
+  const [first, retried] = putAgentState.mock.calls;
+  expect(retried?.[0]).toBe(SESSION);
+  expect(retried?.[1]).toEqual(first?.[1]);
+  expect(retried?.[2]).toEqual(keyedAttempt);
+  expect(retried?.[2]?.key).toBe(first?.[2]?.key);
 });
 
 test("the live view attributes other people's messages to the session to their authors", async () => {
@@ -1957,6 +1995,124 @@ test.each(["live", "on replay", "in earlier turns"])(
     }
   }
 );
+
+test("a read and a question that carry their kind draw their own rows, and without it draw as calls with no kind, the older ask as its question", async () => {
+  const html =
+    '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
+  const calls = [
+    {
+      argsText: JSON.stringify({ path: "notes.md" }),
+      toolCallId: "call-read",
+      toolName: "read",
+      described: {
+        kind: "read",
+        startedAt: 201,
+        status: "in_progress",
+        view: { kind: "read", path: "notes.md" },
+      },
+    },
+    {
+      argsText: JSON.stringify({ html }),
+      toolCallId: "call-ask",
+      toolName: "ask",
+      described: {
+        kind: "question",
+        startedAt: 203,
+        status: "in_progress",
+        view: { kind: "question", question: { choices: ["Yes"], question: "Ship it?" } },
+      },
+    },
+  ] as const;
+  const results = [
+    {
+      output: "a.ts\nb.ts",
+      toolCallId: "call-read",
+      toolName: "read",
+      described: { endedAt: 210, status: "failed" },
+    },
+  ] as const;
+  const journal = (described: boolean): AgentStreamFrame[] => [
+    userFrame(1, 100, "Look around"),
+    {
+      kind: "message",
+      message: {
+        at: 200,
+        id: "a200",
+        parts: calls.map(({ described: fields, ...part }) => ({
+          ...part,
+          type: "tool-call" as const,
+          ...(described && fields),
+        })),
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    },
+    ...results.map(
+      ({ described: fields, output, toolCallId, toolName }, index): AgentStreamFrame => ({
+        kind: "tool-result",
+        result: {
+          at: 210 + index,
+          isError: toolName === "read",
+          output,
+          toolCallId,
+          ...(described && fields),
+          toolName,
+        },
+        seq: 3 + index,
+        v: 1,
+      })
+    ),
+  ];
+  const drawn = async (described: boolean) => {
+    const user = userOnFakeClock();
+    answeringView(journal(described));
+    await tick(1_000);
+    const thread = screen.getByTestId("agent-thread");
+    const rows = within(thread).getAllByTestId("agent-tool-call");
+    const [readRow] = rows as [HTMLElement];
+    await user.click(within(readRow).getByTestId("agent-tool-header"));
+    await tick(0);
+    const output = within(readRow).getByTestId("agent-tool-result").textContent;
+    const read = rows.map((row) => ({
+      kind: row.dataset.kind ?? null,
+      question:
+        row.querySelector('[data-testid="agent-native-question"], [data-testid="agent-question"]')
+          ?.textContent ?? null,
+      words: [...within(row).getByTestId("agent-tool-header").children]
+        .map((part) => part.textContent ?? "")
+        .filter((text) => text !== "")
+        .slice(0, 2),
+    }));
+    cleanup();
+    return { output, read };
+  };
+  await onFakeClock(async () => {
+    expect(await drawn(false)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: null, question: null, words: ["read", "failed"] },
+        {
+          kind: null,
+          question: expect.stringContaining("Ship it?"),
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+    expect(await drawn(true)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: "read", question: null, words: ["notes.md", "failed"] },
+        {
+          kind: "question",
+          question: "Ship it?Yes",
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+  });
+});
 
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
   const source = "Oh My Pi background result:";

@@ -464,7 +464,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Ther", true));
@@ -2262,7 +2262,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     const tool = page.getByTestId("agent-tool-call");
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
     const before = await topmostTurn(page);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2656,7 +2656,8 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
+    await tool.getByRole("button", { name: "raw" }).click();
 
     const args = tool.locator("pre");
     await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
@@ -2708,7 +2709,7 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     }
     expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
     await expect(args).toHaveRole("region");
-    await expect(args).toHaveAccessibleName("Tool call arguments");
+    await expect(args).toHaveAccessibleName("Raw arguments");
   } finally {
     await context.close();
   }
