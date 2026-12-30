@@ -543,6 +543,49 @@ test("Inbox short ask rows draw the priority tag, the urgency badge and one comp
   }
 });
 
+// SLOW(>=2s): seeds an inherited priority on an Inbox row, then uses both tooltip triggers.
+test("the Inbox priority tooltip dismisses without moving focus from its tag", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    const words = inheritedWords(seeded);
+    const tooltip = page.getByRole("tooltip").filter({ hasText: words });
+    await expect(tag).toHaveAccessibleName(words);
+    await page.keyboard.press("Tab");
+    await tag.focus();
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
+
+    await tag.hover();
+    await expect(tooltip).toBeVisible();
+    const tagBox = await tag.boundingBox();
+    const tooltipBox = await tooltip.boundingBox();
+    if (tagBox === null || tooltipBox === null) throw new Error("the tooltip or tag is not drawn");
+    const below = tooltipBox.y > tagBox.y;
+    const gapTop = below ? tagBox.y + tagBox.height : tooltipBox.y + tooltipBox.height;
+    const gapBottom = below ? tooltipBox.y : tagBox.y;
+    expect(gapBottom).toBeGreaterThan(gapTop);
+    await page.mouse.move(tagBox.x + tagBox.width / 2, (gapTop + gapBottom) / 2);
+    await page.clock.runFor(300);
+    await expect(tooltip).toBeVisible();
+    await tooltip.hover();
+    await expect(tooltip).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Inbox page's list.
 test("Inbox short thread rows draw the priority tag and one relative native time @phone", async ({
   browser,

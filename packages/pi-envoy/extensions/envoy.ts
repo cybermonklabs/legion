@@ -137,6 +137,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
+import { lostAnswers } from "@legion/envoy-client/lost-answer";
 import { machineID } from "@legion/envoy-client/machine";
 import {
   clientBuild,
@@ -481,6 +482,22 @@ export function setNatsConnectForTests(
 
 export function resetNatsConnectForTests(): void {
   delete natsConnectStore[NATS_CONNECT];
+}
+
+const LISTENER_RETRY_DELAY = Symbol.for("legion.pi-envoy.listener-retry-delay");
+
+interface GlobalListenerRetryDelay {
+  [key: symbol]: number | undefined;
+}
+
+const listenerRetryDelayStore = globalThis as unknown as GlobalListenerRetryDelay;
+
+export function setListenerRetryDelayForTests(delayMs: number): void {
+  listenerRetryDelayStore[LISTENER_RETRY_DELAY] = delayMs;
+}
+
+export function resetListenerRetryDelayForTests(): void {
+  delete listenerRetryDelayStore[LISTENER_RETRY_DELAY];
 }
 
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -1332,6 +1349,7 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
         client: createEnvoyClient({
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
+          retryDelayMs: listenerRetryDelayStore[LISTENER_RETRY_DELAY],
           credential: envoy.credential,
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(
@@ -1889,11 +1907,14 @@ function installDispatchReply(
 ) {
   const { pi, logger, dispatchConfigFor } = scope;
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
-  const postDispatchReply = async (
+  const lost = lostAnswers((notice, session) => {
+    if (!vars.shuttingDown && sessionOpen(session)) later.unwritten.sendNotice(notice);
+  });
+  const postReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     replySessionID: string
-  ): Promise<void> => {
+  ): Promise<DispatchWriteLandedError | undefined> => {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
         addressed: replySessionID,
@@ -1908,6 +1929,7 @@ function installDispatchReply(
         result,
         PI_ENVOY_USER_AGENT
       );
+      return undefined;
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
       logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
@@ -1916,19 +1938,32 @@ function installDispatchReply(
         attempt: delivery.attempt,
         error: error.message,
       });
+      return error;
     }
+  };
+  const postDispatchReply = async (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    replySessionID: string
+  ): Promise<void> => {
+    const landed = await postReply(delivery, result, replySessionID);
+    if (landed !== undefined) lost.tell(delivery, result, replySessionID, landed);
   };
 
   const typedPictures = new TypedPictures();
   later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
+    later.unwritten.handNotices();
     if (event.source !== "extension") return undefined;
     const images = typedPictures.handOver(event.text);
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
-  return { postDispatchReply, typedPictures };
+  const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
+    lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
+
+  return { postReply, postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2235,7 +2270,10 @@ function installPersonTurns(
     holdSession,
     releaseSession,
     underWay,
+    postReply,
     postDispatchReply,
+    postAnswer,
+    tellLost,
     typedPictures,
     recordTake,
     unwritten,
@@ -2273,10 +2311,11 @@ function installPersonTurns(
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
     replySessionID: string,
-    result: DeliveryReplyArgs
+    result: DeliveryReplyArgs,
+    post = postAnswer
   ): Promise<void> => {
     try {
-      await postDispatchReply(delivery, result, replySessionID);
+      await post(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -2286,11 +2325,12 @@ function installPersonTurns(
       ) {
         throw error;
       }
-      await postDispatchReply(
+      await postReply(
         delivery,
         { ...result, body: `Dispatch refused the command report: ${error.message}` },
         replySessionID
       );
+      tellLost(delivery, result, replySessionID, error);
     }
   };
 
@@ -2349,7 +2389,8 @@ function installPersonTurns(
           await postTypedInputReply(
             delivery,
             address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome),
+            postDispatchReply
           );
         } else {
           await postDispatchReply(
@@ -2974,7 +3015,7 @@ function installControllerRequests(
     held: DeliveryClaim,
     person: string,
     delivery: DispatchDelivery
-  ): Promise<{ readonly body: string } | undefined> => {
+  ): Promise<WholeBody | undefined> => {
     const session = owner.sessionID;
     const sendAgain = (refusal: RefusalClass): undefined => {
       releaseWaitingHandoff({ owner, held });
@@ -3060,7 +3101,8 @@ function installControllerRequests(
     ) {
       return sendAgain("startup_deferral");
     }
-    return { body: stored.body };
+    const { body, edited_at: editedAt } = stored;
+    return editedAt == null ? { body } : { body, editedAt };
   };
 
   return { checkControllerRequest };
@@ -3225,7 +3267,7 @@ function controllerRequestCheck(
     readonly repeat: boolean;
     readonly rendered: RenderInboundResult;
   }
-): Promise<{ readonly body: string } | undefined> | undefined {
+): Promise<WholeBody | undefined> | undefined {
   const { checkControllerRequest, publishedInterface, owner, relayed, held, repeat, rendered } =
     scope;
   const person =
@@ -3955,6 +3997,7 @@ function installDelivery(
     ensureConnection,
     underWay,
     postDispatchReply,
+    postAnswer,
     cardNotShown,
     recordTake,
     unwritten,
@@ -4094,7 +4137,7 @@ function installDelivery(
       if (checking !== undefined) {
         const checked = await checking;
         if (checked === undefined) return;
-        rendered = renderFrame(raw, session, subject, { body: checked.body });
+        rendered = renderFrame(raw, session, subject, checked);
       }
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
@@ -4257,7 +4300,7 @@ function installDelivery(
       });
       claim.release();
     };
-    const refuse = dispatchRefusalFor({ postDispatchReply, held, relayed, session });
+    const refuse = dispatchRefusalFor({ postDispatchReply: postAnswer, held, relayed, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
         held.release();
@@ -4342,7 +4385,7 @@ function installDelivery(
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         startBtwSideTurn({
-          postDispatchReply,
+          postDispatchReply: postAnswer,
           recordTake,
           vars,
           logger,
@@ -4408,7 +4451,7 @@ function installDelivery(
             returnPendingCommand,
             markCommand,
             runTypedInput,
-            postDispatchReply,
+            postDispatchReply: postAnswer,
             notedSessionIDs,
             markPicturesShown,
             unwritten,
@@ -8922,6 +8965,7 @@ function installRunHooks(
   }
 
   pi.on("agent_end", async (event, context) => {
+    void setImmediate().then(() => unwritten.handNotices());
     const id = eventSessionID(context);
     if (
       vars.agentStreamTurn?.session === id &&

@@ -15,7 +15,6 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "container_runtime_test.go",
         "environment_reads_test.go",
     ],
     args = [

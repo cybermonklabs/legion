@@ -25,6 +25,7 @@ import {
   ApiError,
   isEventHeadUnavailable,
   isNotOfferedYet,
+  isReadRefusal,
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
@@ -184,12 +185,22 @@ export class DispatchQueryClient extends QueryClient {
         )
         .map((query) => {
           const ended = this.#refetch(query, options);
+          this.#note(query, this.#followUps.get(query.queryHash) ?? ended);
           return bounded
             ? ended.then((cancelled) => (cancelled ? this.#answerAfter(query) : undefined))
             : ended;
         })
     );
     return Promise.all(promises).then(() => undefined);
+  }
+
+  #note(query: Query, own: Promise<boolean>): void {
+    notes.get(this)?.push(
+      own.then(
+        (cancelled) => (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash)),
+        () => undefined
+      )
+    );
   }
 
   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
@@ -279,6 +290,53 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
   } finally {
     waitingForPaused.delete(client);
   }
+}
+
+const notes = new WeakMap<QueryClient, Promise<void>[]>();
+
+/**
+ * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
+ * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
+ * an earlier one, or a later read of the same query when that one got no answer.
+ */
+export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
+  const outer = notes.get(client);
+  notes.set(client, reads);
+  try {
+    return read();
+  } finally {
+    if (outer === undefined) notes.delete(client);
+    else notes.set(client, outer);
+  }
+}
+
+function nextAnswer(client: QueryClient, query: Query): Promise<void> {
+  const cache = client.getQueryCache();
+  const drawn = () => cache.get(query.queryHash) === query && query.isActive();
+  if (!drawn()) return Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const stop = cache.subscribe((event) => {
+    if (event.query !== query) return;
+    const action = event.type === "updated" ? event.action : undefined;
+    const answered =
+      (action?.type === "success" && action.manual !== true) ||
+      (action?.type === "error" && isReadRefusal(action.error));
+    if (!answered && drawn()) return;
+    stop();
+    resolve();
+  });
+  return promise;
+}
+
+/**
+ * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
+ * answer. A refusal is an answer; a value that a write puts into the query is none.
+ */
+export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
+  const query = client.getQueryCache().get(queryHash);
+  return query?.state.status === "error" && !isReadRefusal(query.state.error)
+    ? nextAnswer(client, query)
+    : Promise.resolve();
 }
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {

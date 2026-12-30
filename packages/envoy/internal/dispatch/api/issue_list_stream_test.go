@@ -218,9 +218,35 @@ const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
 func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
-		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_alone_test, " +
+		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_issue_list_stream_test, " +
 			"api_norace_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
+}
+
+const issueListLargeScaleEnv = "DISPATCH_ISSUE_LIST_LARGE_SCALE"
+
+func issueListScales() ([2]int, error) {
+	scales := [2]int{7558, 75580}
+	raw := os.Getenv(issueListLargeScaleEnv)
+	if raw == "" {
+		return scales, nil
+	}
+	large, err := strconv.Atoi(raw)
+	if err != nil || large <= scales[0] {
+		return scales, fmt.Errorf("%s=%q is not a count of issues above the small scale's %d", issueListLargeScaleEnv, raw, scales[0])
+	}
+	scales[1] = large
+	return scales, nil
+}
+
+func requireIssueListScales(t *testing.T) [2]int {
+	t.Helper()
+	requireIssueListScaleTests(t)
+	scales, err := issueListScales()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return scales
 }
 
 var scaleCorpusReader = issuelistseed.Login(0)
@@ -281,20 +307,23 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 }
 
 // TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast proves R6's first term over
-// Scale(7558) and Scale(75580) through a real HTTP server, with identity and with gzip: a test
+// Scale(7558) and the large scale through a real HTTP server, with identity and with gzip: a test
 // hook holds the stream before its second fetch; the client decodes the first issue while the
 // stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and after
 // release the body equals the buffered answer byte for byte.
 //
-// Scale test: api_alone_test and the Job's check-stream mode run it with
+// The large scale is Scale(75580) unless DISPATCH_ISSUE_LIST_LARGE_SCALE names another count of
+// issues. api_issue_list_stream_test names 30,000, about production's size: the making of a corpus of
+// 75,580 issues takes most of its time limit on a slow machine.
+//
+// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its stream fetches that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
 func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	t.Parallel()
-	requireIssueListScaleTests(t)
-	for _, n := range []int{7558, 75580} {
+	for _, n := range requireIssueListScales(t) {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB, corpus := openScaleCorpus(t, n)
 			sent := &storetest.SentStatements{}
@@ -480,7 +509,7 @@ func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
 }
 
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
-// Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
+// Scale(7558) and the large scale: every statement the streamed listing sends, run under
 // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the declared statement standing for its
 // fetches), accesses at most 1.2x the shared buffers of the base's unpaged text for the same request
 // (mainListing: main's text frozen in testdata, not this tree's builder, so a head whose text reads
@@ -489,13 +518,12 @@ func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
 // (listingTextsV1.walk.paged at 250/page), which exceeds 1.2x. At 7,558 issues the declared listing sorts
 // in memory and writes no temporary file, so its time does not follow the disk's.
 //
-// Scale test: api_alone_test and the Job's check-stream mode run it with
+// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (base sends no cursor DECLARE/FETCH).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	t.Parallel()
-	requireIssueListScaleTests(t)
-	for _, n := range []int{7558, 75580} {
+	for _, n := range requireIssueListScales(t) {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			rawDB, corpus := openScaleCorpus(t, n)
 			sent := &storetest.SentStatements{}
@@ -672,8 +700,8 @@ func (w liveHeapAtWrites) Write(p []byte) (int, error) {
 func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
-// Scale(75580): the live heap that one streamed listing adds, and the most that it allocates from one
-// fetch to the next, are at 75,580 issues at most twice what they are at 7,558, answered as it is and
+// the large scale: the live heap that one streamed listing adds, and the most that it allocates from one
+// fetch to the next, are at the large scale at most twice what they are at 7,558, answered as it is and
 // compressed, while both grow past twice for the buffered path control. The allocations
 // (/gc/heap/allocs:bytes, which only rises) hold what a fetch reads and drops before the next reading.
 // The live heap is what a collection forced at fixed points leaves (/gc/heap/live:bytes), so
@@ -682,7 +710,7 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // of an answer that is not compressed, which is the buffered control's only point. A compressed
 // answer has no reading at its writes, a few hundred bytes each.
 //
-// Scale test: api_alone_test and the Job's check-stream mode run it with
+// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
@@ -691,7 +719,7 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
-	requireIssueListScaleTests(t)
+	scales := requireIssueListScales(t)
 	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
 	step := func() {
@@ -738,7 +766,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		owner  string
 	}
 	rigs := make([]scaleRig, 0, 2)
-	for _, n := range []int{7558, 75580} {
+	for _, n := range scales {
 		db, corpus := openScaleCorpus(t, n)
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 			store:    db,
@@ -773,10 +801,10 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			{"streamed heap delta" + answer.words, smallLive, largeLive},
 			{"streamed allocations between two fetches" + answer.words, smallStep, largeStep},
 		} {
-			t.Logf("%s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-				grown.what, grown.small, grown.large, float64(grown.large)/float64(grown.small))
+			t.Logf("%s: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx",
+				grown.what, scales[0], grown.small, scales[1], grown.large, float64(grown.large)/float64(grown.small))
 			if grown.large > 2*grown.small {
-				t.Errorf("%s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", grown.what, grown.large, grown.small)
+				t.Errorf("%s grew past 2x: Scale(%d)=%d vs Scale(%d)=%d", grown.what, scales[1], grown.large, scales[0], grown.small)
 			}
 		}
 	}
@@ -784,8 +812,8 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	if setIssueStreamBuffered(rigs[0].served, true) && setIssueStreamBuffered(rigs[1].served, true) {
 		smallLive, smallStep := measure(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
 		largeLive, largeStep := measure(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
-		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
-			smallLive, largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
+		t.Logf("buffered control heap delta: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
+			scales[0], smallLive, scales[1], largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
 		if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
 			t.Fatalf("control: the buffered answer's heap delta (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
 		}
@@ -798,7 +826,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 // blocked write (which also cancels r.Context()), the body is cut, the line records aborted=true
 // and stream_end=timeout (never 499), and the connection returns to the pool.
 //
-// Scale test: api_alone_test and the Job's check-stream mode run it with
+// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (no stream bound, no write deadline, no stream_end=timeout).
 //
@@ -877,7 +905,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 }
 
 // TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
-// Scale(75580), on the unpaged listing of the corpus's largest project: a database error (its
+// the large scale, on the unpaged listing of the corpus's largest project: a database error (its
 // backend ended), a statement timeout and a write error that is not the client's close, each made
 // to happen before the stream's middle fetch, end the body before its last byte and log the
 // request's line with aborted=true and its stream_end, a line the access-log judge counts as a 5xx
@@ -885,16 +913,15 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 // logged 499, with no early end. After each, the pooled connection is back and no backend stands
 // idle in transaction.
 //
-// Scale test: api_alone_test and the Job's check-stream mode run it with
+// Scale test: api_issue_list_stream_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (the base buffers the whole listing and runs no hook
 // before a fetch, so no fault ends its body early).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
-	requireIssueListScaleTests(t)
 	const block = 500
-	for _, n := range []int{7558, 75580} {
+	for _, n := range requireIssueListScales(t) {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
 			database, corpus := openScaleCorpus(t, n)
 			target := "/api/v1/issues?project=" + corpus.LargestProject

@@ -12,6 +12,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/internal/prtext:reads_contracts",
+    "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
 ]
@@ -50,11 +51,13 @@ bun_test(
         "fixtures/daemon-api/**",
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
+        "fixtures/launcher/*.json",
         "testdata/entry-fixture-examples/**",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
+        "schemas/launcher.schema.json",
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
@@ -120,6 +123,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/launcher.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -278,10 +282,7 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 
@@ -492,6 +493,15 @@ exports_files(
         "//packages/envoy/positions:__pkg__",
         "//packages/envoy/presence:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/launcher/lines.json",
+        "schemas/launcher.schema.json",
+    ],
+    visibility = ["//packages/envoy/launcherwire:__pkg__"],
 )
 
 # keep

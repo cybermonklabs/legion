@@ -152,7 +152,7 @@ func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass fun
 		return false
 	}
 	defer e.leaseMu.Unlock()
-	return duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, pass)
+	return duty.ExclusiveOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, pass)
 }
 
 func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
@@ -163,7 +163,7 @@ func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass fun
 	}
 	defer e.leaseMu.Unlock()
 	var err error
-	ran := duty.Exclusive(ctx, e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+	ran := duty.ExclusiveOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
 		err = pass(ctx)
 	})
 	if err == nil && ctx.Err() != nil {

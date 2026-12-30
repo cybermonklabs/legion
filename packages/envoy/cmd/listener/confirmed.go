@@ -529,7 +529,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			attempt, msgID := past.forward(forwarded, send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
 			keep.OriginDropped = originDropped

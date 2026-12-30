@@ -71,6 +71,7 @@ go_test(
     ],  # keep
     embed = [":admincmd"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tools = [
         "git",
         "jj",
@@ -122,7 +123,9 @@ go_test_part(
         "-test.run",
         anchored(TLS_TIMEOUT_TESTS),
     ],
+    deadline = 60,
     services = [],
+    shared = True,
     tools = [
         "git",
         "jj",

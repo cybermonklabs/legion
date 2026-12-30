@@ -25,6 +25,41 @@ OLD = '["TestOld"]'
 NEW = '["TestNew"]'
 
 
+INNER = "$(rootpath :test_inner)"
+
+
+def wrapped(*args):
+    """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER."""
+    inner = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": "//a:test_inner",
+            "ruleClass": "go_test",
+            "ruleInput": ["//a:a_test.go"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
+                {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                {"name": "args", "stringListValue": []},
+            ],
+        },
+    })
+    outer = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": A,
+            "ruleClass": "sh_test",
+            "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                {"name": "data", "stringListValue": ["//a:test_inner"]},
+                {"name": "tags", "stringListValue": []},
+                {"name": "args", "stringListValue": list(args)},
+            ],
+        },
+    })
+    return RuleGraph([outer, inner])
+
+
 def row(label=A, case=OLD, limit=122, origin="-", runner="go"):
     return f"{label}\t{runner}\t{case}\t{limit}\t{origin}\n"
 
@@ -406,48 +441,16 @@ class CaseGraphTests(unittest.TestCase):
             trusted_rows("0" * 40, Path(temp))
 
     def test_go_census_request_reads_quoted_selectors_and_reports_bad_quotes(self):
-        def wrapped(run_arg, skip_arg=None):
-            args = ["-test.run", run_arg]
-            if skip_arg is not None:
-                args.extend(["-test.skip", skip_arg])
-            inner = json.dumps({
-                "type": "RULE",
-                "rule": {
-                    "name": "//a:test_inner",
-                    "ruleClass": "go_test",
-                    "ruleInput": ["//a:a_test.go"],
-                    "attribute": [
-                        {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
-                        {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
-                        {"name": "args", "stringListValue": []},
-                    ],
-                },
-            })
-            outer = json.dumps({
-                "type": "RULE",
-                "rule": {
-                    "name": A,
-                    "ruleClass": "sh_test",
-                    "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
-                    "attribute": [
-                        {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
-                        {"name": "data", "stringListValue": ["//a:test_inner"]},
-                        {"name": "tags", "stringListValue": []},
-                        {"name": "args", "stringListValue": ["$(rootpath :test_inner)", *args]},
-                    ],
-                },
-            })
-            return RuleGraph([outer, inner])
-
         graph = wrapped(
-            r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
-            r"'^TestB$$/^#note$$'",
+            INNER,
+            "-test.run", r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
+            "-test.skip", r"'^TestB$$/^#note$$'",
         )
         req = go_request(graph, A, [A, "//a:test_inner"], "amd64")
         self.assertEqual(req["Run"], r"^TestA$/^a_rerun's_STEP\.INFO$")
         self.assertEqual(req["Skip"], r"^TestB$/^#note$")
 
-        bad_graph = wrapped("'^TestA")
+        bad_graph = wrapped(INNER, "-test.run", "'^TestA")
         with self.assertRaisesRegex(ValueError, rf"{re.escape(A)}: Bazel cannot tokenize its args:"):
             go_request(bad_graph, A, [A, "//a:test_inner"], "amd64")
 
@@ -458,6 +461,19 @@ class CaseGraphTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(f"{A}: Bazel cannot tokenize its args:", problems[0])
+
+    def test_go_census_request_reads_the_one_test_a_wrapper_names(self):
+        for args, run in (
+            (("--test", "TestA", INNER), "^TestA$"),
+            ((INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            (("--test", "TestA", INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            ((INNER, "--test", "TestC"), ""),
+            (("--test", "TestA", INNER, "--test", "TestC"), "^TestA$"),
+            ((INNER,), ""),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Run"], run)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 // after the first one closed. A job of attempt 1 keeps no pending entry, since the rule reads
 // attempt 1 as placed nowhere.
 func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		writer func(t *testing.T, first *Store) *Store
@@ -76,6 +77,7 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 // The pending entry of a commit holds at most pendingJobsCap jobs: a job past it is not kept, and
 // one WARN line names it.
 func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -116,6 +118,7 @@ func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
 // No copy keeps a row of a pending entry: DecodeState passes it by, so no reader of the bucket takes
 // it for a record.
 func TestAPendingEntryIsNoRecord(t *testing.T) {
+	t.Parallel()
 	value, err := json.Marshal(pendingJobs{Kind: pendingJobsKind, Owner: "o", Repo: "r", SHA: "s", Jobs: map[checkRunID]int{1: 2}})
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +133,7 @@ func TestAPendingEntryIsNoRecord(t *testing.T) {
 // other listener finds no record anywhere and keeps the note in the pending entry, and the record,
 // once made, reads the entry from the leader and takes it in.
 func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -164,6 +168,7 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 // record on the stream's leader once it kept the note in the pending entry. The noting store's copy
 // is stopped before the record is made, so it never sees it.
 func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -192,6 +197,7 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 // Pending job attempts that would take a new record past its bound give way as a note does: the
 // record is made without them, not marked overflowed, and one WARN line names them.
 func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

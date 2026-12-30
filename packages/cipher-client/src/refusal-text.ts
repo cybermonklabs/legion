@@ -12,6 +12,10 @@ const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
+/** One whole email address of the shape the broker's sentences name a person by: what a text this
+ *  package writes may name a signed-in person as. A sign-in record's `person` that is not one is
+ *  file content of unknown kind, which a text must not quote (`personNamed` in `signins.ts`). */
+export const PERSON_ADDRESS = new RegExp(`^${EMAIL}$`);
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";

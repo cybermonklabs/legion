@@ -128,6 +128,7 @@ func heldRequest(t *testing.T, s *Store) (uint64, bool) {
 
 // If this test fails because it is brittle, delete it.
 func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
+	t.Parallel()
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
@@ -245,6 +246,7 @@ func TestAMergeWindowRunLeavesTheClaimInPlace(t *testing.T) {
 // newer run, the listener's delivery of its completion takes it out of ChecksByApp and re-arms the
 // head's settlement, whose snapshot is again the one before Dispatch wrote the run.
 func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
+	t.Parallel()
 	t.Run("under the App's newer run", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		h.observe(t, windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp))
@@ -377,6 +379,7 @@ func storedChecksWire(t *testing.T, s *Store) map[string]map[string]any {
 
 // If this test fails because it is brittle, delete it.
 func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
+	t.Parallel()
 	t.Run("pending", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp, WithMergeBotApp(botApp))
 		bot := botRun(4, "failure", "2026-11-22T00:08:00Z", botApp)
@@ -512,6 +515,7 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 }
 
 func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -585,6 +589,7 @@ func dropMarks(t *testing.T, s *Store) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeldRunKeepsItsMark(t *testing.T) {
+	t.Parallel()
 	t.Run("unmarked", func(t *testing.T) {
 		h := claimWindowHead(t, "")
 		if st, _ := recordRunsStored(t, h.s); st.Checks["merge-window"].MergeWindow {
@@ -636,6 +641,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 }
 
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
+	t.Parallel()
 	h := claimWindowHead(t, windowApp)
 	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
 	if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
@@ -672,6 +678,7 @@ func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 }
 
 func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	fake := verifyFake()
@@ -728,6 +735,7 @@ func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T)
 }
 
 func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
+	t.Parallel()
 	h := claimWindowHead(t, windowApp)
 	h.answer(t, h.request, h.ciOK, h.window)
 	h.pass()
@@ -767,6 +775,7 @@ func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
+	t.Parallel()
 	t.Run("overflowed", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)
 		h.answer(t, h.request, h.ciOK, h.window)

@@ -2449,13 +2449,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message could not be read). A message is handled
+  them was stored (`oldest unknown` when that message is not known). A message is handled
   once the daemon acknowledged it, or terminated it once it gave the message up; a message put
   back to retry is not.
   `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
   none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
-  since the daemon started. `unavailable: <error>` names what NATS did not answer in time (two
-  seconds for the consumer, one of them for its oldest message), or refused: alone on the line
+  since the daemon started. `unavailable: <reason>` names what NATS did not answer in time (two
+  seconds for the consumer, one of them for its oldest message), or refused, or says that the
+  daemon is still to receive the oldest message: alone on the line
   when the consumer's info could not be read, since nothing else is known then. A daemon with no
   workflow prints `durable consumers: none`.
   [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
@@ -2517,11 +2518,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
   names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
-  answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
-  served every issue without `why`, and the `waitingLine` of each member of the line with its
-  `place` and its `length` alone, and no `partPlace`. Then, for a closed
-  issue whose
-  production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
+  answers for, read nothing. Neither does an issue the record does not hold in the workflow.
+  For a closed issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
   the role the check recorded as the one that works it — `looks`,
   `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
   due, and `last`), the
@@ -2545,9 +2543,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
   `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
-  stream time of the oldest waiting message and its age in whole seconds, both null when nothing
-  waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
-  `unavailable`, present only when a NATS read failed),
+  stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
+  are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;
+  `stalled`; and `unavailable`, present only when a NATS read failed or the oldest waiting message
+  is not known, and saying which),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not

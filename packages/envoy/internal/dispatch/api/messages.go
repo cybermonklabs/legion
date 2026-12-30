@@ -94,6 +94,10 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var people []string
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)

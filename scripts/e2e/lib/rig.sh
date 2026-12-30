@@ -50,7 +50,6 @@ pinned_bun() {
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2
-  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"

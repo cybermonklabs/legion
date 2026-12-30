@@ -11,7 +11,7 @@ It returns a validation Boolean, an allow Boolean, the first request refusal rea
 | `Rules` | `Kinds`, `Names` |
 | `Kind` | `Name`, `Hosts`, `Headers`, `Allow` |
 | `Binding` | `Name`, `Kind`, `Allow`, `Inline` |
-| `Allow` | `Method`, `PathPrefix`, `Host` |
+| `Allow` | `Method`, `PathPrefix`, `PathExact`, `QueryExact`, `Host` |
 | `Grant` | `Secret`, `Placeholder` |
 | `Request` | `ConnectHost`, `ConnectPort`, `SNI`, `HostHeader`, `Method`, `Path`, `RawPath`, `Headers`, `Query`, `Body` |
 
@@ -23,10 +23,10 @@ The model accepts valid UTF-8 strings and preserves the body without inspecting 
 
 | Go functions | What the model covers |
 | --- | --- |
-| `Validate`, `kindNameOK`, `hostsOK`, `HostShapeOK` | Accepts or rejects rules based on kind names, host lists and shapes, and the uniqueness and kind references of bindings. |
+| `Validate`, `kindNameOK`, `hostsOK`, `HostShapeOK`, `checkRoutes` | Checks kind names, host lists and shapes, binding names and kind references, and the path and query fields of allow rows. |
 | `Rules.Lookup`, `Rules.Kind`, `Rules.KindOf` | Finds the first matching binding or kind and uses an inline rule when present. |
 | `HostBound` | Matches exact hosts and wildcard suffixes with ASCII case folding. |
-| `allowOK`, `prefixOK` | Checks a row's method, optional host, and path prefix at a slash boundary. |
+| `allowOK`, `Allow.matches`, `prefixOK` | Checks a row's method and optional host, then the decoded path by prefix at a slash boundary or by exact equality. An exact path can also require an exact raw query, including the empty string. |
 | `hasDotSegment`, `hasEmptySegment`, `hasEncodedSlash`, `hasBackslash`, `hasDotSegmentParameter`, `hasDoubleEncoding` | Checks the decoded and original paths for the forms the decision refuses. |
 | `hasMethodOverride`, `hasMethodOverrideParameter` | Recognizes method override headers and query parameter names. |
 | `Admit`, `check`, `Decide` | Applies the admission rules in order, then checks whether any header already carries the value before returning a decision. |
@@ -53,12 +53,11 @@ The model accepts valid UTF-8 strings and preserves the body without inspecting 
 
 [The Go test](../airlock_fuzz_test.go) sends each case as a JSON line to a persistent `airlock-model` process, one process per Go fuzz worker during fuzzing.
 It compares the decoded answer with `Validate`'s success Boolean, `Decide`'s allow and reason, and the complete request returned by `Rewrite`.
-`FuzzAirlock` first checks the fixed Anthropic cases and then decodes each seed's bytes into a comparison case.
-The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal, both validation outcomes, and the differences introduced by the comparison's [planted faults](../testdata/mutants/).
-The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
-The `go-tests` stage runs the seed corpus, while the `fuzz` stage lets Go generate new inputs from the corpus for two minutes at `ci`.
+`FuzzAirlock` checks the fixed Anthropic cases, then decodes the generated exact-route seeds and the committed fuzz seeds into comparison cases.
+The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refusal and both validation outcomes.
+The formal model check runs the seed corpus. A run with Go's `-fuzz=FuzzAirlock` generates more inputs from the seeds.
 `TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
-`TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
+The generated exact-route cases compare kind and profile rules, including denied descendants and adjacent paths, all three query cases, malformed rows and an accepted GET.
 
 ## Gaps
 

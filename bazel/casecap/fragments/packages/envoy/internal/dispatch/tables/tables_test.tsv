@@ -1,7 +1,0 @@
-["TestEachLintMarkerHoldsItsPattern"]	300
-["TestEachModuleOfTheOrderHasOneNote"]	300
-["TestEveryDispatchPackageBelongsToOneModule"]	300
-["TestEveryNoteHoldsOnlyItsFrontMatter"]	300
-["TestTheMostSpecificClaimWins"]	300
-["TestTheOrderNamesEachRefusedNoteSet"]	300
-["TestWhichPackagesAreTestSupport"]	300

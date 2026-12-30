@@ -87,7 +87,12 @@ func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool
 
 func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, false, pass)
+	return ExclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
+}
+
+// ExclusiveOn is Exclusive with the limits of its lease calls on c.
+func ExclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, c, logger, leases, name, due, period, false, pass)
 }
 
 // ExclusiveFenced is Exclusive for a loop whose write after its lease ends would do harm. Once it

@@ -327,6 +327,36 @@ print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in ta
 PY
 ) || status=$?
 check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+
+echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
+inner='$(rootpath :daemon_test_inner)'
+named_rules() {
+  local name=$1
+  shift
+  rule "$pkg:daemon_${name}_test" sh_test - - "$pkg:daemon_test_inner" "$@"
+  RULE_TEST="$pkg:daemon_${name}_service_run" rule "$pkg:daemon_${name}_service_test" service_test - - \
+    "$pkg:daemon_test_inner" "$@"
+  rule "$pkg:daemon_${name}_service_run" sh_test - manual "$pkg:daemon_test_inner"
+}
+extra="$(named_rules named --test TestA "$inner")
+$(named_rules both --test TestA "$inner" -test.run '^TestB$$')
+$(named_rules inners "$inner" --test TestC)
+$(named_rules twice --test TestA "$inner" --test TestC)"$'\n'
+graph "$work/named.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/named.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import flag_value, go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(f"{name}{kind}={flag_value(targets[f'{package}:daemon_{name}{kind}_test'].args, '-test.run')}"
+        for name in ("named", "both", "inners", "twice") for kind in ("", "_service")))
+PY
+) || status=$?
+check "each reading of --test is the runner's" "$(is "$status:$out" \
+  '0:named=^TestA$ named_service=^TestA$ both=^TestB$ both_service=^TestB$ inners=None inners_service=None twice=^TestA$ twice_service=^TestA$')"
 extra=
 
 echo "case: the problems a run writes come back as they were written, whatever bytes they hold"
@@ -2105,6 +2135,7 @@ run_check cpu_none
 check "a part whose -test.cpu is empty runs on go test's default: exits 1" "$(is "$status" 1)"
 check "names both parts" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
+printf '//go:build alpha && beta\n\npackage daemon\n' > "$root/$dir/alpha_beta.go"
 extra=$(
   RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$'
   RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$'
@@ -2115,6 +2146,7 @@ check "names those two parts" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_ab_test and $pkg:daemon_ba_test")"
 check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
+rm "$root/$dir/alpha_beta.go"
 
 echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
 defaults
@@ -2263,6 +2295,7 @@ fi
 if [[ $group == all || $group == builds-and-resources ]]; then
 
 echo "case: rule 5 reads a part of another build or run shape as a run of its own"
+printf '//go:build basebuild\n\npackage daemon\n' > "$root/$dir/basebuild.go"
 defaults
 other_builds() {
   printf '%s\n' "$(RULE_GC_GOOPTS="$1" part daemon_noinline_test on '^(TestA)$$')" \
@@ -2282,6 +2315,7 @@ check "the control names that part and daemon_group1_test" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_noinline_test, which run it in the same build")"
 check "the control names no other part" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
+rm "$root/$dir/basebuild.go"
 
 echo "case: rule 5 reads the tests each build compiles"
 printf '//go:build race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
@@ -2315,6 +2349,68 @@ run_check smoke_tagged
 check "the control: exits 1 once both parts build with the smoke tag" "$(is "$status" 1)"
 check "the control names the two parts" \
   "$(contains "$out" "^//$dir: TestSmoke is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
+extra=
+
+echo "case: rule 5 compares a target with every other, whatever its tag is called, unless the tag changes the program"
+mkdir -p "$root/packages/daemon/internal/held"
+printf 'package held\n\nconst Name = "held"\n' > "$root/packages/daemon/internal/held/held.go"
+printf 'package daemon\n\nimport "example.com/daemon/internal/held"\n\nvar Name = held.Name\n' > "$root/$dir/daemon.go"
+tagged_a() {
+  defaults
+  extra="$(RULE_GOTAGS="$1" part daemon_other_tag_test on '^(TestA)$$')"$'\n'
+  run_check "$2"
+}
+tagged_file() {
+  printf '//go:build %s\n\npackage %s\n%s' "$1" "$2" "${4-}" > "$root/packages/daemon/internal/$3"
+}
+twice="^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_other_tag_test"
+tagged_file later daemon daemon/later_test.go $'\nimport "testing"\n\nfunc TestLater(t *testing.T) {}\n'
+for tag in later named_by_no_file; do
+  tagged_a "$tag" "tag_$tag"
+  check "a part with the tag $tag, which changes no file of the program, names an untagged part's test: exits 1" "$(is "$status" 1)"
+  check "$tag: names those two parts and nothing else" "$(is "$(grep -c . <<<"$out"):$(contains "$out" "$twice")" 1:true)"
+done
+extra="$(RULE_GOTAGS=later part daemon_other_tag_test on '^(TestB)$$')"$'\n'
+run_check tag_unskipped
+check "a part with such a tag that names a test the untagged runner does not skip: exits 1" "$(is "$status" 1)"
+check "names the runner and the part" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestB, which $pkg:daemon_other_tag_test runs by its -test.run in the same build")"
+extra="$(RULE_GOTAGS=later part daemon_other_tag_test on '^(TestLater)$$')"$'\n'
+run_check tag_own_test
+check "a part that names a test only its tag's build compiles: exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+while read -r change constraint package file; do
+  tagged_file "$constraint" "$package" "$file"
+  tagged_a later "tag_changes_$change"
+  check "the tag $change: another program, so exits 0" "$(is "$status:$out" 0:)"
+  rm "$root/packages/daemon/internal/$file"
+done <<'CHANGES'
+adds_a_file_to_the_package later daemon daemon/later.go
+adds_a_file_to_an_import later held held/later.go
+takes_a_file_out_of_an_import !later held held/plain.go
+takes_a_test_file_out !later daemon daemon/plain_test.go
+CHANGES
+tagged_file '!later' held held/plain_test.go
+tagged_a later tag_test_of_an_import
+check "a test file of an import is in no program of this package: exits 1" "$(is "$status" 1)"
+check "names the two parts" "$(contains "$out" "$twice")"
+tagged_file other daemon daemon/other.go
+for tags in later,other other,later; do
+  tagged_a "$tags" "tags_${tags/,/_}"
+  check "the tags $tags, one of which changes the program: exits 0" "$(is "$status:$out" 0:)"
+done
+extra="$(RULE_GOTAGS=later,other part daemon_other_tag_test on '^(TestA)$$')"$'\n'"$(RULE_GOTAGS=other part daemon_third_test on '^(TestA)$$')"$'\n'
+run_check tags_same_program
+check "the tag that changes nothing leaves a part with both tags in the build of the other tag: exits 1" "$(is "$status" 1)"
+check "names those two parts and nothing else" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_other_tag_test and $pkg:daemon_third_test")" 1:true)"
+tagged_file 'one || two' daemon daemon/either.go
+extra="$(RULE_GOTAGS=one part daemon_other_tag_test on '^(TestA)$$')"$'\n'"$(RULE_GOTAGS=two part daemon_third_test on '^(TestA)$$')"$'\n'
+run_check tags_same_change
+check "two tags that add one and the same file make one build: exits 1" "$(is "$status" 1)"
+check "names those two parts and nothing else" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_other_tag_test and $pkg:daemon_third_test")" 1:true)"
+rm -r "$root/packages/daemon/internal/held" "$root/$dir/daemon.go" "$root/$dir/later_test.go" "$root/$dir/other.go" "$root/$dir/either.go"
 extra=
 
 echo "case: each telemetry container part reserves 1,500 MB or more on its public target"

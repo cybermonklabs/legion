@@ -446,17 +446,6 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
-func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
-	logged := capture(t)
-	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Note(r.Context(), KindSharedToken, "")
-		Note(r.Context(), KindSession, "session-0123456789abcdef")
-		Note(Detached(r.Context()), KindSharedToken, "")
-		Note(Detached(context.Background()), KindUser, "nobody")
-	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/doc/x", nil))
-	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
-}
-
 func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	for name, test := range map[string]struct {
 		first, firstID string

@@ -438,6 +438,7 @@ func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
 }
 
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -565,6 +566,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 }
 
 func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -604,6 +606,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 var failureHead = head{"example-org", "example-repo", "42", "3333333333333333333333333333333333333333"}
 
 func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	t.Run("a KV failure", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -691,6 +694,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 }
 
 func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -744,6 +748,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -794,6 +799,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 }
 
 func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -813,6 +819,7 @@ func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 }
 
 func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -842,6 +849,7 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 }
 
 func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hang func(*writeKV) (<-chan struct{}, func())
@@ -891,6 +899,7 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 }
 
 func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -912,6 +921,7 @@ func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 }
 
 func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -945,6 +955,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 }
 
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
 		natsgo.ErrPermissionViolation, natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
@@ -969,6 +980,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)

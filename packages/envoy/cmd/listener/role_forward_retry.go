@@ -58,10 +58,11 @@ type pastWithdrawn struct {
 	keep   bus.Keep
 }
 
-func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
+func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string, resolvedAt time.Time) (contracts.Envelope, string) {
 	if p.msgID == "" {
 		return forwarded, bus.KeyedMsgID(forwarded, subject)
 	}
+	p.frame.IssuedAt = resolvedAt.UnixMilli()
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}

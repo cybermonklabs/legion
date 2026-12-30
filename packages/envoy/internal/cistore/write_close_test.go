@@ -18,6 +18,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t *testing.T) {
+	t.Parallel()
 	h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 	for _, row := range []struct {
 		name    string
@@ -28,7 +29,7 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 		{"a stopped client", (*bus.Client).Close, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			hold := testnats.StartReplyHold(t, serverURL(t))
 			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
@@ -52,8 +53,9 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 				return err
 			})
 			held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket)
-			wrote := make(chan error, 1)
+			wrote, writer := make(chan error, 1), make(chan uint64, 1)
 			go func() {
+				writer <- goroutinetest.ID()
 				wrote <- s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
 				steps <- writeStep{returned: true}
 			}()
@@ -73,13 +75,14 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 				return
 			}
 			var step writeStep
+			writerID := <-writer
 			testwait.Until(t, "the write to wait in the bus for the reconnect hook to move the store, or to arm a backoff, or to return", func() (string, bool) {
 				select {
 				case step = <-steps:
 					return fmt.Sprintf("the write stepped %+v", step), true
 				default:
 				}
-				return waitingForHandleMove()
+				return waitingForHandleMove(writerID)
 			})
 			hold.Release()
 			if step.returned {
@@ -111,12 +114,9 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 	}
 }
 
-func waitingForHandleMove() (string, bool) {
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, ".(*Store).reconnected(") {
-			header, _, _ := strings.Cut(trace, "\n")
-			return trace, strings.Contains(header, "[select")
-		}
-	}
-	return "no goroutine waits in bus.(*Client).awaitHandleMoved under the store's reconnected", false
+func waitingForHandleMove(goroutine uint64) (string, bool) {
+	trace, _ := goroutinetest.Trace(goroutine)
+	header, _, _ := strings.Cut(trace, "\n")
+	return trace, strings.Contains(header, "[select") &&
+		strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, ".(*Store).reconnected(")
 }

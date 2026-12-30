@@ -16,7 +16,7 @@ export interface BarActionProps {
   readonly icon: ReactNode;
   readonly label: string;
   readonly more?: boolean;
-  readonly onPress: () => void;
+  readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
   readonly refusal?: BarActionRefusal;
 }

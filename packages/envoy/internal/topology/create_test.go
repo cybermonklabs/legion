@@ -220,9 +220,9 @@ func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string,
 func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the request was lost with its connection")
-	errorAnswer := func(code int, errCode uint16, description string) func(string) (*nats.Msg, error) {
+	answered := func(body string) func(string) (*nats.Msg, error) {
 		return func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: fmt.Appendf(nil, `{"error":{"code":%d,"err_code":%d,"description":%q}}`, code, errCode, description)}, nil
+			return &nats.Msg{Subject: subject, Data: []byte(body)}, nil
 		}
 	}
 	for _, row := range []struct {
@@ -233,12 +233,11 @@ func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 		errCode    uint16
 	}{
 		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
-		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: []byte("not JSON")}, nil
-		}, unanswered: true},
-		{name: "temporarily unavailable", answer: errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"),
-			unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
-		{name: "an error answer", answer: errorAnswer(503, 10023, "insufficient resources"), errCode: 10023},
+		{name: "an answer that is no JSON", answer: answered("not JSON"), unanswered: true},
+		{name: "temporarily unavailable", answer: answered(temporarilyUnavailable), unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
+		{name: "peer offline", answer: answered(peerOffline), unanswered: true, errCode: reconcile.ErrCodeNoSuitablePeers},
+		{name: "insufficient storage", answer: answered(insufficientStorage), errCode: reconcile.ErrCodeNoSuitablePeers},
+		{name: "an error answer", answer: answered(`{"error":{"code":503,"err_code":10023,"description":"insufficient resources"}}`), errCode: 10023},
 		{name: "no responders", answer: func(string) (*nats.Msg, error) { return nil, nats.ErrNoResponders }, holds: nats.ErrNoResponders},
 		{name: "a denied publish", answer: func(subject string) (*nats.Msg, error) {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrPublishDenied)

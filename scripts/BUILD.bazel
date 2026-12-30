@@ -80,6 +80,7 @@ tool_harness_test(
     tags = ["x86_64"],
     tools = [
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -108,6 +109,7 @@ tool_harness_test(
     tools = [
         "jj",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -196,6 +198,21 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "merger_role_probe_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "test_probe",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/test_probe.py",
+    ],
+)
+
 tool_harness_test(
     name = "dispatch_compose_credential_live_test",
     size = "small",
@@ -251,6 +268,7 @@ with_tools_test(
         "bun",
         "bun_checkout",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "source_tree",
     ],
@@ -313,6 +331,7 @@ bun_build(
         tools = [
             "bun",
             "git",
+            "loopback_libpq",
             "postgresql",
         ],
     )
@@ -381,6 +400,7 @@ _BROKER_PROOFS = {
             "bun",
             "git",
             "jj",
+            "loopback_libpq",
             "postgresql",
             "tmux",
         ],
@@ -449,7 +469,7 @@ bun_build(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "bun",
-            "postgresql",
+            "loopback_libpq",
             "source_tree",
         ],
     )
@@ -588,22 +608,11 @@ bun_test(
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
+        "//:architecture_tree",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,

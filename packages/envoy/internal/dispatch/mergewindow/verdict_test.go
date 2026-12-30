@@ -683,11 +683,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	})
 }
 
-// TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges: each case starts from a
-// completed pass, changes one fact the verdict reads that GitHub's facts do not carry, and passes
-// again with GitHub's facts as they were; the affected verdict must change. Each fails where the
-// fact's revision is left out of the completed input (fingerprintOf), since the second pass then
-// finds the input unchanged and judges nothing.
 func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(t *testing.T) (*verdictRig, string) {

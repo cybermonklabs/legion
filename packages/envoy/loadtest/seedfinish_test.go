@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -33,7 +32,7 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	pgFile := credentialFileAt(t, "pg-url", pg+"\n")
 	tokenFile := credentialFileAt(t, "dispatch-token", token+" \t\n")
 	bothFiles := func() []string {
-		return []string{"-pg-file", pgFile, "-url", dispatchURL, "-token-file", tokenFile, "-boot-fills", "none"}
+		return []string{"-pg-file", pgFile, "-url", dispatchURL, "-token-file", tokenFile}
 	}
 	given := func(replace, with string) []string {
 		args := bothFiles()
@@ -84,65 +83,14 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	}
 }
 
-func seedFinishOn(t *testing.T, db *store.Store, bootFills string) error {
-	t.Helper()
-	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
-	return runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms", "-boot-fills", bootFills})
-}
-
-func setBootFillDone(t *testing.T, db *store.Store, fill string, done bool) {
-	t.Helper()
-	tag, err := db.Pool.Exec(t.Context(), "update public."+fill+" set done = $1", done)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("set %s.done %t: %d rows, %v; its migration inserts one", fill, done, tag.RowsAffected(), err)
-	}
-}
-
-func TestSeedFinishEndsWhereTheBuildRunsNoBootFill(t *testing.T) {
+func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 	db := storetest.Open(t)
-	for _, fill := range seedFills {
-		setBootFillDone(t, db, fill, false)
-	}
-	if err := seedFinishOn(t, db, "none"); err != nil {
-		t.Fatalf("seed-finish waited on progress rows that this build never marks done: %v", err)
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms"}); err != nil {
+		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
 	}
 	var recorder bool
 	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
 		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
-	}
-}
-
-func TestSeedFinishWaitsForEachBootFillTheBuildRuns(t *testing.T) {
-	db := storetest.Open(t)
-	for _, fill := range seedFills {
-		setBootFillDone(t, db, fill, true)
-	}
-	every := strings.Join(seedFills, ",")
-	for _, fill := range seedFills {
-		setBootFillDone(t, db, fill, false)
-		if err := seedFinishOn(t, db, every); err == nil || !strings.Contains(err.Error(), fill+" still holds 1 row not done") {
-			t.Errorf("seed-finish with %s not done: %v, want it to wait on that fill until its timeout", fill, err)
-		}
-		setBootFillDone(t, db, fill, true)
-	}
-	if err := seedFinishOn(t, db, every); err != nil {
-		t.Errorf("seed-finish with every fill done: %v", err)
-	}
-}
-
-func TestSeedFinishRefusesBootFillsItCannotWaitFor(t *testing.T) {
-	pg := []string{"-pg", "postgres://dispatch@10.139.0.3:5432/dispatch"}
-	for _, c := range []struct {
-		args []string
-		want string
-	}{
-		{nil, "-boot-fills is required"},
-		{[]string{"-boot-fills", ""}, "-boot-fills is required"},
-		{[]string{"-boot-fills", "priority_members_fill,issue_last_event_fill"}, `"issue_last_event_fill"`},
-		{[]string{"-boot-fills", "none,issue_resolved_fill"}, `"none"`},
-	} {
-		if _, err := seedFinishResolve(t, append(pg, c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("seed-finish %q: refusal %v, want one naming %s", c.args, err, c.want)
-		}
 	}
 }
