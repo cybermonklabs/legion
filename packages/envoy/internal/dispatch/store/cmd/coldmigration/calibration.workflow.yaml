@@ -45,7 +45,8 @@ jobs:
           export-go-env: 'true'
           host-go: 'true'
       - name: Build the command with the race detector, and the store's tests' server
-        run: bazel build --config=ci --@rules_go//go/config:race //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration //bazel/postgres:server
+        # The next steps start the server from its runfiles directory, which --config=ci alone does not make.
+        run: bazel build --config=ci --build_runfile_links --@rules_go//go/config:race //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration //bazel/postgres:server
       # .bazelrc's --symlink_prefix=/ leaves no bazel-bin in the checkout, so the paths come from
       # Bazel, under the race build's own configuration.
       - name: Find the command and the server's runfiles
