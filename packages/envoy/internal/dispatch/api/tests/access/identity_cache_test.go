@@ -46,7 +46,7 @@ var identityStatements = []struct {
 	pattern *regexp.Regexp
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
-	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
+	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*clock_timestamp\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
 	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }

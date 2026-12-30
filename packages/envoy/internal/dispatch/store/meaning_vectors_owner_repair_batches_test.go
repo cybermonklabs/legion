@@ -169,6 +169,10 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies == 0 || copies == 10 {
 		t.Errorf("the interrupted repair left %d of 10 copies repaired, want a part", copies)
 	}
+	testwait.Until(t, "the server to end the interrupted statement, whose lock the claim skips", func() (int, bool) {
+		running := repairCount(t, db, `select count(*) from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid() and xact_start is not null`)
+		return running, running == 0
+	})
 	repair := claimedRepair(t, ctx, db)
 	execFixture(t, ctx, db, "queue the owner again", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
 	finishTurn(t, ctx, db, repair)

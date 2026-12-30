@@ -51,7 +51,7 @@ func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 			if _, err := js.CreateConsumer(ctx, Stream, made); err != nil {
 				t.Fatal(err)
 			}
-			info, err := consumers.client.ConsumerInfo(ctx, made.Durable)
+			info, err := consumers.client.consumerInfo(ctx, made.Durable)
 			if err != nil {
 				t.Fatal(err)
 			}
