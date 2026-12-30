@@ -215,7 +215,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
-		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
 		if prepared.inspectErr != nil {
 			s.WriteHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
 		} else {
@@ -672,10 +672,9 @@ func (s *server) claimRequestKey(
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
 	pool := s.Deps.Store.Pool
-	var recovery json.RawMessage
+	var lost core.HeldRequestKey
 	for range keyedClaimTries {
 		claim = core.RequestKeyClaim{Login: login, Key: key}
-		recovery = nil
 		err := pool.QueryRow(ctx, `
 			insert into request_keys (login, idempotency_key, request_digest, method, path)
 			values ($1, $2, $3, $4, $5)
@@ -691,14 +690,17 @@ func (s *server) claimRequestKey(
 				return claim, true
 			}
 			s.RefuseKeyed(w, r, route, fmt.Errorf("claim an idempotency key: %w", err), nil)
+			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
 		held, found, err := s.readHeldRequestKey(ctx, login, key)
 		if err != nil {
 			s.RefuseKeyed(w, r, route, err, nil)
+			lost.NoteChargedSession(r.Context())
 			return claim, true
 		}
 		if !found {
+			lost = core.HeldRequestKey{}
 			continue
 		}
 		state := held.State(digest, route)
@@ -706,6 +708,7 @@ func (s *server) claimRequestKey(
 			return claim, true
 		}
 		if state == core.KeyExpired {
+			lost = core.HeldRequestKey{}
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
 				where login = $1 and idempotency_key = $2 and created_at = $4 and `+requestKeyExpired("$3")+`
@@ -715,7 +718,7 @@ func (s *server) claimRequestKey(
 			}
 			continue
 		}
-		recovery = held.Recovery
+		lost = held
 		var tag pgconn.CommandTag
 		if route.Resumes {
 			tag, err = pool.Exec(ctx, `
@@ -732,6 +735,7 @@ func (s *server) claimRequestKey(
 		}
 		if err != nil {
 			s.RefuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
+			held.NoteChargedSession(r.Context())
 			return claim, true
 		}
 		if tag.RowsAffected() == 1 {
@@ -740,7 +744,8 @@ func (s *server) claimRequestKey(
 			return claim, false
 		}
 	}
-	s.writeKeyInFlight(w, r, route, key, recovery)
+	s.writeKeyInFlight(w, r, route, key, lost.Recovery)
+	lost.NoteChargedSession(r.Context())
 	return claim, true
 }
 
@@ -750,12 +755,12 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       `+requestKeyExpired("$4")+`, answered_before_read_check
+		       `+requestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
 		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
-		&held.AnsweredBeforeReadCheck,
+		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -799,6 +804,7 @@ func (s *server) answerHeldKey(
 	}
 	tellsOfRow := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && !held.AnsweredBeforeReadCheck
 	if tellsOfRow && route.ReadsRow != nil && !route.ReadsRow(w, r) {
+		held.NoteChargedSession(r.Context())
 		return true
 	}
 	switch state {
@@ -806,6 +812,7 @@ func (s *server) answerHeldKey(
 		s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyReused,
 			"%s %q was already used for a different request; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key), nil)
+		return true
 	case core.KeyRecovered:
 		stored := held.StoredSuccess()
 		if stored != nil && !route.Resumes {
@@ -813,7 +820,7 @@ func (s *server) answerHeldKey(
 			var err error
 			if held, ended, err = s.heldAnswerNow(r, held); err != nil {
 				s.RefuseKeyed(w, r, route, err, nil)
-				return true
+				break
 			}
 			stored = held.StoredSuccess()
 			if ended {
@@ -831,6 +838,7 @@ func (s *server) answerHeldKey(
 	default:
 		return false
 	}
+	held.NoteChargedSession(r.Context())
 	return true
 }
 
@@ -902,17 +910,18 @@ func (s *server) answerFromKeyAlone(
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
-	var freed json.RawMessage
 	if found {
 		state := held.State(prepared.digest, route)
 		if s.answerHeldKey(w, r, key, held, state, route) {
 			return
 		}
 		if state == core.KeyAbandoned {
-			freed = held.Recovery
+			unanswered(w, false, held.Recovery)
+			held.NoteChargedSession(r.Context())
+			return
 		}
 	}
-	unanswered(w, false, freed)
+	unanswered(w, false, nil)
 }
 
 func (s *server) writeKeyFreed(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, recovery json.RawMessage) {
@@ -1121,9 +1130,10 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $8
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, claim.CreatedAt, answeredBeforeReadCheck); err != nil {
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
+		       charged_session = nullif($7, ''), answered_before_read_check = $8
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
@@ -1145,7 +1155,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 	}
 }
 
-func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool) store.BeforeCommit {
+func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
 			return nil
@@ -1159,12 +1169,12 @@ func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool) s
 					  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
 				) as yes
 			), marked as (
-				update request_keys set committed_at = coalesce(committed_at, now())
-				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and (select yes from wrote)
+				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)
 				returning 1
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).Scan(&wrote, &marked); err != nil {
+		`, claim.Login, claim.Key, claim.Attempt, chargedSession(), claim.CreatedAt).Scan(&wrote, &marked); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
