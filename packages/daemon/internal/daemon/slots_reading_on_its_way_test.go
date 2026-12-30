@@ -40,6 +40,7 @@ func newOnItsWayRig(t *testing.T) *onItsWayRig {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: onItsWayHolder, Index: 0, AdmittedAt: r.before(3 * time.Hour)})
 	})
 	r.openTrees("LEGION", onItsWayHolder)
+	r.published(r.cfg.Project, r.now)
 	return r
 }
 
