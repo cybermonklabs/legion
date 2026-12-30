@@ -43,14 +43,15 @@ Replace terms the person may not know with plain words or define them in plain w
   Link each record you name with words that describe it.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
-  When removing an item is a real choice, offer it as an option and state the consequence.
+  If the decision is how to keep, route or repair an item and the person can delete it, give them a `Delete the item` option.
+  Say what the item will stop doing if they choose deletion.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
   Approval of a design does not replace the person's approval of the exact public write.
   Use no fixed count unless your role prompt requires one.
-  Leave options empty for an open-ended question only if removal is unavailable.
-  If the person must choose which items to remove, give them a removal option and let them name the items in their reply.
+  Leave options empty for an open-ended question unless deletion is a real choice.
+  If the person must choose which items to delete, offer deletion and let them name the items in their reply.
 
 - **Requested act.** Say what only the person can do, its effect and how to do it.
   Leave the options empty or offer `Done` and `Can't` as completion responses, not alternative decisions.
