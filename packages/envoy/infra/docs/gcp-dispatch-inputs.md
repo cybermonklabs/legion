@@ -1107,8 +1107,9 @@ read one GitHub repository through the broker. The reader uses the token project
 Use an `envoyImage` that supports broker-backed GitHub reads, including for deployments that
 only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
 Leave the primary App private-key inputs unset.
-Use HTTPS, or use HTTP on a loopback host.
+The URL must name a DNS host or IP address. Use HTTPS, or use HTTP on a loopback host.
 Omit the port for the scheme's default, or specify a port from 1 to 65535.
+Kubernetes environment substitutions in the URL are refused.
 Use a token audience without whitespace or control characters.
 The component validates the inputs before rendering resources. The broker checks the account
 binding and profile policy when Dispatch requests credentials.

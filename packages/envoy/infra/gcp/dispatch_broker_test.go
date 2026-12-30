@@ -240,9 +240,20 @@ func TestDispatchGitHubReaderBrokerURLPorts(t *testing.T) {
 		{"highest", dispatchBrokerURL + ":65535", false},
 		{"loopback", "http://127.0.0.1:8765", false},
 		{"IPv6 loopback", "http://[::1]:65535", false},
+		{"first", dispatchBrokerURL + ":1", false},
+		{"IPv6 omitted port", "https://[2001:db8::1]", false},
+		{"IPv6 with scope", "https://[fe80::1%25eth0]:443", false},
+		{"IPv6 loopback with scope", "http://[::1%25lo]:8765", false},
+		{"named loopback", "http://LOCALHOST", false},
+		{"internationalized host", "https://bücher.example", false},
+		{"private DNS name with underscore", "https://broker_read.internal", false},
+		{"absolute DNS name", "https://BROKER.example.", false},
+		{"IPv4 HTTPS", "https://192.0.2.1:443", false},
 		{"zero", dispatchBrokerURL + ":0", true},
 		{"above range", dispatchBrokerURL + ":65536", true},
 		{"IPv6 above range", "http://[::1]:65536", true},
+		{"empty port", dispatchBrokerURL + ":", true},
+		{"IPv6 empty port", "https://[2001:db8::1]:", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inputs := dispatchGitHubReaderInputs()
@@ -257,6 +268,71 @@ func TestDispatchGitHubReaderBrokerURLPorts(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.brokerURL, appEnv(t, m)["DISPATCH_AGENT_SECRETS_URL"])
+		})
+	}
+}
+
+func TestDispatchGitHubReaderBrokerURLAuthority(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, brokerURL string
+	}{
+		{"missing authority", "https://"},
+		{"port only", "https://:443"},
+		{"empty host and port", "https://:"},
+		{"HTTP port only", "http://:443"},
+		{"empty bracketed host", "https://[]"},
+		{"empty bracketed host with port", "https://[]:443"},
+		{"soft hyphen normalizes to no host", "https://\u00ad:443"},
+		{"zero width space normalizes to no host", "https://\u200b:443"},
+		{"Unicode dot normalizes to DNS root", "https://\u3002:443"},
+		{"empty DNS label", "https://broker..example"},
+		{"unmatched closing bracket", "https://broker]:443"},
+		{"extra closing bracket in IPv6 scope", "https://[::1%25eth]]:443"},
+		{"escaped closing bracket in IPv6 scope", "https://[::1%25eth%5D]:443"},
+		{"quote in IPv6 scope", "http://[::1%25eth%22]:8765"},
+		{"space in IPv6 scope", "http://[::1%25eth%20]:8765"},
+		{"opening angle bracket in IPv6 scope", "http://[::1%25eth%3C]:8765"},
+		{"closing angle bracket in IPv6 scope", "http://[::1%25eth%3E]:8765"},
+		{"extra percent delimiter in IPv6 scope", "http://[::1%25%25]:8765"},
+		{"scope left in outgoing authority", "http://[::1%2525lo%25]:8765"},
+		{"unbracketed IPv6", "https://2001:db8::1"},
+		{"bracketed name", "https://[broker.example.invalid]:443"},
+		{"host environment expansion", "https://$(BROKER_HOST)"},
+		{"IPv6 zone environment expansion", "https://[fe80::1%25$(INTERFACE)]"},
+		{"IPv6 zone double dollar expansion", "https://[fe80::1%25eth$$]:443"},
+		{"nonnumeric port", dispatchBrokerURL + ":word"},
+		{"remote HTTP", "http://broker.example.invalid:443"},
+		{"userinfo", "https://user:password@broker.example.invalid"},
+		{"query", dispatchBrokerURL + "?sentinel=credential"},
+		{"empty query", dispatchBrokerURL + "?"},
+		{"fragment", dispatchBrokerURL + "#sentinel"},
+		{"empty fragment", dispatchBrokerURL + "#"},
+		{"path", dispatchBrokerURL + "/broker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := dispatchGitHubReaderInputs()
+			inputs["agentSecretsUrl"] = property.New(tc.brokerURL)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, "agentSecretsUrl")
+			require.NotContains(t, err.Error(), tc.brokerURL)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestDispatchRelayOnlyRetainsItsBrokerURLInputs(t *testing.T) {
+	t.Parallel()
+	for _, legacyURL := range []string{"https://:443", dispatchBrokerURL + ":0", "http://secrets.default.svc.cluster.local:65536"} {
+		t.Run(legacyURL, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["agentSecretsUrl"] = property.New(legacyURL)
+			inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+			m, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, legacyURL, env["DISPATCH_AGENT_SECRETS_URL"])
+			require.NotContains(t, env, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
 		})
 	}
 }

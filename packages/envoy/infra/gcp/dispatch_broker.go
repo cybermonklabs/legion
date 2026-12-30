@@ -1,12 +1,17 @@
 package gcp
 
 import (
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/net/http/httpguts"
+	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -18,6 +23,7 @@ import (
 const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
 
 var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
+var dispatchGitHubReadBrokerLabel = regexp.MustCompile(`^[a-zA-Z0-9_]([-a-zA-Z0-9_]*[a-zA-Z0-9_])?$`)
 
 type dispatchBroker struct {
 	url, proxyURL, caConfigMap, serviceAccount string
@@ -76,9 +82,6 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if args.Hostname == "default" {
 		return dispatchGitHubRead{}, core.InputErrorf("hostname", "hostname must name a dedicated Kubernetes service account for broker-backed GitHub reads")
 	}
-	if !cipherclient.TrustedBrokerURL(args.AgentSecretsUrl) {
-		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads")
-	}
 	if args.AppPrivateKeySecretName != "" || args.AppPrivateKeySecretKey != "" {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile cannot be used with a GitHub App private key")
 	}
@@ -110,6 +113,53 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 		}
 	}
 	return read, nil
+}
+
+func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
+	if strings.Contains(raw, "$(") || strings.Contains(raw, "$$") {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must not contain Kubernetes environment expansion syntax for broker-backed GitHub reads (not echoed)")
+	}
+	if !validDispatchGitHubReadBrokerHost(parsed) {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address for broker-backed GitHub reads (not echoed)")
+	}
+	if !cipherclient.TrustedBrokerURL(raw) {
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
+	}
+	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must omit the port or specify a port from 1 to 65535 for broker-backed GitHub reads (not echoed)")
+		}
+	}
+	return nil
+}
+
+func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
+	authority, err := httpguts.PunycodeHostPort(parsed.Host)
+	if err != nil || !httpguts.ValidHostHeader(authority) {
+		return false
+	}
+	host := parsed.Hostname()
+	if strings.HasPrefix(parsed.Host, "[") {
+		_, _, err := net.SplitHostPort(net.JoinHostPort(host, "0"))
+		return err == nil && strings.Count(host, "%") <= 1
+	}
+	if strings.ContainsFunc(host, func(c rune) bool { return c > unicode.MaxASCII }) {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return false
+		}
+		host = ascii
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) > 63 || !dispatchGitHubReadBrokerLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }
 
 func refuseDispatchGitHubProfile(input, profile string) error {

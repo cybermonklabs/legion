@@ -1821,9 +1821,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if urlCarriesExtras(agentSecretsURL, parsed) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
-		if port := parsed.Port(); githubRead.profile != "" && port != "" {
-			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-				return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must omit the port or specify a port from 1 to 65535 for broker-backed GitHub reads (not echoed)")
+		if githubRead.profile != "" {
+			if err := refuseDispatchGitHubReadBrokerURL(agentSecretsURL, parsed); err != nil {
+				return dispatchSettings{}, err
 			}
 		}
 	}
