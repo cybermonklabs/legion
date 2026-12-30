@@ -807,10 +807,14 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
     const first = await read(restarted.answered("_INBOX.fallback")?.earlier, "_INBOX.first-page")
     expect(placed(first.frames)).toEqual([{ at: at + 4_001, id: "u:late" }])
     const second = await read(first.earlier, "_INBOX.second-page")
-    expect(placed(second.frames)).toEqual([{ at: at + 4_000, id: "u:newer" }])
-    const third = await read(second.earlier, "_INBOX.third-page")
-    expect(placed(third.frames)).toEqual([{ at, id: "u:older" }])
-    expect(third.earlier).toBeUndefined()
+    const third = second.earlier === undefined
+      ? undefined
+      : await read(second.earlier, "_INBOX.third-page")
+    expect(placed([...(third?.frames ?? []), ...second.frames])).toEqual([
+      { at, id: "u:older" },
+      { at: at + 4_000, id: "u:newer" },
+    ])
+    expect(third?.earlier).toBeUndefined()
 
     await restarted.control(SESSION, watchRequest)
     await restarted.control(SESSION, replayRequest, "_INBOX.restored-after")

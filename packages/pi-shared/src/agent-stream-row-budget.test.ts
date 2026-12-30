@@ -371,9 +371,7 @@ test.each(["batch", "unwatched", "watched"] as const)(
     published.length = 0;
     const { messages, reads } = countedReplies(1_000, "out of range");
     if (path === "batch") {
-      Reflect.apply(stream.commitBatch, stream, [
-        SUBJECT, messages, () => undefined, (raw: IdentifiedReply) => ({ at: raw.timestamp }),
-      ]);
+      stream.commitBatch(SUBJECT, messages, () => undefined, (raw) => ({ at: raw.timestamp }));
     } else {
       if (path === "unwatched") now += 1_000_000;
       for (const raw of messages) {
@@ -436,4 +434,70 @@ test("T17 a watched batch without history publishes older rows that cannot be pa
     rows.map(({ streamId }) => streamId)
   );
   expect(stream.retained().rows.count).toBe(200);
+});
+
+test.each(["batch", "restore", "restoreHistory"] as const)(
+  "T4 %s evicts a previously held row older than the first refusal",
+  async (mode) => {
+    const old = row("old", 1, "was already held");
+    const refused = row("refused", 2, "r".repeat(900));
+    const newest = row("newest", 3, "new");
+    const transcript = [old, refused, newest];
+    const budget = replyCharge(refused) + replyCharge(newest) - 1;
+    expect(replyCharge(refused)).toBeLessThan(budget);
+    const stream = publisher(budget);
+    start(stream, transcript);
+    journal(stream, old);
+    if (mode === "batch") stream.commitBatch(SUBJECT, [refused, newest], () => undefined);
+    if (mode === "restore") stream.restore(transcript);
+    if (mode === "restoreHistory") {
+      await stream.restoreHistory(materializedHistory(transcript), Infinity, () => true);
+    }
+    const replay = stream.replay(SESSION);
+    expect(ids(replay.frames)).toEqual(["newest"]);
+    expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
+  }
+);
+
+test("T4 an unreadable attached history cannot justify evicting an older retained row", () => {
+  const failures: string[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    failed: (_, kind) => failures.push(kind),
+    ringBytes: replyCharge(row("big", 2, "g".repeat(900))) - 1,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => undefined });
+  stream.noteViewer();
+  journal(stream, row("kept", 1, "previous"));
+  journal(stream, row("big", 2, "g".repeat(900)));
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["kept"]);
+  expect(stream.replay(SESSION).earlier).toBeNull();
+  expect(failures).toEqual(["row-over-budget"]);
+});
+
+test("T17 skips redundant ordinary commits but keeps the last new fixed-key note", () => {
+  const prior = row("same", 1, "first accepted content");
+  const later = row("same", 2, "repeat with no id");
+  const note = (sourceEntryId: string, content: string, timestamp: number) => ({
+    content, sourceEntryId, id: "omp:dispatch-first", role: "event", note: true, origin: "dispatch", timestamp,
+  });
+  const rows = [prior, later, note("a", "old note", 3), note("b", "new note", 4)];
+  const stream = publisher(4 * historyBytes);
+  start(stream, rows);
+  const visited: unknown[] = [];
+  stream.commitBatch(SUBJECT, rows, (raw) => {
+    visited.push(raw);
+    return raw === prior ? "first-id" : undefined;
+  });
+  expect(visited).toEqual(rows);
+  const [ordinary, instructions] = stream.replay(SESSION).frames.filter((frame) => frame.kind === "message");
+  expect(ordinary?.message).toMatchObject({
+    dispatchMessageId: "first-id", parts: [{ type: "text", text: "first accepted content" }],
+  });
+  expect(instructions?.message.parts).toEqual([
+    { type: "text", text: "dispatch:" },
+    { type: "text", text: "new note" },
+  ]);
 });

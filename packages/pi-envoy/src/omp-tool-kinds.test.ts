@@ -9,7 +9,7 @@ import {
 import { ROW_FIXED_BYTES } from "@legion/pi-shared/agent-stream";
 import type { AgentStreamToolOutcome } from "@legion/pi-shared/agent-stream-tools";
 import { type DefaultTreeAdapterMap, parse } from "parse5";
-import { latestPlan } from "./agent-stream-work";
+import { latestPlan, planOfPhases } from "./agent-stream-work";
 import { askFormView, askFormViewOf } from "./ask-form-question";
 import { ompCallView, ompResultView, ompToolDescriber, ompToolKind } from "./omp-tool-kinds";
 
@@ -652,7 +652,7 @@ test("the plan index retains fixed facts per row for both small and large cold s
     for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
     return heapStats().heapSize;
   };
-  const measure = async (chars: number) => {
+  const measure = async (chars: number, retainSnapshots = false) => {
     const branch = Array.from({ length: count }, (_, index) =>
       todoResult(`plan-${index}`, [
         {
@@ -673,17 +673,35 @@ test("the plan index retains fixed facts per row for both small and large cold s
         changes: [{ content: expect.stringMatching(/^0/), from: "completed" }],
       });
     };
+    const legacySnapshots = new WeakMap<object, ReturnType<typeof planOfPhases>>();
     const before = heapBytes();
     render();
+    if (retainSnapshots) {
+      for (const entry of branch) {
+        legacySnapshots.set(entry, planOfPhases(entry.message.details.phases));
+      }
+    }
     await setImmediate();
     const after = heapBytes();
     render();
+    expect(branch).toHaveLength(count);
+    expect(
+      branch.filter((entry) => legacySnapshots.has(entry)).length,
+      "the legacy weak keys must still be reachable after collection"
+    ).toBe(retainSnapshots ? count : 0);
     return after - before;
   };
   await measure(1);
   const small = await measure(1);
   const large = await measure(200_000);
-  expect(large - small).toBeLessThanOrEqual(ROW_FIXED_BYTES * count);
+  const controlSmall = await measure(1, true);
+  const controlLarge = await measure(200_000, true);
+  const allowance = ROW_FIXED_BYTES * count;
+  const normal = large - small;
+  const legacy = controlLarge - controlSmall;
+  console.log("T6(d)", { normal, legacy, allowance });
+  expect(legacy).toBeGreaterThan(allowance);
+  expect(normal).toBeLessThanOrEqual(allowance);
 });
 
 test("the describer gives a call its kind and view, and a result its view", () => {

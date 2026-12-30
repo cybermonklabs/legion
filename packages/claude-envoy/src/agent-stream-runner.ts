@@ -143,6 +143,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const control = controlSubscription({
     connection,
     session: () => session,
+    replyGeneration: () => publisher.generation,
     ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
@@ -676,7 +677,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     lastStepIndex = undefined
     stream.reset()
     if (sameSubject) {
-      publisher.resetConversation()
+      publisher.resetConversation(true)
       publisher.replaceConversation(framesSubject())
       reannounce = true
       publishSettings()

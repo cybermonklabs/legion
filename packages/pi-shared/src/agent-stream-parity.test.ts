@@ -118,14 +118,18 @@ function harness(
       callback.run();
     },
     replay(label: string) {
-      const reply = publisher.replay(SESSION);
-      capture(label, "reply", JSON.stringify(reply));
+      const method = Reflect.get(publisher, "requestReplay");
+      const wire: unknown = typeof method === "function" ? Reflect.apply(method, publisher, [SESSION]) : undefined;
+      const reply = typeof wire === "string" ? (JSON.parse(wire) as ReturnType<typeof publisher.replay>) : publisher.replay(SESSION);
+      capture(label, "reply", typeof wire === "string" ? wire : JSON.stringify(reply));
       return reply;
     },
     async page(label: string, before: string): Promise<AgentStreamHistoryPage> {
-      const reply = await publisher.history(SESSION, before);
+      const method = Reflect.get(publisher, "historyReply");
+      const wire: unknown = typeof method === "function" ? await Reflect.apply(method, publisher, [SESSION, before]) : undefined;
+      const reply = typeof wire === "string" ? (JSON.parse(wire) as AgentStreamHistoryPage) : await publisher.history(SESSION, before);
       ok(reply, `${scenario}/${label}: expected a history reply`);
-      capture(label, "reply", JSON.stringify(reply));
+      capture(label, "reply", typeof wire === "string" ? wire : JSON.stringify(reply));
       return reply;
     },
   };
@@ -414,12 +418,19 @@ async function denseScenario(trace: TraceEntry[]) {
     ok(Buffer.byteLength(JSON.stringify(widest)) <= FRAME_LIMIT, `dense-in-limit/${index + 1}: widest frame fits`);
     step(`journal/${index + 1}`, 1, () => publisher.record(SUBJECT, row, false, undefined, "journal"));
   }
+  const retained = Reflect.get(publisher, "retainedRows");
+  if (typeof retained === "function") {
+    strictEqual(Array.from(Reflect.apply(retained, publisher, [])).length, messages.length,
+      "dense-in-limit: every recorded row stays inside the count and byte limits");
+  }
   replay("replay");
   let cursor = TAIL;
   for (const index of [3, 2, 1]) {
     const label = `history-page/${index}`;
     const reply = await page(label, cursor);
     strictEqual(reply.frames.length, 1, `dense-in-limit/${label}: expected one complete row`);
+    ok(reply.frames.every((frame) => frame.seq !== AGENT_STREAM_TRANSCRIPT_SEQ),
+      `dense-in-limit/${label}: byte eviction must not make any row fall back to the transcript`);
     if (index > 1) cursor = earlier(reply, `dense-in-limit/${label}`);
     else strictEqual(reply.earlier, undefined, `dense-in-limit/${label}: expected the last page`);
   }

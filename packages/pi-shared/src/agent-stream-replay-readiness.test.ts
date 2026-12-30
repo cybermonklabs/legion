@@ -98,3 +98,23 @@ test("T15d repeated expiry and overflow subscribe to each readiness promise once
     await Promise.resolve();
     expect(notices).toHaveLength(1);
   }));
+
+test("T15d replacing a conversation after an empty replay still sends a newer recovery notice", () =>
+  fixture(async ({ stream, notices, expire }) => {
+    stream.noteViewer();
+    stream.publishState(SUBJECT);
+    const previous = notices[0];
+    if (previous === undefined) throw new Error("Expected the old replay watermark");
+    const old = Promise.withResolvers<void>();
+    const expired = request(stream, old.promise);
+    expire();
+    expect(frames(await expired)).toEqual([]);
+    expect(notices).toEqual([previous]);
+
+    stream.replaceConversation(SUBJECT, [assistant(2, "new conversation")]);
+    old.resolve();
+    await Promise.resolve();
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toBeGreaterThan(previous);
+    expect(ids(stream.replay(SESSION).frames)).toEqual(["a2"]);
+  }));

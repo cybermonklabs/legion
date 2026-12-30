@@ -145,20 +145,32 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
-const noteAnchors = new WeakMap<object, string | null>();
-
-export function seedRuntimeNoteAfter(raw: unknown, after: string | undefined): void {
-  const entry = fields(raw);
-  if (entry?.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return;
-  noteAnchors.set(entry, after === undefined ? null : Buffer.from(after, "utf16le").toString("utf16le"));
+interface RuntimeNoteFact {
+  readonly shown: boolean;
+  readonly after?: string;
 }
 
-function noteAfter(entry: Record<string, unknown>): string | undefined {
+const noteFacts = new WeakMap<object, RuntimeNoteFact>();
+
+export function seedRuntimeNote(raw: unknown, fact: RuntimeNoteFact): void {
+  const entry = fields(raw);
+  if (entry?.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return;
+  noteFacts.set(entry, {
+    shown: fact.shown,
+    ...(fact.after === undefined ? {} : { after: Buffer.from(fact.after, "utf16le").toString("utf16le") }),
+  });
+}
+
+function noteFact(entry: Record<string, unknown>): RuntimeNoteFact | undefined {
   if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
-  const known = noteAnchors.get(entry);
-  if (known !== undefined) return known ?? undefined;
-  seedRuntimeNoteAfter(entry, runtimeContextRecord(entry)?.after);
-  return noteAnchors.get(entry) ?? undefined;
+  const known = noteFacts.get(entry);
+  if (known !== undefined) return known;
+  const record = runtimeContextRecord(entry);
+  seedRuntimeNote(entry, {
+    shown: record !== undefined,
+    ...(record?.after === undefined ? {} : { after: record.after }),
+  });
+  return noteFacts.get(entry);
 }
 
 function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
@@ -246,7 +258,7 @@ export function runtimeTranscriptOrder(
   for (let index = start; index < branch.length; index += 1) {
     const raw = branch[index];
     const entry = fields(raw);
-    const after = entry === undefined ? undefined : noteAfter(entry);
+    const after = entry === undefined ? undefined : noteFact(entry)?.after;
     if (after !== undefined) {
       if (first === -1) first = index;
       waiting ??= new Map();
@@ -771,6 +783,7 @@ function transcriptEvent(
       readBackgroundJobs: () => asyncResultJobs(entry),
     }),
     ...(hiddenWhenEmpty && { hiddenWhenEmpty }),
+    ...(entry.customType === RUNTIME_CONTEXT_ENTRY && { knownHidden: () => noteFacts.get(entry)?.shown === false }),
     ...(note && { note, sourceEntryId: id }),
     get content(): ConversationContent {
       return readContent();
@@ -836,7 +849,7 @@ function projectEntry(
 
 export function placedByWholeBranch(entry: unknown): boolean {
   const value = fields(entry);
-  return value !== undefined && noteAfter(value) !== undefined;
+  return value !== undefined && noteFact(value)?.after !== undefined;
 }
 
 export interface TranscriptProjection {

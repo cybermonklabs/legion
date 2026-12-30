@@ -15,6 +15,7 @@ const IMAGE_PIECE_CHARS =
 const DETAIL_IMAGE_SLOTS = 2 * AGENT_STREAM_LIMITS.images;
 const PICTURE_HOLD_COUNT = 2 * AGENT_STREAM_LIMITS.images;
 const PICTURE_HOLD_BYTES = 12 * AGENT_STREAM_LIMITS.historyBytes;
+const PICTURE_NORMALIZE_CHARS = (PICTURE_HOLD_BYTES / 3) * 4;
 const PICTURE_ENTRY_BYTES = 512;
 const PICTURE_OWNER_BYTES = 64;
 const OMITTED_IMAGE = Symbol();
@@ -102,8 +103,15 @@ function canonicalBase64Bytes(data: string): number | undefined {
 function paddedBase64(data: string): { data: string; bytes: number } | undefined {
   const bytes = canonicalBase64Bytes(data);
   if (bytes !== undefined) return { data, bytes };
-  const padded = Buffer.from(data, "base64").toString("base64");
-  if (padded === "" || padded.replace(/=+$/u, "") !== data.replace(/\s/gu, "").replace(/=+$/u, "")) {
+  if (data.length > PICTURE_NORMALIZE_CHARS) {
+    let encodedChars = 0;
+    for (const char of data) {
+      if (!/\s/u.test(char) && ++encodedChars > PICTURE_NORMALIZE_CHARS) return undefined;
+    }
+  }
+  const compact = data.replace(/\s/gu, "");
+  const padded = Buffer.from(compact, "base64").toString("base64");
+  if (padded === "" || padded.replace(/=+$/u, "") !== compact.replace(/=+$/u, "")) {
     return undefined;
   }
   const padding = padded.endsWith("==") ? 2 : padded.endsWith("=") ? 1 : 0;

@@ -501,12 +501,17 @@ describe("an image in an Oh My Pi conversation", () => {
     const limit = held + picture.encoded / 2;
     const rowsKept = async () => {
       const { stream } = harness();
-      attached(stream);
+      let transcript: readonly unknown[] | undefined;
+      stream.attachHistory(SESSION, {
+        read: () => transcript === undefined ? undefined : materializedHistory(transcript),
+      });
+      stream.noteViewer();
       publishers.push(stream);
       const keep = () => {
         const rows = [1, 2, 3, 4].map((at) =>
           rowOf(at, randomBytes(picture.bytes).toString("base64"))
         );
+        if (way !== "reports") transcript = rows;
         if (way === "restores") stream.restore(rows);
         else {
           const source = way === "commits" ? "journal" : undefined;
@@ -515,6 +520,7 @@ describe("an image in an Oh My Pi conversation", () => {
       };
       const before = await settledHeap();
       keep();
+      transcript = undefined;
       const kept = (await settledHeap()) - before;
       const listedSizes = stream
         .replay(SESSION)

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { readAgentStreamImagePiece } from "@legion/contracts";
@@ -271,4 +271,48 @@ test("T9 a late transcript read does not release a replacement row's picture", a
   released.resolve();
   await reading;
   expect(holdBytes(stream)).toBe(size);
+});
+
+test("T9 a positioned result owns a hold until the attached source can verify it", async () => {
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const size = 48;
+  const raw = toolResult(1, size);
+  const secret = new Uint8Array(32);
+  stream.attachHistory(SESSION, { read: () => undefined }, () => false, secret);
+  stream.noteViewer();
+  expect(stream.record(SUBJECT, raw, false, undefined, { at: 10 })).toBe(true);
+  const cursor = replayToolResult(stream, raw.toolCallId).result.images?.[0]?.cursor;
+  if (cursor === undefined) throw new Error("The positioned result did not list a cursor");
+  expect(holdBytes(stream)).toBe(size);
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, size));
+
+  stream.record(SUBJECT, raw, false, undefined, "journal");
+  stream.attachHistory(SESSION, { read: () => materializedHistory([raw]) }, () => false, secret);
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(1, size));
+  expect(holdBytes(stream)).toBe(0);
+  stream.attachHistory(SESSION, { read: () => undefined }, () => false, secret);
+  const noSource = replayToolResult(stream, raw.toolCallId).result;
+  expect(noSource.images).toBeUndefined();
+  expect(noSource.imagesOmitted).toBe(1);
+});
+
+test("T9 refuses an oversized noncanonical picture before starting a normalization copy", () => {
+  const { stream } = harness();
+  const size = 6 * 1024 * 1024 + 1;
+  const data = pictureBytes(1, size).toString("base64").replace(/=+$/u, "");
+  const raw = toolResult(1, 48);
+  const result = { ...raw, details: { images: [{ data, mimeType: "image/png" }] } };
+  const from = spyOn(Buffer, "from");
+  try {
+    stream.record(SUBJECT, result, false);
+    expect(from.mock.calls.some((args) => args[0] === data)).toBe(false);
+    expect(holdBytes(stream)).toBe(0);
+    expect(replayToolResult(stream, raw.toolCallId).result.imagesOmitted).toBe(1);
+  } finally {
+    from.mockRestore();
+  }
 });

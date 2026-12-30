@@ -18,6 +18,7 @@ const RESUBSCRIBE_MS = 1_000
 export interface ControlSubscriptionOptions {
   readonly connection: ChannelConnection
   readonly session: () => string
+  readonly replyGeneration?: () => number
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
   readonly warn: (text: string) => void
@@ -63,8 +64,13 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
   ): Promise<void> => {
     const current = (): boolean =>
       !stopped && subscription === taken && connection === on && options.session() === forSession
-    const send = (reply: string, answer: string | undefined, answered?: () => void): void => {
-      if (answer !== undefined && current() && !on.isClosed()) {
+    const send = (
+      reply: string,
+      answer: string | undefined,
+      generation: number | undefined,
+      answered?: () => void,
+    ): void => {
+      if (answer !== undefined && current() && !on.isClosed() && generation === options.replyGeneration?.()) {
         on.publish(reply, encoder.encode(answer))
         answered?.()
       }
@@ -93,19 +99,21 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           if (options.history !== undefined && reply !== undefined && reply !== "") {
             const history = parseAgentStreamHistoryRequest(parsed)
             if (history !== null) {
+              const generation = options.replyGeneration?.()
               void options
                 .history(history, forSession)
-                .then((answer) => send(reply, answer))
+                .then((answer) => send(reply, answer, generation))
                 .catch(warnControl)
               continue
             }
           }
           if (request.type !== "replay" && request.type !== "watch") continue
+          const generation = options.replyGeneration?.()
           const answer = options.answer(request, reply !== undefined, forSession)
           if (reply === undefined || answer === undefined) continue
           const answered = (): void => options.answered?.(forSession)
-          if (typeof answer === "string") send(reply, answer, answered)
-          else void answer.then((value) => send(reply, value, answered)).catch(warnControl)
+          if (typeof answer === "string") send(reply, answer, generation, answered)
+          else void answer.then((value) => send(reply, value, generation, answered)).catch(warnControl)
         } catch (error) {
           warnControl(error)
         }

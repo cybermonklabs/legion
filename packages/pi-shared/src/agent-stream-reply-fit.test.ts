@@ -24,12 +24,13 @@ async function historyWire(history: History, session: string, before: string): P
   return JSON.stringify(await history.history(session, before));
 }
 
-function fixture() {
+function fixture(replyBytes = LIMIT) {
   let metadata: TranscriptSources = { kind: "none" };
   const failures: string[] = [];
   const stream = new AgentStreamPublisher({
     now: () => 1_000,
     publish: () => undefined,
+    replyBytes,
     transcriptSources: () => metadata,
     failed: (_, reason) => failures.push(reason),
   });
@@ -104,4 +105,26 @@ test("T3 a child page retains its cursor prefix after the whole-reply trim", asy
   } finally {
     children.clear();
   }
+});
+
+test("T3 reduces source metadata before throwing away the only pageable row", async () => {
+  const { stream, setMetadata } = fixture();
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) }, () => false, SECRET);
+  stream.noteViewer();
+  stream.record(SUBJECT, assistant(1, "the only row on the page"), false);
+  setMetadata(LIMIT);
+  const reply = JSON.parse(required(await historyWire(stream, SESSION, TAIL)));
+  expect(ids(reply.frames)).toEqual(["a1"]);
+  expect(reply.earlier).not.toBe(TAIL);
+  expect(reply.transcriptSources).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
+});
+
+test("T3 refuses a nonempty page when the one remaining row cannot advance the cursor within the limit", async () => {
+  const { stream, failures, setMetadata } = fixture(130);
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) }, () => false, SECRET);
+  stream.noteViewer();
+  stream.record(SUBJECT, assistant(1, "a page of bounded rows"), false);
+  setMetadata(90);
+  expect(await stream.historyReply(SESSION, TAIL)).toBeUndefined();
+  expect(failures).toEqual(["reply-envelope"]);
 });

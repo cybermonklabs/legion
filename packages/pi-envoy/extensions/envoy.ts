@@ -457,7 +457,7 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
-  seedRuntimeNoteAfter,
+  seedRuntimeNote,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
@@ -6609,7 +6609,12 @@ function installAgentStream(
           const before = manager.getLeafId?.();
           pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
           const leaf = manager.getLeafId?.();
-          if (leaf != null && leaf !== before) seedRuntimeNoteAfter(manager.getEntry?.(leaf), after);
+          if (leaf != null && leaf !== before) {
+            seedRuntimeNote(manager.getEntry?.(leaf), {
+              shown: true,
+              ...(after === undefined ? {} : { after }),
+            });
+          }
         } catch (error) {
           logger.warn("envoy: could not record a runtime context event", {
             error: messageFor(error),

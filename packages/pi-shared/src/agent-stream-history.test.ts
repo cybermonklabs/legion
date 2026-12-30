@@ -30,7 +30,7 @@ import {
   type AgentStreamHistoryRead,
   AgentStreamPublisher,
 } from "./agent-stream";
-import { HistoryFrames } from "./agent-stream-history";
+import { HistoryFrames, historyCursor } from "./agent-stream-history";
 
 const SUBJECT = "agentstream.session.frames";
 const { historyBytes, historyMessages, partChars } = AGENT_STREAM_LIMITS;
@@ -148,11 +148,11 @@ test.each(["replay", "ring page"])(
       stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
       stream.restore(rows);
       stream.noteViewer();
-      expect(reads).toEqual([]);
+      expect(reads).toEqual(typed ? ["result"] : []);
       const replay = stream.replay(SESSION);
       if (surface === "replay") return { first: replay, stream };
       expect(ids(replay.frames)).toEqual(["e:anchor"]);
-      expect(reads).toEqual([]);
+      expect(reads).toEqual(typed ? ["result"] : []);
       return { first: await older(stream, replay.earlier), stream };
     };
     const { first: sizing } = await fixture(1, false);
@@ -237,7 +237,6 @@ test.each(["complete", "oversized"])(
         expect(words.text.startsWith(notice)).toBe(true);
         expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
         expect(words.text.split(AGENT_STREAM_TRUNCATION_SUFFIX)).toHaveLength(2);
-        expect(wireBytes(frames)).toBe(historyBytes);
       }
     }
     const page = await older(stream, replay.earlier);
@@ -259,7 +258,22 @@ const headerBoundaryJob = {
 const headerBoundarySource = "Fixture runtime ⚙️";
 const headerBoundaryStart = "Recorded output 🚀\n";
 const headerBoundaryEnd = " END OF NOTICE";
-const headerBoundaryTurn = { running: true, stoppable: true, turnId: "header-turn-0001" } as const;
+const headerBoundaryTurn = { running: false, stoppable: false, reason: "r".repeat(256) } as const;
+const widest = -2.2250738585072014e-308;
+
+function noticeRoom(frame: AgentStreamFrame | undefined): number {
+  if (frame?.kind !== "message") throw new Error("Expected a message frame to size");
+  return historyBytes - wireBytes([
+    { kind: "conversation-cleared", seq: widest, v: frame.v },
+    {
+      ...frame,
+      message: { ...frame.message, at: widest },
+      conversationSeq: widest,
+      seq: widest,
+      publishedAt: widest,
+    },
+  ]);
+}
 
 function replayWithNotice(
   content: string,
@@ -303,18 +317,16 @@ test.each(["ring only", "with an earlier transcript record"])(
   async (mode) => {
     const sample = headerBoundaryStart + headerBoundaryEnd;
     const { replay: sizing } = replayWithNotice(sample, { turn: false });
-    const padding = historyBytes - 3 - wireBytes(sizing.frames);
+    const padding = noticeRoom(sizing.frames[0]) - 3;
     const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
 
     const { replay: standalone } = replayWithNotice(body, { turn: false });
-    expect(wireBytes(standalone.frames)).toBe(524_285);
+    expect(wireBytes(standalone.frames)).toBe(wireBytes(sizing.frames) + padding);
     const [complete] = messagesOf(standalone.frames);
     expect(complete?.parts[1]).toEqual({ type: "text", text: body });
 
-    const { replay: oldShape } = replayWithNotice(body, { typed: false });
-    expect(wireBytes(oldShape.frames)).toBe(historyBytes);
-    expect(messagesOf(oldShape.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
-    expect(wireBytes([standalone.frames[0], oldShape.frames.at(-1)])).toBe(524_381);
+    const { replay: header } = replayWithNotice(sample);
+    expect(wireBytes([...standalone.frames, header.frames.at(-1)])).toBeGreaterThan(historyBytes);
 
     const { replay, stream } = replayWithNotice(body, {
       transcript: mode === "with an earlier transcript record",
@@ -324,7 +336,7 @@ test.each(["ring only", "with an earlier transcript record"])(
     const page = await older(stream, replay.earlier);
     expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
     expect(messagesOf(page.frames)).toEqual([complete]);
-    expect(wireBytes(page.frames)).toBe(524_285);
+    expect(wireBytes(page.frames)).toBe(wireBytes(standalone.frames));
     expect(page.earlier).not.toBe(replay.earlier);
     if (mode === "ring only") {
       expect(page.earlier).toBeUndefined();
@@ -341,7 +353,7 @@ test("typed native replay distinguishes exact fit from a real overflow", async (
   const { replay: bare } = replayWithNotice(sample, { turn: false });
   const { replay: headed } = replayWithNotice(sample);
   const roomWithTurn = historyBytes - wireBytes(headed.frames);
-  const roomAlone = historyBytes - wireBytes(bare.frames);
+  const roomAlone = noticeRoom(bare.frames[0]);
   const noticeAt = (padding: number) =>
     headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
   const exact = noticeAt(roomWithTurn);
@@ -362,36 +374,36 @@ test("typed native replay distinguishes exact fit from a real overflow", async (
   }
 
   const overflow = noticeAt(roomAlone + 1);
-  const { replay: bounded } = replayWithNotice(overflow);
-  expect(wireBytes(bounded.frames)).toBe(historyBytes);
-  expect(bounded.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
-  expect(messagesOf(bounded.frames)[0]?.backgroundJobs).toEqual([headerBoundaryJob]);
-  const words = messagesOf(bounded.frames)[0]?.parts[1];
+  const bounded = replayWithNotice(overflow);
+  expect(bounded.replay.frames.map(({ kind }) => kind)).toEqual(["turn"]);
+  const page = await older(bounded.stream, bounded.replay.earlier);
+  expect(messagesOf(page.frames)[0]?.backgroundJobs).toEqual([headerBoundaryJob]);
+  const words = messagesOf(page.frames)[0]?.parts[1];
   if (words?.type !== "text") throw new Error("Expected the clipped native notice");
   expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
   expect(overflow.startsWith(words.text.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))).toBe(
     true
   );
-  expect(bounded.earlier).toBeNull();
+  expect(page.earlier).toBeUndefined();
 });
 
-test("a history page uses all standalone bytes after a conversation clear", async () => {
+test("a history page keeps a widest-envelope notice after a conversation clear", async () => {
   const sample = headerBoundaryStart + headerBoundaryEnd;
   const { replay: sizing } = replayWithNotice(sample, { clear: true });
   const sizedNotice = sizing.frames.find((frame) => frame.kind === "message");
   if (sizedNotice === undefined) throw new Error("Expected an observed typed frame to size");
-  const padding = historyBytes - wireBytes([sizedNotice]);
+  const padding = noticeRoom(sizedNotice);
   const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
   const { replay, stream } = replayWithNotice(body, { clear: true });
   expect(replay.frames.map(({ kind }) => kind)).toEqual(["conversation-cleared", "turn"]);
   const page = await older(stream, replay.earlier);
   expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
-  expect(wireBytes(page.frames)).toBe(historyBytes);
+  expect(wireBytes(page.frames)).toBe(wireBytes([sizedNotice]) + padding);
   expect(messagesOf(page.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
   expect(page.earlier).toBeUndefined();
 });
 
-test("an uninterrupted live view keeps a standalone-fit native notice when its timing stamp would clip it", () => {
+test("the live notice preserves its stamp across the widest-envelope boundary", () => {
   const stamp = 1_000;
   function sendNotice(padding: number) {
     const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
@@ -424,29 +436,20 @@ test("an uninterrupted live view keeps a standalone-fit native notice when its t
 
   const sample = sendNotice(0);
   expect(sample.frame.publishedAt).toBe(stamp);
-  const stampBytes = wireBytes({ publishedAt: stamp }) - 1;
-  const exactStampedFit = historyBytes - wireBytes([sample.frame]);
-  const standaloneFit = exactStampedFit + stampBytes;
+  const exactStampedFit = noticeRoom(sample.frame);
 
   const stamped = sendNotice(exactStampedFit);
-  expect(wireBytes([stamped.frame])).toBe(historyBytes);
+  expect(wireBytes([stamped.frame])).toBe(wireBytes([sample.frame]) + exactStampedFit);
   expect(stamped.frame.publishedAt).toBe(stamp);
   expect(stamped.visible).toBe(stamped.body);
 
-  for (const padding of [exactStampedFit + 1, standaloneFit - 3, standaloneFit]) {
-    const exact = sendNotice(padding);
-    expect(exact.visible).toBe(exact.body);
-    expect(exact.frame.publishedAt).toBeUndefined();
-    expect(wireBytes([exact.frame])).toBe(historyBytes + padding - standaloneFit);
-  }
-
-  const oversized = sendNotice(standaloneFit + 1);
+  const oversized = sendNotice(exactStampedFit + 1);
   expect(oversized.frame.publishedAt).toBe(stamp);
   expect(oversized.visible.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
   expect(
     oversized.body.startsWith(oversized.visible.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))
   ).toBe(true);
-  expect(wireBytes([oversized.frame])).toBe(historyBytes);
+  expect(wireBytes([oversized.frame])).toBe(wireBytes([sample.frame]) + exactStampedFit);
 });
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
@@ -627,12 +630,13 @@ test("history prefers retained live content, fills from the transcript, and reac
   expect(staleContentReads).toBe(0);
 });
 
-test("an empty replay tail can page a single over-budget frame without losing older turns", async () => {
+test("a single oversized frame has the same bounded parts in replay and history without losing older turns", async () => {
   const stream = publisher();
   stream.noteViewer();
   expect(stream.replay(SESSION)).not.toHaveProperty("earlier");
   expect(await stream.history(SESSION, AGENT_STREAM_HISTORY_PROBE)).toBeUndefined();
-  stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+  const secret = new Uint8Array(32);
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) }, () => false, secret);
   expect(stream.replay(SESSION).earlier).toBeNull();
   stream.record(SUBJECT, assistant(1, "before the large message"), false);
   stream.record(
@@ -645,9 +649,9 @@ test("an empty replay tail can page a single over-budget frame without losing ol
     false
   );
   const replay = stream.replay(SESSION);
-  expect(replay.frames).toEqual([]);
-  const page = await older(stream, replay.earlier);
-  expect(ids(page.frames)).toContain("a2");
+  expect(ids(replay.frames)).toEqual(["a1", "a2"]);
+  const page = await older(stream, historyCursor(secret, undefined));
+  expect(page.frames).toEqual(replay.frames);
   const large = page.frames.find((frame) => frame.kind === "message" && frame.message.id === "a2");
   expect(large?.kind === "message" && large.message.parts.at(-1)).toEqual({
     text: AGENT_STREAM_TRUNCATION_SUFFIX,

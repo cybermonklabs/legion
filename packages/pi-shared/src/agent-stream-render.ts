@@ -58,6 +58,7 @@ export interface HostMessage {
   readonly origin?: unknown;
   readonly readBackgroundJobs?: () => Iterable<AgentStreamBackgroundJob>;
   readonly hiddenWhenEmpty?: unknown;
+  readonly knownHidden?: () => boolean;
   readonly sourceEntryId?: unknown;
   readonly delivered?: unknown;
 }
@@ -1080,6 +1081,7 @@ export function renderBody(source: RenderSource, facts: RowFacts, options: Rende
   ) return unshowable;
   if (source.kind === "stored") return updateBody(source.body, facts);
   const { message } = source;
+  if (message.host.knownHidden?.() === true) return noFrame;
   const content = message.host.content;
   if (message.role === "toolResult" && message.toolCallId !== undefined)
     return renderResult(message, message.toolCallId, content, facts, options);

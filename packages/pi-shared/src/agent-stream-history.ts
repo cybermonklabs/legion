@@ -238,18 +238,19 @@ type AgentStreamReply = AgentStreamHistoryPage | AgentStreamReplay;
 
 export function sealAgentStreamReply(
   answer: AgentStreamReply,
-  trim?: () => AgentStreamReply | undefined
+  trim?: (keepLast: boolean) => AgentStreamReply | undefined,
+  limit = AGENT_STREAM_REPLY_MAX_BYTES
 ): string | undefined {
   let current = answer;
+  let reduced = false;
   for (;;) {
-    const json = JSON.stringify(current);
-    if (Buffer.byteLength(json) <= AGENT_STREAM_REPLY_MAX_BYTES) return json;
-    const next = trim?.();
-    if (next === undefined) break;
-    current = next;
+    const json = JSON.stringify(reduced ? { ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES } : current);
+    if (Buffer.byteLength(json) <= limit) return json;
+    const next = trim?.(!reduced);
+    if (next !== undefined) current = next;
+    else if (reduced) return undefined;
+    else reduced = true;
   }
-  const json = JSON.stringify({ ...current, transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES });
-  return Buffer.byteLength(json) <= AGENT_STREAM_REPLY_MAX_BYTES ? json : undefined;
 }
 
 class JsonArrayBudget {
