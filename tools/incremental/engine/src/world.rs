@@ -2891,8 +2891,16 @@ mod tests {
 
     /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
     /// file, so what is read of a file of somebody else that has just changed is no digest for its stamp.
+    ///
+    /// The kernel can write the page out to the disk at any moment, and the next letter moves the time then. That shows nothing, so
+    /// the scene starts over.
     #[test]
     fn a_file_that_has_just_changed_is_read_again_where_nobody_tells_who_writes_to_it() {
+        let shown = (0..10).any(|_| a_file_changes_behind_its_time_where_nobody_tells());
+        assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
+    }
+
+    fn a_file_changes_behind_its_time_where_nobody_tells() -> bool {
         let root = std::env::temp_dir().join(format!("incremental-untold-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("file"), "a").unwrap();
@@ -2912,12 +2920,15 @@ mod tests {
         let before = Stamp::of(&file.metadata().unwrap());
         assert_eq!(answer(), is(b'b'));
         put(b'c');
-        assert!(Stamp::of(&file.metadata().unwrap()) == before, "the time moved, so this shows nothing");
-        assert_eq!(answer(), is(b'c'), "what the file held before");
+        let is_shown = Stamp::of(&file.metadata().unwrap()) == before;
+        if is_shown {
+            assert_eq!(answer(), is(b'c'), "what the file held before");
+        }
         NOBODY_TELLS.set(false);
         set(Opens::Apart);
         assert_eq!(unsafe { libc::munmap(map, 1) }, 0);
         fs::remove_dir_all(&root).unwrap();
+        is_shown
     }
 
     /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run in
