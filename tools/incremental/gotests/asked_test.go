@@ -210,8 +210,9 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		}
 	}
 	again()
-	// These see something of all that is in the binary, and TestChild starts it once more.
-	whole := []string{"TestChild", "TestInlined", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
+	// These see something of all that is in the binary. TestChild starts it once more, and that only the engine sees, which this
+	// scene is without: TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne has it. Here it counts what Here says.
+	whole := []string{"TestInlined", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
 	for _, edit := range []struct {
 		name string
 		make func(h *host)
@@ -220,7 +221,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		{"a line more before each place of a file", editing("asks.go", "\nfunc Value()", "\n// A comment.\nfunc Value()"),
 			[]string{"TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestLiteral", "TestGeneric", "TestElsewhere", "TestSubtest"}},
 		{"a line more between two places", editing("first.go", "// between\n", "// between\n// them\n"), []string{"TestAgain"}},
-		{"a line more before both", editing("first.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestHere", "TestAgain"}},
+		{"a line more before both", editing("first.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestHere", "TestAgain", "TestChild"}},
 		{"a line more before a function that is built into its caller", editing("inner.go", "\nfunc inner(", "\n// A comment.\nfunc inner("), nil},
 		{"a line more in another package", editing("sub/sub.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestSub"}},
 		{"a line more where nobody asks", editing("used.go", "\nfunc Used()", "\n// A comment.\nfunc Used()"), nil},
