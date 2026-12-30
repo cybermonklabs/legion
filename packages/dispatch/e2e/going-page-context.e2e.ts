@@ -85,7 +85,7 @@ test("a run carries the issues ticked on the list, and the planner leaves out a 
   await expect(steps(page), "nothing of the unreadable issue").not.toContainText("Vault work");
 });
 
-test("the text selected in a spec reaches the planner with its block, and a follow-up from the panel on another page carries that page instead", async ({
+test("the text selected in a spec reaches the planner, and a follow-up from the panel on another page carries that page instead", async ({
   page,
 }) => {
   needsStandIns();
