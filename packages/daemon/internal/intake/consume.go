@@ -1294,6 +1294,9 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 					defer inHand.Unlock()
 					return
 				}
+				if !pinned.Load() {
+					break
+				}
 				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); len(broke) == 0 {
 					break
 				}
