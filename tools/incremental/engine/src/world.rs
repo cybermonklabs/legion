@@ -953,9 +953,14 @@ impl World {
         let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
         let others: Vec<(PathBuf, SystemTime)> = std::thread::scope(|scope| {
             let parts = looks.chunks(looks.len().div_ceil(threads).max(1024));
-            let parts: Vec<_> = parts.map(|part| scope.spawn(move || others(part))).collect();
+            let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || others(part)));
+            let parts: Vec<_> = parts.map(begin).collect();
             let unknown = |_| vec![("a path".into(), SystemTime::now())];
-            parts.into_iter().flat_map(|part| part.join().unwrap_or_else(unknown)).collect()
+            // Where the system gives no more threads, this one looks itself.
+            let found = |(part, thread): (_, std::io::Result<std::thread::ScopedJoinHandle<_>>)| {
+                thread.map_or_else(|_| others(part), |one| one.join().unwrap_or_else(unknown))
+            };
+            parts.into_iter().flat_map(found).collect()
         });
         let entries = std::mem::take(&mut all.entries).into_iter().filter(|(path, _)| listed.contains(path));
         let mut others = others.into_iter().chain(entries).chain(std::mem::take(&mut all.other));

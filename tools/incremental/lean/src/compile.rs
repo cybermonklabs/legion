@@ -11,7 +11,7 @@ use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
 use incremental::message::{Asked, Output, Question};
 use incremental::place::{Below, ROOT};
-use incremental::{Error, Result};
+use incremental::{Error, On as _, Result};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::LazyCell;
@@ -448,9 +448,12 @@ fn run(project: &Project, lib: &Lib, args: &[String], source: Vec<u8>) -> Result
     command.args(args).current_dir(&lib.package_dir).env_clear().env("LEAN_PATH", &project.lean_path);
     command.envs(project.env.iter().map(|(name, value)| (name, value)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // First, since without this thread the compile would read an empty source.
+    let (gives, given) = std::sync::mpsc::channel::<std::process::ChildStdin>();
+    let writes = move || given.recv().map(|mut to| to.write_all(&source));
+    let writer = std::thread::Builder::new().spawn(writes).on("the thread that writes the source")?;
     let mut child = command.spawn().map_err(|error| on(&project.lean, error))?;
-    let mut to = child.stdin.take().expect("it is a pipe");
-    let writer = std::thread::spawn(move || to.write_all(&source));
+    let _ = gives.send(child.stdin.take().expect("it is a pipe"));
     let out = child.wait_with_output().map_err(|error| on(&project.lean, error))?;
     // A compile that ends before it read its input has its own error.
     let _ = writer.join();
@@ -1481,6 +1484,23 @@ mod tests {
 
     fn strs(texts: &[&str]) -> Json {
         Json::Arr(texts.iter().map(|text| Json::Str((*text).to_owned())).collect())
+    }
+
+    /// It would read an empty source, and write what that gives.
+    #[test]
+    fn no_compile_begins_where_nobody_can_write_its_source() {
+        let at = std::env::temp_dir().join(format!("leanplug-source-{}", std::process::id()));
+        let mut project = Project::of(Vec::new());
+        project.lean = "/bin/sh".into();
+        let lib = Lib { package_dir: std::env::temp_dir(), ..Lib::default() };
+        let args = ["-c".to_owned(), format!("/bin/cat; : > '{}'", at.display())];
+        let runs = |many| crate::refused_threads::refused(0, many, || run(&project, &lib, &args, b"-- one\n".to_vec()));
+        let (refused, _) = runs(1);
+        let why = refused.err().expect("no thread writes the source").to_string();
+        assert!(why.contains("the thread that writes the source"), "{why}");
+        assert!(!at.exists(), "it was started");
+        assert_eq!(runs(0).0.unwrap().stdout, "-- one\n");
+        std::fs::remove_file(&at).unwrap();
     }
 
     #[test]

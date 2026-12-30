@@ -159,20 +159,27 @@ impl Shared {
     fn answer(&self, call: &Notif) {
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
-        self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
-        if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
-            self.lets_go(guard, call, &mut answer);
-            if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
+        let taken = Call { tid, nr: call.nr, arch: call.arch, args: call.args };
+        let (mut asks, mut told) = (None, None);
+        // Whatever fails here, the call gets its answer. Else its thread would stand still for good.
+        self.world.surely(&taken, || {
+            self.world.take(&taken);
+            #[cfg(test)]
+            tests::fail(call);
+            if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
+                self.lets_go(guard, call, &mut answer);
+                if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
+                    self.hold_fast(call.id);
+                }
+            }
+            // Before the answer, so that the thread stops behind its call and before its program goes on.
+            asks = self.world.awaits(tid, call.nr);
+            let guard = self.world.guard.get().filter(|_| asks.is_some());
+            told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
+            if told.is_some() && self.is_hasty {
                 self.hold_fast(call.id);
             }
-        }
-        // Before the answer, so that the thread stops behind its call and before its program goes on.
-        let asks = self.world.awaits(tid, call.nr);
-        let guard = self.world.guard.get().filter(|_| asks.is_some());
-        let told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
-        if told.is_some() && self.is_hasty {
-            self.hold_fast(call.id);
-        }
+        });
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
@@ -303,6 +310,37 @@ impl Drop for Watching {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Settings, Way};
+    use std::io::Write;
+    use std::sync::atomic::AtomicI32;
+
+    /// The process of which the recorder fails at a call of `chdir`.
+    static FAILS: AtomicI32 = AtomicI32::new(0);
+
+    pub fn fail(call: &Notif) {
+        let is_it = c_long::from(call.nr) == SYS_chdir && call.pid.cast_signed() == FAILS.load(SeqCst);
+        assert!(!is_it, "planted");
+    }
+
+    /// Only one thread serves here, and it has to be there for the calls after that one too.
+    #[test]
+    fn a_call_at_which_the_recorder_fails_goes_on_and_the_record_says_so() {
+        if !works() {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let line = ["/bin/sh", "-c", "read x; cd /; [ -e /tmp ] && echo on"].map(Into::into);
+        let settings = Settings { root: root.clone(), way: Way::Notify, threads: 1, ..Settings::default() };
+        let mut watched = crate::start(&line, &root, &[], &settings, true).unwrap();
+        let (mut to, from) = watched.pipes().unwrap();
+        FAILS.store(watched.pid(), SeqCst);
+        to.write_all(b"\n").unwrap();
+        let mut poll = pollfd { fd: from.as_raw_fd(), events: POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 20_000) }, 1, "the work stands still");
+        assert_eq!(watched.wait().unwrap(), 0);
+        let gaps = watched.whole(&[]).gaps;
+        assert!(gaps.contains(&format!("recorder: the recorder failed at call {SYS_chdir}")), "{gaps:?}");
+    }
 
     #[test]
     fn a_processor_is_handed_over_only_while_the_work_asks_one_call_at_a_time() {
