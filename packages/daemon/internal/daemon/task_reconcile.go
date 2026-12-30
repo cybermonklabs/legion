@@ -918,6 +918,12 @@ func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot di
 }
 
 func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, closed intake.TaskCloseObservation, recovered intake.TaskReopenRecovery) error {
+	if recovered.Earlier != nil {
+		if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, *recovered.Earlier); err != nil {
+			return err
+		}
+		closed = recovered.Close
+	}
 	if closed.Event != 0 {
 		if err := q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, closed.Fact); err != nil {
 			return err

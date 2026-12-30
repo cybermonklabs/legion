@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,27 +22,51 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 	secondPark := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"parker"},"payload":{"key":"ACME-1","status":"backlog","labels":["legion"],"changed":["status"]}}`)
 	secondTodo := json.RawMessage(`{"id":120,"seq":20,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"latest-admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
 	parentChange := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"owner"},"payload":{"key":"ACME-1","status":"todo","parent":null,"labels":["legion"],"changed":["parent"]}}`)
+	started := json.RawMessage(`{"id":117,"seq":17,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"session","id":"worker"},"payload":{"key":"ACME-1","status":"in_progress","labels":["legion"],"changed":["status","closed_at"]}}`)
+	sessionTodo := json.RawMessage(`{"id":118,"seq":18,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"session","id":"worker"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
+	resumedWork := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"session","id":"worker"},"payload":{"key":"ACME-1","status":"in_progress","labels":["legion"],"changed":["status"]}}`)
+	sessionTodoAgain := json.RawMessage(`{"id":120,"seq":20,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"session","id":"worker"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
+	secondFailed := json.RawMessage(`{"id":120,"seq":20,"type":"result.recorded","issue_key":"ACME-1","created_at":"2026-12-10T12:04:00Z","payload":{"verdict":"fail","result_id":"second-receipt","check_block_id":"doc"}}`)
+	lastTodo := json.RawMessage(`{"id":121,"seq":21,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"last-admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status","closed_at"]}}`)
+	ordinaryClose := json.RawMessage(`{"id":119,"seq":19,"type":"issue.closed","issue_key":"ACME-1","actor":{"kind":"user","id":"closer"},"payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:03:00Z","close":{"disposition":"ordinary","request_id":null}}}`)
 	secondClose := json.RawMessage(`{"id":119,"seq":19,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:03:00Z","close":{"disposition":"verified","request_id":"0e36977c-f403-42ec-a567-5dd0b5ab9a64"}}}`)
 	for _, tc := range []struct {
-		name    string
-		tail    []json.RawMessage
-		through int64
-		admits  int64
-		by      string
-		wantErr string
+		name     string
+		reopened []json.RawMessage
+		tail     []json.RawMessage
+		through  int64
+		admits   int64
+		by       string
+		failures []int64
+		wantErr  string
 	}{
-		{name: "latest todo after a second park", tail: []json.RawMessage{secondPark, secondTodo}, through: 20, admits: 120, by: "latest-admitter"},
-		{name: "a parent change keeps the root's todo", tail: []json.RawMessage{parentChange}, through: 19, admits: 118, by: "first-admitter"},
+		{name: "latest todo after a second park", tail: []json.RawMessage{secondPark, secondTodo}, through: 20, admits: 120, by: "latest-admitter", failures: []int64{116}},
+		{name: "a parent change keeps the root's todo", tail: []json.RawMessage{parentChange}, through: 19, admits: 118, by: "first-admitter", failures: []int64{116}},
 		{name: "an earlier todo no longer admits while parked", tail: []json.RawMessage{secondPark}, through: 19, wantErr: "no authorized"},
 		{name: "missing intervening revision", tail: []json.RawMessage{secondTodo}, through: 20, wantErr: "unavailable at revision 19"},
-		{name: "a second close is a distinct period", tail: []json.RawMessage{secondClose, secondTodo}, through: 20, wantErr: "supersedes"},
+		{name: "a session's move out of done, then a person's todo", reopened: []json.RawMessage{started, firstTodo}, through: 18, admits: 118, by: "first-admitter",
+			failures: []int64{116}},
+		{name: "a session's move out of done and a session's todo admit nothing", reopened: []json.RawMessage{started, sessionTodo}, through: 18, wantErr: "no authorized"},
+		{name: "a session's in_progress and todo after a person's todo keep that todo", tail: []json.RawMessage{resumedWork, sessionTodoAgain}, through: 20,
+			admits: 118, by: "first-admitter", failures: []int64{116}},
+		{name: "a park after the todo that follows a session's move out of done", reopened: []json.RawMessage{started, firstTodo}, tail: []json.RawMessage{secondPark},
+			through: 19, wantErr: "no authorized"},
+		{name: "a todo newer than that park", reopened: []json.RawMessage{started, firstTodo}, tail: []json.RawMessage{secondPark, secondTodo}, through: 20,
+			admits: 120, by: "latest-admitter", failures: []int64{116}},
+		{name: "a second verified close keeps the failures of both closed periods", tail: []json.RawMessage{secondClose, secondFailed, lastTodo}, through: 21,
+			admits: 121, by: "last-admitter", failures: []int64{120, 116}},
+		{name: "a second verified close takes the todo before it back", tail: []json.RawMessage{secondClose}, through: 19, wantErr: "no authorized"},
+		{name: "a close that nothing verified takes the todo before it back", tail: []json.RawMessage{ordinaryClose}, through: 19, wantErr: "no authorized"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.reopened == nil {
+				tc.reopened = []json.RawMessage{firstPark, firstTodo}
+			}
 			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
 				if key != issue || after != 14 {
 					t.Fatalf("read %s after %d, want %s after 14", key, after, issue)
 				}
-				return dispatch.EventPage{Events: append([]json.RawMessage{closed, failed, firstPark, firstTodo}, tc.tail...), Last: tc.through}, nil
+				return dispatch.EventPage{Events: slices.Concat([]json.RawMessage{closed, failed}, tc.reopened, tc.tail), Last: tc.through}, nil
 			}
 			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt)
 			if tc.wantErr != "" {
@@ -50,9 +75,16 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 				}
 				return
 			}
-			if err != nil || got.Reopen.Event != 117 || got.Hint.Event != tc.admits || got.Issue.PersonActor != tc.by ||
-				len(got.Failures) != 1 || got.Failures[0].Event != 116 {
-				t.Fatalf("recovery returned %+v, %v, want reopen 117, admission %d by %s, and closed result 116", got, err, tc.admits, tc.by)
+			var failures []int64
+			first := &got
+			for period := &got; period != nil; period = period.Earlier {
+				first = period
+				for _, failure := range period.Failures {
+					failures = append(failures, failure.Event)
+				}
+			}
+			if err != nil || first.Reopen.Event != 117 || got.Hint.Event != tc.admits || got.Issue.PersonActor != tc.by || !slices.Equal(failures, tc.failures) {
+				t.Fatalf("recovery returned %+v with failures %v, %v, want the first reopen 117, admission %d by %s and failures %v", got, failures, err, tc.admits, tc.by, tc.failures)
 			}
 		})
 	}
