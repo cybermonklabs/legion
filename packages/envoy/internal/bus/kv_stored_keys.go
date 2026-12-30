@@ -37,7 +37,7 @@ type subjectsPage struct {
 }
 
 const (
-	heldReadsAtOnce = 16
+	heldReadsAtOnce = 64
 	heldReadsWait   = 6 * time.Second
 	otherCopyTries  = 3
 	otherCopyWait   = time.Second

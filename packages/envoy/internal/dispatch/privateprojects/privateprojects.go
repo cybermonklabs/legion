@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/pace"
 )
 
@@ -211,6 +212,9 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		}
 	}
 	if w.Count != nil {
+		if err != nil && !result.Compared {
+			w.Count.noteLost(w.committed(result.MissingRows))
+		}
 		w.Count.noteStanding(result.Entries)
 	}
 	for key, entry := range result.Entries {
@@ -228,6 +232,16 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
 	return result, err
+}
+
+func (w *Writer) committed(missing map[string]int64) []envoybus.MissingProject {
+	var projects []envoybus.MissingProject
+	for project, revision := range missing {
+		if state := w.privacy[project].NewestState; state == privacyentry.Committed {
+			projects = append(projects, envoybus.MissingProject{Project: project, Revision: revision, State: state})
+		}
+	}
+	return projects
 }
 
 func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedProject) (bool, error) {

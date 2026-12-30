@@ -812,7 +812,7 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 		{name: "a leader that answers no read of a key", keys: 1, silent: true, ends: []time.Duration{6 * time.Second}, want: context.DeadlineExceeded},
 		{name: "a key that no leader answers for, and copies that deliver nothing", keys: 1, reads: testnats.AnswersAlone,
 			ends: []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second}, want: bus.ErrUnreadableSubject},
-		{name: "forty keys that no leader answers for, and a copy that reads them", keys: 40, reads: testnats.AnswersAlone, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
+		{name: "eighty keys that no leader answers for, and a copy that reads them", keys: 80, reads: testnats.AnswersAlone, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
 		{name: "a key whose second question gets no answer, and a copy that reads it", keys: 1, reads: testnats.AnswersOnce, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
 		{name: "a state that no leader answers for", keys: 1, states: testnats.AnswersAlone, ends: []time.Duration{time.Second}, want: bus.ErrNotFromLeader},
 		{name: "a list of the keys that no leader answers for", keys: 1, listed: true, states: testnats.AnswersAlone, ends: []time.Duration{time.Second}, want: bus.ErrNotFromLeader},
@@ -864,7 +864,7 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 			}()
 			for _, after := range row.ends {
 				end := start.Add(after)
-				fake.AwaitArmedCountAt(t, fmt.Sprintf("the limit %s after the start", after), end, min(row.keys, 16))
+				fake.AwaitArmedCountAt(t, fmt.Sprintf("the limit %s after the start", after), end, min(row.keys, 64))
 				fake.Set(end.Add(-time.Nanosecond))
 				select {
 				case early := <-ended:
@@ -904,7 +904,7 @@ func TestAListingReadsItsKeysTogetherAndAnswersInTheListsOrder(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	_, held := listedKeys(t, url)
-	const keys = 40
+	const keys = 80
 	for i := range keys {
 		if _, err := held.Put(fmt.Sprintf("key-%02d", i), []byte("written")); err != nil {
 			t.Fatalf("put key %d: %v", i, err)
@@ -927,8 +927,8 @@ func TestAListingReadsItsKeysTogetherAndAnswersInTheListsOrder(t *testing.T) {
 	if !slices.Equal(got, listed) {
 		t.Errorf("HeldEntries answers %v, want the list's order %v", got, listed)
 	}
-	if most := together.most.Load(); most != 16 {
-		t.Errorf("the leader was asked for %d keys at one time, want 16", most)
+	if most := together.most.Load(); most != 64 {
+		t.Errorf("the leader was asked for %d keys at one time, want 64", most)
 	}
 }
 
@@ -945,7 +945,7 @@ func (r *readsTogether) NewestFromLeader(ctx context.Context, key string) (natsg
 	defer r.now.Add(-1)
 	for most := r.most.Load(); now > most && !r.most.CompareAndSwap(most, now); most = r.most.Load() {
 	}
-	if now == 16 {
+	if now == 64 {
 		r.open.Do(func() { close(r.all) })
 	}
 	select {

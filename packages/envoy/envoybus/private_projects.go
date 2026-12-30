@@ -64,6 +64,7 @@ type PreparePrivacy = func(context.Context, []MissingProject) (map[string]Projec
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
 // StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
+// Missing names each project whose entry the list lacks, also where an unread key ended the comparison.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string

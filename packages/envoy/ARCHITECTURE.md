@@ -1151,6 +1151,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A pass that needs a full comparison reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
+  Such a pass still names each project that the leader's list lacks, so a project whose entry is lost reads as going private meanwhile.
   A completion marker that only another copy gives counts as missing: the leader cannot give its stored header, and a complete pass writes the marker anew.
   A refused revision is another process's newer write, and the pass runs again at once.
   For a key that only another copy gave it is an error instead, and the other keys are still written: a server that cannot read the key's newest message can refuse every write over it.

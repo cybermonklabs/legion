@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,4 +102,22 @@ func TestPrivateProjectsConfirmRejectsARewriteBetweenItsEntryAndFinalStoreRead(t
 	got := testwait.Receive(t, "the raced confirmation", done)
 	require.NoError(t, got.err)
 	require.False(t, got.confirmed, "the earlier entry read certified a newer write")
+}
+
+func TestPrivateProjectsConfirmNamesAnEntryThatTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	unread := bustest.StartUnreadableCopies(t, hub.server.URL(), bus.PrivateProjectsBucket)
+	writer := hub.writerAt(t, "unread-entry", unread.URL())
+	stands := database{"ONE": at(5, preparing)}
+	result, err := writer.Sync(testnats.Context(t), stands.read, stands.prepare)
+	require.NoError(t, err)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "ONE"), -1)
+	confirmed, err := writer.Confirm(testnats.Context(t), "ONE", result.StoreID, result.Entries["ONE"])
+	require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+	require.False(t, confirmed)
+	unread.Heal()
+	confirmed, err = writer.Confirm(testnats.Context(t), "ONE", result.StoreID, result.Entries["ONE"])
+	require.NoError(t, err)
+	require.True(t, confirmed, "control: the entry stands as it was counted")
 }

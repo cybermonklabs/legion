@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -456,6 +457,33 @@ func TestALostEntryThatStandsAgainNoLongerReadsAsLost(t *testing.T) {
 	require.Equal(t, committed, r.newestRevision(t, "ONE"))
 	require.False(t, writer.Count.Lost("ONE", committed), "ONE reads as lost although its entry stands again")
 	require.True(t, writer.Count.Lost("ONE", earlier), "an answer that read the row before takes ONE for private")
+}
+
+func TestALossBesideAKeyThatNobodyCanReadReadsAsGoingPrivate(t *testing.T) {
+	r := newPublicRig(t)
+	r.create(t, "AA", owner)
+	unread := bustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
+	relayed := *r
+	relayed.server = unread.URL()
+	r.bucket = relayed.connect(t, "unread-beside-a-loss")
+	writer := r.countedWriter(t)
+	r.finishedPrivate(t, writer, "AA")
+	r.finishedPrivate(t, writer, "ONE")
+	lost, standing := r.newestRevision(t, "AA"), r.newestRevision(t, "ONE")
+	unread.Fail(bustest.LastRead, testnats.KVSubject(topology.PrivateProjectsBucket, "ONE"), -1)
+	r.loseEntry(t, "AA")
+	for range 2 {
+		writer.pass(t.Context())
+		require.Equal(t, failed, writer.state, "control: nobody can read ONE's entry")
+		require.Equal(t, lost, r.newestRevision(t, "AA"), "a pass that cannot read every key changed a project's switch")
+		require.True(t, writer.Count.Lost("AA", lost), "AA reads as private although its entry is lost")
+		require.False(t, writer.Count.Lost("ONE", standing), "ONE reads as lost although the leader lists its key")
+	}
+	require.Equal(t, 1, strings.Count(r.logs.String(), "entry was lost"))
+	unread.Heal()
+	writer.pass(t.Context())
+	r.requireCurrentEntry(t, "AA")
+	require.False(t, writer.Count.Lost("AA", r.newestRevision(t, "AA")), "AA's new switch reads as lost")
 }
 
 func TestASwitchThatAnotherProcessEndsBesideALostEntryIsPutOffToTheNextPass(t *testing.T) {

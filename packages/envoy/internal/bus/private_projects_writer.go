@@ -57,6 +57,10 @@ type ProjectPrivacy struct {
 	Deferred      bool
 }
 
+func (p ProjectPrivacy) standsOnTheList() bool {
+	return p.Explained && (p.NewestState == privacyentry.Preparing || p.NewestState == privacyentry.Committed)
+}
+
 // UnexplainedProject names an entry whose project or historical switch needs repair.
 // An operator's value has no state and names the microsecond at which NATS stored it.
 type UnexplainedProject struct {
@@ -81,6 +85,7 @@ type StoredPrivateProject struct {
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
 // StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
+// Missing names each project whose entry the list lacks, also where an unread key ended the comparison.
 type PrivateProjectsSync struct {
 	Compared     bool
 	Put, Deleted []string
@@ -153,6 +158,11 @@ type privateProjectsPass struct {
 	readFailed bool
 }
 
+func (pass *privateProjectsPass) miss(project string, says ProjectPrivacy) {
+	pass.Missing = append(pass.Missing, project)
+	pass.MissingRows[project] = says.Newest
+}
+
 func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare PreparePrivacy) (pass privateProjectsPass, resultErr error) {
 	began := p.client.ownClock().Now()
 	if last := p.listed; last != nil && began.Sub(last.began) < PrivateProjectsListedFor {
@@ -200,9 +210,8 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 	var missing []MissingProject
 	for _, project := range compared {
 		key, says := standing.keys[project], standing.projects[project]
-		if says.Explained && !key.present && (says.NewestState == privacyentry.Preparing || says.NewestState == privacyentry.Committed) {
-			pass.Missing = append(pass.Missing, project)
-			pass.MissingRows[project] = says.Newest
+		if says.standsOnTheList() && !key.present {
+			pass.miss(project, says)
 			if says.NewestState == privacyentry.Committed || says.NewestState == privacyentry.Preparing && key.created.After(says.NewestAt) {
 				missing = append(missing, MissingProject{Project: project, Revision: says.Newest, State: says.NewestState})
 			}
@@ -418,6 +427,9 @@ func (s privateProjectsStanding) compared() []string {
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
 		listed, err := p.kv.HeldEntries(ctx, ">")
+		if unread, ok := errors.AsType[*UnreadKeysError](err); ok {
+			err = errors.Join(err, pass.missBeside(ctx, read, listed, unread.Keys))
+		}
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
@@ -467,6 +479,24 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 	}
 }
 
+func (pass *privateProjectsPass) missBeside(ctx context.Context, read ReadPrivacy, listed Held, unread []string) error {
+	projects, err := read(ctx, nil)
+	if err != nil {
+		return err
+	}
+	held := slices.Clone(unread)
+	for _, entry := range listed.Entries {
+		held = append(held, entry.Key())
+	}
+	pass.MissingRows = map[string]int64{}
+	for _, project := range slices.Sorted(maps.Keys(projects)) {
+		if says := projects[project]; says.standsOnTheList() && !slices.Contains(held, project) {
+			pass.miss(project, says)
+		}
+	}
+	return nil
+}
+
 // Confirm reads the entry between two leader store reads and accepts only its exact identity.
 func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, expected StoredPrivateProject) (bool, error) {
 	if err := p.mu.lock(ctx); err != nil {
@@ -483,7 +513,7 @@ func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, 
 	if storeID == "" || before.StreamID != storeID {
 		return false, nil
 	}
-	entry, err := p.kv.NewestFromLeader(ctx, project)
+	entry, err := p.kv.GetListedFromLeader(ctx, project)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
@@ -495,7 +525,6 @@ func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, 
 		return false, err
 	}
 	value, ok := privacyentry.Decode(entry.Value())
-	return after.Unchanged(before) &&
-		entry.Operation() == nats.KeyValuePut && entry.Revision() == expected.Revision &&
+	return after.Unchanged(before) && entry.Revision() == expected.Revision &&
 		ok && privacyentry.Equal(value, expected.Entry), nil
 }
