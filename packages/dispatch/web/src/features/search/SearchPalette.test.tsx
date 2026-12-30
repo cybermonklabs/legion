@@ -42,6 +42,8 @@ import type {
 } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { flush, openBar, planSeen, writes } from "../going/plan-card/plan-bar-fixture";
+import { resetKeptRun } from "../going/plan-card/run-store";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
@@ -2158,6 +2160,66 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
     listProjects.mockRestore();
     view.unmount();
     view.queryClient.clear();
+  }
+});
+
+test("with a plan waiting one press away, Escape in the Author list closes the list, then the panel, then the bar, and Enter there picks the person, never approving or stopping the plan", async () => {
+  const planBar = openBar();
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice@example.com" },
+    { login: "bob@example.com" },
+  ]);
+  const untouched = () => {
+    expect(writes(planBar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
+    expect(writes(planBar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([]);
+    expect(screen.getByTestId("kept-run")).toBeTruthy();
+    expect(planBar.onClose).not.toHaveBeenCalled();
+  };
+  const typeInAuthor = async () => {
+    await openFilters(planBar.user);
+    await planBar.user.click(screen.getByRole("button", { name: "Author" }));
+    await screen.findByRole("option", { name: "alice@example.com" });
+    await planBar.user.click(screen.getByRole("combobox", { name: "Search people" }));
+    await planBar.user.paste("ali");
+    await flush();
+  };
+  try {
+    await planSeen(planBar);
+    planBar.reopen();
+    await flush();
+    untouched();
+    await typeInAuthor();
+    await planBar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByRole("combobox", { name: "Search people" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    untouched();
+    await planBar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    untouched();
+    await typeInAuthor();
+    await planBar.user.keyboard("{Enter}");
+    await flush();
+    expect(
+      within(bar()).getByRole("button", { name: "Remove Author alice@example.com filter" })
+    ).toBeTruthy();
+    untouched();
+    if (screen.queryByRole("dialog", { name: "Filter" }) !== null) {
+      await planBar.user.keyboard("{Escape}");
+      await flush();
+      expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+      untouched();
+    }
+    await planBar.user.keyboard("{Escape}");
+    await flush();
+    expect(planBar.onClose).toHaveBeenCalled();
+    expect(writes(planBar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
+    expect(writes(planBar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([]);
+  } finally {
+    listUsers.mockRestore();
+    planBar.restore();
+    resetKeptRun();
   }
 });
 

@@ -935,7 +935,7 @@ export function PlanList({
     <section
       aria-label="Plan"
       className={`rounded-md border ${borderDefault}`}
-      data-plan-now={now ? "" : undefined}
+      data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
     >
       <header

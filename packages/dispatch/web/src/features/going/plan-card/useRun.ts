@@ -211,6 +211,7 @@ export interface Run extends Phase {
   readonly holdRead: () => void;
   readonly local: RunLocal;
   readonly lost: boolean;
+  readonly reading: boolean;
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
@@ -236,6 +237,7 @@ export interface RunRead {
   readonly fresh: boolean;
   readonly gone: boolean;
   readonly lost: boolean;
+  readonly reading: boolean;
   readonly run: ChangeRun | undefined;
 }
 
@@ -260,6 +262,7 @@ export function useRunRead(id: string | undefined): RunRead {
     fresh: read.isFetchedAfterMount,
     gone,
     lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    reading: id !== undefined && read.isFetching,
     run: id === undefined ? undefined : read.data,
   };
 }
@@ -276,7 +279,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const patchOf = (forId: string, change: (current: RunLocal) => Partial<RunLocal>) =>
     setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
 
-  const { fresh, gone, lost, run } = useRunRead(id);
+  const { fresh, gone, lost, reading, run } = useRunRead(id);
 
   useEffect(() => {
     if (id === undefined) return;
@@ -505,6 +508,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     },
     plan,
     readable,
+    reading,
     reject,
     reread,
     run,
