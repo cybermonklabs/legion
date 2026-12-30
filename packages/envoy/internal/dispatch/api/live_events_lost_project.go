@@ -30,7 +30,7 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 	}
 	lost := before.Open && !viewer.Open ||
 		slices.ContainsFunc(before.Sees, func(project string) bool { return !viewer.Reads(project) }) ||
-		privateNow != nil && viewer.Open && !viewer.Reads(*privateNow)
+		privateNow != nil && access.HiddenByVisibility(viewer, *privateNow)
 	if !lost {
 		return true
 	}

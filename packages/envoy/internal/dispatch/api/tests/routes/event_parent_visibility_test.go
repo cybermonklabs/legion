@@ -38,9 +38,10 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			ServedBy(rig.Database).Read()
 	}
 	after := apitest.EventHead(t, rig.Database)
-	inside, outside := dial(t, true), dial(t, false)
+	inside := dial(t, true)
 	testserver.SubscribeEvents(t, inside, "events", nil)
 	rig.MakePrivate(t)
+	outside := dial(t, false)
 	testserver.SubscribeEvents(t, outside, "events", nil)
 	apitest.RequireTaken(t, "read the private parent without access",
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)

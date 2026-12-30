@@ -14,13 +14,19 @@ const (
 	GroupChanged   = "access_group.changed"
 )
 
-// Losses is what a viewer stopped seeing, as the event log tells it.
+// Losses is what a viewer stopped seeing, as the event log tells it. Any says that a project was
+// taken from the viewer, or may have been: a group's change does not record whom it took out, and
+// no event records when a restricted member became one. Hidings are the events that made a project
+// private and by that hid it from the viewer (HiddenByVisibility).
 type Losses struct {
-	// Any says that a project was taken from the viewer, or may have been: a group's change does not
-	// record whom it took out, and no event records when a restricted member became one.
-	Any bool
-	// Hidings are the events that made a project private that the viewer does not see.
+	Any     bool
 	Hidings []int64
+}
+
+// HiddenByVisibility says whether the change of project to private hid it from viewer: one that sees
+// public projects by their visibility and does not see this one now. LossesSince asks the same in SQL.
+func HiddenByVisibility(viewer model.Viewer, project string) bool {
+	return viewer.Open && !viewer.Reads(project)
 }
 
 // LossesSince reads what the events after the id since took from viewer, judged by what viewer sees
@@ -46,7 +52,7 @@ func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, sinc
 					or e.payload->>'change' = '`+model.AccessGroupRemoved+`'
 						and `+person+` = any(`+admittedGroupMembersSQL("c.principal")+`))
 				or e.type = '`+GroupChanged+`' and e.payload->>'change' in ('`+model.AccessGroupUpdated+`', '`+model.AccessGroupDeleted+`')
-					and not `+person+` = any(`+admittedGroupMembersSQL("e.payload->>'name'")+`))
+					and (`+person+` = any(`+admittedGroupMembersSQL("e.payload->>'name'")+`)) is not true)
 		)
 		select exists (select from taken), array(select id from taken where hiding)
 	`, since, VisibilityArgument(viewer)).Scan(&losses.Any, &losses.Hidings); err != nil {
