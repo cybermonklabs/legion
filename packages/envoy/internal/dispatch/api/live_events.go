@@ -532,6 +532,9 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		}
 		replayed = append(replayed, core.RelayedEvent{Event: event, Encoded: encoded})
 	}
+	if len(replayed) == maxLiveReplay { // PLANT (INFRA-9347, never merge): a full replay loses its last event
+		replayed = replayed[:len(replayed)-1]
+	}
 	lag.bytes = lagExactly(size)
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
 }
