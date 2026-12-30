@@ -3273,6 +3273,14 @@ var copyRules = map[string]copyTableRule{
 		Why: "each task's runs in their order, which triggers of workflow_nodes and workflow_tuples keep; written again after the multiply from the copy's own runs by the server's " +
 			"function (settleNewerTables), so that each run counts once",
 	},
+	"workflow_step_groups": {
+		Table: copyRuleOmit,
+		Why:   "each task's first run and number of runs",
+	},
+	"workflow_step_counts": {
+		Table: copyRuleOmit,
+		Why:   "each issue's number of runs",
+	},
 	"workflow_step_fill": {
 		Table:    copyRuleGlobal,
 		UUIDCols: []string{"after_id"},
