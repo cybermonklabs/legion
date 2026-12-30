@@ -853,42 +853,47 @@ func TestGitHubReadinessCensusReplacesStaleAnswerAfterUnknownReleaseTip(t *testi
 // pulls of that branch must still be read at the pushed commit within five minutes.
 func TestGitHubReadinessRereadsAfterStaleLandingReadAtOutOfOrderPush(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	f := newPushCensusFixture(t, "release", 1)
-	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
-		t.Fatal(err)
-	}
-	seedLandingReadinessPull(t, f.r)
-	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
-	f.push(t, "release", "unseen-intermediate", "release-new")
-	if got := f.storedTip(t); got != "" {
-		t.Fatalf("control: the out-of-order push left the release tip at %q, want it unknown", got)
-	}
-	pushed, before := f.clock.Now(), f.named.Load()
-	f.runTargeted(t)
-	if got := f.named.Load() - before; got != 1 || f.evidenceBase(t, 7) != "base" {
-		t.Fatalf("control: the landing pull should be read once by number at the old commit: reads=%d #7=%q", got, f.evidenceBase(t, 7))
-	}
-	if listed, _ := f.runDue(t); !listed {
-		t.Fatal("control: the hourly listing did not start just after the push")
-	}
-	if got := f.evidenceBase(t, 7); got != "base" {
-		t.Fatalf("control: the stale listing left #7 at %q, want the old commit", got)
-	}
-	f.answer("release-new")
-	for f.evidenceBase(t, 7) != "release-new" {
-		if waited := f.clock.Now().Sub(pushed); waited > time.Hour+5*time.Minute {
-			t.Fatalf("pull #7 was not read at the pushed commit %s after the push", waited)
-		}
-		f.advanceTo(t, f.clock.Now().Add(10*time.Second))
-		f.runTargeted(t)
-		f.runDue(t)
-	}
-	waited := f.clock.Now().Sub(pushed)
-	t.Logf("pull #7 was read at the pushed commit %s after the push", waited)
-	if waited > pushCensusBound+30*time.Second {
-		t.Fatalf("pull #7 waited %s after the push for a read at the pushed commit, want at most %s",
-			waited, pushCensusBound+30*time.Second)
+	for _, branch := range []string{"main", "release"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newPushCensusFixture(t, branch, 1)
+			if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+				t.Fatal(err)
+			}
+			seedLandingReadinessPull(t, f.r)
+			f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
+			f.push(t, branch, "unseen-intermediate", "branch-new")
+			if got := f.storedTip(t); got != "" {
+				t.Fatalf("control: the out-of-order push left the %s tip at %q, want it unknown", branch, got)
+			}
+			pushed, before := f.clock.Now(), f.named.Load()
+			f.runTargeted(t)
+			if got := f.named.Load() - before; got != 1 || f.evidenceBase(t, 7) != "base" {
+				t.Fatalf("control: the landing pull should be read once by number at the old commit: reads=%d #7=%q", got, f.evidenceBase(t, 7))
+			}
+			if listed, _ := f.runDue(t); !listed {
+				t.Fatal("control: the hourly listing did not start just after the push")
+			}
+			if got := f.evidenceBase(t, 7); got != "base" {
+				t.Fatalf("control: the stale listing left #7 at %q, want the old commit", got)
+			}
+			f.answer("branch-new")
+			for f.evidenceBase(t, 7) != "branch-new" {
+				if waited := f.clock.Now().Sub(pushed); waited > time.Hour+5*time.Minute {
+					t.Fatalf("pull #7 was not read at the pushed commit %s after the push", waited)
+				}
+				f.advanceTo(t, f.clock.Now().Add(10*time.Second))
+				f.runTargeted(t)
+				f.runDue(t)
+			}
+			waited := f.clock.Now().Sub(pushed)
+			t.Logf("pull #7 was read at the pushed commit %s after the push", waited)
+			if waited > pushCensusBound+30*time.Second {
+				t.Fatalf("pull #7 waited %s after the push for a read at the pushed commit, want at most %s",
+					waited, pushCensusBound+30*time.Second)
+			}
+		})
 	}
 }
 
