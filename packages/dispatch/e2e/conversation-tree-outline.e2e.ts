@@ -336,16 +336,31 @@ async function openPickUnder(page: Page, width: number, height: number, above = 
   return field;
 }
 
-for (const [width, height] of [
-  [390, 800],
-  [800, 900],
-  [1440, 900],
-] as const) {
+for (const [width, height, again, how] of Array.from(
+  { length: 24 },
+  (_, n) => [390, 800, n, n < 8 ? "as it is" : n < 16 ? "slow processor" : "late size report"] as const
+)) {
   // SLOW(>=2s): one page load; a line written under a requirement, with the [[ list opened in it.
-  test(`tree-pick-float at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
+  test(`tree-pick-float ${how} ${again} at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
     page,
   }) => {
+    if (how === "late size report") {
+      await page.addInitScript(() => {
+        const Real = window.ResizeObserver;
+        window.ResizeObserver = class extends Real {
+          constructor(report: ResizeObserverCallback) {
+            super((entries, observer) => {
+              setTimeout(() => report(entries, observer), 100);
+            });
+          }
+        };
+      });
+    }
     const field = await openPickUnder(page, width, height);
+    if (how === "slow processor") {
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 10 });
+    }
     await field.pressSequentially("It follows ");
     const before = await rowTops(page);
     await field.pressSequentially("[[lease");
@@ -361,9 +376,15 @@ for (const [width, height] of [
     expect(box.y, "and its top").toBeGreaterThanOrEqual(0);
     expect(box.y + box.height, "and its foot").toBeLessThanOrEqual(room.height);
     const at = await field.boundingBox();
-    expect(at === null ? -1 : box.y, "it stands under the line").toBeGreaterThanOrEqual(
-      at === null ? 0 : at.y + at.height
-    );
+    const says = at !== null && box.y >= at.y + at.height ? "under" : "above";
+    await expect
+      .poll(async () => {
+        const [listNow, fieldNow] = [await list.boundingBox(), await field.boundingBox()];
+        return listNow !== null && fieldNow !== null && listNow.y >= fieldNow.y + fieldNow.height;
+      }, "the list ends under the line")
+      .toBe(true);
+    console.log(`PICKFLOAT ${how} ${again} first read ${says} height ${box.height}`);
+    expect(says, "it stands under the line at the first read").toBe("under");
   });
 }
 
