@@ -165,8 +165,8 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 		when       string
 		got, alone int
 	}{{"first runs", got.first, alone.first}, {"later runs", got.later, alone.later}} {
-		if runs.got > runs.alone*5/4+64 {
-			t.Errorf("%s, %s: reads %d shared buffers, and %d for a reader of every project who asks for OPEN alone, want at most a quarter more beside 64",
+		if runs.got > runs.alone*11/10+20 {
+			t.Errorf("%s, %s: reads %d shared buffers, and %d for a reader of every project who asks for OPEN alone, want at most a tenth more beside 20",
 				what, runs.when, runs.got, runs.alone)
 		}
 	}
@@ -175,8 +175,10 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 // TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt runs a keyword search as the
 // server runs it, for a reader of OPEN beside VAULT, a project ten times its size that he may not
 // read, and for a reader of both who asks for OPEN alone. The candidate read, the count and the page
-// of the first each read at most a quarter more shared buffers than the second's, beside 64, whether
-// he names OPEN or both projects.
+// of the first each read at most a tenth more shared buffers than the second's, beside 20, whether
+// he names OPEN or both projects. OPEN holds fewer items of each kind than a list of candidates takes
+// (contracts.SearchKindDepth): the read of a list that OPEN fills stops before VAULT's items, and
+// what they cost would not show.
 //
 // auto_explain reports the plans Postgres ran. Each reader's search runs nine times on one
 // connection, whose prepared statements are dropped first, and each run gives the plan of all three
