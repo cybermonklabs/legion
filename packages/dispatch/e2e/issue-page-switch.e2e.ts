@@ -2,7 +2,7 @@
  *  second login in on the same context to read that it holds none; one row reads the server's 404
  *  for a key it does not hold */
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
-import { createIssue, createProject } from "./api";
+import { createIssue, createProject, patchIssue } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { openRail } from "./rail";
 import { expect, type Locator, type Page, test } from "./test";
@@ -331,4 +331,48 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   await page.goto(`/issues/${issue.key}/no-such-tab`);
   await expect(heading).toHaveText("Page not found");
   if (isPhone) await assertPageFits(page);
+});
+
+// SLOW(>=2s): a refused read waits out its retries
+test("TRIAL the page stays when a later read of the issue fails @phone", async ({
+  page,
+}, testInfo) => {
+  const isPhone = testInfo.project.name === "iphone";
+  const issue = await seedIssue();
+  if (!isPhone) await page.setViewportSize(desktop);
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const summary = page.getByLabel("Summary (optional)");
+  await page
+    .getByLabel("Upload artifact")
+    .setInputFiles({
+      buffer: Buffer.from("b"),
+      mimeType: "application/octet-stream",
+      name: "data.bin",
+    });
+  await summary.fill("First draft");
+  const issueRead = (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`;
+  await page.route(issueRead, (route) =>
+    route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 })
+  );
+  await patchIssue(issue.key, { title: "Ship the release notes today" });
+  const line = page.getByRole("alert").filter({ hasText: "Could not refresh this issue." });
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("data.bin")).toBeVisible();
+  await expect(summary).toHaveValue("First draft");
+  const boxes = {
+    header: await page.locator("[data-issue-header]").boundingBox(),
+    line: await line.boundingBox(),
+    main: await page.locator("main").boundingBox(),
+  };
+  console.log(`TRIAL ${testInfo.project.name} ${JSON.stringify(boxes)}`);
+  if (isPhone) await assertPageFits(page);
+  const image = await page.screenshot({ quality: 40, type: "jpeg" });
+  console.log(`TRIALIMAGE ${testInfo.project.name} ${image.toString("base64")}`);
+  await page.unroute(issueRead);
+  await line.getByRole("button", { name: "Retry" }).click();
+  await expect(line).toHaveCount(0);
+  await expect(page.getByText("Ship the release notes today").first()).toBeVisible();
+  await expect(summary).toHaveValue("First draft");
+  const focused = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160));
+  console.log(`TRIALFOCUS ${testInfo.project.name} ${focused}`);
 });
