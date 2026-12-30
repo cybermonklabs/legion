@@ -4,7 +4,6 @@ import type { Server } from "bun";
 
 import { serveAtLocalhost } from "./localhost-serve";
 
-
 const opened: Server<undefined>[] = [];
 const holders: NetServer[] = [];
 afterEach(async () => {

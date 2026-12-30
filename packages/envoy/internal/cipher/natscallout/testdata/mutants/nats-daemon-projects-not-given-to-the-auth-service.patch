@@ -10,4 +10,4 @@
 -			DaemonProjects: identities.Registry.ProjectsForAccount,
  			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
  			Log: slog.Default(), Metrics: natsMetrics,
- 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+ 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,

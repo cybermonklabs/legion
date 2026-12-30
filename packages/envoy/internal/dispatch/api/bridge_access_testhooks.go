@@ -7,12 +7,13 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const AnswerEndedQueryForTest = answerEndedQuery
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
@@ -27,6 +28,8 @@ func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { ret
 type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
+
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 
@@ -74,8 +77,6 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
 
-func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
-
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
 var ServerSignInLoginForTest = (*server).SignInLogin
@@ -85,6 +86,8 @@ var ServerTimeAuthForTest = (*server).timeAuth
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
+
+var ServerWriteMemberOwnsForTest = (*server).writeMemberOwns
 
 type SessionMoveAnswerForTest = sessionMoveAnswer
 

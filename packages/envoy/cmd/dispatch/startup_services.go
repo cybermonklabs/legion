@@ -4,12 +4,11 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -36,6 +35,13 @@ import (
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
 	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	return counter
+}
+
+func (startup *startupState) countGitHubCalls() *githubrate.Counter {
+	counter := newDispatchGitHubCounter(startup.diagnostics)
+	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(startup.diagnostics, nil)), time.Now))
 	return counter
 }
 
@@ -72,6 +78,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 		Metrics:     startup.met,
+		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
@@ -127,12 +134,10 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	gitHubCalls := startup.countGitHubCalls()
+	startup.gitHubCalls = gitHubCalls
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
-	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
-	gitHubCalls.SetReceiptStream(receipts)
-	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)
@@ -221,7 +226,6 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.keepWarm = keepWarm
-	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
@@ -303,7 +307,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
-	built.GoingFrozenSearch = boot.GoingFrozenSearch
 	built.GoingRunEvents = api.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
