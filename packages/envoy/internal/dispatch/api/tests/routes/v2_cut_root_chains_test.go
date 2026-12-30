@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -23,6 +24,8 @@ import (
 )
 
 const cutChainPageSize = 7
+
+var rrcPages atomic.Int64
 
 type cutChainReader struct {
 	name, login, class string
@@ -79,9 +82,13 @@ func cutChainCondition(stored cutChainAnswer, from string) string {
 // where it resolves SEEN-1's level.
 func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	t.Parallel()
+	clk := rrcStart(t)
+	defer clk.mark("end")
 	ctx := t.Context()
 	database := storetest.Open(t)
+	clk.mark("storetest.Open")
 	apitest.WriteCutChains(t, database)
+	clk.mark("WriteCutChains")
 
 	var everyProjectButHide []string
 	if err := database.Pool.QueryRow(ctx, `select array_agg(key order by key) from projects where key <> 'HIDE'`).Scan(&everyProjectButHide); err != nil {
@@ -183,13 +190,18 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		select reader.login, i.key, true from issues i cross join unnest($1::text[]) as reader(login)`, logins); err != nil {
 		t.Fatalf("pin every issue for each reader: %v", err)
 	}
+	clk.mark("readers, oracle checks, pins")
 	for _, phase := range []struct {
 		name, query string
 		stored      bool
 	}{{"pinned, by the walking texts", "&pinned=true", false}, {"by the stored texts", "", true}} {
 		t.Run(phase.name, func(t *testing.T) {
+			phaseClock := rrcStart(t)
+			pages := rrcPages.Load()
+			defer func() { phaseClock.mark("phase end, pages " + strconv.FormatInt(rrcPages.Load()-pages, 10)) }()
 			trace := &testserver.SpeedTrace{}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
+			phaseClock.mark("server")
 			answered := map[string][]string{}
 			for _, reader := range readers {
 				for _, route := range routes {
@@ -360,6 +372,7 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 	t.Helper()
 	send := func(target string) *httptest.ResponseRecorder {
 		trace.Take()
+		rrcPages.Add(1)
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
 		response := httptest.NewRecorder()

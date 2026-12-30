@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,8 +29,12 @@ type ItemRowFixture struct {
 
 func NewItemRowFixture(t *testing.T, options TestServerOptions, title, spec string) ItemRowFixture {
 	t.Helper()
+	began := time.Now()
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	t.Logf("RRC NewItemRowFixture server took %s", time.Since(began).Round(time.Millisecond))
+	began = time.Now()
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", title, spec)
+	t.Logf("RRC NewItemRowFixture issue took %s", time.Since(began).Round(time.Millisecond))
 	return ItemRowFixture{
 		Handler:    handler,
 		Database:   database,
@@ -47,7 +52,9 @@ func (f ItemRowFixture) RouteWrite(
 	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
 ) apitest.LockedItemWrite {
 	t.Helper()
+	began := time.Now()
 	handler, pid := OneConnectionHandler(t, f.Deps)
+	t.Logf("RRC RouteWrite OneConnectionHandler took %s", time.Since(began).Round(time.Millisecond))
 	var answer *httptest.ResponseRecorder
 	return apitest.LockedItemWrite{
 		Database: f.Database,

@@ -62,7 +62,11 @@ func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *
 	t.Parallel()
 	for _, row := range routeOwnerLockTable {
 		t.Run(row.name, func(t *testing.T) {
-			apitest.HoldWriterBehindOwnerLock(t, row.route, row.ready(t, testserver.RouteFixture{}))
+			clk := rrcStart(t)
+			write := row.ready(t, testserver.RouteFixture{})
+			clk.mark("ready")
+			apitest.HoldWriterBehindOwnerLock(t, row.route, write)
+			clk.mark("hold, release and answer")
 		})
 	}
 }

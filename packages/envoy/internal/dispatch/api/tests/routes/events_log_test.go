@@ -259,9 +259,12 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 
 func TestEventLogReadsOnlyItsPage(t *testing.T) {
 	t.Parallel()
+	clk := rrcStart(t)
+	defer clk.mark("end")
 	const newer, hiddenEach = 40_000, 40
 	recorder := &storetest.StatementArgsRecorder{}
 	rig, readers := newEventLogRig(t, testserver.TestServerOptions{Tracer: recorder})
+	clk.mark("rig")
 	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
 	apitest.SeedExec(t, rig.Database, "no work of the triggers for 2,000 issues", `alter table issues disable trigger user`)
 	apitest.SeedExec(t, rig.Database, "2,000 issues", `
@@ -280,12 +283,14 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 	}
 	seed(1, 4_000)
 	apitest.SeedExec(t, rig.Database, "statistics", `analyze events, issues, artifacts`)
+	clk.mark("2000 issues, 4000 events, analyze")
 	after := apitest.EventHead(t, rig.Database)
 	seed(4_001, 4_000+newer)
 	head := apitest.EventHead(t, rig.Database)
 	if head != after+newer {
 		t.Fatalf("the log holds %d events after event %d, want %d", head-after, after, newer)
 	}
+	clk.mark("40000 events")
 
 	requireRead := func(what string, most, mostIssues float64, read func() error) {
 		t.Helper()
@@ -335,6 +340,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				return err
 			})
 		}
+		clk.mark(statistics + " statistics reads")
 	}
 }
 
