@@ -5,7 +5,13 @@ import { reportUsingLedger } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { recoverRejectedGitHubAnswer } from "./learning-closed-pull.ts";
 import { publishDirect, publishUnverifiedReview } from "./learning-direct.ts";
-import { actorFields, latestPublication, requireLearningLive } from "./learning-ledger.ts";
+import {
+  actorFields,
+  latestPublication,
+  learningVerificationKey,
+  requireLearningLive,
+  reviewPrincipleId,
+} from "./learning-ledger.ts";
 import { draftLearning, learningDestination, sourceIssue } from "./learning-plan.ts";
 import { planPublication, publishPlannedGitHub } from "./learning-publication.ts";
 import { activePrincipleLines, answerText, learningAnswer } from "./learning-records.ts";
@@ -13,6 +19,43 @@ import { recordReviewIntent } from "./learning-review-ask.ts";
 import type { Destination, Lesson } from "./learning-types.ts";
 import { learningWebLink } from "./learning-web-link.ts";
 import type { Ledger } from "./ledger.ts";
+
+async function reportUnverifiedLesson(
+  config: ProxyConfig,
+  ledger: Ledger,
+  records: readonly ProxyEntry[],
+  answer: ProxyEntry,
+  line: ProxyEntry
+) {
+  const at = new Date().toISOString();
+  const key = learningVerificationKey(line);
+  const retryable = line.verification_outcome === "retryable";
+  if (
+    records.some(
+      (row) =>
+        row.type === "report" &&
+        row.failure_key === key &&
+        (!retryable || row.at.slice(0, 10) === at.slice(0, 10))
+    )
+  )
+    return;
+  const message = retryable
+    ? "The proposed principle remains unverified after retrying the owner's answer."
+    : line.verification_outcome === "rejected"
+      ? "The verifier rejected the proposed principle. The line will not be retried."
+      : "The earlier verification did not record whether the verifier rejected the line or failed.";
+  await requireLearningLive(config, ledger, line);
+  const result = await reportUsingLedger(
+    config,
+    { type: "learning_unverified", key, at, kind: answer.kind, item: answer.item, message },
+    undefined,
+    ledger
+  );
+  if (!result.locallyRecorded && !result.ownerDelivered)
+    throw new Error(
+      result.errors.join("\n") || "The failed learning verification was not reported"
+    );
+}
 
 async function recordLesson(
   config: ProxyConfig,
@@ -82,39 +125,12 @@ async function recordLesson(
       replaces: active.find((entry) => entry.id === pending.proposed_replaces)?.id,
     }
   );
-  if (pending && !draft.supported) {
-    const at = new Date().toISOString();
-    const key = `learning-verification:${pending.id}`;
-    if (
-      !records.some(
-        (row) =>
-          row.type === "report" &&
-          row.failure_key === key &&
-          row.at.slice(0, 10) === at.slice(0, 10)
-      )
-    ) {
-      await requireLearningLive(config, ledger, live);
-      const result = await reportUsingLedger(
-        config,
-        {
-          type: "learning_unverified",
-          key,
-          at,
-          kind: answer.kind,
-          item: answer.item,
-          message: "The proposed principle remains unverified after retrying the owner's answer.",
-        },
-        undefined,
-        ledger
-      );
-      if (!result.locallyRecorded && !result.ownerDelivered)
-        throw new Error(
-          result.errors.join("\n") || "The failed learning verification was not reported"
-        );
-    }
+  if (pending && draft.verification === "retryable") {
+    await reportUnverifiedLesson(config, ledger, records, answer, pending);
     return pending;
   }
-  const previous = draft.supported
+  const supported = draft.verification === "supported";
+  const previous = supported
     ? draft.replaces
       ? active.find((entry) => entry.id === draft.replaces)
       : active.find((entry) => entry.line === draft.line)
@@ -133,9 +149,11 @@ async function recordLesson(
       answer_links: answerLinks,
       answer_text: answer.answer,
       trigger: answer.trigger,
-      destination: draft.supported ? target.kind : "review",
-      verification: draft.supported ? "supported" : "unverified",
-      proposed_replaces: draft.supported ? undefined : draft.replaces,
+      destination: supported ? target.kind : "review",
+      verification: supported ? "supported" : "unverified",
+      verification_outcome: supported ? undefined : draft.verification,
+      proposed_replaces: draft.verification === "retryable" ? draft.replaces : undefined,
+      review_principle_id: !supported && pending ? reviewPrincipleId(pending) : undefined,
       intended_target: target,
       principles: target.kind === "report" ? undefined : principles,
       replaces: previous?.id,
@@ -162,12 +180,15 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
     (entry) => ["principle_line", "learning_skipped"].includes(entry.type) && entry.answer_id === id
   );
   const line =
-    !existing || existing.verification === "unverified"
+    !existing ||
+    (existing.verification === "unverified" && existing.verification_outcome === "retryable")
       ? await recordLesson(config, ledger, records, answer, existing)
       : existing;
   if (line.type === "learning_skipped")
     return { skipped: true, reason: line.reason, principle: line.principle_id };
   const unverified = line.verification === "unverified";
+  if (unverified && line.verification_outcome !== "retryable")
+    await reportUnverifiedLesson(config, ledger, records, answer, line);
   const stop = async () => {
     await requireLearningLive(config, ledger, line);
   };
@@ -193,7 +214,8 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
   }
   if (line.destination === "report" && !unverified)
     return { principle: line.id, destination: "report" };
-  const prior = latestPublication(records, line.id);
+  const reviewId = reviewPrincipleId(line);
+  const prior = latestPublication(records, reviewId);
   const verification = unverified ? { verification: "unverified" } : {};
   if (prior)
     return {
@@ -234,7 +256,7 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
             ...actorFields(),
             type: "principle_target",
             project: line.project,
-            principle_id: line.id,
+            principle_id: reviewId,
             publication_id: lesson.id,
             target: { kind: "document", ref },
           });
@@ -250,6 +272,7 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
         project: line.project,
         principle_id: line.id,
         reason: destination === "document" ? "owner_reverted_document" : "owner_reverted_file",
+        file_restored: destination === "file" ? true : undefined,
         link: receipt.link,
       })
     );
@@ -259,7 +282,7 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
       ...actorFields(),
       project: answer.project,
       type: "principle_update",
-      principle_id: line.id,
+      principle_id: reviewId,
       destination,
       receipt: Object.fromEntries(
         Object.entries(receipt).filter(([, value]) => value !== undefined)

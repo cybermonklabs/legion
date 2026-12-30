@@ -30,16 +30,22 @@ function labels(value: unknown): string[] | undefined {
 
 function sameDispatchAnswer(
   answer: Record<string, unknown>,
-  prior: Record<string, unknown>
+  prior: Record<string, unknown>,
+  compareSelectedText = true
 ): boolean | undefined {
   const selected = labels(answer.selected);
   const previous = labels(prior.selected);
   if (!selected || !previous) return undefined;
-  if (selected.length || previous.length) return isDeepStrictEqual(selected, previous);
-  const actual = answerText(answer.text);
-  const text = answerText(prior.text);
+  if (!isDeepStrictEqual(selected, previous)) return false;
+  if (selected.length && !compareSelectedText) return true;
+  const actual = answerText(answer.text)?.replace(/\r\n?/g, "\n");
+  const text = answerText(prior.text)
+    ?.replace(/\r\n?/g, "\n")
+    .replace(/(?:^|\n\n)<!-- owner-proxy-repair:[\w-]+ -->$/, "")
+    .trimEnd();
   const earlier = text?.endsWith(ATTRIBUTION) ? text.slice(0, -ATTRIBUTION.length).trimEnd() : text;
-  return actual && earlier ? actual === earlier : undefined;
+  if (!compareSelectedText && (!actual || !earlier)) return undefined;
+  return selected.length || actual || earlier ? actual === (earlier || undefined) : undefined;
 }
 
 function comparedDecision(
@@ -49,7 +55,11 @@ function comparedDecision(
 ): boolean | undefined {
   if (verdict?.verdict !== "act") return undefined;
   if (kind === "questions")
-    return sameDispatchAnswer(answer, { selected: verdict.selected, text: verdict.act_text });
+    return sameDispatchAnswer(
+      answer,
+      { selected: verdict.selected, text: verdict.act_text },
+      false
+    );
   const selected = labels(answer.selected);
   if (!selected) return undefined;
   const option = selected.length === 1 && selected[0];
@@ -139,7 +149,7 @@ export function dispatchLesson(
         (sent.type === "confirmed" &&
           matchesConfirmedDispatchAnswer(sent, priorAnswer, event.id)) ||
         (sent.type === "review_repaired" &&
-          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id))
+          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id, ref))
       ) ||
       sameDispatchAnswer(answer, priorAnswer) !== false
     )

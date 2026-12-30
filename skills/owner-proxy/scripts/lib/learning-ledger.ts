@@ -28,6 +28,14 @@ export function latestPublication(records: readonly ProxyEntry[], id: string) {
   );
 }
 
+export function reviewPrincipleId(line: ProxyEntry): string {
+  return answerText(line.review_principle_id) ?? line.id;
+}
+
+export function learningVerificationKey(line: ProxyEntry): string {
+  return `learning-verification:${line.id}`;
+}
+
 export async function requireLearningLive(config: ProxyConfig, ledger: Ledger, line?: ProxyEntry) {
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) throw new Error("The owner proxy is stopped");
@@ -92,6 +100,17 @@ async function checkPendingDirect(
   }
 }
 
+function restoredFilePrinciple(row: ProxyEntry) {
+  if (
+    row.type === "principle_file_restored" ||
+    (row.type === "principle_retired" && row.file_restored === true) ||
+    (row.type === "principle_update" &&
+      row.destination === "file" &&
+      asObject(row.receipt)?.ownerReverted === true)
+  )
+    return row.principle_id ?? row.line_id;
+}
+
 export async function reconcileLearning(
   config: ProxyConfig,
   ledger: Ledger,
@@ -99,13 +118,16 @@ export async function reconcileLearning(
   project?: string,
   onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
 ) {
+  const restored = new Set(records.map(restoredFilePrinciple));
   const reverted = new Set(
     records
       .filter((row) => row.type === "principle_retired" && row.reason === "owner_reverted_file")
       .map((row) => row.principle_id ?? row.line_id)
   );
   const revertedLines = records
-    .filter((line) => line.type === "principle_line" && reverted.has(line.id))
+    .filter(
+      (line) => line.type === "principle_line" && reverted.has(line.id) && !restored.has(line.id)
+    )
     .reverse();
   const stop = async () => {
     await requireLearningLive(config, ledger);
@@ -127,6 +149,8 @@ export async function reconcileLearning(
     let link = publication?.link;
     try {
       if (reverted.has(line.id)) {
+        const current = await requireLearningLive(config, ledger);
+        if (current.some((row) => restoredFilePrinciple(row) === line.id)) continue;
         const receipt = plan
           ? pendingFileReceipt(plan, line)
           : (publication?.receipt as DirectReceipt | undefined);
@@ -141,6 +165,18 @@ export async function reconcileLearning(
             "Cannot confirm the retired principle is absent without its file receipt"
           );
         await restoreReviewedFile(receipt.destination.path, receipt, stop);
+        await stop();
+        records.push(
+          await ledger.append(
+            newEntry({
+              ...actorFields(),
+              type: "principle_file_restored",
+              project: line.project,
+              principle_id: line.id,
+              link: receipt.link,
+            })
+          )
+        );
         continue;
       }
       if (plan) {
@@ -168,6 +204,12 @@ export async function reconcileLearning(
             principle_id: line.id,
             project: line.project,
             reason: review.reason,
+            file_restored:
+              review.reason === "owner_reverted_file" &&
+              publication?.destination === "file" &&
+              publication.receipt
+                ? true
+                : undefined,
             link,
           })
         )

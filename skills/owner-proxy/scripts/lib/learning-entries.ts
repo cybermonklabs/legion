@@ -38,6 +38,19 @@ registerEntryType("principle_line", (entry) => {
     throw new Error("A learned principle needs a valid verification result");
   }
   if (
+    entry.verification_outcome !== undefined &&
+    (entry.verification !== "unverified" ||
+      (entry.verification_outcome !== "rejected" && entry.verification_outcome !== "retryable"))
+  ) {
+    throw new Error("An unverified draft needs a valid verification outcome");
+  }
+  if (
+    entry.review_principle_id !== undefined &&
+    (entry.verification_outcome !== "rejected" || !hasText(entry.review_principle_id))
+  ) {
+    throw new Error("Only a rejected review can reuse the earlier draft's review");
+  }
+  if (
     (entry.verification === "unverified" &&
       (entry.destination !== "review" || entry.replaces !== undefined)) ||
     (entry.destination === "review" && entry.verification !== "unverified")
@@ -48,6 +61,9 @@ registerEntryType("principle_line", (entry) => {
 registerEntryType("principle_retired", (entry) => {
   if (entry.principle_id === undefined && hasText(entry.line_id)) return;
   fields(entry, ["principle_id", "reason"]);
+});
+registerEntryType("principle_file_restored", (entry) => {
+  fields(entry, ["principle_id", "link"]);
 });
 registerEntryType("principle_update", (entry) => {
   fields(entry, ["principle_id", "destination", "link"]);

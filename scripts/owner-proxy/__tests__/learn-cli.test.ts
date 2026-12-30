@@ -307,8 +307,8 @@ test("an unreadable GitHub destination leaves a usable same-day lesson and pendi
   }
 }, 20_000);
 
-test.each(["unsupported", "duplicate", "outage"] as const)(
-  "an unverified draft remains pending and never replaces an active lesson (%s)",
+test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as const)(
+  "learning distinguishes final rejection from retryable verification failure (%s)",
   async (scenario) => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-unverified-"));
     try {
@@ -318,6 +318,7 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
       const owner = "owner@example.test";
       const issue = "EX-7";
       const item = `dispatch://${issue}/ask/891c55f0-a8ad-4da7-a7de-e42f4af12594`;
+      const rejected = scenario === "unsupported" || scenario === "rejected_after_outage";
       const proposed =
         scenario === "outage"
           ? "Keep backups until they pass a restore check."
@@ -408,7 +409,11 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
       await learningModelFixture(
         dir,
         { line: proposed, replaces: previous.id },
-        scenario === "unsupported" ? false : scenario
+        scenario === "rejected_after_outage"
+          ? "outage"
+          : scenario === "unsupported"
+            ? false
+            : scenario
       );
       const command = () =>
         Bun.spawnSync(
@@ -435,9 +440,18 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
       expect(state.asks).toMatchObject([
         { asked_of: owner, question: expect.stringMatching(/unverified/i) },
       ]);
-      expect(await pendingLearningWork(config, ledger, new Date())).toMatchObject([
-        { entry_id: answer.id, reason: "teach" },
-      ]);
+      const initialWork = await pendingLearningWork(config, ledger, new Date());
+      if (scenario === "rejected_after_outage") {
+        await learningModelFixture(dir, { line: proposed }, false);
+        const rejection = command();
+        expect(rejection.exitCode, rejection.stdout.toString() + rejection.stderr.toString()).toBe(
+          0
+        );
+      }
+      if (rejected) {
+        // Even if a fresh verifier would approve the exact same line, a rejection is final.
+        await learningModelFixture(dir, { line: proposed }, true);
+      }
       if (scenario === "outage")
         await learningModelFixture(dir, { line: "An unrelated draft must not be used." }, true);
       const retried = command();
@@ -445,6 +459,21 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
       expect((await Bun.file(native).json()).asks).toHaveLength(1);
       const updated = await ledger.readDays();
       const work = await pendingLearningWork(config, ledger, new Date());
+      if (rejected) {
+        await writeJudgeInstructions(dir, config, "EX", updated);
+        const retriedInputs = await Bun.file(join(dir, "instructions.json")).json();
+        expect(retriedInputs.learned).toEqual([previous]);
+        expect(work).toEqual([]);
+        expect(
+          updated.findLast((row) => row.type === "principle_line" && row.line === proposed)
+        ).toMatchObject({ verification: "unverified", verification_outcome: "rejected" });
+      }
+      if (scenario !== "unsupported") {
+        expect(initialWork).toMatchObject([{ entry_id: answer.id, reason: "teach" }]);
+        expect(
+          records.findLast((row) => row.type === "principle_line" && row.line === proposed)
+        ).toMatchObject({ verification: "unverified", verification_outcome: "retryable" });
+      }
       if (scenario === "outage") {
         expect(work).toEqual([]);
         expect(reportablePrinciples(updated)).toMatchObject([{ line: proposed }]);
@@ -452,7 +481,7 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
           expect.objectContaining({ type: "principle_retired", principle_id: previous.id })
         );
       } else {
-        expect(work).toMatchObject([{ entry_id: answer.id, reason: "teach" }]);
+        if (!rejected) expect(work).toMatchObject([{ entry_id: answer.id, reason: "teach" }]);
         expect(reportablePrinciples(updated)).toEqual([previous]);
         expect(updated).toContainEqual(
           expect.objectContaining({
@@ -473,5 +502,5 @@ test.each(["unsupported", "duplicate", "outage"] as const)(
       await rm(dir, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );

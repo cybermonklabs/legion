@@ -12,7 +12,11 @@ import { learnEntry } from "./learning.ts";
 import { recoverDispatchCorrections } from "./learning-corrections.ts";
 import { learningEvidence } from "./learning-evidence.ts";
 import { observeGitHubLearning } from "./learning-github-answer.ts";
-import { reconcileLearning } from "./learning-ledger.ts";
+import {
+  learningVerificationKey,
+  reconcileLearning,
+  reviewPrincipleId,
+} from "./learning-ledger.ts";
 import {
   activePrincipleLines,
   answerText,
@@ -97,20 +101,28 @@ export async function pendingLearningWork(
     records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)
   );
   const active = new Set(activePrincipleLines(records).map((entry) => entry.id));
+  const published = new Set(
+    records.filter((entry) => entry.type === "principle_update").map((entry) => entry.principle_id)
+  );
+  const reported = new Set(
+    records.filter((entry) => entry.type === "report").map((entry) => entry.failure_key)
+  );
   const finished = new Set(
-    records.flatMap((entry) =>
-      entry.type === "learning_skipped" ||
-      (entry.type === "principle_line" &&
-        entry.verification !== "unverified" &&
-        (!entry.replaces || retired.has(entry.replaces)) &&
-        (!active.has(entry.id) ||
-          entry.destination === "report" ||
-          records.some(
-            (update) => update.type === "principle_update" && update.principle_id === entry.id
-          )))
+    records.flatMap((entry) => {
+      if (entry.type === "learning_skipped") return [entry.answer_id];
+      if (entry.type !== "principle_line") return [];
+      if (entry.verification === "unverified") {
+        return entry.verification_outcome !== "retryable" &&
+          reported.has(learningVerificationKey(entry)) &&
+          published.has(reviewPrincipleId(entry))
+          ? [entry.answer_id]
+          : [];
+      }
+      return (!entry.replaces || retired.has(entry.replaces)) &&
+        (!active.has(entry.id) || entry.destination === "report" || published.has(entry.id))
         ? [entry.answer_id]
-        : []
-    )
+        : [];
+    })
   );
   return records.flatMap((entry) => {
     if (

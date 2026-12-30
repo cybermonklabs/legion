@@ -3,7 +3,10 @@ import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
+import {
+  dispatchLesson,
+  reportablePrinciples,
+} from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
@@ -51,6 +54,7 @@ test.each([
   "late_confirmation",
   "wrong_token",
   "corrected_repair",
+  "corrected_repair_text",
   "other_repair_answer",
 ] as const)(
   "wake records native Dispatch answers and schedules eligible teaching for %s",
@@ -106,7 +110,10 @@ console.log(JSON.stringify(output));
       const delegated = variant === "token";
       const nativeReceipt =
         variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
-      const repaired = variant === "corrected_repair" || variant === "other_repair_answer";
+      const repaired =
+        variant === "corrected_repair" ||
+        variant === "corrected_repair_text" ||
+        variant === "other_repair_answer";
       const repairedAnswerId = "93c579e9-acef-4e23-8957-4796f0d6c3f5";
       const correcting = variant === "correction" || nativeReceipt || repaired;
       const predecessor = nativeReceipt
@@ -123,7 +130,8 @@ console.log(JSON.stringify(output));
         : repaired
           ? {
               ...previous,
-              id: variant === "corrected_repair" ? repairedAnswerId : "another-native-answer",
+              selected: variant === "corrected_repair_text" ? ["Keep"] : previous.selected,
+              id: variant === "other_repair_answer" ? "another-native-answer" : repairedAnswerId,
             }
           : previous;
       const agreeingSample = variant === "agreeing_sample";
@@ -321,5 +329,72 @@ console.log(JSON.stringify(output));
       await rm(dir, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );
+
+test("an owner correction teaches from the Dispatch repair writer's fallback ID", () => {
+  // Captured from dispatchRepairReceipt at 257d19fa with an id-less native answer.
+  const repair = {
+    id: "861ed017-ac56-4ae6-9b40-65f4da98dd6b:2026-12-30T08:24:19.000Z",
+    at: "2026-12-30T08:24:19.000Z",
+    link: "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    source_event_id: 10,
+    decision: "Remove, Remove the old replica immediately.",
+  };
+  const answeredAt = new Date(Date.parse(repair.at) + 1000).toISOString();
+  const previousAnswer = {
+    at: repair.at,
+    user: owner,
+    act: { session: "delegated-writer", token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b" },
+    selected: ["Remove"],
+    text: "Remove the old replica immediately.",
+  };
+  const event = {
+    id: 11,
+    at: answeredAt,
+    state: "closed" as const,
+    item: { item, project: "SMOKE", revision: null, arrived: null },
+    previousAnswer,
+    ownerAnswer: { at: answeredAt, user: owner, selected: ["Keep"], text: sourceText },
+  };
+  const metadata = { actor: "agent:fixture", session: "fixture", at: repair.at };
+  const confirmed = newEntry({
+    ...metadata,
+    type: "confirmed",
+    kind: "questions",
+    item,
+    project: "SMOKE",
+    revision: null,
+    mode: "shadow",
+  });
+  const repaired = newEntry({
+    ...metadata,
+    type: "review_repaired",
+    kind: "proxy",
+    entry_id: confirmed.id,
+    repair,
+  });
+  expect(dispatchLesson(event, "questions", owner, [confirmed, repaired])).toMatchObject({
+    answer: sourceText,
+    trigger: "correction",
+    corrects: repaired.id,
+  });
+  const otherAsk = {
+    ...repaired,
+    repair: { ...repair, id: `fd4ab8db-40b6-4653-abec-64071759f213:${repair.at}` },
+  };
+  expect(dispatchLesson(event, "questions", owner, [confirmed, otherAsk])).toBeUndefined();
+  const unchanged = {
+    ...event,
+    previousAnswer: {
+      ...previousAnswer,
+      text: `${previousAnswer.text}\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fixture-key -->`,
+    },
+    ownerAnswer: {
+      ...event.ownerAnswer,
+      selected: previousAnswer.selected,
+      text: previousAnswer.text,
+    },
+  };
+  expect(dispatchLesson(unchanged, "questions", owner, [confirmed, repaired])).toBeUndefined();
+});

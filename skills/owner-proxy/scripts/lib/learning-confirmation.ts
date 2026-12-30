@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asObject } from "./json.ts";
+import { reviewAskId } from "./learning-review-ref.ts";
 
 function eventNumber(row: Record<string, unknown>) {
   const id = row.source_event_id;
@@ -32,18 +33,22 @@ export function dispatchActTime(row: Record<string, unknown>, recordedAt: string
 export function matchesRepairedDispatchAnswer(
   row: Record<string, unknown>,
   previous: Record<string, unknown>,
-  correctionEvent: number
+  correctionEvent: number,
+  item: string
 ): boolean {
   const receipt = asObject(row.repair);
   if (
     typeof receipt?.id !== "string" ||
     !receipt.id ||
-    receipt.id !== previous.id ||
     typeof receipt.at !== "string" ||
     typeof previous.at !== "string" ||
     Date.parse(receipt.at) !== Date.parse(previous.at)
   )
     return false;
+  const ask = reviewAskId(item);
+  const previousId =
+    typeof previous.id === "string" && previous.id.trim() ? previous.id : undefined;
+  if (receipt.id !== (previousId ?? (ask ? `${ask}:${previous.at}` : undefined))) return false;
   const event = receipt.source_event_id;
   return (
     event === undefined ||

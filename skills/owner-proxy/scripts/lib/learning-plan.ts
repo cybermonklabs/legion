@@ -58,7 +58,7 @@ export async function learningDestination(
 }
 
 type LearningProposal = { line: string; replaces?: string };
-type LearningDraft = LearningProposal & { supported: boolean };
+type LearningDraft = LearningProposal & { verification: "supported" | "rejected" | "retryable" };
 
 async function learningModel(config: ProxyConfig, prompt: string, input: object) {
   const result = await captureCommand(
@@ -114,9 +114,11 @@ async function verifyLearning(
     input
   );
   const fields = text.match(/"(?:[^"\\]|\\.)*"|:/g)?.filter((token) => token === ":");
-  if (fields?.length !== 2) return false;
+  if (fields?.length !== 2) throw new Error("The verifier did not return exactly two fields");
   const verification = asObject(JSON.parse(text));
-  return verification?.span === input.span && verification?.supported === true;
+  if (verification?.span !== input.span || typeof verification.supported !== "boolean")
+    throw new Error("The verifier did not return the owner's span and a boolean decision");
+  return verification.supported ? "supported" : "rejected";
 }
 
 export async function draftLearning(
@@ -165,15 +167,14 @@ export async function draftLearning(
   }
   const replaces = answerText(proposal?.replaces);
   const span = answerText(answer.answer);
-  const supported = span
-    ? await verifyLearning(config, {
-        span,
-        selected: answer.selected,
-        question,
-        principle: line,
-      }).catch(() => false)
-    : false;
-  if (supported && replaces && !lines.some((entry) => entry.id === replaces))
+  if (!span) throw new Error("The proposed principle has no owner answer to verify");
+  const verification = await verifyLearning(config, {
+    span,
+    selected: answer.selected,
+    question,
+    principle: line,
+  }).catch(() => "retryable" as const);
+  if (verification === "supported" && replaces && !lines.some((entry) => entry.id === replaces))
     throw new Error("The proposed replacement is outside the active principles");
-  return { line, replaces, supported };
+  return { line, replaces, verification };
 }

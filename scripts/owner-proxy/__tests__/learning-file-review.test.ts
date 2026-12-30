@@ -142,11 +142,13 @@ test.each([
               }
             });
             let receipt;
+            let beforeRestore;
             if (interruptAfterWrite) {
               await assert.rejects(publication, /Could not read file review/);
               assert((await Bun.file(file).text()).includes(publishedLine));
               assert(rows.some((row) => row.type === 'principle_retired'));
-              await reconcileLearning(config, ledger, await ledger.readDays());
+              beforeRestore = await ledger.readDays();
+              await reconcileLearning(config, ledger, beforeRestore.slice());
             } else {
               receipt = await publication;
             }
@@ -155,6 +157,16 @@ test.each([
             console.log(JSON.stringify({ receipt, asks: asks.length, text: await Bun.file(file).text(),
               learned: judged.instructions.learned, configured: judged.instructions.principles.text,
               retired: rows.find((row) => row.type === 'principle_retired') }));
+            if (interruptAfterWrite) {
+              // A later owner edit is not residue from the interrupted publication.
+              const ownerEdit = base + publishedLine + '\\n';
+              await Bun.write(file, ownerEdit);
+              await reconcileLearning(config, ledger, await ledger.readDays());
+              assert.equal(await Bun.file(file).text(), ownerEdit);
+              await reconcileLearning(config, ledger, beforeRestore);
+              assert.equal(await Bun.file(file).text(), ownerEdit);
+              assert.equal(rows.filter((row) => row.type === 'principle_file_restored').length, 1);
+            }
           } else {
             const receipt = await publish();
             assert.deepEqual(await publish(), receipt);
