@@ -14,6 +14,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { HeldFootSlot } from "../ask-body/held-foot";
 import { flushSync } from "react-dom";
 import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
@@ -569,6 +570,7 @@ const InboxCardRow = memo(function InboxCardRow({
   const requestDocuments = useRequestDocuments(ask.approval, near && ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
+  const [footSlot, setFootSlot] = useState<HTMLDivElement | null>(null);
   return (
     <InboxRowShell
       group={groupKey}
@@ -579,6 +581,7 @@ const InboxCardRow = memo(function InboxCardRow({
       selected={false}
     >
       <div ref={ask.approval !== undefined && ask.state === "open" ? nearRef : undefined}>
+        <HeldFootSlot value={footSlot}>
         <AskCard
           approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
           approvalState={
@@ -610,6 +613,8 @@ const InboxCardRow = memo(function InboxCardRow({
           initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
           onAnswered={onAnswered}
         />
+        </HeldFootSlot>
+        <div data-held-foot-slot="" ref={setFootSlot} />
       </div>
     </InboxRowShell>
   );
