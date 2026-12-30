@@ -73,6 +73,25 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	require.LessOrEqual(t, len(refusals.counts), 1, "the refusals since the last line are kept by more than their one label: %v", refusals.counts)
 }
 
+func TestLoginLevelLoopGoesOnWhileTheLogIsStalled(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	_, url := startQuickCalloutServer(t, keys)
+	log := newStalledLog()
+	log.stalled.Store(true)
+	service := startTuned(t, url, keys, Deps{Log: slog.New(slog.NewTextHandler(log, nil))}, Decide, replicaLiveness(10*time.Millisecond, 10*time.Second))
+	log.releaseAtCleanup(t)
+	log.awaitStuck(t)
+
+	before, _, _ := service.hub.Connection()
+	require.NoError(t, hubConn(t, service).ForceReconnect())
+	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
+		epoch, connected, _ := service.hub.Connection()
+		return epoch, connected && epoch > before
+	})
+	require.NoError(t, service.Ready(testwait.Context(t)), "the service did not ask the hub again while the log was stalled")
+}
+
 func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -116,12 +135,13 @@ func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 		}
 	}
 	go connect()
-	testwait.Receive(t, "the first delivery occupying the pending limit", hold.entered)
-	go connect()
-	go connect()
-	testwait.Until(t, "nats.go dropping the two past the limit", func() (int, bool) {
-		dropped, err := service.sub.Dropped()
-		return dropped, err == nil && dropped == 2
+	testwait.Receive(t, "the first delivery held outside the subscription", hold.entered)
+	for range 3 {
+		go connect()
+	}
+	testwait.Until(t, "nats.go dropping the two past the one that the subscription holds", func() (int, bool) {
+		dropped := service.hub.countDropped()
+		return dropped, dropped == 2
 	})
 	hold.release()
 	testwait.Returns(t, "the replica to close and count the drops", service.Close)
