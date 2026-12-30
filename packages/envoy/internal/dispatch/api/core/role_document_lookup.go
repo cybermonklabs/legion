@@ -10,9 +10,9 @@ import (
 // plays role on an issue, in the artifacts table aliased alias with joins after it. A document with
 // no role can stand under the role's slug beside the one that holds the role, so a query that takes
 // one row ends in roleHolderFirst, after any condition of its own.
-func roleDocumentFrom(alias, joins, issue, role string) string {
+func RoleDocumentFrom(alias, joins, issue, role string) string {
 	return ` from ` + refs.RoleDocumentCandidates(issue, role, model.RoleDocumentSlugs[role]) + ` ` + alias + joins + `
 		where ` + alias + `.issue_key = ` + issue + ` and ` + inboxsql.DocumentRolePredicate(alias, role)
 }
 
-const roleHolderFirst = ` order by role nulls last limit 1`
+const RoleHolderFirst = ` order by role nulls last limit 1`
