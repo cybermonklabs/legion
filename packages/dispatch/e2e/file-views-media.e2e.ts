@@ -242,7 +242,9 @@ test("renaming undecodable media retries the decoder for the new type", async ({
     await renameFileFixture("garbage.mp4", "renamed.m4v");
     const sameType = page.getByRole("region", { name: "renamed.m4v version 1", exact: true });
     await expect(sameType.getByText(unplayable, { exact: true })).toBeVisible();
-    expect(await page.evaluate(() => Reflect.get(window, "failedVideos"))).toEqual(originalFailures);
+    expect(await page.evaluate(() => Reflect.get(window, "failedVideos"))).toEqual(
+      originalFailures
+    );
 
     await renameFileFixture("renamed.m4v", "garbage.webm");
     const renamed = page.getByRole("region", { name: "garbage.webm version 1", exact: true });

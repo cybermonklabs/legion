@@ -219,7 +219,11 @@ async function expectWithheldMedia(page: Page): Promise<void> {
     expect(origin).not.toBe(new URL(page.url()).origin);
     const sources = [
       { blocked: origin, name: "cross-origin URL", src: `${origin}/clip.webm` },
-      { blocked: "data", name: "data URL", src: `data:video/webm;base64,${clip.toString("base64")}` },
+      {
+        blocked: "data",
+        name: "data URL",
+        src: `data:video/webm;base64,${clip.toString("base64")}`,
+      },
     ];
     const control = await page.context().newPage();
     try {
@@ -231,7 +235,9 @@ async function expectWithheldMedia(page: Page): Promise<void> {
       await control.close();
     }
     const requestsBefore = mediaRequests;
-    expect(requestsBefore, "the control browser reached the loopback media server").toBeGreaterThan(0);
+    expect(requestsBefore, "the control browser reached the loopback media server").toBeGreaterThan(
+      0
+    );
 
     for (const { blocked, name, src } of sources) {
       expect(await tryVideoSource(page, src), `the page refuses playback from the ${name}`).toBe(4);
@@ -256,7 +262,9 @@ async function expectWithheldMedia(page: Page): Promise<void> {
 }
 
 // SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
-test("the app refuses a new base, a same-origin object, and an off-origin form", async ({ page }) => {
+test("the app refuses a new base, a same-origin object, and an off-origin form", async ({
+  page,
+}) => {
   const controlAddress = new URL("/csp-document-control", baseUrl).href;
   const objectAddress = new URL("/csp-object-probe", baseUrl).href;
   const form = new URL("/csp-form-probe", baseUrl);
@@ -268,7 +276,10 @@ test("the app refuses a new base, a same-origin object, and an off-origin form",
   const submissions: string[] = [];
   const context = page.context();
   await context.route(controlAddress, (route) =>
-    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Policy control</title>" })
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Policy control</title>",
+    })
   );
   await context.route(objectAddress, (route) => {
     objects.push(route.request().method());
@@ -330,7 +341,9 @@ test("the app refuses a new base, a same-origin object, and an off-origin form",
 });
 
 // SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
-test("the app keeps fetches, fonts, stylesheets, and child frames on its origin", async ({ page }) => {
+test("the app keeps fetches, fonts, stylesheets, and child frames on its origin", async ({
+  page,
+}) => {
   const controlAddress = new URL("/csp-resource-control", baseUrl).href;
   const outside = new URL("/csp-resource/", baseUrl);
   outside.hostname = outside.hostname === "localhost" ? "127.0.0.1" : "localhost";
@@ -338,7 +351,10 @@ test("the app keeps fetches, fonts, stylesheets, and child frames on its origin"
   const context = page.context();
   const requests: string[] = [];
   await context.route(controlAddress, (route) =>
-    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Policy control</title>" })
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Policy control</title>",
+    })
   );
   await context.route(`${outside.href}**`, (route) => {
     const name = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
@@ -368,16 +384,20 @@ test("the app keeps fetches, fonts, stylesheets, and child frames on its origin"
       void fetch(at("fetch")).catch(() => {});
     }, outside.href);
   const style = (target: Page, name: string) =>
-    target.locator("#outside-style").evaluate(
-      (element, property) => getComputedStyle(element).getPropertyValue(property).trim(),
-      name
-    );
+    target
+      .locator("#outside-style")
+      .evaluate(
+        (element, property) => getComputedStyle(element).getPropertyValue(property).trim(),
+        name
+      );
 
   const control = await context.newPage();
   try {
     await control.goto(controlAddress);
     await tryResources(control);
-    await expect.poll(() => [...requests].sort()).toEqual(["fetch", "font", "frame", "outside.css"]);
+    await expect
+      .poll(() => [...requests].sort())
+      .toEqual(["fetch", "font", "frame", "outside.css"]);
     await expect.poll(() => style(control, "--from-outside")).toBe("present");
   } finally {
     await control.close();
@@ -402,7 +422,9 @@ test("the app keeps fetches, fonts, stylesheets, and child frames on its origin"
 });
 
 // SLOW(>=2s): navigates to the app and starts workers from two separately served routes.
-test("a built worker can compile WebAssembly while the service worker route cannot", async ({ page }) => {
+test("a built worker can compile WebAssembly while the service worker route cannot", async ({
+  page,
+}) => {
   const source = `
     (async () => {
       const canRun = async (run) => {
@@ -440,7 +462,10 @@ test("a built worker can compile WebAssembly while the service worker route cann
   await page.goto("/");
   const script = await page.locator('script[type="module"][src]').first().getAttribute("src");
   if (script === null) throw new Error("the app page supplied no module script");
-  for (const [path, wasm] of [[script, true], ["/sw.js", false]] as const) {
+  for (const [path, wasm] of [
+    [script, true],
+    ["/sw.js", false],
+  ] as const) {
     const address = new URL(path, page.url());
     expect(address.origin).toBe(origin);
     address.searchParams.set("worker-policy-probe", "1");
