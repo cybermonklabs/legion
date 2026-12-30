@@ -77,7 +77,18 @@ import (
 // inputs are read again from GitHub rather than judged by this rule.
 // Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs, and
 // holds an issue only for the GitHub repository id its project recorded (attributionHeld).
+//
+// A pull request already credited to an issue keeps it while an id that would hold it is unknown:
+// the pull request's own, or the one the issue's project records. Dispatch learns each id from a
+// read of its own, so a verdict reached before both are known says nothing about the stored issue,
+// and applying it would take the issue from a merged pull request that no later event restores.
+// The issue is only kept, never given: a pull request credited to nobody stays so until its ids
+// hold an issue. A row that keeps its issue this way stores attributionRuleUnidentified for its
+// rule, so the reconcile judges it again once the project's id is recorded
+// (ListStalePullRequestHeads).
 const AttributionRuleVersion = 20
+
+const attributionRuleUnidentified = 0
 
 type attributionSource string
 
@@ -179,6 +190,7 @@ type attributionFacts struct {
 	body           *attributiontext.BodyInputs
 	commits        *commitKeys
 	pull           PullRequestKey
+	row            PullRequestKey
 	ids            pullIdentity
 }
 
@@ -342,6 +354,22 @@ func attributionHeld(_, repoID string) string {
 		select b.repository_id from project_repository_ids b
 		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `)), false)`
 }
+
+func issueUnidentified(repoID string) string {
+	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null and (` + repoID + ` <= 0 or not exists (
+		select from project_repository_ids b
+		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `) and b.repository_id > 0)), false)`
+}
+
+var headsAwaitingRepositoryID = `subjects as (
+		select distinct issue_key as key from pull_request_heads
+		where state in ('open', 'merged') and attribution_rule = 0 and issue_key is not null
+	), ` + refs.IssueRepoTerms + `, awaiting as (
+		select i.key from issues i join subjects s on s.key = i.key ` + refs.IssueRepoJoin + `
+		where ` + issueUnidentified("1") + `
+	)`
+
+const headAwaitsRepositoryID = `(attribution_rule = 0 and issue_key in (select key from awaiting))`
 
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {

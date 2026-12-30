@@ -1393,8 +1393,8 @@ func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 				t.Fatal(err)
 			}
 			read := readHead(t, ctx, pool, repo, number)
-			if read.State != "merged" || read.IssueKey != nil { // ruling (a): name-only credit removed
-				t.Fatalf("stored head = %+v, want a merged pull credited to nobody: it names no GitHub ids", read) // ruling (a): name-only credit removed
+			if read.State != "merged" || creditedTo(read.IssueKey) != issue {
+				t.Fatalf("stored head = %+v, want a merged pull that keeps %s: the envelope names no GitHub ids", read, issue)
 			}
 			var complete bool
 			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
