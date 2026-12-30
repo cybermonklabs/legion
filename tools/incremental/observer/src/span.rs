@@ -113,6 +113,9 @@ pub enum Item {
     Place(String),
     /// A program was started with this variable, as `NAME=value`, and the client did not give the work the same one.
     Handed(Vec<u8>),
+    /// This program, by the real path of its file, learned where the root is, in whichever way ([`crate::Seen::knows_root`]). A
+    /// client can know what some programs do with that. It asks nothing by itself.
+    Knows(String),
 }
 
 /// What is at the end of a path, with its content.
@@ -493,6 +496,11 @@ impl Spans {
             named: 0,
             name,
         }
+    }
+
+    /// No process of the work is left.
+    pub fn is_over(&mut self) {
+        self.heard.is_over();
     }
 
     /// The first process of the work is there.

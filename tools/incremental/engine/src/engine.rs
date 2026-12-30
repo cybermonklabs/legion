@@ -10,7 +10,7 @@ use crate::message::{
     Part, PutAnswer, Question, Ran, ToPut, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
+use crate::plugin::{Event, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -32,6 +32,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::PoisonError;
 use std::time::{Duration, Instant, SystemTime};
 
 #[path = "used.rs"]
@@ -219,6 +220,9 @@ pub struct Engine<'a> {
     struck: BTreeSet<String>,
     /// With whom each unit that runs in this run raced, in this run and by its last record ([`Gap::Raced`]).
     raced: HashMap<String, BTreeSet<String>>,
+    /// The digests that recorders read in this run, shared with a plug-in that asks ([`Plugin::read_in_run`]). `None` for
+    /// one that does not: then the engine keeps no such list.
+    read_in_run: Option<ReadInRun>,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -551,6 +555,11 @@ impl<'a> Engine<'a> {
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
         store.clean(world.root())?;
+        let read_in_run = plugin.as_deref_mut().filter(|plugin| plugin.asks_read_in_run()).map(|plugin| {
+            let read = ReadInRun::default();
+            plugin.read_in_run(read.clone());
+            read
+        });
         Ok(Self {
             world,
             store,
@@ -613,6 +622,7 @@ impl<'a> Engine<'a> {
             races: Races::default(),
             struck: BTreeSet::new(),
             raced: HashMap::new(),
+            read_in_run,
         })
     }
 
@@ -806,6 +816,9 @@ impl<'a> Engine<'a> {
         self.struck.clear();
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
+        if let Some(read) = &self.read_in_run {
+            read.lock().unwrap_or_else(PoisonError::into_inner).files.clear();
+        }
     }
 
     /// Ends the run, and says once of each unit that ran in it and stays, though its record is not used, what the next run does
@@ -2983,19 +2996,19 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether the directory that stands at the place of an output is one that this unit wrote itself, and may go to put
-    /// a file or a link of another result of it there: a record of this unit has a directory for that output, and what
-    /// stands there now is that directory, each entry of it and its bytes. As soon as one entry is somebody else's, it
-    /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
-    /// file or a link at the place of an output is replaced, as it was before.
-    fn dir_is_its_own(&self, unit: &str, name: &str, path: &Below, at: &Path) -> bool {
+    /// a file or a link of another result of it there: one of all records of this unit, of whichever version, has a
+    /// directory at that place, and what stands there now is that directory, each entry of it and its bytes. As soon as one
+    /// entry is somebody else's, it stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands
+    /// there, nothing is asked: a file or a link at the place of an output is replaced, as it was before.
+    fn dir_is_its_own(&self, unit: &str, path: &Below, at: &Path) -> bool {
         match fs::symlink_metadata(at) {
             Ok(there) if there.is_dir() => {}
             Ok(_) => return true,
             Err(error) => return world::is_answer(&error),
         }
-        let older = self.store.older(unit).iter().take(OLDER);
-        let records = self.store.records(unit).iter().chain(older);
-        records.filter_map(|record| record.outputs.get(name)).any(|kept| match kept {
+        let waiting = self.store.waiting(unit);
+        let all = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
+        all.filter(|kept| is_at(kept, path)).any(|kept| match kept {
             Kept::Path(_, content) => {
                 world::kind_of(content).0 == world::Kind::Tree && matches!(self.world.has(path, content), Ok(true))
             }
@@ -3094,7 +3107,7 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
-            let dir_goes = is_tree || self.dir_is_its_own(unit, name, path, &at);
+            let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
             match foreseen::can_put(&at, is_tree, dir_goes, writable) {
                 Ok(chmod) => {
                     writable.extend(chmod.clone());
@@ -3602,7 +3615,14 @@ impl<'a> Engine<'a> {
                     self.facts.push(told);
                 }
             }
-            Event::Stamps(stamps) => self.world.learn(stamps),
+            Event::Stamps(stamps) => {
+                if let Some(read) = &self.read_in_run {
+                    let digests = stamps.files.iter().filter(|(_, known)| known.content.is_some());
+                    let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+                    read.files.extend(digests.map(|(path, known)| (path.clone(), known.clone())));
+                }
+                self.world.learn(stamps);
+            }
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {
