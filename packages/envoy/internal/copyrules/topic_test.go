@@ -8,7 +8,7 @@ import (
 
 func TestTopicComparisonVectors(t *testing.T) {
 	t.Parallel()
-	data, err := os.ReadFile("../../../contracts/fixtures/envoy-native/topic-comparison.json")
+	data, err := os.ReadFile("testdata/topic-comparison.json")
 	if err != nil {
 		t.Fatal(err)
 	}

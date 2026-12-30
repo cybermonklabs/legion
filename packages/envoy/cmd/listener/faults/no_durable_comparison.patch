@@ -1,7 +1,11 @@
 --- a/packages/envoy/cmd/listener/delivery.go
 +++ b/packages/envoy/cmd/listener/delivery.go
-@@ -384,3 +384,3 @@
--		case refusal != "" && role == "":
-+		case false && refusal != "" && role == "":
- 			refuseForgedTopic(cfg, item, message.subject, refusal)
+@@ -306,7 +306,7 @@
+ 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
+ 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
+ 		}
+-		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++		checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 		if refusal != "" {
+ 			refuseStoredFrame(cfg, msg.Subject, msg.Data, refusal)
  			message.finalize(false)

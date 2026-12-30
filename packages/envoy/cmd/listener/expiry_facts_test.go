@@ -63,7 +63,7 @@ func (c factsChange) owedBefore(t *testing.T) (next *expiryRig, first, second ui
 	c.change(t, next)
 	next.pass(t, walkedAge+time.Hour)
 	recorded := next.readExpiry(t, next.sessionID).Owed
-	read := next.relays.expiryCandidate(next.sessionID, next.streamID(t), bus.StoredMessage{Sequence: second, Subject: item.Topic, Data: data}).AccessFacts
+	read := next.relays.expiryCandidate(next.sessionID, next.streamID(t), bus.StoredMessage{Sequence: second, Subject: item.Topic, Data: data}, checkedStoredFrame(t, item.Topic, data)).AccessFacts
 	if len(recorded) != 1 || recorded[0].Sequence != first || recorded[0].AccessFacts.Equal(read) {
 		t.Fatalf("UNKNOWN: the record owes %+v and the listener reads the facts %+v from the next message, want the message at %d with other facts", recorded, read, first)
 	}

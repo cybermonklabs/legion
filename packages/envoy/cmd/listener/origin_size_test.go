@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -721,10 +721,7 @@ func TestAHandedMergeStateCopyOfNoRepositoryNeverLosesItsOrigin(t *testing.T) {
 		item := listenerTestEnvelope(form, "merge-state."+id.New())
 		item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/secret","note":"`+sizedPayload(length)+`"}`
 		stored := rig.store(t, form, item, item.DedupeKey, "")
-		frame, err := roleframe.Read(stored.Data)
-		if err != nil {
-			t.Fatalf("read the message's frame: %v", err)
-		}
+		frame := checkedStoredFrame(t, stored.Subject, stored.Data)
 		return item, handOverDirectFrame(testwait.Context(t), rig.cfg, previous, sizedHolder, frame, stored)
 	}
 	first, err := handed(calibration)
@@ -838,10 +835,7 @@ func TestAHandOverLogsEachPublishersAndNoticesCopyFirstPublishedOnAnAgentSubject
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	read := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, sizedHolder, read, message); err != nil {
 		t.Fatalf("hand the publisher's copy over again: %v", err)
 	}
@@ -895,4 +889,67 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 			}
 		})
 	}
+}
+
+func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
+	t.Parallel()
+	rig := newSizedRig(t)
+	const role = "accepted-end-lane"
+	const origin = "notifications.github.acme.private.push"
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	deliver := func(length int) contracts.Envelope {
+		item := listenerCopy(role, sizedSender, "the message")
+		item.Payload = sizedPayload(length)
+		coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
+		rig.cfg.roleForwards.settled(t)
+		return item
+	}
+	first := deliver(300)
+	raw := rawCopy(t, rig.harness.client, contracts.LegacyAgentSubject(sizedHolder), first.EventID)
+	large := deliver(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
+	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(sizedHolder)), large.EventID); copies != 0 {
+		t.Errorf("accepted end-and-tell input produced %d copies, want none", copies)
+	}
+	letters := sentTo(t, rig.harness.client, sizedSender)
+	if len(letters) != 1 {
+		t.Fatalf("accepted end-and-tell input produced %d letters, want one: %s", len(letters), rig.harness.logs.String())
+	}
+	requireLetterText(t, letters[0], letterText{role: true, shorter: true})
+}
+
+func TestAnAcceptedKeptRepeatThatOutgrowsItsKeyTellsItsSender(t *testing.T) {
+	t.Parallel()
+	rig := newSizedRig(t)
+	const role, origin = "accepted-repeat", "notifications.github.acme.private.push"
+	keep := bus.ForwardKeep(origin, bus.Keep{})
+	store := func(length int) (contracts.Envelope, keptRoleCopy) {
+		t.Helper()
+		item := listenerCopy(role, sizedSender, "the message")
+		item.Payload = sizedPayload(length)
+		if frame, refusal := copyrules.ReadStoredFrame(origin, marshalListenerEnvelope(t, item)); refusal != "" || frame.Refusal() != "" {
+			t.Fatalf("the repeat fixture is not accepted: %s", refusal)
+		}
+		kept, err := keepRoleMessage(rig.cfg, role, item, keep)
+		if err != nil {
+			t.Fatalf("keep the accepted fixture: %v", err)
+		}
+		return item, kept
+	}
+	calibration, _ := store(300)
+	raw := rawCopy(t, rig.harness.client, bus.KeptRoleSubject(role), calibration.EventID)
+	item, kept := store(sizedCap - storedBytes(raw.Header, raw.Data) + 300 - 1)
+	cursor := mustJSON(t, bus.KeptRoleCursor{Kept: kept.sequence})
+	if _, err := rig.harness.client.PublishCursorAt(t.Context(), bus.KeptRoleCursorSubject(role), cursor, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := keepRoleMessage(rig.cfg, role, item, keep)
+	if !errors.Is(err, errRepeatTooLarge) || !originCopyTooLarge(err) {
+		t.Fatalf("accepted repeat past its key's bound: %v; want errRepeatTooLarge and an origin-size refusal", err)
+	}
+	endLaneMessage(rig.cfg, role, origin, item, err)
+	letters := sentTo(t, rig.harness.client, sizedSender)
+	if len(letters) != 1 {
+		t.Fatalf("accepted repeated copy produced %d letters, want one", len(letters))
+	}
+	requireOriginLetter(t, letters[0], "role "+role, letterText{role: true, received: true})
 }

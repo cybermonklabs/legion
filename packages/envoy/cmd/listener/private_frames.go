@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -18,14 +18,15 @@ const withheldPrivateProject = "private_project_not_named"
 
 const withheldFrameUnread = "frame_unread"
 
-const slackFamily = "slack"
-
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
 		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not")
 }
 
-func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
+	if refusal := frame.Refusal(); refusal != "" {
+		return frameDrops(refusal)
+	}
 	if m.private == nil {
 		return framePasses()
 	}
@@ -33,7 +34,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if service {
 		return framePasses()
 	}
-	return privateFrameVerdict(held, m.private.current, m.private.present, messageScope(sessionID, msg))
+	return privateFrameVerdict(held, m.private.current, m.private.present, checkedCopyScope(sessionID, origin, frame))
 }
 
 func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
@@ -46,8 +47,11 @@ func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, serv
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
-	if eventline.SubjectFamily(scope.origin) == slackFamily && !present() {
-		return frameGivesBack()
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
+	if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
+		return verdict
 	}
 	named, unread := privateFrameProjects(scope)
 	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
@@ -76,6 +80,20 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 		}
 		return verdict
 	})
+}
+
+func privateOriginFamily(origin string) string {
+	if eventline.SubjectFamily(origin) == eventline.SlackFamily {
+		return eventline.SlackFamily
+	}
+	return eventline.OtherFamily
+}
+
+func privateListVerdict(originFamily string, present func() bool) frameVerdict {
+	if originFamily != eventline.OtherFamily && !present() {
+		return frameGivesBack()
+	}
+	return framePasses()
 }
 
 func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkReferences func(private []string, readable bool) frameVerdict) frameVerdict {

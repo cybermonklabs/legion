@@ -44,6 +44,7 @@ type holdOptions struct {
 	preload int
 	front   func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
 	grant   *consumerGrantAnswer
+	subject string
 }
 
 func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
@@ -94,7 +95,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 

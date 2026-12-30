@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")  # keep
+load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
@@ -69,11 +69,18 @@ _FANOUT_SIZE = [
 
 # keep
 _FANOUT_VISIBILITY = [
+    "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList",
+    "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes",
+    "TestAStoredDuplicateRefusesForgedFrames",
     "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope",
     "TestRoleForwardUsesTheStoredClaim",
     "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced",
     "TestSlackWaitsForAReadablePrivateList",
+    "TestStoredFrameDoorKeptReaders",
+    "TestStoredFrameDoorPaths",
     "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole",
+    "TestTheExpiryWalkOwesNoForgedStoredFrame",
+    "TestTheRelayLoopRefusesForgedStoredFrames",
     "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
 ]
 
@@ -1350,6 +1357,8 @@ go_test(
         "stopped_agent_thread_reply_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_frame_door_expiry_test.go",
+        "stored_frame_door_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
@@ -2051,22 +2060,42 @@ _FANOUT_CONTROLS = [
     ("no_mention_key_measure", "TestKeptForwardAdmissionMeasuresTheLongestDedupeKeyAHolderCouldGet", "is one byte past"),
     ("no_server_measure", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "keyed wire-limit refusal status"),
     ("count_server_refusal", "TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge", "server-only 413 counted"),
-    ("no_slack_private_hold", "TestSlackWaitsForAReadablePrivateList", "Slack with unreadable private list:"),
+    ("no_slack_private_hold", "TestSlackWaitsForAReadablePrivateList/unreadable", "Slack with unreadable private list:"),
     ("no_slack_absent_hold", "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced", "Slack over a missing bucket:"),
-    ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forged stored claim: logged"),
+    ("slack_hold_live_only", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack with the unread_list: its delivery is judged"),
+    ("unknown_origin_as_known", "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList", "pre-upgrade record with no synced list:"),
+    ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forwarded to ses_holder 1 times, want 0"),
     ("no_durable_comparison", "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole", "the durable path logged"),
     ("no_relay_comparison", "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope", "want it dropped as forged_topic"),
-    ("no_scan_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope", "want neither"),
+    ("no_relay_loop_comparison", "TestTheRelayLoopRefusesForgedStoredFrames/shared_relay/agent_names_role", "shared_relay stored-frame door: the session was first sent"),
+    ("no_edge_comparison", "TestTheRelayLoopRefusesForgedStoredFrames/edge_listener/agent_names_role", "edge_listener stored-frame door: the session was first sent"),
+    ("no_scan_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/takeover", "want neither"),
+    ("no_handover_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/handover", "want neither"),
+    ("no_socket_comparison", "TestStoredFrameDoorPaths/socket/agent_names_role", "socket stored-frame door: action"),
+    ("no_kept_comparison", "TestStoredFrameDoorKeptReaders/agent_names_role", "kept-reader stored-frame door: step"),
+    ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),
+    ("no_expiry_comparison", "TestTheExpiryWalkOwesNoForgedStoredFrame", "expiry stored-frame door keeps only the genuine frame:"),
+    ("no_stored_copy_comparison", "TestAStoredDuplicateRefusesForgedFrames/agent_names_role", "stored duplicate door: got"),
 ]
 
 # keep
 _FANOUT_VISIBILITY_CONTROLS = [
     "no_slack_private_hold",
     "no_slack_absent_hold",
+    "slack_hold_live_only",
+    "unknown_origin_as_known",
     "no_topic_comparison",
     "no_durable_comparison",
     "no_relay_comparison",
+    "no_relay_loop_comparison",
+    "no_edge_comparison",
     "no_scan_comparison",
+    "no_handover_comparison",
+    "no_socket_comparison",
+    "no_kept_comparison",
+    "no_ci_copy_door",
+    "no_expiry_comparison",
+    "no_stored_copy_comparison",
 ]
 
 # keep
@@ -2096,4 +2125,14 @@ control_inventory_test(
     controls = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS],
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/cmd/listener/faults/"],
+    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS],
 )

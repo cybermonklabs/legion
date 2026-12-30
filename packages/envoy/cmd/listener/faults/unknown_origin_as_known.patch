@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -90,7 +90,7 @@
+ }
+ 
+ func privateListVerdict(originFamily string, present func() bool) frameVerdict {
+-	if originFamily != eventline.OtherFamily && !present() {
++	if originFamily == eventline.SlackFamily && !present() {
+ 		return frameGivesBack()
+ 	}
+ 	return framePasses()

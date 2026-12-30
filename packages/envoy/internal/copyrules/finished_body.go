@@ -26,9 +26,11 @@ func EncodedBytes(message contracts.Envelope) (int64, error) {
 // carry it. That second encoding escapes each quotation mark and backslash of the stored text and
 // nothing else, since the first leaves no control character, <, >, & or U+2028 and U+2029 bare. So
 // a quotation mark of the text counts four times, and a line feed three times, and a text can be
-// too large though its stored form is well under MaxFinishedBody. tooLarge says whether size is over
-// MaxFinishedBody. An error is an envelope the stream cannot store.
+// too large though its stored form is well under MaxFinishedBody. No copy carries github_body, so it
+// counts for nothing. tooLarge says whether size is over MaxFinishedBody. An error is an envelope the
+// stream cannot store.
 func FinishedBody(message contracts.Envelope) (size int64, tooLarge bool, err error) {
+	message.GithubBody = ""
 	counted := bodyCount{countEscapes: true}
 	if err := json.NewEncoder(&counted).Encode(message); err != nil {
 		return 0, false, err

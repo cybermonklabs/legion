@@ -105,6 +105,19 @@ func TestAFinishedBodyOfExactlyTheMostIsNotTooLargeAndOneByteMoreIs(t *testing.T
 	}
 }
 
+func TestGitHubsBodyCountsForNothingInTheFinishedBody(t *testing.T) {
+	t.Parallel()
+	item := bodyOf("text")
+	want, _, err := FinishedBody(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.GithubBody = strings.Repeat("b", MaxFinishedBody+1)
+	if size, tooLarge, err := FinishedBody(item); err != nil || tooLarge || size != want {
+		t.Fatalf("a github_body of %d bytes alone makes the finished body %d bytes, too large %t, %v; want the %d of the message without it", len(item.GithubBody), size, tooLarge, err, want)
+	}
+}
+
 func TestAnEnvelopeTheStreamCannotStoreHasNoFinishedBody(t *testing.T) {
 	t.Parallel()
 	item := bodyOf("text")
