@@ -626,6 +626,32 @@ test("a window that narrows until Assign to me moves into More gives More the fo
   await expect(head.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
 });
 
+// SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
+test("in an issue's Threads tab a window that narrows until Pin moves into More gives More the focus, and the next key opens it with Pin as a row", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await page.setViewportSize({ height: 900, width: 1728 });
+  await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+  const head = page
+    .locator(`article[data-ask-card="${id}"]`)
+    .filter({ visible: true })
+    .locator("[data-ask-card-head]");
+  const pin = head.locator("[data-card-pin]");
+  const more = head.locator("[data-ask-more]");
+  await expect(pin, "Pin in a head of 37 rem or more").toBeVisible();
+  await pin.focus();
+  await expect(pin, "Pin in the head").toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await expect(pin, "a head under 37 rem has no room for Pin").toBeHidden();
+  await expect(more, "the focus follows Pin to More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    head.getByRole("menuitem", { exact: true, name: "Pin" }),
+    "Pin is a row of More"
+  ).toBeVisible();
+});
+
 // SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
 test("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
   page,

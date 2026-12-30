@@ -1958,13 +1958,13 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       await page.setViewportSize({ height, width });
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
-        const inMenu = width === 390 && item.name === "ask";
+        await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
+        const inMenu = item.name === "ask" && (width === 390 || (await tightHead(pane(page))));
         const pin = (name: "Pin" | "Unpin") =>
           pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
         const openMenu = async () => {
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
-        await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
         await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
         const drawn = await settledParts(page, at);
         await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
@@ -2196,6 +2196,19 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   }
 });
 
+async function tightHead(scope: Locator): Promise<boolean> {
+  const controls = scope.locator("[data-ask-head-controls]").first();
+  await expect(controls, "the ask's head").toBeVisible();
+  return controls.evaluate((node) => {
+    let box: Element | null = node;
+    while (box !== null && !getComputedStyle(box).containerName.includes("askhead")) {
+      box = box.parentElement;
+    }
+    if (box === null) throw new Error("the head stands in no askhead container");
+    return box.getBoundingClientRect().width < 37 * 16;
+  });
+}
+
 // SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
 test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
   browser,
@@ -2208,8 +2221,17 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const panel = page.locator("#issue-threads-panel");
-    const pinIn = async (path: string) => {
+    const pinIn = async (path: string, ofAsk = false) => {
       await page.goto(path);
+      if (ofAsk && (await tightHead(panel))) {
+        const more = panel.locator("[data-ask-more]");
+        await more.click();
+        await panel.getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await more.click();
+        await expect(panel.getByRole("menuitem", { exact: true, name: "Unpin" })).toBeVisible();
+        await page.keyboard.press("Escape");
+        return;
+      }
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
       await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
         "aria-pressed",
@@ -2217,7 +2239,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       );
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
-    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(threadsAt(seeded.key, ask.id), true);
     await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
 
     const pinned = async () => {
