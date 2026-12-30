@@ -34,7 +34,7 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { readState } from "../../api/page-error";
-import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
@@ -799,6 +799,11 @@ test("a change of an issue's tab keeps the margin's read of the shown document's
     askRow(unanchoredAsk),
   ]);
   queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = answerAskThreads(unanchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);

@@ -24,9 +24,12 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { treeRowPath } from "../features/refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { userPreferenceStorageKey } from "../features/shell/userPreference";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
 beforeAll(async () => {
@@ -263,6 +266,34 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   );
   expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
+});
+
+test("with the new page stored, a link to a row of the tree draws today's page with the tree, no frame of the new page and no margin", async () => {
+  const pageKey = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(pageKey, "outline");
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
+  const row = `comment/${IDS.post}`;
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    return conversationPage([post]);
+  }) as never);
+  api.getInbox = async () => [];
+  try {
+    renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
+
+    await waitFor(() =>
+      expect(document.querySelector(`[data-issue-page], [data-tree-row="${row}"]`)).not.toBeNull()
+    );
+    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(document.querySelector("[data-shell-layout]")).toHaveAttribute(
+      "data-shell-layout",
+      "standard"
+    );
+    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+  } finally {
+    get.mockRestore();
+    window.localStorage.removeItem(pageKey);
+  }
 });
 
 test("compact top bar draws the count read's number", async () => {

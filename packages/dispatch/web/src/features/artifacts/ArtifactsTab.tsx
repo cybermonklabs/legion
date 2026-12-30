@@ -43,12 +43,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -541,9 +536,8 @@ const UPLOAD_GLYPH = textGlyph("↑");
 const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
-  const { pathname, search } = usePageAddress();
-  const route = unknownToShell(pathname, search) ? undefined : parseIssuePath(pathname);
-  const issueKey = route?.key;
+  const { pathname } = usePageAddress();
+  const issueKey = parseIssuePath(pathname)?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
   const refusal: BarActionRefusal | undefined = isClosed

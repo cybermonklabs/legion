@@ -105,10 +105,12 @@ function renderTab(
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     }),
     search = "",
+    path = `${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`,
   }: {
     readonly isClosed?: boolean;
     readonly queryClient?: QueryClient;
     readonly search?: string;
+    readonly path?: string;
   } = {}
 ) {
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
@@ -121,9 +123,7 @@ function renderTab(
     getIssueReferences.mockResolvedValue(references);
   }
   const view = render(
-    <MemoryRouter
-      initialEntries={[`${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`]}
-    >
+    <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <main>
           <ArtifactsTab isClosed={isClosed} />
@@ -140,6 +140,21 @@ test("the tab reads only counts until a disclosure opens", async () => {
   try {
     await screen.findByTestId("artifact-diagram-png");
     expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("kept on the page behind a Threads tab the tree draws, with no ?threads=1, the tab still lists its issue's artifacts", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
+    path: "/issues/CORE-1/threads",
+  });
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(listArtifacts.mock.calls[0]?.[0]).toBe("CORE-1");
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

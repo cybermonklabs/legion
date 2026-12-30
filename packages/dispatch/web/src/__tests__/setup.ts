@@ -73,6 +73,17 @@ afterEach(() => {
   }
 });
 
+const TODAYS_CONVERSATION_KEYS = ["alice", "bob", "carol"].map(
+  (login) => `dispatch.conversation.page:${login}`
+);
+
+beforeEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.setItem(key, "today");
+});
+afterEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.removeItem(key);
+});
+
 class WebSocketStub {
   binaryType = "arraybuffer";
   identifier = 0;
