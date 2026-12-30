@@ -1263,6 +1263,7 @@ export function createClaudeRecordDelivery(
           }
           const isOfMovedCopy =
             !isMoved && outcome?.kind === "passed-over" && outcome.heldElsewhere === true
+          console.log("ZL", JSON.stringify({ t: Math.round(performance.now()), event: identity.eventId, session: identity.sessionId.slice(-4), silent: identity.silent, skip: rendered.skip, isMoved, topic: rendered.envelope?.topic, scope: frame?.scopeSubject, prepared: prepared?.kind, outcome }))
           if (outcome === undefined || isOfMovedCopy) {
             if (entry !== undefined) people.add(entry)
             prepared = await prepare()
