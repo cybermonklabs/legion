@@ -41,7 +41,12 @@ import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import { agentThreadOf, type ReplyTarget, replyTargets } from "./composer-model";
+import {
+  agentThreadOf,
+  type BeginReply,
+  type ReplyTarget,
+  replyTargets,
+} from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
@@ -153,7 +158,7 @@ function replyToReplyTarget(
 
 function commentReplyTarget(
   { replies, root: comment }: Extract<Conversation, { kind: "comment" }>,
-  text: Pick<AgentText, "sessionShown">,
+  text: Pick<AgentText, "sessionText">,
   issueKey: string
 ): ReplyTarget {
   const author = comment.author;
@@ -176,12 +181,7 @@ function commentReplyTarget(
       title:
         sessionId === undefined
           ? target.slice("role:".length)
-          : text.sessionShown(
-              sessionId,
-              author.kind === "session" && author.id === sessionId
-                ? author.origin?.session_title
-                : undefined
-            ),
+          : text.sessionText(sessionId, undefined),
     };
   });
   return { ...base, mentions };
@@ -368,7 +368,7 @@ export function CommentTurn({
   onEditingChange: (id: string | undefined) => void;
   onPhoneThreadToggle?: () => void;
   onPin: () => void;
-  onReply: (target: ReplyTarget, action?: "reply" | "quote") => boolean;
+  onReply: BeginReply;
   onRetryAction: () => void;
   pendingAction: boolean;
   pinned: boolean;
@@ -488,7 +488,8 @@ export function CommentTurn({
           item.root.moved === true || party !== undefined
             ? {
                 disabled: replyDisabled,
-                press: (reply) => onReply(replyToReplyTarget(reply, item.root.id, party, issueKey)),
+                press: (reply) =>
+                  onReply(replyToReplyTarget(reply, item.root.id, party, issueKey), "press"),
                 quote: (reply, blocks) => quoteReply(blocks, reply),
               }
             : undefined
@@ -544,7 +545,7 @@ export function CommentTurn({
             comment={item.root.id}
             disabled={replyDisabled}
             onClick={() => {
-              if (onReply(commentReplyTarget(item, agentText, issueKey)) && !isPhone) {
+              if (onReply(commentReplyTarget(item, agentText, issueKey), "press") && !isPhone) {
                 setExpanded(true);
               }
             }}

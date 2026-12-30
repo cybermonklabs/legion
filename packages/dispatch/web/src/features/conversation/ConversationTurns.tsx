@@ -7,19 +7,18 @@ import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import { CommentTurn, type IssueDocumentAddress, TurnPin, UnreadMark } from "./ConversationCards";
-import type { ReplyTarget } from "./composer-model";
+import type { BeginReply } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
 import { HeldUntilNear } from "./held-until-near";
 import { useDrawnCount } from "./use-drawn-count";
-import type { PhoneThread } from "./usePhoneThread";
 
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
-  readonly phoneReply: PhoneThread["beginReply"];
+  readonly phoneReply: BeginReply;
   readonly pin: (id: string) => void;
-  readonly reply: (target: ReplyTarget) => boolean;
+  readonly reply: BeginReply;
   readonly retryCommentAction: () => void;
   readonly setEditing: (rootId: string, id: string | undefined) => void;
   readonly setThreadOpen: (rootId: string, open: boolean) => void;

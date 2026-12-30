@@ -204,7 +204,7 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 // to_kind predicate is; only a kind backlinkArms declares reaches that, so nothing a caller names
 // is ever written into a statement.
 func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
-	toKind, _ = movedPostTarget(toKind, "")
+	toKind, _ = MovedPostTarget(toKind, "")
 	arms, ok := backlinkTargetArms(backlinkTarget{kind: toKind, one: one}, excludeKinds)
 	if !ok {
 		return "", false

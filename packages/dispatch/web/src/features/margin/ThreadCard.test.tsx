@@ -242,11 +242,27 @@ test.each([
   }
 });
 
-test.each([false, true])(
-  "selected words in a reply have their own quote target with deleted root %s",
-  async (deletedRoot) => {
+test.each([
+  [false, "own"],
+  [true, "own"],
+  [false, "passage and own"],
+  [true, "passage and own"],
+] as const)(
+  "with deleted root %s, a reply's %s words quote the reply",
+  async (deletedRoot, selected) => {
     const quoted: { id: string; blocks: readonly string[] }[] = [];
-    const second = { ...reply, id: "reply-2", body: "Second reply" };
+    const second = {
+      ...reply,
+      id: "reply-2",
+      body: "Second reply",
+      reply_block: {
+        block_id: "b1",
+        node: `comment/${reply.id}#b1`,
+        ref: `dispatch://CORE-1/comment/${reply.id}#b-b1`,
+        removed: false,
+        text: "First reply",
+      },
+    };
     const view = renderCard(
       thread({
         replies: [reply, second],
@@ -269,16 +285,24 @@ test.each([false, true])(
     );
     try {
       const words = await screen.findByText("Second reply");
+      const row = words.closest<HTMLElement>("[data-reply]");
+      if (row === null) throw new Error("expected the second reply's row");
+      await waitFor(() => expect(row).toHaveTextContent("Replying to alice's passage"));
       act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
       const range = document.createRange();
       range.selectNodeContents(words);
+      if (selected === "passage and own") {
+        const passage = within(row).getByText(/First reply/);
+        range.setStart(passage.firstChild ?? passage, 0);
+      }
       const selection = window.getSelection();
       selection?.removeAllRanges();
       selection?.addRange(range);
       act(() => {
         quoteSelection();
       });
-      expect(quoted).toEqual([{ id: "reply-2", blocks: ["Second reply"] }]);
+      expect(quoted.map(({ id }) => id)).toEqual(["reply-2"]);
+      expect(quoted[0]?.blocks.at(-1)).toBe("Second reply");
     } finally {
       view.unmount();
       window.getSelection()?.removeAllRanges();

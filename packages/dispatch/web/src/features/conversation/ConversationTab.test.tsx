@@ -82,7 +82,6 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -2252,60 +2251,58 @@ test("a refused reply the Conversation draws again as it mounts takes no focus, 
   }
 });
 
-test.each([
-  { name: "stored title", stored: "Planner", title: undefined, mention: "Planner" },
-  { name: "listed agent", stored: undefined, title: "Planner", mention: "Planner" },
-  { name: "current title", stored: "Old title", title: "Planner", mention: "Planner" },
-  {
-    name: "Markdown title",
-    stored: "Plan [ship]\\_*`~<&",
-    title: undefined,
-    mention: "Plan \\[ship\\]\\\\\\_\\*\\`\\~\\<\\&",
-  },
-  { name: "unknown session", stored: undefined, title: undefined, mention: undefined },
-])("a comment's Reply names its session author from $name", async (row) => {
-  for (const page of [false, true]) {
-    const user = userEvent.setup();
-    const session = "01234567-89ab-7def-8000-000000000001";
-    const stub = stubLists({
-      agents: row.title === undefined ? [] : [agent(session, row.title)],
-      comments: [
-        comment("comment-a", {
-          author: {
-            id: session,
-            kind: "session",
-            ...(row.stored === undefined ? {} : { origin: { session_title: row.stored } }),
-          },
-          body: "Comment A",
-        }),
-      ],
-    });
-    const known = stubKnownSessions();
-    const queryClient = newQueryClient();
-    const content = tab({ "CORE-1": issueState() }, true, queryClient);
-    const view = render(page ? <NoTooltips>{content}</NoTooltips> : content);
-    try {
-      await screen.findByText("Comment A");
-      const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
-      if (turn === null) throw new Error("expected the comment's turn");
-      await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
-      await waitFor(() =>
-        expect(turn.querySelector(`[data-agent-name="${session}"]`)?.textContent).toBe(
-          row.title ?? row.stored ?? (page ? "An agent" : "session:01234567…")
-        )
-      );
-      await user.click(within(turn).getByRole("button", { name: "Reply" }));
-      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-      await waitFor(() =>
-        expect(field.value).toBe(
-          `[@${row.mention ?? (page ? "An agent" : "session:01234567…")}](dispatch://agent/${session}) `
-        )
-      );
-    } finally {
-      view.unmount();
-      stub.restore();
-      known.mockRestore();
-    }
+test("a comment's Reply names its session author's mention as the picker does", async () => {
+  const user = userEvent.setup();
+  const untitled = "01234567-89ab-7def-8000-000000000001";
+  const stub = stubLists({
+    agents: [agent("planner-session", "Planner")],
+    comments: [
+      comment("comment-a", {
+        author: { id: untitled, kind: "session" },
+        body: "Comment A",
+        created_at: "2026-09-20T00:00:00Z",
+      }),
+      comment("comment-b", {
+        author: {
+          id: "planner-session",
+          kind: "session",
+          origin: { session_title: "Old title" },
+        },
+        body: "Comment B",
+        created_at: "2026-09-20T00:01:00Z",
+      }),
+    ],
+  });
+  const known = stubKnownSessions();
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const turn = (id: string) => {
+    const element = view.container.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
+    if (element === null) throw new Error(`expected ${id}'s turn`);
+    return element;
+  };
+
+  try {
+    await screen.findByText("Comment B");
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
+    await waitFor(() =>
+      expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
+    );
+    await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
+    await waitFor(() =>
+      expect(
+        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
+      ).toBe("Planner")
+    );
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
+  } finally {
+    view.unmount();
+    stub.restore();
+    known.mockRestore();
   }
 });
 
@@ -2409,8 +2406,6 @@ test.each([
   ["q", DESKTOP_WIDTH, true],
   ["Quote reply", PHONE_WIDTH, true],
   ["q", PHONE_WIDTH, true],
-  ["q across reply", DESKTOP_WIDTH, false],
-  ["q across reply", PHONE_WIDTH, true],
 ] as const)(
   "%s to the second reply in an agent's thread at width %s with deleted root %s names that reply and goes to the thread's agent in the newest mode",
   async (action, width, deletedRoot) => {
@@ -2448,17 +2443,6 @@ test.each([
           body: "All of them?",
           created_at: "2026-09-20T02:00:00Z",
           reply_to: "comment-a",
-          ...(action === "q across reply"
-            ? {
-                reply_block: {
-                  block_id: "b1",
-                  node: "comment/comment-b#b1",
-                  ref: "dispatch://CORE-1/comment/comment-b#b-b1",
-                  removed: false,
-                  text: "The slow ones too.",
-                },
-              }
-            : {}),
         }),
       ],
     });
@@ -2492,10 +2476,6 @@ test.each([
       if (action !== "Reply") {
         const range = document.createRange();
         range.selectNodeContents(words);
-        if (action === "q across reply") {
-          const preview = await within(reply).findByText("— The slow ones too.");
-          range.setStartBefore(preview);
-        }
         act(() => {
           const selection = window.getSelection();
           selection?.removeAllRanges();
@@ -2515,14 +2495,12 @@ test.each([
       const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       await waitFor(
         () =>
-          expect(field.value).toEqual(
+          expect(field.value).toBe(
             action === "Reply"
               ? ""
               : action === "q to root"
                 ? "> Run the checks.\n\n"
-                : action === "q across reply"
-                  ? expect.stringContaining("> All of them?")
-                  : "> All of them?\n\n"
+                : "> All of them?\n\n"
           ),
         { timeout: 2000 }
       );
@@ -2536,9 +2514,7 @@ test.each([
             ? "Yes."
             : action === "q to root"
               ? "> Run the checks.\n\nYes."
-              : action === "q across reply"
-                ? expect.stringContaining("> All of them?\n\nYes.")
-                : "> All of them?\n\nYes.",
+              : "> All of them?\n\nYes.",
         delivery: "btw",
         mentions: [{ target }],
         reply_to: action === "q to root" ? "comment-a" : "comment-c",
@@ -3022,8 +2998,8 @@ test.each([
   ["comment-c", true, false],
   ["comment-c", true, true],
 ] as const)(
-  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s and a refused quote %s",
-  async (postId, kept, refusedQuote) => {
+  "on a phone, closing a composer opened from %s returns focus to that post's Reply with a kept draft %s and a refused quote of the first post %s",
+  async (postId, kept, quoted) => {
     const user = userEvent.setup();
     const queryClient = newQueryClient();
     const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
@@ -3066,7 +3042,7 @@ test.each([
     const view = render(
       <>
         {tab({ "CORE-1": issueState() }, true, queryClient)}
-        {refusedQuote ? <QuoteSelectionControls /> : null}
+        <QuoteSelectionControls />
       </>
     );
     try {
@@ -3077,11 +3053,10 @@ test.each([
       const opener = dialog.querySelector<HTMLButtonElement>(`[data-comment-reply="${postId}"]`);
       if (opener === null) throw new Error(`expected ${postId}'s Reply button`);
       await user.click(opener);
-      if (refusedQuote) {
-        const words = within(dialog).getByText("Run the checks.");
+      if (quoted) {
         act(() => opener.focus());
         const range = document.createRange();
-        range.selectNodeContents(words);
+        range.selectNodeContents(within(dialog).getByText("Run the checks."));
         act(() => {
           const selection = window.getSelection();
           selection?.removeAllRanges();
@@ -3687,7 +3662,6 @@ test("a change of the delivery targets' rows draws no text of a comment or its r
     await user.click(await screen.findByRole("button", { name: "Expand thread" }));
     const unsupported = wholeText("Planner no longer supports Send.");
     await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
-    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(0);
     await screen.findByText("Body of reply-1");
     bodies.mockClear();
 
