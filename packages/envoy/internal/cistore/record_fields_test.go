@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,19 +28,6 @@ func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 		row, ok := s.cached(verifyRecordKey)
 		return row, ok && row.Revision >= revision
 	})
-}
-
-type recordFieldsRequests struct {
-	natsgo.KeyValue
-	puts atomic.Int64
-}
-
-func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
-	revision, err := kv.KeyValue.Put(key, value)
-	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
-		kv.puts.Add(1)
-	}
-	return revision, err
 }
 
 func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T) {
@@ -772,4 +763,34 @@ func TestARecordWithoutAConcludedRunHashesAsTheReleaseBefore(t *testing.T) {
 			t.Errorf("%s of the concluded run moved the snapshot %v, want %v", tc.name, moved, tc.moves)
 		}
 	}
+}
+
+func (kv *recordFieldsRequests) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &recordFieldsRequestsJS{KeyValue: inner, kv: kv}
+}
+
+type recordFieldsRequestsJS struct {
+	jetstream.KeyValue
+	kv *recordFieldsRequests
+}
+
+func (j *recordFieldsRequestsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	revision, err := j.KeyValue.Put(ctx, key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		j.kv.puts.Add(1)
+	}
+	return revision, err
+}
+
+type recordFieldsRequests struct {
+	natsgo.KeyValue
+	puts atomic.Int64
+}
+
+func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
+	revision, err := kv.KeyValue.Put(key, value)
+	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
+		kv.puts.Add(1)
+	}
+	return revision, err
 }

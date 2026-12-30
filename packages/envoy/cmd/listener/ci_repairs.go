@@ -257,7 +257,7 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
 		_, err := r.store.NoteDroppedRun(ctx, observation)
-		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
+		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject)) && answer.Attempt > 0 {
 			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
 				JobID: observation.CheckRunID, Attempt: answer.Attempt,

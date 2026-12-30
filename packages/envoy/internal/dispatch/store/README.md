@@ -196,7 +196,7 @@ Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each dep
 Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
 A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
 A baseline carries the rights that its files give.
-`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and that revoke rights from it, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
+`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and that revoke rights from it, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
 The two that revoke its rights on the tables and sequences of schema `public` run after the baseline's tables and before its grants, because a default right that names this schema opens each table to the role as it is made.
 A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so neither the replay nor the proof notices when a baseline lacks it.
 The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
@@ -531,6 +531,10 @@ After logical replication applies INSERT, UPDATE or DELETE changes to counted ta
 Do not put extracted file text in `artifact_versions.markdown`, which readers treat as a document's content.
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
 A file that an agent session owns has no row there, because search is meant to read only the files of issues and projects.
+The write of a text file's search item holds the lock that every search write waits for: one to three seconds for each MiB of prose or of a log, and longer where no two words are alike.
+So the backlog lanes of all processes share one turn (`file_text_backlog_turn`), take one file in it, and pause 30 s for each MiB of its text, which keeps the backlog under a tenth of that lock's time, whatever the number of app pods.
+The search items worker of the release before reads no file, so during a roll it deletes the item of a file whose queue row it takes.
+So the backlog lane runs only while every live process serves its build, and then owes the item of each text file that the search table lacks (`file_text_search_owed`).
 
 **Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
 While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.

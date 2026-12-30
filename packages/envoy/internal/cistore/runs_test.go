@@ -281,3 +281,10 @@ func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
 		t.Fatalf("the bucket holds %s after the listing (%v), want no record made under a spelling it did not hold", mixed, err)
 	}
 }
+
+func suiteRun(name string, id uint64, appID, suite string) contracts.CIObservation {
+	run := recordRunsCheck(name, id, "completed", "success", "2026-12-10T23:09:44Z")
+	run.AppID, run.SuiteID = appID, suite
+	run.StartedAt, run.CompletedAt = "2026-12-10T23:05:01Z", "2026-12-10T23:09:44Z"
+	return run
+}

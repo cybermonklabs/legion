@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package cistore
 
@@ -122,7 +122,7 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 		added := second.records - first.records
 		t.Errorf("each added record now takes %d B of live heap and %d B of resident memory; in the readings behind the lines it took at most %d B and %d B. "+
 			"The usual cause is a larger cachedRecord, which the store keeps for each record. If that growth is wanted, renew the six constants from new readings. "+
-			"Run this test 20 times, each in a process of its own (go test -tags memory -count=1 -v -run '^%s$' ./internal/cistore/ from packages/envoy), "+
+			"Run this test 20 times, each in a process of its own (go test -tags memory,testhooks -count=1 -v -run '^%s$' ./internal/cistore/ from packages/envoy), "+
 			"10 of them with GOMAXPROCS=4, and 3 more times with heapRecords set to %d, which fail but log their readings. "+
 			"Set largestHeapAtTwice and largestResidentAtTwice to the largest readings at %d records in the 20 runs. "+
 			"Set largestHeapGrowth, smallestHeapGrowth, largestResidentGrowth and smallestResidentGrowth to the largest and smallest growth "+
