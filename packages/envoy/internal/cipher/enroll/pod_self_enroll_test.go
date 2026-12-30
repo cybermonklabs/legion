@@ -544,3 +544,87 @@ func TestTwoLoginsInFlightDoNotWaitForEachOther(t *testing.T) {
 		t.Fatalf("the second pod's login while the first's is open: %v; the logins of two pods must not wait for each other", err)
 	}
 }
+
+// TestAPodsOwnLoginReplacesTheEnrollmentOfTheKeyItsPodLost: a restart of a pod's sandbox keeps its
+// UID and empties the in-memory volume that held its key, so the pod logs in again and enrols a new
+// key. Its own login takes the slot at once and ends the lost key's enrollment as a revoke by that
+// login ends it, rather than waiting out the lease of a key nothing holds any more.
+func TestAPodsOwnLoginReplacesTheEnrollmentOfTheKeyItsPodLost(t *testing.T) {
+	for name, slot := range map[string]string{"the pod's one slot": "", "a named slot": "implementer-g1"} {
+		t.Run(name, func(t *testing.T) {
+			r := newPodRig(t)
+			ctx := context.Background()
+			const podUID = "pod-uid-restarted"
+			first := r.login(t, selfAccount, podUID)
+			in := r.podEnrollment(t, first, selfAccount, podUID)
+			in.Slot, in.Thumbprint = slot, "tp-lost-with-the-sandbox"
+			lost, err := r.svc.Create(ctx, first, in)
+			if err != nil {
+				t.Fatalf("Create(the pod's first key) = %v", err)
+			}
+			grant := insertLiveGrant(t, r.svc, lost.ID)
+			request := insertPendingRequest(t, r.svc, lost.ID)
+
+			again := r.login(t, selfAccount, podUID)
+			if again.ID != first.ID {
+				t.Fatalf("the restarted pod's login = credential %s, want its first login's %s", again.ID, first.ID)
+			}
+			in = r.podEnrollment(t, again, selfAccount, podUID)
+			in.Slot, in.Thumbprint = slot, "tp-made-after-the-restart"
+			made, err := r.svc.Create(ctx, again, in)
+			if err != nil || made.Existing || made.ID == lost.ID {
+				t.Fatalf("Create(a new key of the same pod while the lost key's enrollment %s is live) = %+v, %v; want a new enrollment at once", lost.ID, made, err)
+			}
+			if !r.revoked(t, lost.ID.String()) {
+				t.Errorf("the lost key's enrollment %s is still live, want it ended", lost.ID)
+			}
+			var grantEnded bool
+			if err := r.svc.Store.Pool.QueryRow(ctx, `select revoked_at is not null from grants where id=$1`, grant).Scan(&grantEnded); err != nil || !grantEnded {
+				t.Errorf("the lost key's grant %s revoked = %v (%v), want it revoked, as a revoke by the pod's login revokes it", grant, grantEnded, err)
+			}
+			if holder := grantHolder(t, r.svc, grant); holder != lost.ID {
+				t.Errorf("the lost key's grant hangs off %s, want it left on %s: a pod's own enrollment carries nothing to its next", holder, lost.ID)
+			}
+			actor := "launcher:" + again.ID.String()
+			if state, by, audits, _ := requestState(t, r.svc, request); state != "cancelled" || by != actor || audits != 1 {
+				t.Errorf("the lost key's pending request = %s by %q with %d audit rows, want cancelled by %s with one", state, by, audits, actor)
+			}
+			if rows := auditRows(t, r.svc, lost.ID, "enrollment.replaced"); rows != 1 {
+				t.Errorf("enrollment.replaced audit rows of %s = %d, want 1", lost.ID, rows)
+			}
+			var live int
+			if err := r.svc.Store.Pool.QueryRow(ctx, `select count(*) from enrollments where runtime_id=$1 and slot=$2 and revoked_at is null`, podUID, slot).Scan(&live); err != nil || live != 1 {
+				t.Errorf("live enrollments in the slot = %d (%v), want the new key's alone", live, err)
+			}
+		})
+	}
+}
+
+// TestALaunchersNewKeyForAPodStillFindsItsSlotHeld: the slot goes to a new key only from the pod's
+// own login. A launcher that logs in again and names another key for a pod it enrolled is refused,
+// and the pod's enrollment and grant stay.
+func TestALaunchersNewKeyForAPodStillFindsItsSlotHeld(t *testing.T) {
+	r := newPodRig(t)
+	ctx := context.Background()
+	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
+	worker, err := r.enroll(t, launcher, workerPodAccount, "pod-uid-worker")
+	if err != nil {
+		t.Fatalf("Create(a worker pod under the launcher) = %v", err)
+	}
+	grant := insertLiveGrant(t, r.svc, worker.ID)
+	again := r.login(t, launcherAccount, "pod-uid-daemon")
+	if again.ID != launcher.ID {
+		t.Fatalf("the launcher's second login = credential %s, want %s", again.ID, launcher.ID)
+	}
+	in := r.podEnrollment(t, again, workerPodAccount, "pod-uid-worker")
+	in.Thumbprint = "tp-another-key"
+	if made, err := r.svc.Create(ctx, again, in); !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Fatalf("Create(another key for the worker pod, under its launcher's login) = %+v, %v; want ErrAlreadyEnrolled", made, err)
+	}
+	if r.revoked(t, worker.ID.String()) {
+		t.Errorf("the worker pod's enrollment %s ended, want it live", worker.ID)
+	}
+	if holder := grantHolder(t, r.svc, grant); holder != worker.ID {
+		t.Errorf("the worker pod's grant hangs off %s, want %s", holder, worker.ID)
+	}
+}
