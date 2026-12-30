@@ -88,7 +88,7 @@
 // installation, at the same pace and under the same limits, each query after the first preceded by
 // a wait that holds those queries to RollupGraphQLTimePerMinute of GitHub's GraphQL time a minute
 // on average, within a share of the pass of its own (RollupShare states that share and when the
-// read ends). Only the first pass that takes up heads reads their rollups.
+// read ends). A successful empty startup scan leaves no rollup read for a later pass.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
@@ -253,8 +253,7 @@ type Reconciler struct {
 	markedAt          time.Time
 	markCursor        cistore.MarksCursor
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. startRead says the first pass that took up
-	// heads has read their records and rollups (readStart).
+	// (learnGitHubName), keyed by the row's name.
 	githubNames map[string]string
 	startRead   bool
 

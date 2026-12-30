@@ -84,6 +84,7 @@ func (r *Reconciler) runScheduled(ctx context.Context, leases duty.Leases) time.
 		return r.scheduleAgain(ctx, err)
 	}
 	if !work.ready() {
+		r.startRead = true
 		r.recordIdleSchedule(ctx, &work.owed)
 		r.report(&counts{owed: &work.owed}, nil, time.Since(started))
 		return work.next(time.Time{})

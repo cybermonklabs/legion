@@ -153,7 +153,12 @@ func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 		h.seedHead(gitHubRepository, thirty.number, thirty.sha, "open", h.databaseTime(30*time.Minute))
 		h.seedHead(gitHubRepository, twenty.number, twenty.sha, "open", h.databaseTime(20*time.Minute))
 		h.seedHead(gitHubRepository, waiting.number, waiting.sha, "open", h.databaseTime(90*time.Minute))
-		h.reconciler.headFailed(unreadHead{repo: gitHubRepository, number: int(waiting.number), sha: waiting.sha}, h.reconciler.clock())
+		waitHead := unreadHead{repo: gitHubRepository, number: int(waiting.number), sha: waiting.sha}
+		if err := h.pool.QueryRow(h.ctx, `select ci_head_version from pull_request_heads where repo = $1 and number = $2`,
+			waitHead.repo, waitHead.number).Scan(&waitHead.headVersion); err != nil {
+			t.Fatalf("read the waiting head's version: %v", err)
+		}
+		h.reconciler.headFailed(waitHead, h.reconciler.clock())
 		from := h.github.count()
 
 		row := measured(t, h, instance)

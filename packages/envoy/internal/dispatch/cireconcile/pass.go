@@ -553,7 +553,7 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 		}
 		return nil
 	}
-	if !r.startRead && len(heads) > 0 {
+	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {

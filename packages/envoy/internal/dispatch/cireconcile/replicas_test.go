@@ -187,6 +187,41 @@ func TestReconcileReopenResetsSharedReadBackoff(t *testing.T) {
 	}
 }
 
+func TestReconcileDoesNotDeferStartupRollupsPastAnEmptyPass(t *testing.T) {
+	t.Parallel()
+	for _, first := range []struct {
+		name string
+		run  func(*harness)
+	}{
+		{name: "idle discovery", run: func(h *harness) { h.reconciler.runScheduled(h.ctx, nil) }},
+		{name: "leased pass", run: func(h *harness) { h.pass() }},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			first.run(h)
+			if got := h.github.count(); got != 0 {
+				t.Fatalf("empty first pass sent %d GitHub requests, want none", got)
+			}
+			left, right := head(101), head(102)
+			h.listHeads(left, right)
+			for _, pull := range []fakePull{left, right} {
+				h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha,
+					checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			}
+			h.reconciler.runScheduled(h.ctx, storetest.Leases(t, h.pool))
+			if got := h.github.countPath(graphQLPath); got != 0 {
+				t.Errorf("the first nonempty pass after an empty start sent %d startup rollup queries, want none", got)
+			}
+			for _, pull := range []fakePull{left, right} {
+				if got := h.github.countPath(runsOf(pull)); got != 1 {
+					t.Errorf("the owed head of #%d got %d check-run reads, want one", pull.number, got)
+				}
+			}
+		})
+	}
+}
+
 func TestReconcileReopenIgnoresUnpublishedRetry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
