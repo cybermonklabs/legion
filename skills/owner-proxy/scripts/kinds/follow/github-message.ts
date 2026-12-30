@@ -12,6 +12,10 @@ export interface CommentThread {
   commit?: string;
 }
 
+export interface ObservedCommentThread extends CommentThread {
+  comments: Comment[];
+}
+
 export function issueCommentsPath(number: number): string {
   return `/issues/${number}/comments`;
 }
@@ -48,10 +52,11 @@ export function notifyOnPull(
   from: string,
   cause: FollowInspection["cause"]
 ): Promise<FollowInspection> {
+  const thread = { root: pull, path: issueCommentsPath(number) };
   return notifyOnThread(
     agent,
-    comments,
-    { root: pull, path: issueCommentsPath(number) },
+    [{ ...thread, comments }],
+    thread,
     author,
     request,
     mark,
@@ -62,28 +67,43 @@ export function notifyOnPull(
 
 export async function notifyOnThread(
   agent: AgentGitHub,
-  comments: Comment[],
+  evidence: readonly ObservedCommentThread[],
   thread: CommentThread,
   author: string,
   request: string,
   mark: string,
   from: string,
-  cause: FollowInspection["cause"]
+  cause: FollowInspection["cause"],
+  readFailure?: { error: unknown }
 ): Promise<FollowInspection> {
   if (!/^[a-z\d](?:[a-z\d-]*[a-z\d])?$/i.test(author) || !/^[\w-]+$/.test(mark)) return { cause };
   const { root, path, commit } = thread;
   const permission = commit ? "contents" : "comment";
   const anchor = commit ? "commitcomment-" : "issuecomment-";
   const writer = await agent.writer(permission);
-  if (!writer) return { cause };
+  if (!writer) {
+    if (readFailure) throw readFailure.error;
+    return { cause };
+  }
   const body = `@${author} ${request}\n\n<!-- ${mark} -->`;
-  const sameMessage = comments.find((comment) => {
-    const at = instant(comment.created_at);
-    return (
-      at && later(at, from) && actor(comment) === writer && stringField(comment, "body") === body
-    );
-  });
-  if (sameMessage) return { delivered: commentRef(root, sameMessage, anchor) };
+  for (const observed of evidence) {
+    const sameMessage = observed.comments.find((comment) => {
+      const at = instant(comment.created_at);
+      return (
+        at && later(at, from) && actor(comment) === writer && stringField(comment, "body") === body
+      );
+    });
+    if (sameMessage) {
+      return {
+        delivered: commentRef(
+          observed.root,
+          sameMessage,
+          observed.commit ? "commitcomment-" : "issuecomment-"
+        ),
+      };
+    }
+  }
+  if (readFailure) throw readFailure.error;
   return {
     cause:
       cause?.reason === "unresolved" ? { reason: "message_not_delivered", evidence: root } : cause,

@@ -115,6 +115,37 @@ test("a durable delivery receipt prevents another notification when the current 
   expect(records.findLast((record) => record.type === "followed")?.delivery).toBe(delivery);
 });
 
+test.each(["maintainer", "other"])(
+  "a deployment sending claim follows its recipient across threads (%s)",
+  async (recipient) => {
+    const sends: string[] = [];
+    const notification: FollowInspection = {
+      action: {
+        type: "notify",
+        target: `https://github.com/example/deploy/pull/9 @${recipient}`,
+        send: async () => {
+          sends.push(recipient);
+          return "https://github.com/example/deploy/pull/9#issuecomment-9";
+        },
+      },
+    };
+    const { runtime, records } = fixture([notification, notification]);
+    const pending = records[1];
+    if (!pending) throw new Error("Fixture has no due entry");
+    records.splice(1, 0, {
+      ...pending,
+      type: "follow_claim",
+      id: "prior-sending",
+      state: "sending",
+      action_type: "notify",
+      action_target:
+        "https://github.com/example/deploy/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa @maintainer",
+    });
+    await followWorker(runtime, "pending");
+    expect(sends).toEqual(recipient === "maintainer" ? [] : ["other"]);
+  }
+);
+
 test.each([true, false])(
   "a stopped delivery retries only with a confirmed receipt from the earlier claim (%s)",
   async (confirmed) => {

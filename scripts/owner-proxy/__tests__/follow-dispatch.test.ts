@@ -418,6 +418,9 @@ test.each([true, false])(
       expect(await inspect(approval, mark, config)).toEqual({
         delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
       });
+      expect(await inspect(approval, mark, config, true)).toEqual({
+        delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+      });
     } else {
       await expect(inspect(approval, mark, config)).rejects.toThrow("Dispatch steps read failed");
     }

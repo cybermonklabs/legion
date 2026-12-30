@@ -105,14 +105,34 @@ export async function inspectDeployment(
         rerunFailure = { error };
       }
     }
-    const progress = await newerWorkflowRun(source, current, original.environment, getJobName, due);
-    if (progress) return { progress };
-    if (rerunFailure) throw rerunFailure.error;
+    let replacementFailure = rerunFailure;
+    try {
+      const progress = await newerWorkflowRun(
+        source,
+        current,
+        original.environment,
+        getJobName,
+        due
+      );
+      if (progress) return { progress };
+    } catch (error) {
+      replacementFailure ??= { error };
+    }
     if (!readHandoff.ok) throw readHandoff.error;
-    if (handoff?.replyOverlaps)
-      throw new Error("The deployment owner's reply falls within the decision interval");
-    if (progressOnly) return {};
-    return handoff?.notify(unresolved) ?? { cause: unresolved };
+    const failure =
+      replacementFailure ??
+      handoff?.readFailure ??
+      (handoff?.replyOverlaps
+        ? { error: new Error("The deployment owner's reply falls within the decision interval") }
+        : undefined);
+    if (progressOnly) {
+      if (failure) throw failure.error;
+      return {};
+    }
+    const inspection = (await handoff?.notify(unresolved)) ?? { cause: unresolved };
+    if (inspection.delivered) return inspection;
+    if (failure) throw failure.error;
+    return inspection;
   }
   if (!original.jobId || !original.jobName) {
     const proof = await gateProof(

@@ -100,17 +100,31 @@ function canSendFollowAction(
         : []
     )
   );
+  const mention = / @([a-z\d-]+)$/i;
+  const deploymentRecipient =
+    pending.decision.kind === "deployments" && action.type === "notify"
+      ? mention.exec(action.target)?.[1]?.toLowerCase()
+      : undefined;
   const sending = records.findLast((entry) => {
     if (
       entry.type !== "follow_claim" ||
       entry.state !== "sending" ||
       cancelled.has(entry.id) ||
-      entry.action_type !== action.type ||
-      entry.action_target !== action.target
+      entry.action_type !== action.type
     )
       return false;
     const prior = followDue(entry.follow);
-    return prior.decision.receipt === pending.decision.receipt && prior.step === pending.step;
+    if (prior.step !== pending.step) return false;
+    if (deploymentRecipient && prior.decision.kind === "deployments") {
+      return (
+        prior.decision.item === pending.decision.item &&
+        typeof entry.action_target === "string" &&
+        mention.exec(entry.action_target)?.[1]?.toLowerCase() === deploymentRecipient
+      );
+    }
+    return (
+      entry.action_target === action.target && prior.decision.receipt === pending.decision.receipt
+    );
   });
   if (!action.retryOf) return sending === undefined;
   if (!sending) return false;

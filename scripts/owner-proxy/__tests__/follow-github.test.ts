@@ -235,6 +235,7 @@ test.each([
     {
       [runPath]: run(1, "completed", "failure"),
       [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+      [`${commitCommentsPath}?per_page=100`]: [],
     },
     (cmd) => identity(cmd, login, null, repository)
   );
@@ -271,6 +272,86 @@ test("the original rejected run is not its own successor", async () => {
   };
   expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
 });
+
+test("an overdue approved deployment without a pull request reminds the run owner on its commit", async () => {
+  const adapter = fixture(
+    {
+      [runPath]: { ...run(1, "in_progress"), pull_requests: [] },
+      [jobsPath]: { total_count: 1, jobs: [job(55, 1, null)] },
+      [`${commitCommentsPath}?per_page=100`]: [],
+    },
+    (cmd) => identity(cmd, "agent")
+  );
+  const inspection = await adapter.inspectGitHub(deploymentDue, "follow-27", config);
+  expect(inspection.action?.target).toBe(
+    `https://github.com/example/deploy/commit/${head} @deployer`
+  );
+});
+
+test.each(["receipt", "pull reply", "commit reply", "unreadable pull"])(
+  "a rejected deployment preserves cross-thread GitHub evidence after pull requests are linked (%s)",
+  async (kind) => {
+    const related = (number: number) => ({
+      number,
+      base: { repo: { url: "https://api.github.com/repos/example/deploy" } },
+    });
+    const ownerReply = {
+      id: 74,
+      user: { login: "deployer" },
+      created_at: completed,
+      body: `I will check ${runUrl}#environment-8`,
+    };
+    const adapter = fixture(
+      {
+        [runPath]: {
+          ...run(1, "completed", "failure"),
+          pull_requests: kind === "pull reply" ? [related(9), related(10)] : [related(9)],
+        },
+        [`${commitCommentsPath}?per_page=100`]: [
+          {
+            id: 73,
+            commit_id: head,
+            user: { login: "agent" },
+            created_at: completed,
+            body: `@deployer Could you share the next step for [this deployment](${runUrl}#environment-8)?\n\n<!-- follow-27 -->`,
+          },
+          ...(kind === "commit reply" ? [{ ...ownerReply, commit_id: head }] : []),
+        ],
+        "/repos/example/deploy/pulls/9": { number: 9, user: { login: "deployer" } },
+        "/repos/example/deploy/pulls/10": { number: 10, user: { login: "other" } },
+        ...(kind === "unreadable pull"
+          ? {}
+          : { "/repos/example/deploy/issues/9/comments?per_page=100": [] }),
+        "/repos/example/deploy/issues/10/comments?per_page=100": [ownerReply],
+        "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
+          { total_count: 0, workflow_runs: [] },
+      },
+      (cmd) => identity(cmd, "agent")
+    );
+    const due: FollowDue = {
+      ...deploymentDue,
+      step: "replacement_or_reply",
+      decision: { ...deploymentDue.decision, outcome: "rejected" },
+    };
+    expect(await adapter.inspectGitHub(due, "follow-27", config)).toEqual(
+      kind === "pull reply"
+        ? {
+            progress: {
+              at: completed,
+              ref: "https://github.com/example/deploy/pull/10#issuecomment-74",
+            },
+          }
+        : kind === "commit reply"
+          ? {
+              progress: {
+                at: completed,
+                ref: `https://github.com/example/deploy/commit/${head}#commitcomment-74`,
+              },
+            }
+          : { delivered: `https://github.com/example/deploy/commit/${head}#commitcomment-73` }
+    );
+  }
+);
 
 test.each([
   { related: [], writer: "agent" },

@@ -102,19 +102,35 @@ export function createDispatchInspector(
     const events = await timeline(get, scope);
     const progress = dispatchProgress(due, scope, ask, workOwner, replies, events);
     if (progress) return { progress };
+    const readDelivery = await dispatchDelivery(
+      get,
+      due,
+      scope,
+      target,
+      mark,
+      replies,
+      events
+    ).then(
+      (delivery) => ({ delivery }),
+      (error: unknown) => ({ error })
+    );
     let workflow: WorkflowObservation | undefined;
     let workflowReadFailure: { error: unknown } | undefined;
     if (scope.issue && due.step === "approval_progress") {
       try {
         workflow = await dispatchWorkflow(get, scope.issue, due, progressOnly);
       } catch (error) {
-        if (progressOnly) throw error;
         workflowReadFailure = { error };
       }
     }
     if (workflow?.progress) return { progress: workflow.progress };
-    if (progressOnly) return {};
-    const delivery = await dispatchDelivery(get, due, scope, target, mark, replies, events);
+    if ("error" in readDelivery) throw readDelivery.error;
+    const { delivery } = readDelivery;
+    if (progressOnly) {
+      if (delivery.delivered) return { delivered: delivery.delivered };
+      if (workflowReadFailure) throw workflowReadFailure.error;
+      return {};
+    }
     let cause: FollowInspection["cause"];
     try {
       if (workflowReadFailure) throw workflowReadFailure.error;
