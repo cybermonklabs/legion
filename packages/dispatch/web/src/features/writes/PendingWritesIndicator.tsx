@@ -26,7 +26,9 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
+  EXPIRED_INBOX_MUTE_NOTE,
   endedWithoutVerdict,
+  isExpiredInboxMute,
   notConfirmedRowNote,
   notSentRowNote,
   SendInterruptedError,
@@ -256,6 +258,9 @@ export function PendingWritesIndicator(): ReactNode {
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
               const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
+              const expiredMute =
+                row.status === "refused" &&
+                isExpiredInboxMute(writes.requestOf(row.id)?.path, row.refusal);
               const checking = checkingEdit(row);
               const notHeld =
                 checking !== undefined &&
@@ -271,16 +276,18 @@ export function PendingWritesIndicator(): ReactNode {
                   {row.status === "refused" ? (
                     <>
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {checking !== undefined
-                          ? notHeld
-                            ? KEPT_EDIT_WORDS.notHeldInPending
-                            : checkFailure(row.refusal)
-                          : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                        {expiredMute
+                          ? EXPIRED_INBOX_MUTE_NOTE
+                          : checking !== undefined
+                            ? notHeld
+                              ? KEPT_EDIT_WORDS.notHeldInPending
+                              : checkFailure(row.refusal)
+                            : conflict === undefined
+                              ? refusedLine(row, row.refusal)
+                              : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {conflict === undefined && !notHeld && !expiredMute ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

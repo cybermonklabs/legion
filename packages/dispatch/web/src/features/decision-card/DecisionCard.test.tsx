@@ -400,6 +400,7 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
                 },
                 id: 1,
                 method: "POST",
+                path: "/api/v1/issues/CORE-1/comments",
                 refusal: new SendStoppedError(),
                 retry: () => {},
               }
