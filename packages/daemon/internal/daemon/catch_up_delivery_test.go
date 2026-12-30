@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -459,7 +460,7 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 		l.answers = l.answers[1:]
 	}
 	var notDelivered notify.ErrNotDelivered
-	if errors.As(answer, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout {
+	if errors.As(answer, &notDelivered) && notDelivered.Reason == fault.EnvoyReceiptTimeout {
 		return notify.Published{}, answer
 	}
 	if _, repeat := l.stored[key]; !repeat {
@@ -621,7 +622,7 @@ func (s *pinFailsOnce) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64
 func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("publish notice to the architect: listener returned 404 Not Found: %w", notify.ErrPublishRefused)
-	timedOut := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout}
+	timedOut := notify.ErrNotDelivered{Reason: fault.EnvoyReceiptTimeout}
 	for _, tc := range []struct {
 		name     string
 		answers  []error
@@ -632,7 +633,7 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 		{name: "refused in its fill window", answers: []error{refused}},
 		{name: "refused in its fill window and again after the digest, delivered after a later version", answers: []error{refused, refused}, later: 10},
 		{name: "its pin failed in its fill window", pinFails: true},
-		{name: "re-held in its fill window, its copy composed after the digest", answers: []error{timedOut}, reheld: true},
+		{name: "copied in its fill window by an earlier release, its copy composed after the digest", answers: []error{timedOut}, reheld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -647,14 +648,11 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 			leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
 			err := w.runner.notice(ctx, leased, queued)
 			switch {
-			case tc.reheld && err != nil:
-				t.Fatalf("the attempt whose receipt timed out = %v, want it re-held as a copy", err)
-			case tc.reheld:
-				w.write(t, "finish the row whose copy is queued", func(ctx context.Context, tx pgx.Tx) error {
-					return w.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
-				})
 			case err == nil:
 				t.Fatal("the first attempt finished, want it to fail so that the row retries")
+			case tc.reheld:
+				earlierCopy{issue: "LEGION-1", sent: listener.sent()[0], key: listener.sentKeys()[0], of: leased.ID, due: w.now}.
+					inPlaceOfItsNotice(t, w.pool, w.records)
 			default:
 				w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error(), nil)
