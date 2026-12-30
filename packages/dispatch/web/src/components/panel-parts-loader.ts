@@ -1,4 +1,4 @@
-import type { Radio, RadioGroup } from "@legion/design/ui";
+import type { PreviewCardProps, Radio, RadioGroup } from "@legion/design/ui";
 import type { ComponentType } from "react";
 
 import type { DisplayChoicesProps } from "./DisplayChoices";
@@ -12,6 +12,7 @@ export interface PanelParts {
   readonly MoreMenuItem: ComponentType<MoreMenuItemProps>;
   readonly MorePanelItem: ComponentType<PanelItemProps>;
   readonly PanelPopoverBody: ComponentType<PanelPopoverProps>;
+  readonly PreviewCard: ComponentType<PreviewCardProps>;
   readonly Radio: typeof Radio;
   readonly RadioGroup: typeof RadioGroup;
 }

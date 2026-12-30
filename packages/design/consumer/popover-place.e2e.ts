@@ -182,6 +182,26 @@ test("a popover beside a mark of no size stays open", async ({ page }) => {
   await expect(panel(page, "Marked")).toBeVisible();
 });
 
+test("a preview card opens beside its words, takes no focus and adds no stop between the controls of the page", async ({
+  page,
+}) => {
+  await load(page);
+  const words = button(page, "Previewed");
+  await words.focus();
+  await page.keyboard.press("Enter");
+  const card = panel(page, "Previewed");
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await expect(words).toBeFocused();
+  const [at, drawn] = await Promise.all([words.boundingBox(), card.boundingBox()]);
+  expect((drawn?.y ?? 0) - (at?.y ?? 0) - (at?.height ?? 0)).toBeCloseTo(4, 0);
+  expect(drawn?.x).toBeCloseTo(at?.x ?? 0, 0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "After the words")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(words).toBeFocused();
+  await expect(card).toBeVisible();
+});
+
 test("a popover that Tab leaves to its trigger closes at either end with the focus on the trigger, and the next Tab goes on from there", async ({
   page,
 }) => {

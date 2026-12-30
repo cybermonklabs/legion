@@ -176,7 +176,15 @@ export function PanelTrigger({
           label={bar.label}
           size={size}
           title={tooltip}
-          tone={bar.filled ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet"}
+          tone={
+            bar.filled
+              ? "filled"
+              : counted || bar.tinted
+                ? "tint"
+                : fields && open
+                  ? "pressed"
+                  : "quiet"
+          }
         />
       )}
       <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>

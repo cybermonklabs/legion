@@ -22,6 +22,7 @@ import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
 import { pressArmed } from "../focus-place";
+import { MultiSelect } from "../MultiSelect";
 import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
@@ -1044,6 +1045,65 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
     view.unmount();
   }
 });
+
+const PLACES = ["Berth", "Crane", "Depot"];
+
+function PickedPlaces({ firstDrawn }: { readonly firstDrawn: boolean }): ReactNode {
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const [listed, setListed] = useState<string | null>(null);
+  return (
+    <Bar
+      narrowings={[]}
+      trigger={{
+        children: () => (
+          <div>
+            {firstDrawn ? <span>Pick a place</span> : null}
+            {PLACES.filter((place) => !picked.includes(place)).map((place) => (
+              <MultiSelect
+                emptyMessage="No side matches that."
+                key={place}
+                label={place}
+                mode="single"
+                onOpenChange={(open) => setListed(open ? place : null)}
+                onPick={() => setPicked((before) => [...before, place])}
+                open={listed === place}
+                options={["North", "South"]}
+                searchLabel="Search sides"
+              />
+            ))}
+          </div>
+        ),
+        onOpenChange: () => undefined,
+        open: true,
+        stacked: true,
+      }}
+    />
+  );
+}
+
+for (const firstDrawn of [false, true]) {
+  test(`a list in the trigger's panel that its own pick takes away hands the focus to the list now at its place, ${firstDrawn ? "with words" : "with nothing"} drawn before it`, async () => {
+    const user = userEvent.setup();
+    const view = render(<PickedPlaces firstDrawn={firstDrawn} />);
+    try {
+      const panel = screen.getByRole("dialog", { name: "Filter" });
+      const list = (name: string) => within(panel).getByRole("button", { name });
+      const pickIn = async (name: string) => {
+        const taken = list(name);
+        act(() => taken.focus());
+        await user.keyboard("{Enter}");
+        await user.keyboard("South{Enter}");
+        expect(taken.isConnected).toBe(false);
+      };
+      await pickIn("Berth");
+      expect(list("Crane")).toHaveFocus();
+      await pickIn("Crane");
+      expect(list("Depot")).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
   const view = render(<Bar />);
