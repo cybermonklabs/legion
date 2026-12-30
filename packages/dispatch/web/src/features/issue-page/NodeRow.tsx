@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -31,6 +32,7 @@ import {
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { moveTheScroll } from "../doc/readers-place";
+import { ChildBranchOwner, ChildExpansion } from "../issue/ChildRows";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -155,6 +157,7 @@ export function NodeRow({
   }, [cuttable]);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
+  const showChildBranches = useContext(ChildBranchOwner) !== undefined;
 
   const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
 
@@ -273,6 +276,9 @@ export function NodeRow({
                 />
               ) : null}
             </div>
+          )}
+          {node.child === undefined || oneLine || !showChildBranches ? null : (
+            <ChildExpansion child={node.child} level={1} tabStops={tabStops} />
           )}
           {more || (!oneLine && !trailInWords && trail !== null) ? (
             <p className="flex min-w-0 flex-wrap items-baseline">

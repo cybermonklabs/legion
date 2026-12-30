@@ -88,6 +88,8 @@ var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
 
 var LinkSuccessorForTest = linkSuccessor
 
+var LiveEventFrameAtForTest = liveEventFrameAt
+
 const MaintenanceSweepBatchForTest = maintenanceSweepBatch
 
 var MarkPathIDHiddenForTest = markPathIDHidden
@@ -239,6 +241,11 @@ var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 const SessionAnswersOldestForTest = sessionAnswersOldest
 
 var ShapelessRoutesForTest = shapelessRoutes
+
+func SocketEventDeliveryRereadDiscardedForTest(v *server, ctx context.Context, after int64, frames []core.QueuedLiveEvent) error {
+	delivery := socketEventDelivery{server: v, ctx: ctx}
+	return delivery.rereadDiscarded(after, frames)
+}
 
 const SocketsGaugeForTest = socketsGauge
 

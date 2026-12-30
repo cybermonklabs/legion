@@ -32,6 +32,7 @@ import {
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -11531,9 +11532,16 @@ test("under a view whose slot is filled, an item's address beside the view's dra
   }
 });
 
+function answerNoChildPage(): void {
+  answerRequests(
+    http.get("/api/v2/issues/:key/tree", () => Response.json(childBranchPage(KEY, [])))
+  );
+}
+
 test("a block or the children an address names that the tree holds none of draw a line saying so, with the focus on it", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  answerNoChildPage();
   try {
     for (const [path, heading, line] of [
       [
@@ -11570,6 +11578,7 @@ test("a block or the children an address names that the tree holds none of draw 
 test("the line that the issue has no children stays drawn, with the focus on it, while a document added to the issue has its blocks read", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  answerNoChildPage();
   const blocksOut = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
   try {

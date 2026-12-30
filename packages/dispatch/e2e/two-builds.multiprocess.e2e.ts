@@ -366,6 +366,7 @@ interface Visit {
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
+  readonly usesIssueMap?: boolean;
   readonly addsNoAsset?: true;
 }
 
@@ -655,7 +656,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
     },
     {
-      loads: ["issue-map"],
+      loads: maps ? ["issue-map"] : [],
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-children-panel > ul > li").getByText(shown.child),
@@ -670,6 +671,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           : []),
       ],
       url: `${issue}/children`,
+      usesIssueMap: maps,
     },
     {
       addsNoAsset: true,
@@ -938,9 +940,15 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
     "every route of e2e/two-builds-routes.ts has a visit"
   ).toEqual([]);
   expect(
-    Object.keys(lazyPieces).filter((piece) =>
-      planned.every((visit) => !visit.loads?.includes(piece as LazyPiece))
-    ),
+    Object.keys(lazyPieces).filter((piece) => {
+      if (
+        piece === "issue-map" &&
+        ![...dist.files.keys()].some((file) => issueMapChunk.test(file))
+      ) {
+        return false;
+      }
+      return planned.every((visit) => !visit.loads?.includes(piece as LazyPiece));
+    }),
     "every lazy piece of e2e/two-builds-routes.ts has a visit that loads it"
   ).toEqual([]);
   expect(
@@ -1021,6 +1029,7 @@ async function walk(
   let documents = 0;
   let awaitingCommit = false;
   let problems: string[] = [];
+  let mapRequests: string[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -1029,6 +1038,10 @@ async function walk(
   });
   page.on("request", (request) => {
     const url = new URL(request.url());
+    const { pathname } = url;
+    if (issueMapChunk.test(pathname) || /^\/api\/v[12]\/issues\/[^/]+\/map$/.test(pathname)) {
+      mapRequests.push(pathname);
+    }
     if (!isAsset(url)) return;
     pending.set(request, documents);
     trace(url.pathname, "requested").requests += 1;
@@ -1068,6 +1081,7 @@ async function walk(
     for (const [index, visit] of planned.entries()) {
       visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      mapRequests = [];
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
@@ -1097,6 +1111,12 @@ async function walk(
           }
           await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
+          if (visit.usesIssueMap === false) {
+            expect(
+              mapRequests,
+              "the newer Children page does not request the map or its chunk"
+            ).toEqual([]);
+          }
         }
       } catch (error) {
         for (const locator of shows) {

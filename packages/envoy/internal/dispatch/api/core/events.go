@@ -30,18 +30,35 @@ const (
 	MaxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, `
+const eventColumns = eventHeaderColumns + `e.payload`
 
 const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
+// Only the live feed needs the former parent's current chain for refreshing subtree
+// counts. Do not persist it in activity or send it through the outbox. Socket delivery
+// projects these keys for each viewer, including on replay and after an access change.
+var liveEventPayload = `case when e.type = '` + contracts.DispatchChildRemoved + `'
+	and i.key is not null and jsonb_typeof(e.payload->'` + contracts.DispatchChildKeyField + `') = 'string'
+	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
+	else e.payload end`
+
+var LiveEventSelect = eventHeaderColumns + liveEventPayload + eventFrom
+
 const EventSelect = eventColumns + eventFrom
 
 // EventLogSelect is EventSelect with the access that chose each recorded plan, in
 // access.VisibilityArgument's form. The statement names that access record_visibility.
-const EventLogSelect = eventColumns + `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end` + eventFrom
+const EventLogSelect = eventColumns + eventPlanAccess + eventFrom
+
+const eventPlanAccess = `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end`
+
+// liveEventLogSelect is EventLogSelect with LiveEventSelect's payload, for the live feed's read
+// of the event log.
+var liveEventLogSelect = eventHeaderColumns + liveEventPayload + eventPlanAccess + eventFrom
 
 // NoRecordVisibility begins a statement of EventLogSelect that holds no workflow record to its
 // reader's access.
@@ -202,20 +219,21 @@ func EventAnswerPayload(event model.Event) (any, error) {
 }
 
 // EventsAfterIDSQL is a statement for ReadEventLog: the events after $1 through $2 that condition
-// passes, at most $3 of them. prefix begins it with the query record_visibility.
-func EventsAfterIDSQL(prefix, condition string) string {
+// passes, at most $3 of them, as selected reads them. prefix begins it with the query
+// record_visibility.
+func EventsAfterIDSQL(selected, prefix, condition string) string {
 	return prefix + `, picked as materialized (
 		select e.id from events e
 		where e.id > $1 and e.id <= $2` + condition + `
 		order by e.id limit $3
-	) ` + EventLogSelect + `
+	) ` + selected + `
 		where e.id = any(array(select id from picked))
 		order by e.id
 	`
 }
 
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(NoRecordVisibility, `
+	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(liveEventLogSelect, NoRecordVisibility, `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
 		after, through, limit, afterAt)
 }

@@ -53,7 +53,11 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 		return actorHidden || payloadChanged, err
 	}
 	if contracts.IsDispatchChildEvent(event.Type) {
-		return projectChildEventParent(event, viewer), nil
+		hidden := projectChildEventParent(event, viewer)
+		if event.Type == contracts.DispatchChildRemoved {
+			return projectRemovalAncestors(event, viewer, hidden)
+		}
+		return hidden, nil
 	}
 	projection := contracts.ProjectableDispatchRelationships(event.Type)
 	if !projection.NeedsPayload() {
@@ -337,4 +341,46 @@ func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {
 	}
 	event.IssueKey, event.Project = nil, ""
 	return true
+}
+
+func projectRemovalAncestors(event *model.Event, viewer model.Viewer, hidden bool) (bool, error) {
+	raw, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, fmt.Errorf("decode removal %d: %w", event.ID, err)
+	}
+	chain, hasChain := fields["ancestors"]
+	if !hasChain {
+		return hidden, nil
+	}
+	if hidden {
+		delete(fields, "ancestors")
+	} else {
+		var ancestors []string
+		if err := json.Unmarshal(chain, &ancestors); err != nil {
+			return false, fmt.Errorf("decode removal %d ancestors: %w", event.ID, err)
+		}
+		count := len(ancestors)
+		ancestors = slices.DeleteFunc(ancestors, func(key string) bool {
+			project, valid := contracts.IssueProject(key)
+			return !valid || !slices.Contains(viewer.Sees, project)
+		})
+		if len(ancestors) == count {
+			return false, nil
+		}
+		projected, err := json.Marshal(ancestors)
+		if err != nil {
+			return false, fmt.Errorf("project removal %d ancestors: %w", event.ID, err)
+		}
+		fields["ancestors"] = projected
+	}
+	projected, err := json.Marshal(fields)
+	if err != nil {
+		return false, fmt.Errorf("project removal %d: %w", event.ID, err)
+	}
+	event.Payload = json.RawMessage(projected)
+	return true, nil
 }

@@ -33,6 +33,7 @@ import {
   getIssueEvents,
   getMyState,
   listComments,
+  patchIssue,
   putIssueState,
   rotateLiveSockets,
   userHeaders,
@@ -2217,3 +2218,107 @@ test("safe delete: unknown event type: a page of this tree's build draws an even
   }
   expect(typeErrors, "TypeErrors the pages raised").toEqual([]);
 });
+
+for (const newPage of [false, true]) {
+  const pageName = newPage ? "new" : "current";
+  // SLOW(>=2s): waits for a signed socket on Dispatch B and two visible branch reads on Dispatch A.
+  test(`Dispatch B removals refresh the unread former parent on the ${pageName} page`, async ({
+    browser,
+  }) => {
+    if (process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE !== undefined) {
+      expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
+    }
+    const onA = { process: "a" } as const;
+    await createProject({ key: "FOLDED", name: "Folded children" }, onA);
+    const add = (title: string, parent?: string) =>
+      createIssue({ project: "FOLDED", title, ...(parent === undefined ? {} : { parent }) }, onA);
+    const root = await add("Children root");
+    const left = await add("Expanded branch", root.key);
+    const folded = await add("Folded branch", left.key);
+    const hidden = await add("Unread former parent", folded.key);
+    const moved = await add("Moving leaf", hidden.key);
+    const other = await add("Unaffected branch", root.key);
+    const kept = await add("Stays put", other.key);
+    const outside = await add("Outside the tree");
+
+    const context = await splitContext(browser, "a", "b");
+    try {
+      if (newPage) await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await page.route(
+        (url) => url.origin === new URL(baseUrl).origin,
+        (route) => route.continue({ headers: { ...route.request().headers(), ...pinnedTo("a") } })
+      );
+      const frames = watchLiveSockets(page);
+      let removal: { child_key?: string; ancestors?: string[] } | undefined;
+      page.on("websocket", (socket) => {
+        if (!isLiveSocketUrl(new URL(socket.url()))) return;
+        socket.on("framereceived", ({ payload }) => {
+          const frame = JSON.parse(String(payload)) as {
+            type: string;
+            event?: {
+              type: string;
+              issue_key: string | null;
+              payload: { child_key?: string; ancestors?: string[] };
+            };
+          };
+          const event = frame.event;
+          if (
+            frame.type === "event" &&
+            event?.type === "child.removed" &&
+            event.issue_key === hidden.key &&
+            event.payload.child_key === moved.key
+          ) {
+            removal = event.payload;
+          }
+        });
+      });
+      const opened = (await liveSocketsProxied()).length;
+      await page.goto(`/issues/${root.key}/children`);
+      await expect(page.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf("a"))
+      );
+      const show = (key: string) =>
+        page.getByRole("button", { name: `Show the children of ${key}`, exact: true });
+      for (const key of [left.key, other.key]) await show(key).click();
+      const foldedRow = page.locator(`li:has(> div > a[href="/issues/${folded.key}"])`);
+      const keptLink = page.locator(`a[href="/issues/${kept.key}"]`);
+      await expect(foldedRow.getByText("0/3 done", { exact: true })).toBeVisible();
+      await expect(keptLink).toBeVisible();
+      await expect.poll(() => frames.received.includes("events_start")).toBe(true);
+      expect((await liveSocketsProxied()).slice(opened).map(({ upstream }) => upstream)).toEqual([
+        "b",
+      ]);
+      const branchReads = (requests: ProxiedRequest[]) =>
+        requests.flatMap(({ method, path, upstream }) => {
+          const url = new URL(path, baseUrl);
+          if (
+            method !== "GET" ||
+            url.pathname !== `/api/v2/issues/${root.key}/tree` ||
+            url.searchParams.get("kind") !== "issue"
+          ) {
+            return [];
+          }
+          expect(upstream).toBe("a");
+          return [url.searchParams.get("branch") ?? root.key];
+        });
+      const before = await proxiedRequests();
+      expect(branchReads(before).sort()).toEqual([root.key, left.key, other.key].sort());
+
+      await patchIssue(moved.key, { parent: outside.key }, onA);
+      await expect.poll(() => removal?.child_key).toBe(moved.key);
+      if (binaryB === undefined || removal?.ancestors !== undefined) {
+        expect(removal?.ancestors).toEqual([folded.key, left.key, root.key]);
+      }
+      await expect(foldedRow.getByText("0/2 done", { exact: true })).toBeVisible();
+      await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
+      await expect(keptLink).toBeVisible();
+      expect(branchReads((await proxiedRequests()).slice(before.length)).sort()).toEqual(
+        [root.key, left.key].sort()
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}

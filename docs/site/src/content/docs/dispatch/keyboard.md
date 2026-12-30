@@ -177,6 +177,12 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+Children lists 20 direct child issues at a time, with their status, claim holders and open blockers.
+Select **Show more children** to read the next 20.
+To see a child's own children, focus its **Show the children of** button and press Enter.
+When a child moves, the open branches it leaves and joins update their counts.
+The former parent's button disappears when its last child leaves.
+
 ## Conversation tree
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.

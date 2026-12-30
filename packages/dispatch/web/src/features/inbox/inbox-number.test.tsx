@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -78,6 +79,7 @@ function renderShellAt(width: number): void {
   api.listIssues = async () => [];
   api.getMyState = async () => ({});
   api.getIssue = async () => issue;
+  api.getIssueChildBranch = async (key) => childBranchPage(key, []);
   api.listProjects = async () => [];
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];

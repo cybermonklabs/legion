@@ -648,7 +648,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "child.removed";
-      readonly payload: ChildEventPayload;
+      readonly payload: ChildEventPayload & { readonly ancestors?: readonly string[] };
     })
   | (DispatchEventBase & {
       readonly type: "subscription.remove_requested";

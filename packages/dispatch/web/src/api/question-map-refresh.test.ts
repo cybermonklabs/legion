@@ -155,7 +155,7 @@ test("a change of project access reads every question-map read again, each sourc
 });
 
 // If this test fails because it is brittle, delete it.
-test("a group's write reads every question-map read again, and no other read", () => {
+test("a group's write reads every question map and Children branch again, and no other read", () => {
   expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
   const written = eventOf(
     "access_group.changed",
@@ -164,5 +164,8 @@ test("a group's write reads every question-map read again, and no other read", (
   );
   const everyMap = [{ exact: false, queryKey: ["references", "questions"], tested: false }];
   expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
-  expect(eventRefreshTargets(written, "alice").map(shapeOf)).toEqual(everyMap);
+  expect(eventRefreshTargets(written, "alice").map(shapeOf)).toEqual([
+    { exact: false, queryKey: ["issue-child-branch"], tested: false },
+    ...everyMap,
+  ]);
 });

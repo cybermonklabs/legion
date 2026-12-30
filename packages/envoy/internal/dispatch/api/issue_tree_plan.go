@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery) {
@@ -49,6 +50,7 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	if err := source.PlanWords(ctx, plan.Nodes[start:end]); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
+	shapeIssueTreeNodes(plan.Nodes[start:end], texttrees.Wanted(r))
 	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
 	continuation := func(offset int) *string {
 		return (treeCursor{Issue: key, View: "plan", Reader: query.reader, Snapshot: snapshot, Offset: offset}).encode()

@@ -24,8 +24,8 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
+            "e2e/children-rows.e2e.ts",
             "e2e/install.e2e.ts",
-            "e2e/issue-map.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
         ],
     },

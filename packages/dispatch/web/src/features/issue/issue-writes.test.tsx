@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { testBoardMoveView } from "../../__tests__/board-move-view";
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -119,6 +120,9 @@ function stubIssueApi() {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueChildBranch = spyOn(api, "getIssueChildBranch").mockResolvedValue(
+    childBranchPage(issue.key, issue.children ?? [])
+  );
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
@@ -145,6 +149,7 @@ function stubIssueApi() {
       getIssueEvents.mockRestore();
       getInbox.mockRestore();
       getIssueSubscribers.mockRestore();
+      getIssueChildBranch.mockRestore();
       getMyState.mockRestore();
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();

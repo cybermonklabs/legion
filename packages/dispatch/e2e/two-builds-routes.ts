@@ -45,9 +45,7 @@ export const lazyPieces = {
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",
-  "issue-map":
-    "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
-    "(features/issue/ChildrenTab.tsx)",
+  "issue-map": "the issue map on the previous build's Children tab during a rolling release",
   "issue-threads":
     "the issue's Threads tab, which the URL switch ?threads=1 turns on " +
     "(features/issue-threads/ThreadsTab.tsx, features/issue/IssuePage.tsx)",

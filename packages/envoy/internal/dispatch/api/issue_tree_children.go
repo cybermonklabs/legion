@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -155,6 +156,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		result.Nodes = append(result.Nodes, node)
 	}
+	shapeIssueTreeNodes(result.Nodes, texttrees.Wanted(r))
 	for {
 		if n := len(result.Nodes); n != 0 && n < total {
 			remaining := total - n

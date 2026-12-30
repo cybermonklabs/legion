@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueTreeQuery struct {
@@ -267,7 +269,16 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
+	var pageSource issuetree.Source = source
+	if texttrees.Wanted(r) {
+		if root != nil {
+			texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+				shapeIssueTreeNode(reader, root)
+			})
+		}
+		pageSource = displayIssueTreeSource{source}
+	}
+	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}
@@ -281,4 +292,38 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+type displayIssueTreeSource struct {
+	issuetree.Source
+}
+
+func (s displayIssueTreeSource) Children(ctx context.Context, positions []issuetree.Position, limit int) ([]issuetree.Children, error) {
+	children, err := s.Source.Children(ctx, positions, limit)
+	if err != nil {
+		return nil, err
+	}
+	texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+		for i := range children {
+			for j := range children[i].Rows {
+				shapeIssueTreeNode(reader, &children[i].Rows[j].Node)
+			}
+		}
+	})
+	return children, nil
+}
+
+func shapeIssueTreeNodes(nodes []displaymodel.IssueTreeNode, trees bool) {
+	if !trees {
+		return
+	}
+	texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+		for i := range nodes {
+			shapeIssueTreeNode(reader, &nodes[i])
+		}
+	})
+}
+
+func shapeIssueTreeNode(reader *texttrees.Reader, node *displaymodel.IssueTreeNode) {
+	reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
 }

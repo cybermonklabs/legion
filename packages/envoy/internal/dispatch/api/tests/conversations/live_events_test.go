@@ -716,7 +716,7 @@ func newCatchUpHold(t *testing.T) *catchUpHold {
 }
 
 func (h *catchUpHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, core.EventSelectForTest) || !h.taken.CompareAndSwap(false, true) {
+	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, core.LiveEventSelectForTest) || !h.taken.CompareAndSwap(false, true) {
 		return ctx
 	}
 	close(h.held)

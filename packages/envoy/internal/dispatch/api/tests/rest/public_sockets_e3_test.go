@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +49,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	})
 	reread := make(chan model.Actor, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		if !strings.HasPrefix(query.SQL, core.EventSelectForTest) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
+		if !strings.HasPrefix(query.SQL, core.LiveEventSelectForTest) || len(query.Args) != 4 ||
+			!strings.Contains(query.SQL, "c.id = $2") || !strings.Contains(query.SQL, "e.id = any($4)") {
 			return false
 		}
 		after, afterOK := query.Args[0].(int64)
@@ -156,6 +158,9 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 	since := int64(90)
 	testserver.SendEventsSubscribe(t, client, "events", &since)
 	point := testwait.Receive(t, "the replay to pass its cursor check and reach the reset gate", gate.at)
+	if point != "replay query" {
+		t.Fatalf("reset barrier intercepted %s, want the replay query", point)
+	}
 
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -208,15 +213,10 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	if !gate.checkedCursor.Load() {
 		return ctx
 	}
-	var point string
-	switch {
-	case data.SQL == access.VisibleProjectsSQL:
-		point = "viewer resolution"
-	case strings.HasPrefix(data.SQL, core.EventSelectForTest):
-		point = "replay query"
-	}
-	if point != "" && gate.used.CompareAndSwap(false, true) {
-		gate.at <- point
+	if strings.HasPrefix(data.SQL, core.LiveEventSelectForTest) &&
+		strings.Contains(data.SQL, "order by e.id asc limit $4") &&
+		gate.used.CompareAndSwap(false, true) {
+		gate.at <- "replay query"
 		select {
 		case <-gate.resume:
 		case <-ctx.Done():
@@ -226,3 +226,87 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 }
 
 func (*socketReplayResetGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestQueuedChildEventsAreRereadAfterAccessRevocation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedPeople(t, database, "alice@example.com", "bob@example.com")
+	gate := storetest.NewStatementGate()
+	database = apitest.TracePublicSocketStore(t, database, gate)
+	notices := apitest.NewNoticeHub(database)
+	held := &testserver.HeldWrites{}
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
+		Store: database, Notices: notices.Hub, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
+	}, held.Listen)
+	revoked := make(chan struct{}, 1)
+	notices.Hub.Handle(store.AccessChangedChannel, func(string) { apitest.SignalOnce(revoked) })
+	notices.Run(t)
+	parent := testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
+	child := testserver.CreatePlainIssue(t, rig.Handler, "CLOSE")
+	client := rig.DialBuild(t, "dev", apitest.AsUser("bob@example.com"))
+	testserver.SubscribeEvents(t, client, "events", nil)
+	socket := rig.Sockets(t, 1)[0]
+	held.Hold(t)
+	first := apitest.SeedEvents(t, database, parent, 1, 0)
+	apitest.WaitUntil(t, "the public marker held in the writer", func() bool { return held.Waiting.Load() > 0 })
+	rows, err := database.Pool.Query(t.Context(), `
+		with advanced as (
+			update issues set last_seq = last_seq + 3 where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, advanced.last_seq - 3 + item.n, item.kind,
+			'{"kind":"user","id":"alice@example.com"}'::jsonb,
+			jsonb_build_object('child_key', $2::text), false
+		from advanced, (values (1, 'child.added'), (2, 'child.status'), (3, 'child.removed')) as item(n, kind)
+		order by item.n returning id
+	`, parent, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || !slices.Equal(ids, []int64{first + 1, first + 2, first + 3}) {
+		t.Fatalf("queued child event IDs after marker %d: %v (error %v)", first, ids, err)
+	}
+	apitest.WaitUntil(t, "all three child event frames queued before the access change", func() bool {
+		return len(*core.LiveSocketStreamForTest(socket)) == len(ids)
+	})
+	intercepted := make(chan model.Actor, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		if !strings.HasPrefix(query.SQL, core.LiveEventSelectForTest) || len(query.Args) != 4 ||
+			!strings.Contains(query.SQL, "c.id = $2") || !strings.Contains(query.SQL, "e.id = any($4)") {
+			return false
+		}
+		after, afterOK := query.Args[0].(int64)
+		queued, queuedOK := query.Args[3].([]int64)
+		return afterOK && queuedOK && after == first && slices.Equal(queued, ids)
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		reader, _ := model.SocketReader(ctx)
+		intercepted <- reader
+	})
+	apitest.AccessWrite(t, database, "make only the child's project private", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, "CLOSE", "private", model.Actor{Kind: "user", ID: "alice@example.com"})
+		return err
+	})
+	testwait.Receive(t, "the listener's access-revocation notice", revoked)
+	last := apitest.SeedEvents(t, database, parent, 1, 0)
+	held.Release()
+	if got := testserver.NextEventID(t, client, "events"); got != first {
+		t.Fatalf("first public marker = %d, want %d", got, first)
+	}
+	for {
+		frame, event := testserver.NextEvent(t, client, "events")
+		if event.ID >= last {
+			if event.ID != last || event.Type != "seeded" {
+				t.Fatalf("last public marker = %s, want seeded event %d", frame.Event, last)
+			}
+			break
+		}
+		if slices.Contains(ids, event.ID) {
+			t.Errorf("queued socket delivered %s event %d after revocation: %s", event.Type, event.ID, frame.Event)
+		}
+	}
+	reader := testwait.Receive(t, "the queued child IDs intercepted in the live event reread", intercepted)
+	if reader.ID != "bob@example.com" || reader.Viewer == nil || reader.Viewer.Person != reader.ID {
+		t.Fatalf("queued reread used %q without the signed socket's viewer", reader.ID)
+	}
+}

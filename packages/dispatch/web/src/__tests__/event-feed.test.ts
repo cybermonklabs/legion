@@ -17,7 +17,6 @@ import {
   useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
-import { issueMapQuery } from "../api/issue-map";
 import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
@@ -101,6 +100,7 @@ const READS = {
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
   conversationTree: { key: ["conversation-tree", "CORE-1"] },
+  coverage: { key: ["issue", "CORE-1", "coverage"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -122,7 +122,8 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
-  grandparentMap: { key: issueMapQuery("CORE-00").queryKey },
+  grandparentCoverage: { key: ["issue", "CORE-00", "coverage"] },
+  grandparentFull: { key: issueQuery("CORE-00", true).queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -132,7 +133,6 @@ const READS = {
   },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
-  map: { key: issueMapQuery("CORE-1").queryKey },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
@@ -170,7 +170,7 @@ const READS = {
   },
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
-  parentMap: { key: issueMapQuery("CORE-0").queryKey },
+  parentCoverage: { key: ["issue", "CORE-0", "coverage"] },
   parentPanel: {
     data: {
       edges: [{ direction: "in", kind: "child_of", node: { id: "CORE-1", kind: "issue" } }],
@@ -277,7 +277,6 @@ const READS = {
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
   unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
-  unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
@@ -647,6 +646,19 @@ const rules: Record<string, Rule> = {
     ],
     spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
+  "an unlink with no visible destination leaves details outside the moved issue alone": {
+    event: event("issue.updated", issue({ ancestors: [], changed: ["parent"], parent: null })),
+    refreshes: ["detail", "log", "parentPanel", "components", "architecture", "referencesTab"],
+    spares: ["parent", "grandparent", "unrelatedDetail", "newParentPanel"],
+  },
+  "an unlink that changes the inherited priorities refreshes every issue detail": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: [], changed: ["parent", "advances"], parent: null })
+    ),
+    refreshes: ["detail", "unrelatedDetail"],
+    spares: ["newParentPanel"],
+  },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
     refreshes: ["unrelatedDetail", "components", "architecture"],
@@ -876,7 +888,19 @@ const rules: Record<string, Rule> = {
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
   },
-  "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
+  "a child removal with visible ancestry refreshes ancestor issue details": {
+    event: event("child.removed", { ancestors: ["CORE-0", "CORE-00"], child_key: "CORE-2" }),
+    refreshes: [
+      "coverage",
+      "parent",
+      "parentCoverage",
+      "grandparent",
+      "grandparentFull",
+      "grandparentCoverage",
+    ],
+    spares: ["unrelatedDetail", "unrelatedFullDetail"],
+  },
+  "a claim refreshes the issue, its collaborators, its steps, its project list and its ancestor rows":
     {
       event: event("issue.claimed", {
         ancestors: ["CORE-0", "CORE-00"],
@@ -888,10 +912,10 @@ const rules: Record<string, Rule> = {
       refreshes: [
         "collaborators",
         "detail",
-        "grandparentMap",
+        "grandparent",
+        "grandparentFull",
         "log",
-        "map",
-        "parentMap",
+        "parent",
         "projectList",
         "steps",
       ],
@@ -903,7 +927,7 @@ const rules: Record<string, Rule> = {
         "replies",
         "inboxCount",
         "userState",
-        "unrelatedMap",
+        "unrelatedDetail",
       ],
     },
   "a release refreshes the issue's steps, since a role's run ended": {
@@ -2380,7 +2404,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { actor: { id: "alice", kind: "user" } }
   ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
-  "child.removed": event("child.removed", { child_key: "CORE-2" }),
+  "child.removed": event("child.removed", { ancestors: [], child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
   "comment.anchor_refreshed": event("comment.anchor_refreshed", { anchor: null, id: "comment-1" }),
   "comment.answered": event("comment.answered", { anchor: null, id: "comment-1" }),

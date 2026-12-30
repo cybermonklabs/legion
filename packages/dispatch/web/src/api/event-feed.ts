@@ -12,6 +12,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import { removeCachedChildRow } from "./issue-child-branch";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -212,6 +213,9 @@ export function useEventFeed({
           return;
         }
         try {
+          if (event.type === "child.removed") {
+            removeCachedChildRow(queryClient, event);
+          }
           prependEventToLog(queryClient, event);
           hearLiveEvent(queryClient, event, viewer);
           if (
