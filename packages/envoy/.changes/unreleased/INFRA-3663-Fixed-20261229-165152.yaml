@@ -11,8 +11,10 @@ body: |-
 
   A visible card conditionally rereads its check lists every five minutes while the head's stored
   CI record is incomplete, even if the card shows success. Dispatch verifies a complete record
-  against GitHub and stops those scheduled rereads. Cards and unfurls for one pull request share
-  a schedule and honor the same Retry-After deadline. An empty check list displays “no checks yet.”
+  against GitHub and stops those scheduled rereads. A later incomplete record notice resumes the
+  schedule, even if a check read is still in flight. Cards and unfurls for one pull request share
+  one read interval and the same Retry-After deadline. Alternate addresses share each head's check
+  data. An empty check list displays “no checks yet.”
 
   Known gap: GitHub issue cards have no matching content event. A title or body edit alone can
   leave even an attributed pull request's unfurl stale until a later refresh.

@@ -154,9 +154,11 @@ The page rereads mounted cards after a gap or socket reopen because GitHub notic
 When a card reads check lists from a complete stored record after a gap, it verifies those lists against GitHub before showing the verdict.
 On a visible tab, a card whose head record is incomplete rereads its check lists five minutes after the previous read completes, even if the card shows success or failure.
 This scheduled reread stops when the head record is complete or the card unmounts, and pauses while the tab is hidden.
-If a notice reports that the head record became incomplete, the visible card resumes its schedule.
-The page shares the schedule and any `Retry-After` deadline across cards and unfurls for the same pull request.
-Mount, focus, live notices, socket recovery and events all honor that deadline.
+If a later notice reports an incomplete record, its state survives any check read already in flight.
+Cards for alternate spellings of the same pull share pull details and check lists.
+Cards and unfurls for one pull request share one read schedule and one `Retry-After` deadline.
+The scheduler batches due reads and waits one second after the last read starts before it starts a new batch.
+Mounts, focus, visibility changes, notices, socket recovery and events use that schedule.
 Focusing an already visible window revalidates pull details even inside the proxy's 15-second fresh window.
 
 An events subscription first receives `events_start` with the decimal id it starts after and

@@ -539,6 +539,7 @@ test.each([
       </QueryClientProvider>
     );
     try {
+      await advance(0);
       expect(githubRest.mock.calls).toEqual([[pullPath, { headers: { "Cache-Control": "no-cache" } }]]);
       const { socket, sub } = openFeed();
       receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
@@ -712,6 +713,7 @@ test("a lifecycle event rereads an unfurl after its earlier read settles", async
     </QueryClientProvider>
   );
   try {
+    await advance(0);
     expect(githubRest.mock.calls).toEqual([[path, { headers: { "Cache-Control": "no-cache" } }]]);
     const { socket, sub } = openFeed();
     receive(socket, eventFrame(sub, pullRequestEvents[1]));
@@ -1783,8 +1785,11 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
         signal(recoveryHead, "merged");
       } else if (row.close || row.age) {
         receive(socket, eventFrame(sub, recoveryFinalizedEvent()));
-      } else if (row.move || row.failChecks) {
-        receive(socket, eventFrame(sub, recoveryCheckEvent(row.move ? recoveryNextHead : recoveryHead)));
+      } else if (row.failChecks) {
+        proxyCache.clear();
+        signal(recoveryHead);
+      } else if (row.move) {
+        receive(socket, eventFrame(sub, recoveryCheckEvent(recoveryNextHead)));
       }
       await tick(2_000, 50);
       const early = view.container.textContent ?? "";
@@ -1798,6 +1803,7 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
       }
       const end = view.container.textContent ?? "";
       expect(end).toContain(row.close || row.age ? row.outcome : `checks: ${row.outcome}`);
+      if (row.failChecks) expect(deliveredFailure).toBe(true);
       if (row.move) expect(reachedHead).toBe(recoveryNextHead);
       if (row.failPull) expect(early).toContain("Original title");
       if (row.empty) expect(early).not.toContain("checks: success");

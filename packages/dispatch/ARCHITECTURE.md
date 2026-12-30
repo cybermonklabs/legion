@@ -42,12 +42,14 @@ Each concern goes through one module (paths under `web/src/`):
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
 - A `github_head_changed` notice requests a read of the linked pull request or its check lists.
-  A durable `check.state_changed` event naming a different head requests pull metadata so the card can discover that head.
+  A durable `check.state_changed` event naming a different head requests pull metadata unless a live notice for another head is still outstanding.
   A durable event for the current head leaves its scheduled check-list reread in place.
   After a socket gap or reopen, the page requests a reread of mounted cards because GitHub notices cannot replay.
-  GitHub cards and unfurls for the same pull request share one scheduler and one `Retry-After` deadline for mounts, visibility changes, focus, notices and events.
+  Equivalent pull request addresses share metadata, and their cards share check data for each head.
+  A pull request's cards and unfurls share a minimum interval between batches and one `Retry-After` deadline.
   A visible card conditionally rereads its check lists five minutes after the previous read completes while the head's stored CI record is incomplete.
   A complete record ends that schedule, and verifying it uses the proxy's retained ETags to ask GitHub directly.
+  When a notice arrives during a check read, the newer notice determines whether the record is complete.
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 

@@ -193,6 +193,12 @@ interface MountedRead {
   attempts: number;
 }
 
+interface DueRead {
+  query: Query;
+  read: MountedRead;
+  firstChecks: boolean;
+}
+
 const readGroups = new WeakMap<QueryClient, Map<string, GitHubReads>>();
 
 function readGroupKey(query: Query): string {
@@ -201,10 +207,11 @@ function readGroupKey(query: Query): string {
 
 class GitHubReads {
   readonly members = new Map<Query, MountedRead>();
-  retryAt = 0;
+  private retryAt = 0;
   private timer: number | undefined;
   private nextReadAt = Number.NEGATIVE_INFINITY;
   private firstChecksFor: string | undefined;
+  private readyQueued = false;
   private running = false;
 
   constructor(private readonly client: QueryClient) {}
@@ -284,7 +291,7 @@ class GitHubReads {
     if (this.running || document.visibilityState === "hidden") return;
     const now = Date.now();
     const nextRound = Math.min(this.nextReadAt, now + PULL_READ_INTERVAL_MS);
-    const ready: { query: Query; read: MountedRead; firstChecks: boolean }[] = [];
+    const ready: DueRead[] = [];
     let wake = Number.POSITIVE_INFINITY;
     for (const [query, read] of this.members) {
       const reason = recoveryReason(this.client, query);
@@ -302,11 +309,20 @@ class GitHubReads {
       if (due <= now) ready.push({ query, read, firstChecks });
     }
     if (wake === Number.POSITIVE_INFINITY) return;
-    if (!atDeadline || ready.length === 0) {
+    if (ready.length === 0) {
       this.timer = window.setTimeout(() => this.schedule(true), Math.min(2_147_483_647, wake - now));
       return;
     }
-    if (ready.some(({ firstChecks }) => !firstChecks)) this.nextReadAt = now + PULL_READ_INTERVAL_MS;
+    if (!atDeadline) {
+      if (!this.readyQueued) {
+        this.readyQueued = true;
+        queueMicrotask(() => {
+          this.readyQueued = false;
+          this.schedule(true);
+        });
+      }
+      return;
+    }
     this.running = true;
     void this.read(ready).finally(() => {
       this.running = false;
@@ -314,7 +330,7 @@ class GitHubReads {
     });
   }
 
-  private async read(ready: readonly { query: Query; read: MountedRead; firstChecks: boolean }[]): Promise<void> {
+  private async read(ready: readonly DueRead[]): Promise<void> {
     for (const { query, read, firstChecks } of ready) {
       if (document.visibilityState === "hidden" || Date.now() < this.retryAt) return;
       if (this.members.get(query) !== read) continue;
@@ -324,10 +340,12 @@ class GitHubReads {
         read.attempts++;
       }
       read.requested = false;
+      this.nextReadAt = Date.now() + PULL_READ_INTERVAL_MS;
       const previousHead = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
-      const answer = await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined) as GitHubAnswer | undefined;
-      if (query.queryKey[0] === "github-link" && answer?.head?.sha !== undefined && answer.head.sha !== previousHead) {
-        this.firstChecksFor = answer.head.sha;
+      await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+      const head = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
+      if (query.queryKey[0] === "github-link" && head !== undefined && head !== previousHead) {
+        this.firstChecksFor = head;
       }
       this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
     }
