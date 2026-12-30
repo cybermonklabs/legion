@@ -9,6 +9,7 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
@@ -67,6 +68,7 @@ class TableMenu {
   private readonly button: HTMLButtonElement;
   private readonly choices: Map<TableItem, MenuChoice> = new Map();
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: OpenTable | undefined;
 
   constructor(
@@ -74,7 +76,7 @@ class TableMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
+    this.button = insertControl(box, "Edit table", "table");
     this.button.addEventListener("click", this.open);
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
@@ -88,6 +90,7 @@ class TableMenu {
       });
     }
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, () => this.update());
   }
 
   private open = (): boolean => {
@@ -132,6 +135,7 @@ class TableMenu {
   destroy(): void {
     this.opened?.menu.close();
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.button.remove();
   }
 }

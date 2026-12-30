@@ -22,7 +22,6 @@
 ["TestAClaimWriteAfterAReportLeavesTheReportStanding"]	300
 ["TestAClaimWriteAndThePublicationItQueuesCommitTogether"]	300
 ["TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue"]	300
-["TestAClaimWriteThatChangesItsStateQueuesOneStateEvent"]	300
 ["TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt"]	300
 ["TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders"]	300
 ["TestAClaimWriteWithAProcessRecordsItsLaunchOnce"]	300

@@ -94,12 +94,16 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	if err != nil {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
-	r := &stateGoldenRig{stateRig: newStateRig(t), cfg: cfg}
+	r := &stateGoldenRig{stateRig: newStateRig(t), cfg: cfg, now: stateGoldenStart}
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	r.claims = r.serveState(t, source{runtime: cfg.Runtime.Name, admissionCap: cfg.AdmissionCap, startedAt: stateGoldenStart,
 		gatedSteps: cfg.Gates.Steps(), experiments: cfg.ExperimentsDeclared(), settings: api.SettingsOf(cfg), stateRun: stateTestRun})
-	r.claims.PublishState(cfg.Project, stateTestRun, r.records.EnqueueStateChange, nil)
-	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, dispatchProject: cfg.Project}
+	r.pool, r.runner.pool = r.claims.Pool(), r.claims.Pool()
+	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, recordStore: r.records,
+		projectID: "legion", dispatchProject: cfg.Project, now: func() time.Time { return r.now }, log: quietLogger()}
+	publication := installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
+	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+	publishRecordStates(r.workflow, stateTestRun)
 	return r
 }
 
