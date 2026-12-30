@@ -50,10 +50,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "background index builds": IndexBuildConnections}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 21 {
-		t.Errorf("pool inventory has %d rows, want 21", len(rows))
+	if len(rows) != 22 {
+		t.Errorf("pool inventory has %d rows, want 22", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -269,9 +269,9 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 	dsn := testDatabaseURL(t)
 	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
 	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
-		byDefault, smallest := int32(51), 2
+		byDefault, smallest := int32(48), 2
 		if set.Has(roles.Worker) {
-			byDefault, smallest = 45, 8
+			byDefault, smallest = 42, 8
 		}
 		for _, tc := range []struct {
 			name  string
@@ -298,14 +298,14 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		set                     roles.Set
 		shared, request, system int
 	}{
-		{roles.All, 51, 34, 11},
-		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
-		{roles.Of(roles.Rooms), 51, 38, 13},
+		{roles.All, 48, 31, 11},
+		{roles.Of(roles.API, roles.Rooms), 48, 35, 13},
+		{roles.Of(roles.Rooms), 48, 35, 13},
 		{roles.Of(roles.API, roles.Rooms), 4, 2, 2},
-		{roles.Of(roles.API, roles.Worker), 108, 76, 26},
+		{roles.Of(roles.API, roles.Worker), 102, 70, 26},
 		{roles.All, 10, 2, 2},
 		{roles.All, 22, 12, 4},
-		{roles.Of(roles.Worker), 51, 2, 43},
+		{roles.Of(roles.Worker), 48, 2, 40},
 		{roles.Of(roles.Worker), 10, 2, 2},
 	} {
 		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
@@ -601,6 +601,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
 		{roomsPool, "dispatch-rooms", p.Rooms},
+		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
 		{compactionPool, "dispatch-compaction", p.Compaction},
 		{horizonPool, "dispatch-horizon", p.Horizon},

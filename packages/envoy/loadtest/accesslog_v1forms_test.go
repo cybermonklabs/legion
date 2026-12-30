@@ -294,6 +294,13 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	}
 	line := fixtureText(t, "issue-list-new-shapes.txt")[0]
 	var log strings.Builder
+	start := func(at time.Time, roles string, shared int) {
+		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 connections=139 process=a-process\n", lineTime(at), roles, shared)
+	}
+	start(from.Add(-time.Minute), "api,rooms", 51)
+	start(from.Add(-2*time.Minute), "all", 48)
+	start(from.Add(-30*time.Second), "worker", 12)
+	start(from.Add(time.Hour), "api", 60)
 	for i := range 40 {
 		at := from.Add(time.Duration(i)*200*time.Millisecond + 5*time.Second)
 		log.WriteString(withFields(line, map[string]string{"time": lineTime(at), "elapsed_ms": "5000", "first_byte_ms": "90", "user_agent": strconv.Quote(taggedAgent("loadgen/1 v1 7", formAgent("v1-one-priority-1")))}) + "\n")
@@ -312,6 +319,16 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	out, err := accessLogOutput(t, args("mix.txt", "counts.tsv"))
 	if err != nil || !strings.Contains(out, "| `v1-one-priority-1` | 36152 | 40 | 40 | 90 / 90 / 90 | 40 / 0 |") {
 		t.Errorf("a step within its limits answers %v:\n%s", err, out)
+	}
+	if !strings.Contains(out, "The shared pool has 51 connections.\n") {
+		t.Errorf("the report does not name the 51 connections of the process that served the step:\n%s", out)
+	}
+	if connections, err := sharedPoolOf(path("dispatch.log"), from.Add(-90*time.Second)); err != nil || connections != 48-store.IndexBuildConnections {
+		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d, %v; want 48 less the index builds' %d", connections, err, store.IndexBuildConnections)
+	}
+	if out, err := accessLogOutput(t, []string{"-log", path("dispatch.log"), "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
+		!strings.Contains(out, "the shared pool's 51 connections |") {
+		t.Errorf("the issue list's report does not name the 51 connections of the process that served the step: %v\n%s", err, out)
 	}
 	write("summary.json", `{"requests":{"routes":{"v1-one-priority-1 GET /api/v1/issues?advances={il_largest_priority}":{"count":40,"whole":{"counts":{"36152":39}}}}}}`)
 	if _, err := accessLogOutput(t, args("mix.txt", "counts.tsv")); err == nil || !strings.Contains(err.Error(), "1 of 8 rules of the /api/v1 issue list fail") {

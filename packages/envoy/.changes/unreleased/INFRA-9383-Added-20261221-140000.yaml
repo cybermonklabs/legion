@@ -27,8 +27,8 @@ body: |-
   under any letter case of the key or in `options`. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock
   watches from a pool of their own, `dispatch-background-builds`, of 6 connections, which
-  `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 51: the
-  shared pool there is the size less 6, 45 by default, so a process opens no more connections than
+  `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 48: the
+  shared pool there is the size less 6, 42 by default, so a process opens no more connections than
   before. An explicit `DISPATCH_POOL_SIZE_SHARED`, or a role entry's `poolSizes.shared` in
   `envoy-infra`'s `gcp:Dispatch`, of 2 to 7 in a process or entry whose roles include `worker` is
   refused from this release on: the server's start and the component's preview name the floor of

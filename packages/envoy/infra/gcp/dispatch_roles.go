@@ -202,7 +202,7 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, dispatchSharedPoolSetting, 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
@@ -216,6 +216,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
 	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
+	{"document checks", roles.All, false, "", 3, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
