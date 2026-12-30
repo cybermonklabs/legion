@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import * as loader from "../../components/panel-parts-loader";
@@ -53,12 +53,25 @@ function Rename({ label, onClose }: { label: string; onClose: () => void }) {
   );
 }
 
-function OtherDialog() {
+function OtherDialog({ children }: { children?: ReactNode }) {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
   return (
     <div aria-label="Other" aria-modal="true" ref={dialog.containerRef} role="dialog">
       <button type="button">Other action</button>
+      {children}
     </div>
+  );
+}
+
+function RenameButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Rename…
+      </button>
+      {open ? <Rename label="Rename" onClose={() => setOpen(false)} /> : null}
+    </>
   );
 }
 
@@ -151,6 +164,28 @@ test("a reader who only went on with Tab gets the dialog, and its close gives th
   await arrives();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(opener).toHaveFocus();
+});
+
+test("a press inside an open dialog waits inside it, and Escape after the code has come closes the inner dialog alone", async () => {
+  render(
+    <KeymapProvider>
+      <OtherDialog>
+        <RenameButton />
+      </OtherDialog>
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  const other = screen.getByRole("dialog", { name: "Other" });
+  const opener = screen.getByRole("button", { name: "Rename…" });
+  await user.click(opener);
+  expect(other).toContainElement(waiting());
+
+  await arrives();
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(dialog()).toBeNull();
+  expect(other).toBeInTheDocument();
   expect(opener).toHaveFocus();
 });
 
