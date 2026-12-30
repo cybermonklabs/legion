@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,65 @@ func TestAFinishedVersionPassStaysFinishedInTheCopy(t *testing.T) {
 	}
 	if want := "ffffffff-ffff-ffff-ffff-ffffffffffff 7 t"; sweep != want {
 		t.Errorf("the finished sweep stands at %q after the copy, want %q", sweep, want)
+	}
+}
+
+// TestEachReplicaHoldsTheRowsThatTriggersKeepOfItsIssue copies at multiple 2 an issue with events and
+// one that no event names. The triggers of issues write each issue's folded key and title and the keys
+// of the issues without an event; the copy pauses the trigger of events, and writes each issue's newest
+// event itself. For each row of the source the three tables hold one more, the replica's, under its own
+// key and its own event, and no other.
+func TestEachReplicaHoldsTheRowsThatTriggersKeepOfItsIssue(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	writeSmallCopySource(t, database, "KEPT", 1)
+	if _, err := database.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('KEPT-2', 'KEPT', 2, 'An Issue Without Events', 'todo', '{"kind":"user","id":"alice"}', 'b')`); err != nil {
+		t.Fatalf("write an issue without an event: %v", err)
+	}
+	read := func(table, sql string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		return held
+	}
+	tables := []struct {
+		name, sql string
+		source    int
+	}{
+		{"issue_folds", `select concat_ws(' ', key, project_key, key_folded, title_folded) from issue_folds`, 2},
+		{"issues_never_appended", `select key from issues_never_appended`, 1},
+		{"issue_last_event", `select concat_ws(' ', l.key, l.project_key, e.issue_key, e.seq, e.type,
+			l.last_event_id = (select max(id) from events where issue_key = l.key))
+			from issue_last_event l left join events e on e.id = l.last_event_id`, 1},
+	}
+	replica := strings.NewReplacer("KEPT-1", "KEPT-3", "KEPT-2", "KEPT-4", "kept-1", "kept-3", "kept-2", "kept-4")
+	want := map[string][]string{}
+	for _, table := range tables {
+		source := read(table.name, table.sql)
+		if len(source) != table.source {
+			t.Fatalf("%s holds %q in the source, want %d rows", table.name, source, table.source)
+		}
+		for _, row := range source {
+			want[table.name] = append(want[table.name], row, replica.Replace(row))
+		}
+	}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	for _, table := range tables {
+		if got := read(table.name, table.sql); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want[table.name]))) {
+			t.Errorf("%s holds %q after the copy, want the source's rows and its replica's, %q", table.name, got, want[table.name])
+		}
 	}
 }
