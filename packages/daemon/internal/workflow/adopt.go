@@ -139,6 +139,16 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
+// TellReparented tells a root that ran, and the architect of its new parent's live tree, that the root
+// stays a tree of its own. It moves neither the root's recorded parent nor its place in Dispatch's log.
+func (e *Engine) TellReparented(ctx context.Context, tx pgx.Tx, key, parent string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	return e.tellReparented(ctx, tx, issue, intake.DispatchIssue{Key: key, Parent: parent})
+}
+
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
 	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil

@@ -828,32 +828,46 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
+	by, err := taskAdmissionSupersededBy(ctx, read, issue, after, through, false)
+	return by != "", err
 }
 
-// TaskRootStartSuperseded also permits the daemon's own promotion to in progress.
-func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
+// TaskRootStartSupersededBy names the later stored change that displaced the readmission of a root
+// of its own tree, or nothing. The daemon's own promotion and an edit of the root's parent link leave
+// the readmission standing, and a stop that reached the root ends it.
+func TaskRootStartSupersededBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (string, error) {
+	return taskAdmissionSupersededBy(ctx, read, issue, after, through, true)
 }
 
-func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool) (bool, error) {
-	var superseded bool
+func taskAdmissionSupersededBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, rootStart bool) (string, error) {
+	var by string
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.closed":
-			superseded = true
+			by = fmt.Sprintf("its close at revision %d", event.Seq)
+		case StopReachedEventType:
+			if !rootStart {
+				return nil
+			}
+			fact, err := decodeStopReached(event)
+			if err != nil {
+				return err
+			}
+			by = fmt.Sprintf("the stop by %s at revision %d", fact.(StopReached).By, event.Seq)
 		case "issue.updated":
 			payload, err := taskLifecyclePayloadOf(event)
 			if err != nil {
 				return err
 			}
-			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
-			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
-				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
+			promoted := rootStart && payload.Status == "in_progress" && event.daemonActor()
+			if statusChanged(event.Type, payload.Changed) && !promoted || !rootStart && slices.Contains(payload.Changed, "parent") ||
+				payload.LegionLabelChange != "" {
+				by = fmt.Sprintf("the change of %s at revision %d", strings.Join(payload.Changed, " and "), event.Seq)
+			}
 		}
 		return nil
 	})
-	return superseded, err
+	return by, err
 }
 
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
