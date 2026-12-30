@@ -43,7 +43,8 @@ impl Digests {
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(stamp) = stamp else { return copy(path, None) };
-        let is_unsure = std::fs::metadata(path).is_ok_and(|there| may_be_in_a_write(path, &there, looked));
+        // Where nobody could look, nobody knows who writes.
+        let is_unsure = std::fs::metadata(path).map_or(true, |there| may_be_in_a_write(path, &there, looked));
         // Who writes a file can set the time of its bytes, and not that of its state.
         let (found, tells) = read_for(path, (stamp[5], stamp[6]), || digest_and_held(path));
         let (digest, is_held) = found?;

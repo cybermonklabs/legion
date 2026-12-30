@@ -225,8 +225,6 @@ struct Flight {
 
 /// What lies at a path: what is in it, who may use it and how many names it has.
 type Lies = Option<(Vec<u8>, u32, u64)>;
-/// What the recorder told of a unit: its gaps, its facts, and what lay at each path of its own as it ended.
-type Told = (Vec<String>, Vec<Fact>, Vec<(PathBuf, Option<Lies>)>);
 
 fn lies(at: &Path) -> Lies {
     let there = at.symlink_metadata().ok()?;
@@ -234,10 +232,13 @@ fn lies(at: &Path) -> Lies {
     Some((std::fs::read(at).unwrap_or_default(), there.mode(), there.nlink()))
 }
 
+/// The places for which a client answers itself, each with what it says of what lies there, if it says that.
+type Answered = Vec<(PathBuf, Option<Lies>)>;
+
 /// What a client can answer for itself in the record of a unit: what was not there whenever the unit looked, and the files of its
 /// start that were the same at each use. Each has what lies there now. What only the start used has none: for that the client
 /// says what it is made of, so it means the file that lay there at first.
-fn answered(worker: &Worker, unit: &str, top: &Path, case: &str) -> Vec<(PathBuf, Option<Lies>)> {
+fn answered(worker: &Worker, unit: &str, top: &Path, case: &str) -> Answered {
     let root = top.join(case);
     let of_dir = |dir| ["x", "y", "z", "f", "n", "s/n", "s/z", "t/n"].map(|name| root.join(dir).join(name));
     let files = [&["r/d1", "r/l", "r/ll", "r/d2", "r/d1/s"].map(of_dir).concat()[..], &[root.join("r/k")]].concat();
@@ -412,7 +413,7 @@ impl Cases {
         &mut self,
         case: &str,
         states: &[BTreeMap<PathBuf, What>; 2],
-        (gaps, facts, own): Told,
+        (gaps, facts, own): (Vec<String>, Vec<Fact>, Answered),
         saw: Saw,
         always: bool,
     ) -> End {
