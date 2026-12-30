@@ -1,0 +1,214 @@
+package sessionmailruns
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	time "github.com/sjawhar/envoy/internal/runclock"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	toldWithin = 10 * time.Second
+	sinceSlack = givenUpAfter + time.Second
+)
+
+type toldKnown struct {
+	unknownSince time.Time
+	blockedSince time.Time
+	offSince     map[string]time.Time
+	silent       bool
+	silentAt     time.Time
+	movedAt      time.Time
+	movesFrom    time.Time
+	wishSince    map[string]time.Time
+	wishesSilent map[string]bool
+	unfit        map[string]bool
+	unfitTold    map[string]bool
+}
+
+func newToldKnown() toldKnown {
+	return toldKnown{offSince: map[string]time.Time{}, wishSince: map[string]time.Time{}, wishesSilent: map[string]bool{}, unfit: map[string]bool{}, unfitTold: map[string]bool{}}
+}
+
+// takesNoPage notes since when no page can come that counts: the connection is down, or the sign-in has no answer. While the
+// connection stands the host has to hear of it like of any other standstill; while it is down it may hear of it or not.
+func (w *world) takesNoPage() {
+	if w.firstPage && w.up && w.takesPages(time.Now()) {
+		w.blockedSince = time.Time{}
+	} else if w.blockedSince.IsZero() {
+		w.blockedSince = time.Now()
+	}
+}
+
+func (w *world) standsSince() (time.Time, string) {
+	var since time.Time
+	why := ""
+	first := func(at time.Time, text string) {
+		if !at.IsZero() {
+			at = latest(at, w.movesFrom)
+		}
+		if !at.IsZero() && (since.IsZero() || at.Before(since)) {
+			since, why = at, text
+		}
+	}
+	for key, p := range w.pace {
+		if verb, _, _ := strings.Cut(key, " "); verb != callHeartbeat && verb != native.SessionCallVerbList {
+			first(p.since, key+" has no answer")
+		}
+	}
+	first(w.unknownSince, "the service does not know the mail")
+	first(w.blockedSince, "no page of the connection has come")
+	if !w.heardFirst {
+		first(w.startedAt, "no page has come since the start")
+	}
+	for name, at := range w.offSince {
+		first(at, name+" is put off")
+	}
+	return since, why
+}
+
+func (w *world) owesWords() []debt {
+	var out []debt
+	if w.stopping || w.ending {
+		return nil
+	}
+	if w.mayHearHandled != "" {
+		out = append(out, debt{key: "last handled", statement: "handled", text: "the host does not hear which message was handled last", within: atOnce})
+	}
+	since, why := w.standsSince()
+	if !w.silent && !since.IsZero() && (w.up || !since.Equal(latest(w.blockedSince, w.movesFrom))) {
+		out = append(out, debt{key: "silent " + since.String(), statement: "standstill", text: "the host does not hear that the mail stands still: " + why, from: since.Add(silentAfter), within: toldWithin})
+	}
+	if w.silent && since.IsZero() {
+		out = append(out, debt{key: "moves", statement: "standstill", text: "the host does not hear that the mail moves again", within: atOnce})
+	}
+	for topic, at := range w.wishSince {
+		if !w.wishesSilent[topic] {
+			out = append(out, debt{key: "wish silent " + topic, statement: "standstill", text: fmt.Sprintf("the host does not hear that %s has had no answer", w.data.shortTopic(topic)), from: at.Add(silentAfter), within: toldWithin})
+		}
+	}
+	for topic := range w.wishesSilent {
+		if _, waits := w.wishSince[topic]; !waits {
+			out = append(out, debt{key: "wish answered " + topic, statement: "standstill", text: fmt.Sprintf("the host does not hear that %s has an answer", w.data.shortTopic(topic)), within: atOnce})
+		}
+	}
+	for verb := range w.unfit {
+		if !w.unfitTold[verb] {
+			out = append(out, debt{key: "unfit " + verb, statement: "standstill", text: "the host does not hear that the service called " + verb + " malformed", within: atOnce})
+		}
+	}
+	return out
+}
+
+func (w *world) watchWishes() {
+	topics := maps.Clone(w.wishSince)
+	for _, c := range w.host.Changes {
+		topics[c.Topic] = time.Time{}
+	}
+	for topic := range w.made {
+		topics[topic] = time.Time{}
+	}
+	for topic := range topics {
+		_, counts := w.wishSince[topic]
+		switch waits := len(w.waiting(topic)) > 0; {
+		case !waits:
+			delete(w.wishSince, topic)
+		case !counts:
+			w.wishSince[topic] = time.Now()
+		}
+	}
+}
+
+func (w *world) judgeTold(t Told) {
+	defer w.check()
+	now := time.Now()
+	switch t.Kind {
+	case ToldLastHandled:
+		if t.MessageID != w.mayHearHandled {
+			w.fail("handled", "the host hears that %s was handled last, and no page said so", w.nameOf(t.MessageID))
+		}
+		w.mayHearHandled = ""
+	case ToldMailSilent:
+		since, _ := w.standsSince()
+		switch {
+		case w.silent:
+			w.fail("standstill", "the host hears again that the mail stands still")
+		case since.IsZero() || now.Sub(since) < silentAfter-sinceSlack:
+			w.fail("standstill", "the host hears that the mail stands still, and it has moved")
+		case t.Since.Sub(since).Abs() > sinceSlack:
+			w.fail("standstill", "the host hears that the mail stands still since %s, and it was %s", t.Since.Sub(w.begin), since.Sub(w.begin))
+		}
+		w.silent, w.silentAt = true, now
+	case ToldMailAnswers:
+		if since, why := w.standsSince(); !w.silent || !since.IsZero() && now.Sub(since) > atOnce && !w.movedAt.After(w.silentAt) {
+			w.fail("standstill", "the host hears that the mail moves again: it was told of a standstill %v, and still %s", w.silent, why)
+		}
+		w.silent, w.movesFrom = false, now
+	case ToldChangesSilent:
+		first := now
+		for _, topic := range t.Topics {
+			at, waits := w.wishSince[topic]
+			if !waits || w.wishesSilent[topic] || now.Sub(at) < silentAfter {
+				w.fail("standstill", "the host hears that %s has had no answer for two minutes: it waits %v, heard before %v", w.data.shortTopic(topic), waits, w.wishesSilent[topic])
+			}
+			w.wishesSilent[topic] = true
+			if waits && at.Before(first) {
+				first = at
+			}
+		}
+		if t.Since.Sub(first).Abs() > sinceSlack {
+			w.fail("standstill", "the host hears that a change has had no answer since %s, and it was %s", t.Since.Sub(w.begin), first.Sub(w.begin))
+		}
+	case ToldChangesAnswered:
+		for _, topic := range t.Topics {
+			if _, waits := w.wishSince[topic]; waits || !w.wishesSilent[topic] {
+				w.fail("standstill", "the host hears that %s has an answer: it still waits %v", w.data.shortTopic(topic), waits)
+			}
+			delete(w.wishesSilent, topic)
+		}
+	case ToldCallUnfit:
+		if !w.ending && !w.stopping && (!w.unfit[t.Call] || w.unfitTold[t.Call]) {
+			w.fail("standstill", "the host hears that %s is malformed, and the service has not said so or it was told", t.Call)
+		}
+		w.unfitTold[t.Call] = true
+	default:
+		w.fail("standstill", "the host hears %q, which is no word of this file", t.Kind)
+	}
+}
+
+func (w *world) judgeAsked(s Status, says Said) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.run.Faults) > 0 || w.out == nil {
+		return
+	}
+	got := Said{
+		Number: s.Mail.Number, Answered: s.Mail.Answered, HandledAbove: s.Mail.HandledAbove, CameLive: s.Mail.CameLive, CameByPage: s.Mail.CameByPage,
+		DroppedLive: s.DroppedLive, Reads: s.Mail.Reads, OpenFor: says.OpenFor, Reach: s.Mail.Reach, MovedAgo: says.MovedAgo,
+	}
+	open := time.Duration(0)
+	if !s.Mail.OldestOpenSince.IsZero() {
+		open = time.Since(s.Mail.OldestOpenSince)
+	}
+	moved := time.Since(s.Mail.AnsweredMovedAt)
+	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce || (moved-says.MovedAgo.d()).Abs() > atOnce {
+		w.fail("told", "the library says of its mail %+v, open for %s, moved %s ago, want %+v", got, open, moved, says)
+	}
+}
+
+func (w *world) hearsUnfit(c call) {
+	p := w.paceOf(w.keyOf(c))
+	p.open, p.unfit, p.mayGoAnew, p.free, p.goes = nil, true, false, false, 0
+	if slices.Contains(calls5[1:], c.verb) {
+		w.unfit[c.verb] = true
+	}
+}
+
+func (w *world) hearsFit(c call) {
+	delete(w.unfit, c.verb)
+	delete(w.unfitTold, c.verb)
+}
