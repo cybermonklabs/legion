@@ -110,12 +110,6 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	delete(s.combiners, key)
 }
 
-func (s *Store) queueChanged(key string) {
-	if s.queueHook != nil {
-		s.queueHook(key)
-	}
-}
-
 func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
@@ -165,8 +159,8 @@ func (b *batch) apply(st *State, statuses, stored bool) bool {
 	return changed
 }
 
-func (b *batch) hasHeldOnlyMutation() bool {
-	return slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return pending.heldOnly })
+func (b *batch) heldOnly() bool {
+	return !slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return !pending.heldOnly })
 }
 
 func (b *batch) statuses() []string {

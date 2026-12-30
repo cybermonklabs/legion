@@ -40,8 +40,6 @@ var BoundedTransactionForTest = boundedTransaction
 
 type CallerWriterForTest = callerWriter
 
-type CheckResultRecordedForTest = checkResultRecorded
-
 var CliBindingStepsForTest = cliBindingSteps
 
 var CommandCallOfForTest = commandCallOf
@@ -65,6 +63,8 @@ var DecodeDelegatedBodyForTest = decodeDelegatedBody
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
 
 var DeniedStepForTest = deniedStep
 
@@ -97,6 +97,14 @@ type GraphExcerptTextsForTest = graphExcerptTexts
 func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -131,6 +139,8 @@ var LiveSocketPathForTest = liveSocketPath
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -283,6 +293,8 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
+
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
@@ -407,5 +419,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews

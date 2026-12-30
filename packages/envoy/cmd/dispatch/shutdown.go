@@ -107,7 +107,17 @@ func (state *startupState) startLogLines() func() {
 	}
 	state.diagnostics, state.stopReport = queueNamed("diagnostic"), queueNamed("stop-report")
 	state.log.queue.Store(state.diagnostics)
+	if state.signals.Err() != nil {
+		state.stopWork()
+	} else {
+		context.AfterFunc(state.signals, state.stopWork)
+	}
 	return state.closeLogLines
+}
+
+func (state *startupState) stopWork() {
+	state.log.queue.Store(state.stopReport)
+	state.cancelWork(context.Cause(state.signals))
 }
 
 func (state *startupState) closeLogLines() {
@@ -121,7 +131,6 @@ func (state *startupState) closeLogLines() {
 }
 
 func (state *startupState) beginStop(exitDeadline time.Time) {
-	state.log.queue.Store(state.stopReport)
 	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
 		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
 	}
@@ -258,7 +267,7 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 	if err := plan.documents.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	switch waitUntilIdle(c, startJoins(drained, steps), plan, exitDeadline) {
+	switch waitUntilIdle(c, startJoins(drained, steps), plan, exitDeadline.Add(drainPollInterval)) {
 	case poolIdle:
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
 		plan.deregister()
@@ -333,7 +342,7 @@ const (
 	exitDeadlinePassed
 )
 
-func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, exitDeadline time.Time) joinEnd {
+func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, passAt time.Time) joinEnd {
 	silent := silence{bounds: plan.probes}
 	warned := false
 	for {
@@ -342,7 +351,7 @@ func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, exitD
 		if drained && joined && before.InUse == 0 {
 			return poolIdle
 		}
-		if !c.Now().Before(exitDeadline) {
+		if !c.Now().Before(passAt) {
 			held, running := joins.held(), plan.running()
 			if !warned && (drained || len(held) != 0 || len(running) != 0) {
 				warned = true

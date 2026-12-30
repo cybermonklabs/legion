@@ -388,7 +388,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		withdrawn = append(withdrawn, message.ID)
 		if !alreadyWithdrawn {
-			changes = append(changes, core.MessageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
+			changes = append(changes, core.MessageEvent(message, model.MessageWithdrawn, actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
 			changeIDs = append(changeIDs, message.ID)

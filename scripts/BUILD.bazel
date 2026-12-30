@@ -1,7 +1,6 @@
 load("//bazel:controls.bzl", "control_run_inventory_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
@@ -9,6 +8,7 @@ load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
+load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
 
 live_proofs()
 
@@ -404,6 +404,46 @@ _BROKER_PROOFS = {
     for part, test_name in _BROKER_PROOFS.items()
 ]
 
+broker_runfiles(
+    name = "broker_role_runfiles",
+    testonly = True,
+    broker = ":dispatch_broker_role_test",
+)
+
+broker_links_fixture(
+    name = "broker_links_fixture",
+    testonly = True,
+    srcs = [
+        "broker-runfiles.bzl",
+        "broker_role_inputs_test.py",
+        "e2e/dispatch-broker.sh",
+        "e2e/dispatch-broker-clients.ts",
+    ],
+)
+
+broker_runfiles(
+    name = "broker_link_runfiles",
+    testonly = True,
+    broker = ":broker_links_fixture",
+)
+
+harness_test(
+    name = "broker_role_inputs_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "broker_role_inputs_test",
+    ],
+    data = [
+        "broker_role_inputs_test.py",
+        ":broker_link_runfiles",
+        ":broker_role_runfiles",
+        "//:.github/scripts/ci-required.py",
+    ],
+)
+
 test_suite(
     name = "dispatch_broker_test",
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
@@ -735,6 +775,33 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_test(
+    name = "bun_test_generate_role_files",
+    size = "small",
+    timeout = "short",
+    srcs = ["generate-role-files.test.ts"],
+    bun_args = ["scripts/generate-role-files.test.ts"],
+    data = [
+        "activate-role.sh",
+        "codex-skill-transform.ts",
+        "generate-role-files.ts",
+        "install-role-files.sh",
+        "//:.legion/roles/architect.md",
+        "//:.legion/roles/implementer.md",
+        "//:.legion/roles/merger.md",
+        "//:.legion/roles/planner.md",
+        "//:.legion/roles/reviewer.md",
+        "//:.legion/roles/tester.md",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/pi-legion:extensions/legion.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
@@ -776,6 +843,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "codex-skill-transform.ts",
         "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
@@ -902,8 +970,6 @@ control_run_inventory_test(
 )
 
 all_files()
-
-workspace_sources(name = "tree")
 
 # keep
 exports_files(

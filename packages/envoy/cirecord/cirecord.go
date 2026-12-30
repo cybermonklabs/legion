@@ -41,7 +41,6 @@ type (
 	OverflowError   = cistore.OverflowError
 	VerifyStop      = cistore.VerifyStop
 	VerifyPlace     = cistore.VerifyPlace
-	SummaryObserver = cistore.SummaryObserver
 	Reader          = cistore.Reader
 	Writer          = cistore.Writer
 	WriterOption    = cistore.WriterOption
@@ -101,10 +100,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 
 func WithWriterClock(c clock.Clock) cistore.WriterOption {
 	return cistore.WithWriterClock(c)
-}
-
-func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) cistore.WriterOption {
-	return cistore.WithWriterBucketWrap(wrap)
 }
 
 func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *cistore.VerifyWatch {

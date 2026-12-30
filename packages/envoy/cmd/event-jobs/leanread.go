@@ -75,10 +75,6 @@ type leanReadDiagnostic struct {
 	Answer     json.RawMessage `json:"answer"`
 }
 
-func (e *leanEnv) readCommit(ctx context.Context, read *repoRead, c commitRead) (map[string]leanSide, error) {
-	return e.readCommitWithEnvironment(ctx, read, c, e.resolve(ctx, read, c.Commit))
-}
-
 func (e *leanEnv) readCommitWithEnvironment(ctx context.Context, read *repoRead, c commitRead, resolved resolvedLeanEnv) (map[string]leanSide, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

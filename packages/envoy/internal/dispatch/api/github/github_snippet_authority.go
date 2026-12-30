@@ -20,12 +20,8 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	if !human || s.Deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
-	principal, found, _, err := s.BrowserPrincipal(r, caller.ID)
+	c, found, err := s.linkedConnection(r, caller)
 	if err != nil || !found {
-		return reader, githubapp.Credential{}, err
-	}
-	c, err := s.Deps.GitHubConnections.Get(r.Context(), principal)
-	if err != nil {
 		return reader, githubapp.Credential{}, err
 	}
 	if c.State == store.GitHubConnected && accessExpired(c) && s.Deps.GitHubOAuth != nil {
@@ -37,7 +33,9 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	if c.State != store.GitHubConnected || accessExpired(c) {
 		return reader, githubapp.Credential{}, nil
 	}
+	stop := core.AuthTimeOf(r.Context()).Span()
 	token, err := s.Deps.GitHubConnections.AccessToken(r.Context(), c)
+	stop()
 	if err != nil {
 		return reader, githubapp.Credential{}, err
 	}
@@ -45,14 +43,30 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 	return reader, githubapp.UserCredential(token, c.GitHubUserID), nil
 }
 
+func snippetAuthority(ctx context.Context, backing store.GitHubSnippets, repository string, reader githubauthority.Reader) (store.GitHubAuthority, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	return backing.Authority(ctx, repository, reader)
+}
+
 func accessExpired(c store.GitHubConnection) bool {
 	return !c.AccessExpiresAt.IsZero() && !c.Now.Before(c.AccessExpiresAt)
+}
+
+func (s *Server) linkedConnection(r *http.Request, caller model.Actor) (store.GitHubConnection, bool, error) {
+	defer core.AuthTimeOf(r.Context()).Span()()
+	principal, found, _, err := s.BrowserPrincipal(r, caller.ID)
+	if err != nil || !found {
+		return store.GitHubConnection{}, false, err
+	}
+	c, err := s.Deps.GitHubConnections.Get(r.Context(), principal)
+	return c, err == nil, err
 }
 
 func (s *Server) currentSnippetReader(ctx context.Context, reader githubauthority.Reader) (githubauthority.Reader, error) {
 	if !reader.Linked {
 		return reader, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	c, err := s.Deps.GitHubConnections.Get(ctx, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
 	if err != nil {
 		return reader, err

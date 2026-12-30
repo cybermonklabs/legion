@@ -80,6 +80,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -121,6 +123,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -265,6 +269,8 @@ var TakeFilePickerUploadForTest = takeFilePickerUpload
 var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
+
+type UserStateForTest = userState
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
