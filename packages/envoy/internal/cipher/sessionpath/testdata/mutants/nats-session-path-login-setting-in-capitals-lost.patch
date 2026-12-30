@@ -1,14 +1,14 @@
-# nats-session-path-login-setting-in-capitals-lost: the auth service sends its own time for a silent transaction where the address names another one in capitals.
+# nats-session-path-login-setting-in-capitals-lost: a search_path whose name stands in capitals in the address is not read.
 # package: ./internal/cipher/logindb/
-# must fail: TestTheServerEndsASilentMigrationByItself
+# must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -262,7 +262,7 @@
- func pinParam(setting string, params map[string]string, name, otherwise string) (string, error) {
- 	value, named := otherwise, 0
- 	for given, itsValue := range params {
--		if strings.EqualFold(given, name) {
-+		if given == name {
- 			value = itsValue
+@@ -263,7 +263,7 @@
+ func pinSchema(setting string, params map[string]string) (string, error) {
+ 	schema, named := defaultSchema, 0
+ 	for given, value := range params {
+-		if strings.EqualFold(given, "search_path") {
++		if given == "search_path" {
+ 			schema = value
  			named++
  		}
