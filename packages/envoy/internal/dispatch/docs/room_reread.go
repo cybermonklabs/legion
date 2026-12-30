@@ -167,9 +167,9 @@ func (r *roomReread) pass(ctx context.Context) {
 	}
 }
 
-func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) (issueRead, error) {
+func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) (read issueRead, gone bool, err error) {
 	if !r.started.Load() {
-		return issue, nil
+		return issue, false, nil
 	}
 	started := time.Now()
 	rooms, err := r.service.readCurrentRooms(ctx, q, []string{room})
@@ -177,14 +177,14 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 		if ctx.Err() == nil {
 			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; the next interval tries again", "room", room, "error", err)
 		}
-		return issue, nil
+		return issue, false, nil
 	}
 	for _, current := range rooms {
 		if !current.stands {
 			if socketAdmissionOf(ctx) != nil {
-				return issue, fmt.Errorf("%w: the document was removed or retired while its room loaded", ErrServiceUnavailable)
+				return issue, true, fmt.Errorf("%w: the document was removed or retired while its room loaded", ErrServiceUnavailable)
 			}
-			r.put(roomWorkKey{room: room}, roomWork{removed: true})
+			gone = true
 			continue
 		}
 		changed := current.open != issue.open
@@ -194,7 +194,7 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 		}
 		r.keeper.loaded(current)
 	}
-	return issue, nil
+	return issue, gone, nil
 }
 
 func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork) {

@@ -176,9 +176,6 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
-// rootMoved applies a move of the root to status as the issue worker does: with the move its event
-// shows, and the read of the root's event log since the last event its record took, which found no
-// verified close. A root that has begun work waits for that read.
 func (r *mainPathRig) rootMoved(id, status string) {
 	r.t.Helper()
 	seq := r.nextSeq()

@@ -2086,7 +2086,7 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  bus by another address. For a listener of an earlier build with `ENVOY_CONSUMER_NAMES=fresh` the durable is
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
@@ -2195,35 +2195,14 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-## Measuring search on a copy of the corpus
+## Measuring search on a corpus database
 
-Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
-Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
-The copy stays in the Job.
+These scripts measure search on a disposable database that holds a corpus.
+`search-smoke.sh` and `search-reads-compare.sh` take a seeded one (`cmd/dispatch-seed`) or one you restore yourself from production data.
+`search-latency-compare.sh` takes only a restored one.
 
-`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
-For its own tests, it can also restore a local directory that holds a dump of a seeded database.
-It prints the restored database's `DATABASE_URL`.
-It restores each table that `corpus-copy-tables.txt` lists.
-The `version_texts` stage runs after `load` and repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
-In the same transaction, it records documents with a copied whole Markdown row beside a delta form, plus every document returned by the base repair.
-These sets cover saves between the separate exports: a save can demote the copied newest whole row against an absent newer version, or repoint equal-text members beyond the copied rows.
-One bounded structural query checks that every true delta (`markdown IS NULL AND text_form = 2`) reaches a copied whole version through increasing bases in at most 15 steps, without reading Markdown or delta bodies.
-Only the recorded documents get full `artifact_version_text` reads and reconstruction, length and SHA-256 checks, in document UUID and version-number order.
-The stage returns no version text, rejects an unexpected null document text, and names the document and version on failure; corruption reports `XX001`, while other errors report only their SQLSTATE.
-Orphan form rows are accepted and counted as `{"kind":"ignored","name":"artifact_version_forms","rows":N}`.
-Delta bodies and digests of unaffected documents are not checked, so this is not a full integrity audit of their text.
-An originally null Markdown row with a missing form is indistinguishable from a file version in these exports, so validation cannot prove that every copied version is readable.
-It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
-It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
-The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
-It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
-So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
-
-Run `search-smoke.sh` inside the same Job with `--no-snippets`.
-For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
-The flag omits snippets and delete marks, so the Job's output carries no item text.
+`search-smoke.sh` prints, for each query in `--queries` (for example, `search-smoke-queries.txt`), totals, a `took_ms` line, and one `pos kind owner id` line per hit, from the database that `DATABASE_URL` names.
+With `--no-snippets`, it omits snippets and delete marks, so its output carries no item text.
 If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
 Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
 
@@ -2231,34 +2210,26 @@ The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
 The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
 The server migrates its database at startup. Give it only a disposable database.
 
-In the build's `scripts` list, use an entry like this:
-
-```json
-{
-  "path": "packages/envoy/scripts/search-smoke.sh",
-  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
-  "starts_server": true
-}
-```
-
-To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
-to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
-The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+`search-latency-compare.sh` compares this checkout with a base checkout on the database that `DISPATCH_BENCH_DATABASE_URL` names.
+Give it a database restored from production data.
+Its benchmark searches ten fixed terms chosen for that data and does not fail on a search that finds nothing, so on a seeded database it would time searches that find nothing.
 The script alternates the restored-corpus benchmark from each checkout for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
-base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
+base's. A database answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
+```bash
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
+```
+
 `TestSearchLatencyOnCorpus`, in the shards of `internal/dispatch/api/tests/search`, uses its own seeded test database instead.
-It samples the same queries without needing a corpus export and does not stand in for the comparison on production data.
+It samples the same queries without needing a corpus database and does not stand in for the comparison on one.
 
-See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
-
-`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on one copy, which
-may also be a seeded database (`cmd/dispatch-seed`). It copies this checkout's
+`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on the one database
+that `DISPATCH_BENCH_DATABASE_URL` names. It copies this checkout's
 `TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
 and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
-a 30-word sentence chosen from the copy's own words (words as written, none of them a stop word), the
+a 30-word sentence chosen from the database's own words (words as written, none of them a stop word), the
 test runs a full search and a `keywords_only` search for a page of 20 and reads, under
 `explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
 of the keyword statement that ran. It replays each statement in a transaction with the settings the
@@ -2272,7 +2243,7 @@ of dispatch://INFRA-5540.
 No CI target selects `TestSearchReadsOnCorpus`; a run by hand skips it when `DISPATCH_BENCH_DATABASE_URL` is unset, and that skip is not an executed measurement or a passing comparison.
 
 ```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
+DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
 ```
 
 ## Measuring the card on a fixed set of questions
@@ -3074,7 +3045,7 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | --- | --- |
 | `airlock.mint.approved-creation` | A GitHub-profile request that a person must approve costs one check mint and one revoke when it is created. |
 | `airlock.mint.approved-release` | From the approval on the broker's page, through the release and two calls, the grant costs one mint and no revoke. |
-| `airlock.mint.automatic-one-mint` | A request nobody is asked about, released and used twice, costs one mint and no revoke. |
+| `airlock.mint.automatic-one-mint` | The release of a request nobody is asked about mints nothing, and its two calls cost one mint and no revoke. |
 | `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
 | `airlock.mint.new-generation` | After the probe writes a new version of the App secret into the memory secrets file the broker follows (the same App and key, its JSON members reordered, so the store's version moves) and rereads the name, the grant's next two calls cost exactly one mint. The reread's own mints are reported. |
 | `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy, each grant with no other open call. Across each upgrade, `broker_airlock_carried_grants` rises by one, and each upgrade's window is 100 ms or less. Each upgrade reaches the service with its grant's real value, and each socket carries a message both ways. |
@@ -3085,7 +3056,7 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, every answer is in that version's `Proto` (`HTTP/1.1`, `HTTP/2.0`). The HTTP/2 client offers `h2` alone, as the proxy's own HTTP/2 rows do, so a proxy that does not answer h2 fails its handshake. The revoked grant's kept connection opened with a 200 before the revocation, and the live grant's call is forwarded. The revoked grant's next call is refused with 407 on its kept connection, or at the CONNECT of a new connection where the proxy closed the kept one. |
 | `airlock.evict.http1`, `airlock.evict.http2` | Every answer is in the row's version's `Proto`. On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call, on the same connection, is refused with no header and no change. |
 | `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
-| `airlock.outside-profile.refused` | A write and a read outside the profile's allow are refused 403 without being forwarded, and the upstream receives neither. |
+| `airlock.outside-profile.refused` | A GitHub profile's `allow` is narrower than its kind's. A read inside it is forwarded. A write, and a read that the kind allows and the profile does not, are refused with 403 `REQUEST_NOT_ALLOWED` without being forwarded, and the upstream receives neither. |
 | `airlock.etag.grant-isolation` | Two grants of one installation token share no validator: each grant's second GET carries its own grant's ETag. After GitHub's 304 each grant receives the body GitHub stored under its own ETag, which the row compares. |
 | `airlock.etag.repeats` | `broker_airlock_github_calls_total` counts the four GETs of `GITHUB_READ` on installation 7 as two repeats and two first calls. |
 

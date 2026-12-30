@@ -104,13 +104,14 @@ var (
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
-	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
-	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
-	// cut to repositories once it is minted, so a target of such a profile names its account
-	// alone (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
+	// served from a github-installations secret (policy.TypeGitHubInstallations) other than exactly
+	// the profile's repositories of its account: that profile's tokens were minted ahead of any
+	// request, and a token cannot be cut to repositories once it is minted, so a target of such a
+	// profile names its account alone, or the very repositories its token was cut to
+	// (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
 	// page, the judge, the proxy, IsRefusal) reads it as one, and the API answers it a code of its
 	// own, TARGET_REPOSITORIES_REFUSED. Its returned error names the profile and the account to
-	// name instead.
+	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
@@ -278,6 +279,7 @@ type Request struct {
 	DecidedBy       *string          `json:"decided_by"`
 	Detail          *string          `json:"detail"`
 	Coalesced       bool             `json:"coalesced,omitempty"`
+	FreshGrant      bool             `json:"-"`
 	// JudgeDeciding is whether the model judge holds the request now: it is pending, and its
 	// judge_until lies ahead. The broker's answer then names no approval page, since no person
 	// may decide it until the judge has given it up.
@@ -326,11 +328,10 @@ type TypeMinter struct {
 }
 
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
-// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
-// the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
-// that failed after the mint. It is never handed a scope's token (scope_tokens.go), which other
-// releases hand out. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a session's release or a
+// proxy's read that failed after the mint. It is never handed a scope's token (scope_tokens.go),
+// which other releases hand out. form is the value form of the GitHub profile the name is served
+// as, which says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
 // name of any other type. It runs to a bound of its own whatever ctx does, logs what the upstream
 // did not confirm, and answers nothing, since nothing the release answers depends on it.
@@ -486,13 +487,6 @@ type Machine struct {
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
 	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
-	// AirlockPod is this pod's airlock proxy (proxy.Server), which a session's release hands each
-	// value it minted for a check that must mint, as the first value generation of the grant on
-	// this pod (HandedValues), and asks whether it already holds a generation of the grant, which
-	// answers the check with no mint at all. nil is a broker with no proxy port: such a release
-	// gives the value it minted back. The hand-off is memory of this process alone, so it never
-	// reaches another pod, which mints its own value at its own first call.
-	AirlockPod AirlockPod
 	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
 	// profile and the outcome: hit for a release served the token this machine held, miss for one
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
@@ -936,10 +930,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // and left pending it would hold every overlapping ask to ErrRequestPending until it expired, or
 // wait beside the request kept or the one decided at once until then. The broker cancels it in this
 // transaction, once the policy's evaluation has answered, through endPendingRequests
-// (brokerMovedEnd, BrokerMovedDetail). A request that needs a decision can join only the oldest
-// request it kept for the same session, and only when the names, lifetime and target join. If
-// they differ it refuses ErrRequestPending. With none kept for that session, it writes the new
-// request only if it fits the enrollment's cap. A request decided at once is written as it is.
+// (brokerMovedEnd, BrokerMovedDetail). A request that needs a decision joins the oldest request
+// it kept for the same session with matching names, lifetime and target. When no request matches
+// but one overlaps in that session, ErrRequestPending names the oldest overlap. With none kept for
+// that session, it writes a new request if it fits the enrollment's cap. A request decided at once
+// is written as it is.
 // The ends commit on each of those paths, the refusal's included, since a refusal writes
 // no row and the transaction then holds the ends alone, and each end is logged once that commit
 // has succeeded (logBrokerMoved, RequestEndedBrokerMovedMessage, naming the request the session
@@ -1018,6 +1013,12 @@ func (m *Machine) Create(ctx context.Context, principal SessionPrincipal, compac
 	return m.create(ctx, principal, compactRequest, sessionID, nil, "")
 }
 
+// CreateFresh applies Create's policy to a new request and does not reuse a live grant or join a
+// pending request. A new pending request must still fit the enrollment's per-name cap.
+func (m *Machine) CreateFresh(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string) (Request, error) {
+	return m.createRequest(ctx, principal, compactRequest, sessionID, nil, "", true)
+}
+
 // CreateReplacing is Create for a successor request: one that asks for the names, the target and
 // the lifetime of replaces, a live grant of the caller's own, before that grant ends. It is
 // decided under the policy in force now, exactly as a new request of those names, with one
@@ -1040,6 +1041,10 @@ func (m *Machine) CreateReplacing(ctx context.Context, principal SessionPrincipa
 // create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go),
 // and with replaces, CreateReplacing.
 func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+	return m.createRequest(ctx, principal, compactRequest, sessionID, narrowing, replaces, false)
+}
+
+func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string, freshGrant bool) (Request, error) {
 	enrollmentID := principal.Enrollment
 	enr, err := m.enrollment(ctx, enrollmentID)
 	if err != nil {
@@ -1089,6 +1094,9 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
 	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
+		if freshGrant {
+			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, createDecisionOptions{freshGrant: true})
+		}
 		return m.createChecked(ctx, principal, enr, sessionID, obj, names, narrowing, replaces)
 	})
 	if narrowing != nil && err == nil {
@@ -1104,6 +1112,7 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 type requestScope struct {
 	enrollmentID string
 	session      Session
+	freshGrant   bool
 }
 
 // createChecked is Create past the rules a new request object alone is held to — its issuer, no
@@ -1116,14 +1125,19 @@ type requestScope struct {
 // judge is refused before it is written. With replaces, the grant a successor request replaces
 // (CreateReplacing), it reads for its reuse as that method says.
 func (m *Machine) createChecked(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
-	return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, false)
+	return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, createDecisionOptions{})
 }
 
-// createDeciding is createChecked's work. With checkAlways the profile check before a person is
-// asked (checkProfiles) runs whatever is pending; without it, that check makes no mint while a
-// pending request already holds one of the names, and createDeciding starts again with
-// checkAlways where that request turns out to be gone once it holds its locks.
-func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
+type createDecisionOptions struct {
+	freshGrant  bool
+	checkAlways bool
+}
+
+// createDeciding evaluates and stores a verified request. The profile check before a person is
+// asked runs even with pending overlap for a fresh request. An ordinary request first skips the
+// check if it expects to join or refuse over an overlapping request, and retries with checkAlways
+// if it finds that request gone after locking.
+func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
 	var err error
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
@@ -1198,7 +1212,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		}
 	}
 	named := obj.LifetimeSeconds != nil
-	scope := requestScope{enrollmentID: enr.ID, session: Session{Request: sessionID, Enrollment: enr.SessionID}}
+	scope := requestScope{enrollmentID: enr.ID, session: Session{Request: sessionID, Enrollment: enr.SessionID}, freshGrant: options.freshGrant}
 	blocked := false
 	var tx *fencedTx
 	assignee := ""
@@ -1210,18 +1224,23 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			}
 			return Request{}, err
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, principal, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
-		if err != nil {
-			return Request{}, err
-		} else if ok {
-			if err := m.endBesideReusedGrant(ctx, scope, sorted, existing.ID); err != nil {
+		var read []liveMatch
+		if !options.freshGrant {
+			existing, ok, matches, err := m.reuseLiveGrant(ctx, principal, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
+			if err != nil {
 				return Request{}, err
 			}
-			return existing, nil
+			if ok {
+				if err := m.endBesideReusedGrant(ctx, scope, sorted, existing.ID); err != nil {
+					return Request{}, err
+				}
+				return existing, nil
+			}
+			read = matches
 		}
 		if attempt == 1 {
 			if narrowing == nil {
-				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
+				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, options.checkAlways || options.freshGrant); err != nil {
 					return Request{}, err
 				}
 			}
@@ -1268,40 +1287,44 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err != nil {
 		return Request{}, err
 	}
-	index := -1
-	if e.state == "pending" {
+	oldestOverlap := -1
+	if e.state == "pending" && !options.freshGrant {
 		sameSession := scope.session.id()
-		index = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
-		if blocked && index < 0 {
+		oldestOverlap = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
+		if blocked && oldestOverlap < 0 {
 			if err := tx.Rollback(ctx); err != nil {
 				return Request{}, err
 			}
-			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, true)
+			options.checkAlways = true
+			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, options)
 		}
 	}
 	var refused error
 	var referredTo string
-	if index >= 0 {
-		kept := pending[index]
-		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
-		if joins {
-			keptSecrets, err := requestedSecrets(ctx, tx, kept.ID)
+	if oldestOverlap >= 0 {
+		oldest := pending[oldestOverlap]
+		for _, candidate := range pending[oldestOverlap:] {
+			matchingLifetime := sameLifetime(candidate.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && candidate.Lifetime == nil)
+			if candidate.SessionID != oldest.SessionID || !slices.Equal(candidate.Names, sorted) || !matchingLifetime {
+				continue
+			}
+			secrets, err := requestedSecrets(ctx, tx, candidate.ID)
 			if err != nil {
 				return Request{}, err
 			}
-			joins = sameTarget(keptSecrets, target)
-		}
-		if joins {
+			if !sameTarget(secrets, target) {
+				continue
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return Request{}, err
 			}
-			m.logBrokerMoved(ended, kept.ID, enrollmentID)
-			existing, err := m.Get(ctx, kept.ID)
+			m.logBrokerMoved(ended, candidate.ID, enrollmentID)
+			existing, err := m.Get(ctx, candidate.ID)
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: kept.SessionTitle, Reason: kept.Reason, ThisSession: true}
-		referredTo = kept.ID
+		refused = &SessionRefusal{RequestID: oldest.ID, SessionID: oldest.SessionID, SessionTitle: oldest.SessionTitle, Reason: oldest.Reason, ThisSession: true}
+		referredTo = oldest.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
 			refused = fmt.Errorf("%w: %s has reached the limit of %d (oldest request: %s)", ErrPendingRequestLimit, name, maxPendingPerEnrollmentName, oldest)
@@ -1356,6 +1379,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err := tx.Commit(ctx); err != nil {
 		return Request{}, err
 	}
+	req.FreshGrant = options.freshGrant
 	m.logBrokerMoved(ended, r.id, enrollmentID)
 	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr, created))
 	if judgeHolds {
