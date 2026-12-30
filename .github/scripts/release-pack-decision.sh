@@ -109,7 +109,11 @@ if [[ "$package_dir" = /* ]]; then
   cp -a "$package_dir/." "$isolated/"
   iso_pkg="$isolated"
 else
-  rsync -a --exclude='.git' --exclude='node_modules' "$source_root/" "$isolated/"
+  python3 -c '
+import shutil, sys
+shutil.copytree(sys.argv[1], sys.argv[2], symlinks=True, dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".git", "node_modules"))
+' "$source_root" "$isolated"
   (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
   iso_pkg="$isolated/$package_dir"
 fi

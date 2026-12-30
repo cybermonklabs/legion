@@ -1,6 +1,7 @@
 import atexit
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,19 @@ CHECKOUT = SCRIPTS.parent.parent
 
 def _file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _copy_tree(src, dst):
+    """Copy *src* into *dst* excluding ``.git`` and ``node_modules`` at any depth.
+
+    Symlinks are preserved (including dangling ones), hard links are broken
+    into independent files, and permissions are kept.  Matches the semantics
+    of the ``python3 -c 'shutil.copytree ...'`` call in
+    release-pack-decision.sh.
+    """
+    shutil.copytree(
+        src, dst, symlinks=True, dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(".git", "node_modules"))
 
 
 # (family, package_dir relative to repo root, npm name, pre_build script or None)
@@ -324,10 +338,7 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
     staging.mkdir(exist_ok=True)
 
-    subprocess.run(
-        ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
-         str(work) + "/", str(isolated) + "/"],
-        check=True, capture_output=True)
+    _copy_tree(work, isolated)
 
     # Install from the lockfile so workspace symlinks point inside the
     # isolated tree (release-pack-decision.sh:127-131).
@@ -937,10 +948,7 @@ class PackContentControlTest(unittest.TestCase):
         if cls._installed.exists():
             shutil.rmtree(cls._installed)
         cls._installed.mkdir()
-        subprocess.run(
-            ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
-             str(work) + "/", str(cls._installed) + "/"],
-            check=True, capture_output=True)
+        _copy_tree(work, cls._installed)
         subprocess.run(
             ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
             check=True, capture_output=True,
@@ -1085,10 +1093,7 @@ class PackContentControlTest(unittest.TestCase):
         if source_only.exists():
             shutil.rmtree(source_only)
         source_only.mkdir()
-        subprocess.run(
-            ["rsync", "-a", "--exclude=.git", "--exclude=node_modules",
-             str(work) + "/", str(source_only) + "/"],
-            check=True, capture_output=True)
+        _copy_tree(work, source_only)
         for pb in source_only.glob(
                 ".github/scripts/release-pack-prebuild-*.sh"):
             pb.unlink()
@@ -1184,6 +1189,121 @@ class PackContentControlTest(unittest.TestCase):
         finally:
             _stage["baselines"] = saved
 
+
+class CopyTreeSemanticsTest(unittest.TestCase):
+    """Regression tests for _copy_tree: the shutil.copytree replacement for rsync.
+
+    Verifies hard-link independence, symlink preservation (including dangling),
+    executable mode retention, and .git / node_modules exclusion at any depth.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="copy-tree-test-")
+        self.src = Path(self._tmp) / "src"
+        self.dst = Path(self._tmp) / "dst"
+        self.src.mkdir()
+        self.dst.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self._tmp)
+
+    def test_hardlinked_siblings_become_independent(self):
+        """Two files sharing an inode in the source get separate inodes."""
+        a = self.src / "a.txt"
+        a.write_text("content")
+        b = self.src / "b.txt"
+        os.link(str(a), str(b))
+        self.assertEqual(a.stat().st_ino, b.stat().st_ino, "precondition: same inode")
+
+        _copy_tree(self.src, self.dst)
+
+        da = self.dst / "a.txt"
+        db = self.dst / "b.txt"
+        self.assertTrue(da.exists() and db.exists(), "both copies must exist")
+        self.assertEqual(da.read_text(), "content")
+        self.assertEqual(db.read_text(), "content")
+        self.assertNotEqual(da.stat().st_ino, db.stat().st_ino,
+                            "copies must have independent inodes")
+        self.assertEqual(da.stat().st_nlink, 1, "copy link count must be 1")
+        self.assertEqual(db.stat().st_nlink, 1, "copy link count must be 1")
+
+    def test_symlink_preserved(self):
+        """A regular symlink is copied as a symlink, not dereferenced."""
+        target = self.src / "real.txt"
+        target.write_text("real")
+        link = self.src / "link.txt"
+        link.symlink_to("real.txt")
+
+        _copy_tree(self.src, self.dst)
+
+        dst_link = self.dst / "link.txt"
+        self.assertTrue(dst_link.is_symlink(), "must be a symlink in the copy")
+        self.assertEqual(os.readlink(str(dst_link)), "real.txt")
+        self.assertEqual(dst_link.read_text(), "real")
+
+    def test_dangling_symlink_preserved(self):
+        """A symlink whose target does not exist survives the copy."""
+        link = self.src / "dangling"
+        link.symlink_to("no-such-target")
+
+        _copy_tree(self.src, self.dst)
+
+        dst_link = self.dst / "dangling"
+        self.assertTrue(dst_link.is_symlink(), "dangling symlink must exist")
+        self.assertEqual(os.readlink(str(dst_link)), "no-such-target")
+
+    def test_executable_mode_preserved(self):
+        """An executable file keeps its execute bits after copy."""
+        script = self.src / "run.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+
+        _copy_tree(self.src, self.dst)
+
+        dst_script = self.dst / "run.sh"
+        mode = dst_script.stat().st_mode
+        self.assertTrue(mode & stat.S_IXUSR, "owner execute bit must be set")
+        self.assertTrue(mode & stat.S_IXGRP, "group execute bit must be set")
+        self.assertTrue(mode & stat.S_IXOTH, "others execute bit must be set")
+
+    def test_git_excluded_at_any_depth(self):
+        """.git directories are excluded at the root and in subdirectories."""
+        (self.src / ".git").mkdir()
+        (self.src / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        sub = self.src / "pkg" / "sub"
+        sub.mkdir(parents=True)
+        (sub / ".git").mkdir()
+        (sub / ".git" / "config").write_text("[core]\n")
+        (sub / "code.py").write_text("pass\n")
+
+        _copy_tree(self.src, self.dst)
+
+        self.assertFalse((self.dst / ".git").exists(),
+                         ".git must be excluded at root")
+        self.assertFalse((self.dst / "pkg" / "sub" / ".git").exists(),
+                         ".git must be excluded in subdirectories")
+        self.assertTrue((self.dst / "pkg" / "sub" / "code.py").exists(),
+                        "sibling files must still be copied")
+
+    def test_node_modules_excluded_at_any_depth(self):
+        """node_modules directories are excluded at the root and in subdirectories."""
+        (self.src / "node_modules").mkdir()
+        (self.src / "node_modules" / "pkg").mkdir()
+        (self.src / "node_modules" / "pkg" / "index.js").write_text("")
+        nested = self.src / "packages" / "foo"
+        nested.mkdir(parents=True)
+        (nested / "node_modules").mkdir()
+        (nested / "node_modules" / "bar").mkdir()
+        (nested / "index.ts").write_text("export {}\n")
+
+        _copy_tree(self.src, self.dst)
+
+        self.assertFalse((self.dst / "node_modules").exists(),
+                         "node_modules must be excluded at root")
+        self.assertFalse((self.dst / "packages" / "foo" / "node_modules").exists(),
+                         "node_modules must be excluded in subdirectories")
+        self.assertTrue((self.dst / "packages" / "foo" / "index.ts").exists(),
+                        "sibling files must still be copied")
 
 if __name__ == "__main__":
     unittest.main()
