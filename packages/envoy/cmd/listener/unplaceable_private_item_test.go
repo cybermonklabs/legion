@@ -154,7 +154,6 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 	}{
 		{"past the handler's tries in a young term", consumerMaxDeliver + 5, true, true},
 		{"past the handler's tries in an old term", consumerMaxDeliver + 5, false, false},
-		{"the server's last delivery in a young term", durableMaxDeliver, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

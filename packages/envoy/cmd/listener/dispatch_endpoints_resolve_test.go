@@ -199,6 +199,51 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 	})
 }
 
+func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {
+	t.Parallel()
+	const stopped, unknown, refuses, agent = "ses_alike_stopped", "ses_alike_unknown", "ses_alike_refuses", "ses_alike_agent"
+	rig := newEndpointsRig(t)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	rig.register(t, stopped, deliveryModes(nil))
+	rig.stop(t, stopped)
+	rig.register(t, refuses, map[string]any{"capabilities": []string{"btw"}})
+	rig.serve(t)
+	handed := uint64(0)
+	for _, project := range []string{"", "INFRA"} {
+		for _, row := range []struct {
+			sessionID, outcome string
+			status             int
+		}{
+			{stopped, listenerwire.DispatchOutcomeStopped, http.StatusOK},
+			{unknown, listenerwire.DispatchOutcomeUnknown, http.StatusNotFound},
+			{refuses, listenerwire.DispatchOutcomeRefused, http.StatusForbidden},
+			{agent, listenerwire.DispatchOutcomeHandedOff, http.StatusOK},
+		} {
+			t.Run(fmt.Sprintf("%s, project %q", row.sessionID, project), func(t *testing.T) {
+				item := dispatchItem(row.sessionID)
+				item.Payload = steerPayload
+				subject, topic, err := contracts.DispatchSessionCopyNames(project, row.sessionID)
+				if err != nil {
+					t.Fatalf("name the subject of %s in %q: %v", row.sessionID, project, err)
+				}
+				item.Topic = topic
+				rig.requireOutcome(t, "the resolve", resolveRequest(item, row.sessionID, map[string]any{"subject": subject}), row.outcome)
+
+				request := sendRequest(t, row.sessionID, map[string]any{"source": "dispatch", "source_session": "", "payload": steerPayload, "project": project})
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
+				if recorder.Code != row.status {
+					t.Fatalf("the route answers %d %s, want %d", recorder.Code, recorder.Body, row.status)
+				}
+				if row.outcome == listenerwire.DispatchOutcomeHandedOff {
+					handed += 2
+				}
+				rig.requireHandoffs(t, agent, handed)
+			})
+		}
+	}
+}
+
 func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "PRIV"
