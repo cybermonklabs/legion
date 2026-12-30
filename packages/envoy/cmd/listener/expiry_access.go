@@ -90,18 +90,34 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 	return read
 }
 
+// privateRulesOf returns the rules that a private record adds (edgeRules.private), none where the message was on no
+// private subject.
+func privateRulesOf(rules []session.ExpiryAccessRule) []session.ExpiryAccessRule {
+	marked := slices.IndexFunc(rules, func(rule session.ExpiryAccessRule) bool { return rule.Reason == withheldPrivateProject })
+	return rules[:marked+1]
+}
+
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
 		projects, admitted := m.delivery.admissions.of(sessionID)
 		if !admitted {
 			return frameHolds()
 		}
-		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		return asEdgeVerdict(edgeRulesVerdict(m.repositories, projects, facts.EdgeRules))
 	}
-	if m.private == nil {
+	ofPrivate := privateRulesOf(facts.EdgeRules)
+	if m.private == nil && len(ofPrivate) == 0 {
 		return framePasses()
 	}
 	held, service := m.privateScope(sessionID)
+	if len(ofPrivate) > 0 {
+		if answer, answered := privateRecordAnswer(held, service, edgeRulesVerdict(nil, held.projects, ofPrivate)); answered {
+			return answer
+		}
+		if m.private == nil {
+			return edgeRulesVerdict(nil, held.projects, facts.EdgeRules)
+		}
+	}
 	if service {
 		return framePasses()
 	}

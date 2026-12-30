@@ -28,23 +28,11 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil && !private {
 		return framePasses()
 	}
-	var held sessionScope
-	service := false
-	if m.sessions != nil {
-		held, service = m.privateScope(sessionID)
-	}
+	held, service := m.privateScope(sessionID)
 	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
 	if verdict, private := privateRecordVerdict(scope, held.projects); private {
-		if verdict.reason == withheldPrivateProject {
-			if service {
-				return framePasses()
-			}
-			if !held.known {
-				return frameGivesBack()
-			}
-		}
-		if verdict.action != framePass {
-			return verdict
+		if answer, answered := privateRecordAnswer(held, service, verdict); answered {
+			return answer
 		}
 		if m.private == nil {
 			return edgeFrameVerdict(nil, held.projects, scope)
@@ -56,7 +44,22 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return privateFrameVerdict(held, m.private.current, scope)
 }
 
+func privateRecordAnswer(held sessionScope, service bool, verdict frameVerdict) (answer frameVerdict, answered bool) {
+	switch {
+	case verdict.reason != withheldPrivateProject:
+		return verdict, verdict.action != framePass
+	case service:
+		return framePasses(), true
+	case !held.known:
+		return frameGivesBack(), true
+	}
+	return verdict, true
+}
+
 func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
+	if m.sessions == nil {
+		return sessionScope{}, false
+	}
 	entry, err := m.sessions.Get(sessionID)
 	if err != nil {
 		return sessionScope{}, false

@@ -1305,6 +1305,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
   Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
+  For a message on a private subject, a rule of its own names the private project.
+  A listener that reads no list of private projects judges the expired message by that rule, as its relay judges the live one.
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).

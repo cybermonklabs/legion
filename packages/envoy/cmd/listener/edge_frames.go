@@ -106,10 +106,7 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
 	if verdict, private := privateRecordVerdict(scope, projects); private && verdict.action != framePass {
-		if verdict.reason == withheldPrivateProject {
-			verdict.reason = withheldProjectNotHeld
-		}
-		return verdict
+		return asEdgeVerdict(verdict)
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
@@ -125,6 +122,13 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	}
 	verdict := edgeRulesVerdict(repositories, projects, place)
 	verdict.projected = cut.projected
+	return verdict
+}
+
+func asEdgeVerdict(verdict frameVerdict) frameVerdict {
+	if verdict.reason == withheldPrivateProject {
+		verdict.reason = withheldProjectNotHeld
+	}
 	return verdict
 }
 

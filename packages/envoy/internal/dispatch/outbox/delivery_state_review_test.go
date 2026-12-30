@@ -431,7 +431,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		t.Fatal(err)
 	}
 	before := committedEvent(t, database, id)
-	for _, file := range []string{"20261229093646_outbox_task_reconciliations.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
+	for _, file := range []string{"20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261229093646_outbox_task_reconciliations.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)
@@ -445,10 +445,10 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 	var versions int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
-		where version in (20261229085819, 20261229085820, 20261229093646, 20261229191607)`).Scan(&versions); err != nil || versions != 0 {
-		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair on upgrade: %v", versions, err)
+		where version in (20261229085819, 20261229085820, 20261229093646, 20261229191607, 20261230085000, 20261230085001)`).Scan(&versions); err != nil || versions != 0 {
+		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair or the functions' rights on upgrade: %v", versions, err)
 	}
-	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", "20261229093646_outbox_task_reconciliations.up.sql", deliveryInsertScheduleMigration} {
+	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", "20261229093646_outbox_task_reconciliations.up.sql", deliveryInsertScheduleMigration, "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
 			t.Fatal(err)

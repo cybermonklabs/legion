@@ -876,6 +876,7 @@ Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
 An unfinished pass resumes after the boot repair's jittered backoff, from 1 minute up to 64 minutes; large histories can therefore take several passes and their intervening backoffs to finish seeding.
 The bridge copies an older build's delivery changes atomically only when at least one of the eight values changes.
 Metadata updates insert missing state, lock the authoritative state row and refresh the pending-payload and owner schedule without replacing newer delivery values.
+The five trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
 
 The rollout has three release gates:
@@ -895,8 +896,9 @@ The bridge rejects changed legacy fields with `55000` until that flag is restore
 Compare every state's eight values with the legacy row before starting the old build.
 Keep the state-aware build available until that reconciliation finishes.
 To remove the schema, no process of a release that carries these migrations may be serving.
-Run `20261229093646_outbox_task_reconciliations.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-The first file refuses while mapped targets remain owed and permanently deletes pair send-mode evidence once they finish.
+Run `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261229093646_outbox_task_reconciliations.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+Without the first two, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
+The task-table file refuses while mapped targets remain owed and permanently deletes pair send-mode evidence once they finish.
 It restores the scheduling function that preceded the target queue.
 The last file locks events, state and rollout in writer order before comparing the eight values.
 It refuses removal while state-only mode is active, any state differs from its legacy event, or the target queue schema still exists.
@@ -942,7 +944,7 @@ An entry point outside these families needs a measurement of its own.
 
 `TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows` holds both owed reads to one keyed lookup in `events` and in `event_delivery_state` for each owed event, over 1,000 and 10,000 published events, in both modes and under custom and generic plans.
 `TestTheOwedCursorsAvoidPublishedHistoryScans` checks the plans of the two cursors that the reads declare.
-Both run in `//packages/envoy/internal/dispatch/outbox:outbox_test`.
+Both run in `//packages/envoy/internal/dispatch/outbox:outbox_owed_test`.
 
 State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
 Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.

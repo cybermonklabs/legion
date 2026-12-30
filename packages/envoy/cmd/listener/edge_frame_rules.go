@@ -20,6 +20,7 @@ type edgeRules struct {
 
 func edgeFrameRules(scope copyScope, canonical func(string) string) (event, place []session.ExpiryAccessRule) {
 	rules := edgeRules{scope: scope, canonical: canonical}
+	rules.private()
 	switch {
 	case scope.text.TopicErr != nil:
 		rules.refuse(frameUnread(scope.text.TopicErr).reason)
@@ -70,6 +71,21 @@ func (r *edgeRules) repository(subject string) {
 	}
 	r.add(rule)
 	r.refused = r.refused || rule.Reason != ""
+}
+
+// private adds the rule of a private record's project before every other rule, under the reason withheldPrivateProject.
+// From that reason alone the judge of an expired message knows that its subject was private (privateRulesOf). A listener
+// that does not know the reason still asks for the project. The refusal of a record that cannot be read comes before it.
+func (r *edgeRules) private() {
+	project, verdict, private := privateRecordFrame(r.scope)
+	if !private {
+		return
+	}
+	if verdict.action != framePass {
+		r.add(session.ExpiryAccessRule{Reason: verdict.reason})
+	}
+	r.add(session.ExpiryAccessRule{Project: project, Reason: withheldPrivateProject})
+	r.refused = verdict.action != framePass
 }
 
 func (r *edgeRules) taskSubagent() {

@@ -24,6 +24,11 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"event_delivery_changed",
+	"event_delivery_from_legacy",
+	"event_delivery_removed",
+	"event_delivery_truncated",
+	"outbox_task_reconciliation_scheduled",
 	"priority_members_recompute",
 }
 
