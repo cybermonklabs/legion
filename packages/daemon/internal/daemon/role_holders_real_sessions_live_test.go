@@ -770,23 +770,28 @@ func (r *rhrRun) foldsTheSet(issue string) {
 	var published, stored []string
 	var body string
 	var storedErr error
+	readings := 0
 	ctx, cancel := context.WithTimeout(context.Background(), rhrFoldBound)
 	defer cancel()
 	ok := testwait.Holds(rhrFoldBound, 100*time.Millisecond, func() bool {
 		before, whole := r.wholeSet(ctx, issue)
-		status, folded, body = r.fold(ctx, issue)
+		foldStatus, foldPairs, foldBody := r.fold(ctx, issue)
 		after, again := r.wholeSet(ctx, issue)
-		var held []rhrHolder
-		held, storedErr = r.storedHolders(ctx, issue)
+		held, err := r.storedHolders(ctx, issue)
+		if ctx.Err() != nil {
+			return false
+		}
+		readings++
+		status, folded, body, storedErr = foldStatus, foldPairs, foldBody, err
 		published, stored = rhrSteps(whole), rhrSteps(held)
 		want = rhrFold(whole)
-		return ctx.Err() == nil && storedErr == nil && before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
+		return storedErr == nil && before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
 			slices.EqualFunc(whole, again, func(a, b rhrHolder) bool {
 				return a.Role == b.Role && a.Session == b.Session && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
 			}) && slices.Equal(published, stored) && slices.Equal(folded, want)
 	})
-	r.check(ok, "%s: within %s the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session; the published holders %v, the daemon's own %v (read error %v)",
-		issue, rhrFoldBound, status, folded, body, want, published, stored, storedErr)
+	r.check(ok, "%s: within %s, in the last of %d complete readings, the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session; the published holders %v, the daemon's own %v (store read error %v)",
+		issue, rhrFoldBound, readings, status, folded, body, want, published, stored, storedErr)
 }
 
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
