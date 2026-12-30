@@ -196,6 +196,25 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	return encoded
 }
 
+// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form.
+func ArgumentViewer(encoded []byte) (model.Viewer, error) {
+	var argument visibilityArgument
+	if err := json.Unmarshal(encoded, &argument); err != nil {
+		return model.Viewer{}, fmt.Errorf("read the statement's project access: %w", err)
+	}
+	viewer := model.Viewer{
+		Open: argument.Open, Restricted: !argument.Open, All: argument.All,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+	}
+	if argument.Person != nil {
+		viewer.Person = *argument.Person
+	}
+	if argument.Session != nil {
+		viewer.Session = *argument.Session
+	}
+	return viewer, nil
+}
+
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
 // is private, which reads every row as every caller did before projects could be private, whatever

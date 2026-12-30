@@ -1,0 +1,9 @@
+drop trigger search_upkeep_artifact_versions_truncate on public.artifact_versions;
+drop trigger search_upkeep_artifact_versions_before_truncate on public.artifact_versions;
+drop trigger search_upkeep_artifact_versions_update on public.artifact_versions;
+drop trigger search_upkeep_artifact_versions_delete on public.artifact_versions;
+drop trigger search_upkeep_artifact_versions_insert on public.artifact_versions;
+drop function public.search_upkeep_preserve_truncated_markdown();
+drop function public.search_upkeep_artifact_versions_mark();
+drop function public.search_upkeep_count_rows();
+drop function public.search_upkeep_emit_count(text, bigint);
