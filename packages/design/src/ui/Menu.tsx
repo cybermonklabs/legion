@@ -88,17 +88,34 @@ function keepFromItems(event: ReactKeyboardEvent) {
   }
 }
 
-function useHighlightAtFocus(positioner: HTMLElement | null) {
+function useRowInFocus(positioner: HTMLElement | null) {
   useLayoutEffect(() => {
     if (positioner === null) return;
-    const rows = new MutationObserver(() => {
-      const row = document.activeElement;
-      if (row === null || !positioner.contains(row)) return;
-      if (row.matches('[role^="menuitem"]:not([data-highlighted])'))
-        row.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    let place = 0;
+    let held: Element | null = null;
+    const rows = () => [...positioner.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+    const note = () => {
+      const active = document.activeElement;
+      const at = active instanceof HTMLElement ? rows().indexOf(active) : -1;
+      if (at !== -1) [place, held] = [at, active];
+    };
+    const changes = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (held !== null && !held.isConnected) {
+        const lost = active === document.body || active?.matches('[role="menu"]');
+        if (lost) (rows()[place] ?? rows().at(-1))?.focus();
+      } else if (held === active && held?.matches(":not([data-highlighted])")) {
+        held.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      }
+      note();
     });
-    rows.observe(positioner, { childList: true, subtree: true });
-    return () => rows.disconnect();
+    note();
+    positioner.addEventListener("focusin", note);
+    changes.observe(positioner, { childList: true, subtree: true });
+    return () => {
+      positioner.removeEventListener("focusin", note);
+      changes.disconnect();
+    };
   }, [positioner]);
 }
 
@@ -162,7 +179,7 @@ export function MenuPopup({
   const { close, finalFocus, open } = useContext(MenuContext);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
   const anchorOut = useAnchorWatch(positioner, open && staysInWindow, anchor, close);
-  useHighlightAtFocus(positioner);
+  useRowInFocus(positioner);
   return (
     <BaseMenu.Portal container={placement.container}>
       <BaseMenu.Positioner
