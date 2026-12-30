@@ -18,7 +18,7 @@
 // and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
 // listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
 // DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
-// no daemon reads either yet.
+// no daemon acts on either yet.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
 // standard library alone, so a client links nothing of the server by calling it here. No test
