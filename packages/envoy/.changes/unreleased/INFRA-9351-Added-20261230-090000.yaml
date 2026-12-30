@@ -5,11 +5,12 @@ body: |-
   accounts beside it. It needs a nats-server build that takes an entry for `$G`; NATS's own v2.15.4
   refuses such a file. A `clickHouse` user stays in `$G`, where the step refused it before.
 
-  The auth service's new setting `BROKER_NATS_OWN_ACCOUNT_KINDS` names the kinds of program that have
-  left `$G` for accounts of their own, with a space between them, and `session` for every session. Unset,
-  everybody stays in `$G`. A word that is no such kind stops the start, and so does a listener kind or
-  Dispatch without `session`, or `topology` without `jsread`. At a server without the step the setting
-  changes nothing.
+  The auth service's new setting `BROKER_NATS_OWN_ACCOUNT_KINDS` names the kinds of program that have left
+  `$G` for accounts of their own, with a space between them, and `session` for every session. Each kind
+  but `session` may carry the moment at which all of it leaves, `dispatch@2027-01-20T12:00:00Z`, or comes
+  back, `dispatch@until:2027-01-20T12:00:00Z`. Unset, everybody stays in `$G`. A word that is no such kind
+  stops the start, and so does a listener kind or Dispatch without `session`, or `topology` without
+  `jsread`. At a server without the step the setting changes nothing.
 
   A `jsread` entry admits `service` as before until the setting names `jsread`. From then on, at a
   server with the step, it admits one user for each account that holds stores, `jsread-notifications`

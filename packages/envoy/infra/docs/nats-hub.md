@@ -1946,7 +1946,20 @@ Whoever reads the stores through a `jsread` entry, a service or an agent, has to
 Those users are refused until then.
 The other kinds do not depend on each other.
 
+A kind that the setting names without a moment changes over one client at a time, each at its next sign-in, so for up to 15 minutes some of its clients sit in `$G` and others do not.
+With a moment the whole kind changes over within seconds: `dispatch@2027-01-20T12:00:00Z` leaves Dispatch in `$G` until then and places it in its own account from then on.
+No login of the kind lasts beyond the moment, so the hub ends each of them there, and each client signs in again.
+
+- Write the moment in UTC and whole seconds. The auth service does not start with another form, with a moment on `session`, or with a kind named twice.
+- Set the moment at least 15 minutes after the last copy of the auth service with the setting before has ended. A login that such a copy gave lasts up to 15 minutes and does not end at the moment.
+- The auth service judges the order of the kinds for the time before the first moment and from each moment on, never by the clock, so a copy that started once starts again.
+- Leave some seconds between the moments of two kinds of which one has to go first, since the hub ends a login up to a second after the moment and its client then signs in again.
+- The hub ends a login by its own clock, and the auth service chooses the account by its own. Where the hub's clock is ahead, a client that comes back too early gets its old account until the auth service's clock reaches the moment, for at least a second, and then changes over.
+- Name `audit-read` without a moment. Its reader opens its next connection before a login ends, so that it misses nothing, and it plans that by a login of 15 minutes.
+- Once the moment has passed, the word without it says the same.
+
 The way back is the same in the other direction: take the listener kinds and Dispatch out of the setting, then `session`, and only then the step off the hub, since nothing in `$G` reaches the stores in the other accounts.
+With a moment, `dispatch@until:2027-01-20T12:00:00Z` keeps Dispatch in its own account until then and places it in `$G` from then on; take the word out once the moment has passed.
 A session on the path `native` signs in only while the setting names the sessions, every listener kind and Dispatch, so ask first how many there are: `envoy-broker native-sessions` prints the number, and the way back waits until it is 0.
 
 `accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.

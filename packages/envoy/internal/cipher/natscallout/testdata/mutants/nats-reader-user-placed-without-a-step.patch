@@ -4,12 +4,12 @@
 # must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/an-agent/the_setting_alone
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -568,7 +568,7 @@
+@@ -578,7 +578,7 @@
  		return Decision{}, err
  	}
  	if entry.Kind == config.NATSJSRead {
--		changedOver := layout.Step != natslayout.StepNone && deps.Changed.Has(natsgrant.KindJSRead)
-+		changedOver := deps.Changed.Has(natsgrant.KindJSRead)
- 		if refused := refusedReader(req.User, changedOver); refused != nil {
+-		if refused := refusedReader(req.User, changed.Has(natsgrant.KindJSRead)); refused != nil {
++		if refused := refusedReader(req.User, deps.Changed.At(deps.now()).Has(natsgrant.KindJSRead)); refused != nil {
  			return Decision{}, refused
  		}
+ 	}

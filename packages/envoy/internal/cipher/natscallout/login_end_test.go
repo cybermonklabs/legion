@@ -113,23 +113,35 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
 	hub := now.Add(-20 * time.Minute)
+	moment := now.Add(4 * time.Minute)
+	const partly = 700 * time.Millisecond
 	for _, row := range []struct {
-		name   string
-		issued time.Time
-		left   time.Duration
-		want   time.Time
+		name    string
+		issued  time.Time
+		decided time.Time
+		left    time.Duration
+		until   time.Time
+		want    time.Time
 	}{
-		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute)},
-		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
-		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
-		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
-		{"nothing left", hub, 0, time.Time{}},
+		{"a hub whose clock is far behind", hub, now, time.Hour, time.Time{}, hub.Add(15 * time.Minute)},
+		{"a part of a second counts as a whole one", hub, now, 90*time.Second + 100*time.Millisecond, time.Time{}, hub.Add(91 * time.Second)},
+		{"a request that names no time", time.Time{}, now, time.Hour, time.Time{}, now.Add(13 * time.Minute)},
+		{"a request that names no time with 2 minutes left", time.Time{}, now, 2 * time.Minute, time.Time{}, time.Time{}},
+		{"nothing left", hub, now, 0, time.Time{}, time.Time{}},
+		{"a moment before the end", now, now, time.Hour, moment, moment},
+		{"a moment after the end", now, now, time.Minute, moment, now.Add(time.Minute)},
+		{"a moment and nothing left", now, now, 0, moment, time.Time{}},
+		{"a moment and a request that names no time", time.Time{}, now, time.Hour, moment, moment},
+		{"a moment on a hub whose clock is behind", moment.Add(-10 * time.Second), moment.Add(-time.Second), time.Hour, moment, moment},
+		{"a moment already reached by the clock of the hub", moment, moment.Add(partly - time.Second), time.Hour, moment, moment.Add(time.Second)},
+		{"a moment long reached by the clock of the hub", moment.Add(20 * time.Second), moment.Add(-30 * time.Second), time.Hour, moment, moment.Add(50 * time.Second)},
+		{"a moment reached while the service answered", moment, moment, time.Hour, moment, moment.Add(time.Second)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued}
-			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}, nil)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, row.decided, Decision{Name: "session/ses_a", Grant: grant, Expires: row.decided.Add(row.left), Until: row.until}, nil)
 			if row.want.IsZero() {
 				require.NotNil(t, refused, "admitted until %v", user)
 				require.Equal(t, labelTokenNotLive, refused.Label)
