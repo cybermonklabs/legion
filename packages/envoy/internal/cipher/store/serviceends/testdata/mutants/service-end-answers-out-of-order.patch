@@ -1,0 +1,14 @@
+# service-end-answers-out-of-order: the answers for several origins come in another order than the origins.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAnEndedPodIsRefusedForEverAndAnAccountUntilItHasANewerToken
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -91,7 +91,7 @@
+ 	}
+ 	rows, err := db.Query(ctx, `select `+EndedSQL("origin.pod", "origin.account", "origin.issued")+`
+ 		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as origin (pod, account, issued, place)
+-		order by origin.place`, pods, accounts, issued)
++		order by origin.place desc`, pods, accounts, issued)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("serviceends: read whether a pod or an account has ended: %w", err)
+ 	}

@@ -1,0 +1,13 @@
+# service-end-locks-in-the-callers-order: a right takes the locks of several origins in the order in which its caller names them.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestTheLocksOfSeveralOriginsAreTakenInOneOrder
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -117,7 +117,6 @@
+ 			keys = append(keys, lockKey(KindAccount, origin.Account))
+ 		}
+ 	}
+-	slices.Sort(keys)
+ 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtextextended(lock.key, 0))
+ 		from unnest($1::text[]) with ordinality as lock (key, place) order by lock.place`, keys); err != nil {
+ 		return fmt.Errorf("serviceends: lock the ends of a right's pods and accounts: %w", err)

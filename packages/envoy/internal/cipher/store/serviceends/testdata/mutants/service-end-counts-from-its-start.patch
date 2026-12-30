@@ -1,0 +1,15 @@
+# service-end-counts-from-its-start: an end counts from the start of its transaction, before the rights that it waited for.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAnEndWaitsForEachRightThatIsBeingWritten/pod
+# must fail: TestAnEndWaitsForEachRightThatIsBeingWritten/account
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -144,7 +144,7 @@
+ 		given = &end.At
+ 	}
+ 	err = tx.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
+-		values ($1, $2, coalesce($3, clock_timestamp()), $4, $5)
++		values ($1, $2, coalesce($3, now()), $4, $5)
+ 		on conflict (kind, record) do update set ended_at = excluded.ended_at, reason = excluded.reason, ended_by = excluded.ended_by
+ 			where case stored.kind when 'pod' then excluded.ended_at < stored.ended_at else excluded.ended_at > stored.ended_at end
+ 		returning ended_at`, end.Kind, end.Record, given, end.Reason, end.By).Scan(&at)
