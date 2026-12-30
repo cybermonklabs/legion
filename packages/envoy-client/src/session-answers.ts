@@ -1,10 +1,13 @@
 import {
   closeSync,
   constants,
+  fstatSync,
   ftruncateSync,
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -344,10 +347,12 @@ const state: SessionAnswersState = processGlobal[STATE_KEY] ?? {
 processGlobal[STATE_KEY] = state;
 
 const CACHE_FILE = "answers.json";
+const OMITTED_FILE = "answers.omitted";
 
 function readCacheFile(directory: string, url: string): SessionAnswersCache | undefined {
   try {
-    const value: unknown = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+    const filePath = join(directory, CACHE_FILE);
+    const value: unknown = JSON.parse(readFileSync(filePath, "utf-8"));
     if (
       typeof value === "object" &&
       value !== null &&
@@ -361,6 +366,19 @@ function readCacheFile(directory: string, url: string): SessionAnswersCache | un
       "items" in value &&
       Array.isArray(value.items)
     ) {
+      try {
+        const record: unknown = JSON.parse(
+          readFileSync(join(directory, OMITTED_FILE), "utf-8")
+        );
+        if (
+          typeof record === "object" &&
+          record !== null &&
+          "ino" in record &&
+          String(statSync(filePath).ino) === record.ino
+        ) {
+          return undefined;
+        }
+      } catch {}
       return {
         dispatch_url: value.dispatch_url,
         read_at: value.read_at,
@@ -700,6 +718,7 @@ export async function readSessionAnswers(
             current.omittedAtCut = true;
             if (directory !== undefined) {
               const filePath = join(directory, CACHE_FILE);
+              let cleared = false;
               try {
                 const fd = openSync(filePath, constants.O_RDWR | constants.O_NOFOLLOW);
                 try {
@@ -707,11 +726,29 @@ export async function readSessionAnswers(
                   if (parsed?.dispatch_url === url) {
                     ftruncateSync(fd, 0);
                     writeSync(fd, "{}", 0, "utf-8");
+                    cleared = true;
                   }
                 } finally {
                   closeSync(fd);
                 }
               } catch {}
+              if (!cleared) {
+                try {
+                  const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+                  try {
+                    const parsed = JSON.parse(readFileSync(fd, "utf-8"));
+                    if (parsed?.dispatch_url === url) {
+                      const { ino } = fstatSync(fd);
+                      writeAtomically(
+                        join(directory, OMITTED_FILE),
+                        JSON.stringify({ ino: String(ino) })
+                      );
+                    }
+                  } finally {
+                    closeSync(fd);
+                  }
+                } catch {}
+              }
             }
             current.cache = undefined;
             return { omittedAt: asOf };
@@ -733,6 +770,9 @@ export async function readSessionAnswers(
             try {
               mkdirSync(directory, { recursive: true, mode: 0o700 });
               writeAtomically(join(directory, CACHE_FILE), JSON.stringify(cache));
+              try {
+                unlinkSync(join(directory, OMITTED_FILE));
+              } catch {}
             } catch {}
           }
           return { cache };
