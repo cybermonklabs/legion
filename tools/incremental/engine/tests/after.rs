@@ -276,8 +276,9 @@ fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit) -> Closures<'a> {
             with_path(done(name, vec![Asked::Alone(file("seen/maker@b"))]), "text", "out/reader")
         }
         made => {
+            // The first line alone: another second line makes it run, and write the same.
             let (from, to) = (format!("in/{}", made.trim_start_matches("maker@")), format!("seen/{made}"));
-            scratch.write(&to, &scratch.read(&from));
+            scratch.write(&to, scratch.read(&from).lines().next().unwrap_or_default());
             with_path(done(made, vec![Asked::Alone(file(&from))]), "text", &to)
         }
     };
@@ -286,11 +287,14 @@ fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit) -> Closures<'a> {
 
 /// What `reader` read is removed by the list of `maker`, which runs after it in the same run, or `maker@b` writes it anew:
 /// `reader` is decided again in that run, or the run says that the next run starts it. It is never kept on what it read
-/// before, whether the order of `reader` after `maker` is said and dropped or not said.
+/// before, whether the order of `reader` after `maker` is said and dropped or not said. Where `maker@b` runs and writes the
+/// same again, `reader` stays kept and does not run.
 #[test]
 fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_kept_on_it() {
     let mut wrong = Vec::new();
-    for (scene, edit) in [("b is gone", ("keys", "a")), ("b is made anew", ("in/b", "b2"))] {
+    let scenes =
+        [("b is gone", ("keys", "a")), ("b is made anew", ("in/b", "b2")), ("b is made the same", ("in/b", "b\n2"))];
+    for (scene, edit) in scenes {
         for reader in [unit("reader"), after("reader", &["maker"])] {
             let scratch = Scratch::new();
             for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
@@ -301,16 +305,22 @@ fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_k
             assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
             assert_eq!(scratch.read("out/reader"), "b", "{scene}, {:?}", reader.after);
             scratch.write(edit.0, edit.1);
+            plugin.started.borrow_mut().clear();
             let (ends, later) = drive_and_later(&scratch, &mut plugin);
             let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
             let read = scratch.read("out/reader");
+            let what = format!("{scene}, after {:?}: reader holds {read:?}, there is {now:?}: {ends:?}", reader.after);
             if read != now && !later.contains_key("reader") {
-                wrong.push(format!(
-                    "{scene}, after {:?}: reader holds {read:?}, there is {now:?}: {ends:?}",
-                    reader.after
-                ));
+                wrong.push(format!("kept on what it read before: {what}"));
+            }
+            let started = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+            if scene == "b is made the same" && (ends["reader"] != KEPT || started > 0 || !later.is_empty()) {
+                wrong.push(format!("needless: started {started}, later {later:?}: {what}"));
+            }
+            if scene == "b is made the same" && !matches!(ends.get("maker@b"), Some(End::Ran(..))) {
+                wrong.push(format!("shows nothing, maker@b did not run: {what}"));
             }
         }
     }
-    assert!(wrong.is_empty(), "kept on what it read before:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
