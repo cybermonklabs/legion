@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func init() { AddTourSteps("server-processes", serverProcessesTourSteps) }
+func init() { addTourSteps("server-processes", serverProcessesTourSteps) }
 
 func serverProcessesTourSteps() []TourStep {
 	return []TourStep{{

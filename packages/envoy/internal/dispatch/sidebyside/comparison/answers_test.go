@@ -21,7 +21,7 @@ var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 func onePlainRequest() *Context {
 	run := New()
 	run.SetWindow(Base, 0, Window{runStart, runStart.Add(time.Second)})
-	run.SetWindow(Head, 0, Window{runStart.Add(2*time.Second), runStart.Add(3*time.Second)})
+	run.SetWindow(Head, 0, Window{runStart.Add(2 * time.Second), runStart.Add(3 * time.Second)})
 	return run
 }
 
@@ -110,8 +110,8 @@ func TestAGeneratedIDMatchesThroughOneMapAcrossAnswers(t *testing.T) {
 		otherID = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"
 	)
 	run := onePlainRequest()
-	run.SetWindow(Base, 1, Window{runStart.Add(4*time.Second), runStart.Add(5*time.Second)})
-	run.SetWindow(Head, 1, Window{runStart.Add(6*time.Second), runStart.Add(7*time.Second)})
+	run.SetWindow(Base, 1, Window{runStart.Add(4 * time.Second), runStart.Add(5 * time.Second)})
+	run.SetWindow(Head, 1, Window{runStart.Add(6 * time.Second), runStart.Add(7 * time.Second)})
 	created := answered(t, run, 0,
 		jsonAnswer(201, `{"id":"`+baseID+`","url":"/api/v2/going-runs/`+baseID+`"}`),
 		jsonAnswer(201, `{"id":"`+headID+`","url":"/api/v2/going-runs/`+headID+`"}`))
@@ -175,8 +175,8 @@ func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
 		other  = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 	)
 	run := onePlainRequest()
-	run.SetWindow(Base, 1, Window{runStart.Add(4*time.Second), runStart.Add(5*time.Second)})
-	run.SetWindow(Head, 1, Window{runStart.Add(6*time.Second), runStart.Add(7*time.Second)})
+	run.SetWindow(Base, 1, Window{runStart.Add(4 * time.Second), runStart.Add(5 * time.Second)})
+	run.SetWindow(Head, 1, Window{runStart.Add(6 * time.Second), runStart.Add(7 * time.Second)})
 	if got := answered(t, run, 0, jsonAnswer(200, `{"id":"`+seeded+`"}`), jsonAnswer(200, `{"id":"`+seeded+`"}`)); len(got) != 0 {
 		t.Fatalf("the same id on both sides: got %+v, want no difference", got)
 	}
@@ -190,10 +190,10 @@ func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
 func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
 	t.Parallel()
 	run := New()
-	run.SetBootWindow(Base, Window{runStart.Add(-time.Minute), runStart.Add(-50*time.Second)})
-	run.SetBootWindow(Head, Window{runStart.Add(-58*time.Second), runStart.Add(-40*time.Second)})
+	run.SetBootWindow(Base, Window{runStart.Add(-time.Minute), runStart.Add(-50 * time.Second)})
+	run.SetBootWindow(Head, Window{runStart.Add(-58 * time.Second), runStart.Add(-40 * time.Second)})
 	run.SetWindow(Base, 0, Window{runStart, runStart.Add(time.Second)})
-	run.SetWindow(Head, 0, Window{runStart.Add(2*time.Second), runStart.Add(3*time.Second)})
+	run.SetWindow(Head, 0, Window{runStart.Add(2 * time.Second), runStart.Add(3 * time.Second)})
 	booted := func(at time.Duration) string { return runStart.Add(at).Format(time.RFC3339Nano) }
 	if got := answered(t, run, 0, jsonAnswer(200, `{"t":"`+booted(-55*time.Second)+`"}`), jsonAnswer(200, `{"t":"`+booted(-45*time.Second)+`"}`)); len(got) != 0 {
 		t.Fatalf("times each made at its boot: got %+v, want no difference", got)
@@ -224,8 +224,8 @@ func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *te
 func TestATimeMadeInTheSameRequestOnEachSideMatches(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
-	run.SetWindow(Base, 1, Window{runStart.Add(4*time.Second), runStart.Add(5*time.Second)})
-	run.SetWindow(Head, 1, Window{runStart.Add(6*time.Second), runStart.Add(7*time.Second)})
+	run.SetWindow(Base, 1, Window{runStart.Add(4 * time.Second), runStart.Add(5 * time.Second)})
+	run.SetWindow(Head, 1, Window{runStart.Add(6 * time.Second), runStart.Add(7 * time.Second)})
 	same := answered(t, run, 1,
 		jsonAnswer(200, `{"made":"2026-12-27T10:00:00.5Z","now":"2026-12-27T10:00:04.25Z"}`),
 		jsonAnswer(200, `{"made":"2026-12-27T10:00:02.75Z","now":"2026-12-27T10:00:06.5Z"}`))
@@ -275,8 +275,8 @@ func TestAFutureTimeMatchesByItsDistanceFromTheRequestThatMadeIt(t *testing.T) {
 func TestATimeARequestWritesIntoItsPastMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
-	run.SetWindow(Base, 1, Window{runStart.Add(4*time.Second), runStart.Add(5*time.Second)})
-	run.SetWindow(Head, 1, Window{runStart.Add(6*time.Second), runStart.Add(7*time.Second)})
+	run.SetWindow(Base, 1, Window{runStart.Add(4 * time.Second), runStart.Add(5 * time.Second)})
+	run.SetWindow(Head, 1, Window{runStart.Add(6 * time.Second), runStart.Add(7 * time.Second)})
 	at := func(d time.Duration) string {
 		return `{"validated_at":"` + runStart.Add(d).Format(time.RFC3339Nano) + `"}`
 	}
@@ -438,6 +438,7 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 		baseID, headID   = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 		baseTag, headTag = `"fa612cbacf47976e02225809ebac0dcb1ccc25a7115248056d92d497bc9f6e70"`, `"1a3537461c2565e23ccaf658d986b955385a58babd75c02c8e499756dab7f764"`
 		otherTag         = `"2de5d192a0736fd0368ecb437fef90280be234b9e63fc80b9fb9e646866989bb"`
+		sharedTag        = `"77e5d192a0736fd0368ecb437fef90280be234b9e63fc80b9fb9e646866989bb"`
 	)
 	run := onePlainRequest()
 	run.SetRequest("GET /api/v2/issues/{key}/workflow", 0)
@@ -451,6 +452,8 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 	if found := answered(t, run, 0, tagged(304, baseTag, ""), tagged(304, otherTag, "")); !slices.Equal(found, want) {
 		t.Errorf("a tag that no body had: %+v, want %+v", found, want)
 	}
+	namedOnly(t, answered(t, run, 0, tagged(200, sharedTag, `{"id":"ACME-1"}`), tagged(200, sharedTag, `{"id":"ACME-1"}`)))
+	namedOnly(t, answered(t, run, 0, tagged(304, sharedTag, ""), tagged(304, otherTag, "")), "header Etag")
 }
 
 // Each side keeps a continued list of its own, so the two page tokens name two lists by random ids and
@@ -477,8 +480,8 @@ func TestAPageTokenMatchesByItsPlaceAndItsList(t *testing.T) {
 		c := New()
 		for at := range 2 {
 			span := time.Duration(at) * time.Second
-			c.SetWindow(Base, at, Window{start.Add(span), start.Add(span+100*time.Millisecond)})
-			c.SetWindow(Head, at, Window{start.Add(span), start.Add(span+100*time.Millisecond)})
+			c.SetWindow(Base, at, Window{start.Add(span), start.Add(span + 100*time.Millisecond)})
+			c.SetWindow(Head, at, Window{start.Add(span), start.Add(span + 100*time.Millisecond)})
 		}
 		namedOnly(t, answered(t, c, 0, link(mine, 1, start.Add(continuation.Life)), link(theirs, 1, start.Add(continuation.Life+50*time.Millisecond))))
 		if got := answered(t, c, 1, link(mine, 2, start.Add(continuation.Life)), tc.later); len(got) != len(tc.want) {

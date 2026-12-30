@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-func init() { AddTourSteps("documents", documentsTourSteps) }
+func init() { addTourSteps("documents", documentsTourSteps) }
 
 func documentsTourSteps() []TourStep {
 	alice := TourPerson("alice")

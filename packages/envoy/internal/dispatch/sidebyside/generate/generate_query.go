@@ -1,58 +1,60 @@
-package sidebyside
+package generate
 
 import (
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func (g *generator) query() {
-	g.add(KindSession, "", setKey("session", generatedSession))
-	g.addAs(KindSession, "another session's", CallerSession, setKey("session", generatedSession))
-	g.add(KindUnknownKey, "", unknownKey)
-	g.add(KindUnstorable, "a NUL character", setKey("session", "\x00"))
-	g.add(KindUnstorable, "text that is no UTF-8", setKey("session", "\xff"))
+	g.add(sidebyside.KindSession, "", setKey("session", generatedSession))
+	g.addAs(sidebyside.KindSession, "another session's", sidebyside.CallerSession, setKey("session", generatedSession))
+	g.add(sidebyside.KindUnknownKey, "", unknownKey)
+	g.add(sidebyside.KindUnstorable, "a NUL character", setKey("session", "\x00"))
+	g.add(sidebyside.KindUnstorable, "text that is no UTF-8", setKey("session", "\xff"))
 	_, raw, _ := strings.Cut(g.valid.Target, "?")
 	held, _ := url.ParseQuery(raw)
 	optional, sorts := g.of.Session, false
 	if g.of.Session {
-		g.add(KindOptionalKey, "session empty", setKey("session", ""))
+		g.add(sidebyside.KindOptionalKey, "session empty", setKey("session", ""))
 	}
 	for _, key := range g.of.Query {
 		switch {
 		case key.Type == "sort":
 			sorts = true
 			for _, field := range key.Enum {
-				g.add(KindSort, key.Name+"="+field, setKey(key.Name, field))
-				g.add(KindSort, key.Name+"=-"+field, setKey(key.Name, "-"+field))
+				g.add(sidebyside.KindSort, key.Name+"="+field, setKey(key.Name, field))
+				g.add(sidebyside.KindSort, key.Name+"=-"+field, setKey(key.Name, "-"+field))
 			}
-			g.add(KindSort, key.Name+"=", setKey(key.Name, ""))
+			g.add(sidebyside.KindSort, key.Name+"=", setKey(key.Name, ""))
 			continue
 		case key.Required:
 			continue
 		}
 		optional = true
 		if held.Has(key.Name) {
-			g.add(KindOptionalKey, key.Name+" absent", dropKey(key.Name))
+			g.add(sidebyside.KindOptionalKey, key.Name+" absent", dropKey(key.Name))
 		} else if key.Name != "as_of" || !g.of.AnswersAsOf {
-			g.add(KindOptionalKey, key.Name+" present", setKey(key.Name, g.sample(key)))
+			g.add(sidebyside.KindOptionalKey, key.Name+" present", setKey(key.Name, g.sample(key)))
 		}
-		g.add(KindOptionalKey, key.Name+" empty", setKey(key.Name, ""))
+		g.add(sidebyside.KindOptionalKey, key.Name+" empty", setKey(key.Name, ""))
 	}
 	if !optional {
-		g.cannot(KindOptionalKey, "", "it declares no optional query key")
+		g.cannot(sidebyside.KindOptionalKey, "", "it declares no optional query key")
 	}
 	if !sorts {
-		g.cannot(KindSort, "", "it declares no sort")
+		g.cannot(sidebyside.KindSort, "", "it declares no sort")
 	}
 	g.repeatedKeys(held)
 	g.noItem()
 	switch {
 	case !g.of.AnswersAsOf:
-		g.cannot(KindPastTime, "", "it answers no as_of")
+		g.cannot(sidebyside.KindPastTime, "", "it answers no as_of")
 	default:
-		g.add(KindPastTime, "", setKey("as_of", g.sample(QueryKey{Name: "as_of", Type: "time"})))
+		g.add(sidebyside.KindPastTime, "", setKey("as_of", g.sample(QueryKey{Name: "as_of", Type: "time"})))
 	}
 }
 
@@ -75,7 +77,7 @@ func (g *generator) sample(key QueryKey) string {
 }
 
 func (g *generator) repeatedKeys(held url.Values) {
-	g.add(KindRepeatedKey, "session", setKey("session", generatedSession, generatedSession))
+	g.add(sidebyside.KindRepeatedKey, "session", setKey("session", generatedSession, generatedSession))
 	var one, list *QueryKey
 	for k := range g.of.Query {
 		key := &g.of.Query[k]
@@ -96,7 +98,7 @@ func (g *generator) repeatedKeys(held url.Values) {
 		if value == "" {
 			value = g.sample(*key)
 		}
-		g.add(KindRepeatedKey, key.Name, setKey(key.Name, value, value))
+		g.add(sidebyside.KindRepeatedKey, key.Name, setKey(key.Name, value, value))
 	}
 }
 
@@ -109,16 +111,16 @@ var shapingKeys = map[string]bool{
 
 func (g *generator) noItem() {
 	if !g.reads() {
-		g.cannot(KindNoItem, "", "a write reads no list")
+		g.cannot(sidebyside.KindNoItem, "", "a write reads no list")
 		return
 	}
 	if g.of.NoItemReason != "" {
-		g.cannot(KindNoItem, "", g.of.NoItemReason)
+		g.cannot(sidebyside.KindNoItem, "", g.of.NoItemReason)
 		return
 	}
 	for _, key := range g.of.Query {
 		if value, held := g.of.NoItem[key.Name]; held && (len(key.Enum) == 0 || slices.Contains(key.Enum, value)) {
-			g.add(KindNoItem, key.Name, setKey(key.Name, value))
+			g.add(sidebyside.KindNoItem, key.Name, setKey(key.Name, value))
 			return
 		}
 	}
@@ -132,43 +134,31 @@ func (g *generator) noItem() {
 	}
 	switch {
 	case len(narrowing) > 0:
-		g.cannot(KindNoItem, "", "a gap: the run holds no value that every item misses for "+strings.Join(narrowing, ", "))
+		g.cannot(sidebyside.KindNoItem, "", "a gap: the run holds no value that every item misses for "+strings.Join(narrowing, ", "))
 	case len(shaping) > 0:
-		g.cannot(KindNoItem, "", "none of its query keys narrows a list: "+strings.Join(shaping, ", "))
+		g.cannot(sidebyside.KindNoItem, "", "none of its query keys narrows a list: "+strings.Join(shaping, ", "))
 	default:
-		g.cannot(KindNoItem, "", "it declares no query key but session")
+		g.cannot(sidebyside.KindNoItem, "", "it declares no query key but session")
 	}
 }
 
 var (
-	wildcard   = regexp.MustCompile(`^\{([a-z_]+)(\.\.\.)?\}$`)
 	uuidShape  = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 	digitShape = regexp.MustCompile(`^\d+$`)
 )
-
-// PathNames answers the names of the pattern's wildcards.
-func PathNames(pattern string) []string {
-	var named []string
-	for _, segment := range strings.Split(pattern, "/") {
-		if found := wildcard.FindStringSubmatch(segment); found != nil {
-			named = append(named, found[1])
-		}
-	}
-	return named
-}
 
 func atNoRecord(pattern, name string) func(Template) Template {
 	return func(valid Template) Template {
 		path, query, asks := strings.Cut(valid.Target, "?")
 		segments, of := strings.Split(path, "/"), strings.Split(pattern, "/")
 		for at, segment := range of {
-			found := wildcard.FindStringSubmatch(segment)
-			if found == nil || found[1] != name || at >= len(segments) {
+			rest := segment == "{"+name+"...}"
+			if at >= len(segments) || segment != "{"+name+"}" && !rest {
 				continue
 			}
 			value, _ := url.PathUnescape(segments[at])
 			segments[at] = url.PathEscape(missingValue(of[at-1], name, value))
-			if found[2] != "" {
+			if rest {
 				segments = segments[:at+1]
 			}
 		}
@@ -199,12 +189,12 @@ func missingValue(collection, name, value string) string {
 }
 
 func (g *generator) path() {
-	named := PathNames(g.of.Pattern)
+	named := sidebyside.PathNames(g.of.Pattern)
 	for _, name := range named {
-		g.add(KindMissingRecord, "{"+name+"}", atNoRecord(g.of.Pattern, name))
+		g.add(sidebyside.KindMissingRecord, "{"+name+"}", atNoRecord(g.of.Pattern, name))
 	}
 	if len(named) == 0 {
-		g.cannot(KindMissingRecord, "", "its path names no record")
+		g.cannot(sidebyside.KindMissingRecord, "", "its path names no record")
 	}
 }
 

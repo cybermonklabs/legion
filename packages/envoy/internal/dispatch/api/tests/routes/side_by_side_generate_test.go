@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 const callerSessionOfPerson = "session-person"
@@ -210,14 +211,14 @@ func sideBySideOptional(mount callerMount) []string {
 	if mount.method != http.MethodGet {
 		headers = append(headers, contracts.GoingRunHeader)
 	}
-	var query []sidebyside.QueryKey
+	var query []generate.QueryKey
 	if !mount.route.NoSession {
-		query = append(query, sidebyside.QueryKey{Name: "session"})
+		query = append(query, generate.QueryKey{Name: "session"})
 	}
 	if params := core.ApiRouteShapeForTest(mount.route).Params; params != nil {
-		query = append(query, sidebyside.QueryKeys(reflect.TypeOf(params))...)
+		query = append(query, generate.QueryKeys(reflect.TypeOf(params))...)
 	}
-	return sidebyside.OptionalOf(query, headers, declaredBodies(mount)...)
+	return generate.OptionalOf(query, headers, declaredBodies(mount)...)
 }
 
 var sideBySideSessionMounts = []string{"GET /api/v2/issues/{key}", "POST /api/v1/issues/{key}/comments"}
@@ -226,7 +227,7 @@ var noItem = map[string]string{
 	"q": "zzqxnothingholdsthis", "text": "zzqxnothingholdsthis", "title": "zzqxnothingholdsthis",
 	"author": "nobody@example.com", "person": "nobody@example.com", "label": "zz-none", "project": "NOPE", "parent": "NOPE-9",
 	"since": "2099-01-01T00:00:00Z", "updated_since": "2099-01-01T00:00:00Z", "from": "2099-01-01T00:00:00Z", "offset": "1000000",
-	"waiting_on": "nobody@example.com", "author_session": "ses_side_by_side_none", "issue": "NOPE-9", "id": sidebyside.MissingID,
+	"waiting_on": "nobody@example.com", "author_session": "ses_side_by_side_none", "issue": "NOPE-9", "id": generate.MissingID,
 	"approver": "nobody@example.com", "ref": "dispatch://NOPE-9/spec", "on": "dispatch://NOPE-9/spec", "check": "zz-none",
 	"commit": strings.Repeat("0", 40), "repository": "zz-none/zz-none", "delivery_session": "ses_side_by_side_none",
 	"repo": "zz-none/zz-none", "day": "2001-01-01",
@@ -240,9 +241,9 @@ var oddTexts = map[string]string{
 	"a check whose branches name no Git branch": apitest.CheckStatesBlock("zz_odd", `when="before_merge" branches="no branch"`, "The part passes."),
 }
 
-func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
+func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid generate.Template) generate.Declared {
 	route := mount.route
-	declared := sidebyside.Declared{
+	declared := generate.Declared{
 		Pattern: mount.pattern, Socket: mount.socket, Headers: maps.Clone(sideBySideHeaders[mount.Name()]),
 		Samples: map[string]string{
 			"as_of": cut, "project": target.project, "number_project": target.project, "author": "alice", "person": "alice", "assignee": "alice",
@@ -260,11 +261,11 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 		if declared.Headers == nil {
 			declared.Headers = map[string][]string{}
 		}
-		declared.Headers[contracts.GoingRunHeader] = []string{sidebyside.MissingID}
+		declared.Headers[contracts.GoingRunHeader] = []string{generate.MissingID}
 	}
 	declared.OddTexts = oddTexts
 	declared.NoItem = maps.Clone(noItem)
-	declared.NoItem["ids"] = sidebyside.MissingID
+	declared.NoItem["ids"] = generate.MissingID
 	if strings.HasSuffix(mount.pattern, "/events") {
 		declared.NoItem["ids"] = "999999999"
 	}
@@ -281,26 +282,26 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 	declared.Session = !route.NoSession
 	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 	if shape.Params != nil {
-		declared.Query = sidebyside.QueryKeys(reflect.TypeOf(shape.Params))
+		declared.Query = generate.QueryKeys(reflect.TypeOf(shape.Params))
 	}
 	body := shape.Request
 	switch {
 	case len(route.Body.Arms) > 0:
-		declared.Body, body = sidebyside.BodyJSON, unionArm(route, valid)
+		declared.Body, body = generate.BodyJSON, unionArm(route, valid)
 	case shape.OpaqueRequest != "":
-		declared.Body = sidebyside.BodyBytes
+		declared.Body = generate.BodyBytes
 	case shape.Multipart:
-		declared.Body = sidebyside.BodyForm
+		declared.Body = generate.BodyForm
 	case shape.Request != nil || shape.OptionalRequest:
-		declared.Body = sidebyside.BodyJSON
+		declared.Body = generate.BodyJSON
 	}
 	if body != nil {
-		declared.Members = sidebyside.ObjectOf(reflect.TypeOf(body))
+		declared.Members = generate.ObjectOf(reflect.TypeOf(body))
 	}
 	return declared
 }
 
-func unionArm(route core.ApiRouteForTest, valid sidebyside.Template) any {
+func unionArm(route core.ApiRouteForTest, valid generate.Template) any {
 	var head struct{ State, Kind string }
 	if json.Unmarshal(valid.Body, &head) != nil {
 		return nil
@@ -315,9 +316,9 @@ func unionArm(route core.ApiRouteForTest, valid sidebyside.Template) any {
 	return route.Body.Arms[kind]
 }
 
-func sideBySideTemplate(t *testing.T, send callerSend) sidebyside.Template {
+func sideBySideTemplate(t *testing.T, send callerSend) generate.Template {
 	t.Helper()
-	template := sidebyside.Template{Method: send.method, Target: send.target, Header: send.header.Clone(), Type: send.contentType, Body: send.raw}
+	template := generate.Template{Method: send.method, Target: send.target, Header: send.header.Clone(), Type: send.contentType, Body: send.raw}
 	if send.raw == nil && send.body != nil {
 		encoded, err := json.Marshal(send.body)
 		if err != nil {
@@ -390,7 +391,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	spent := true
-	send := func(variant sidebyside.Variant) {
+	send := func(variant generate.Variant) {
 		rec.kind, rec.detail = variant.Kind, variant.Detail
 		switch {
 		case variant.Follows:
@@ -409,7 +410,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			rec.Setup(as.id)
 			named, narrowing = noItemTarget(t, w, mount, built)
 		}
-		sending := named.send
+		sending := callerReleaseProof(t, mount, as, named.send)
 		if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
 			sending = sending.withBearerActor(w.session)
 		}
@@ -435,21 +436,21 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	rec.kind = sidebyside.KindSession
 	rec.Setup(valid.kind.id)
 	built, spent = build(t), false
-	template := sideBySideTemplate(t, built.send)
-	variants, unmade := sidebyside.Generate(sideBySideDeclared(mount, built.target, w.cut, template), template, valid.answer)
+	template := sideBySideTemplate(t, callerReleaseProof(t, mount, valid.kind, built.send))
+	variants, unmade := generate.Variants(sideBySideDeclared(mount, built.target, w.cut, template), template, valid.answer)
 	rec.cannot(mount.Name(), unmade...)
 	for _, variant := range variants {
 		send(variant)
 	}
 	for _, kind := range sideBySideCallers() {
 		if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
-			send(sidebyside.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
+			send(generate.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid generate.Template) generate.Template { return valid }})
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
 		for _, kind := range capturedCallers {
 			if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
-				send(sidebyside.SessionAs(kind.id))
+				send(generate.SessionAs(kind.id))
 			}
 		}
 	}
@@ -563,7 +564,7 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	t.Parallel()
 	bodies := 0
 	for _, mount := range callerMounts(t) {
-		valid := sidebyside.Template{Method: mount.method, Target: mount.pattern}
+		valid := generate.Template{Method: mount.method, Target: mount.pattern}
 		declared := sideBySideDeclared(mount, callerTarget{}, "2026-12-20T09:00:00Z", valid)
 		keys := []string{}
 		if !mount.route.NoSession {
@@ -580,13 +581,13 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 		if want := testserver.DeclaredQueryKeys(route); !slices.Equal(keys, want) {
 			t.Errorf("%s: the generator reads the query keys %q, want %q", mount.Name(), keys, want)
 		}
-		if declared.Body == sidebyside.BodyJSON && declared.Members != nil && len(declared.Members.Members) > 0 {
+		if declared.Body == generate.BodyJSON && declared.Members != nil && len(declared.Members.Members) > 0 {
 			bodies++
 		}
-		if declared.Body != sidebyside.BodyNone && declared.BodyLimit == 0 {
+		if declared.Body != generate.BodyNone && declared.BodyLimit == 0 {
 			t.Errorf("%s takes a body and names no limit", mount.Name())
 		}
-		variants, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
+		variants, unmade := generate.Variants(declared, valid, sidebyside.Answer{Status: http.StatusOK})
 		for _, missing := range unmade {
 			if missing.Reason == "" {
 				t.Errorf("%s: the kind %q is not made and names no reason", mount.Name(), missing.Kind)
@@ -594,7 +595,7 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 		}
 		for _, part := range sideBySideOptional(mount) {
 			key, inQuery := strings.CutPrefix(part, "query ")
-			if inQuery && !slices.ContainsFunc(variants, func(variant sidebyside.Variant) bool {
+			if inQuery && !slices.ContainsFunc(variants, func(variant generate.Variant) bool {
 				return variant.Kind == sidebyside.KindOptionalKey && variant.Detail == key+" empty" || variant.Kind == sidebyside.KindSort && variant.Detail == key+"="
 			}) {
 				t.Errorf("%s: the list names the query key %q optional, and no request sends it empty", mount.Name(), key)
@@ -643,6 +644,39 @@ func TestTheRecorderSendsEachKindOfRequestAnAskAndACommentEditDeclare(t *testing
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix: http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusConflict,
 	})
+}
+
+// A person who releases a task says that its processes have stopped, and is refused without it; a daemon's
+// release does not say it. The recorder says it in each release a person sends: the valid one, and those
+// made out of it.
+func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
+	t.Parallel()
+	const release, proof = "POST /api/v2/issues/{key}/tasks/{task}/release/open", `"verified_team_stop":true`
+	persons := []string{"cookie", "cookie-changed-login", "iap", "outsider", "restricted"}
+	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	valid, made := map[string]int{}, 0
+	for _, line := range recordEachKind(t, world, release) {
+		if line.Setup > 0 || !line.Sent() || !strings.Contains(string(line.Body), `"release_id":`) {
+			continue
+		}
+		if person, holds := slices.Contains(persons, line.Caller), strings.Contains(string(line.Body), proof); person != holds {
+			t.Errorf("%s, sent as %s, has the body %s; want the proof in a person's release, and in no other", line.Kind, line.Caller, line.Body)
+		}
+		switch {
+		case line.Kind == sidebyside.KindCaller:
+			valid[line.Caller] = line.Answer.Status
+		case line.Caller == "cookie":
+			made++
+		}
+	}
+	for _, caller := range []string{"cookie", "iap", "daemon"} {
+		if valid[caller] != http.StatusOK {
+			t.Errorf("the valid release sent as %s is answered %d, want 200", caller, valid[caller])
+		}
+	}
+	if made == 0 {
+		t.Error("no request made out of the valid release goes as the cookie, which the route admits")
+	}
 }
 
 func TestTheRecorderSendsEachKindOfRequestADeleteARunAndAReadDeclare(t *testing.T) {
@@ -732,17 +766,17 @@ func TestTheGeneratorNarrowsOnlyByAnAllowedQueryValue(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, value, want string
-		key               sidebyside.QueryKey
+		key               generate.QueryKey
 	}{
-		{name: "state", key: sidebyside.QueryKey{Name: "state", Type: "string"}, value: "answered", want: "/items?state=answered"},
-		{name: "boolean", key: sidebyside.QueryKey{Name: "unlinked", Type: "boolean"}, value: "true", want: "/items?unlinked=true"},
-		{name: "allowed enum", key: sidebyside.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "issue", want: "/items?kind=issue"},
-		{name: "unknown enum", key: sidebyside.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "missing"},
+		{name: "state", key: generate.QueryKey{Name: "state", Type: "string"}, value: "answered", want: "/items?state=answered"},
+		{name: "boolean", key: generate.QueryKey{Name: "unlinked", Type: "boolean"}, value: "true", want: "/items?unlinked=true"},
+		{name: "allowed enum", key: generate.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "issue", want: "/items?kind=issue"},
+		{name: "unknown enum", key: generate.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "missing"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			declared := sidebyside.Declared{Query: []sidebyside.QueryKey{test.key}, NoItem: map[string]string{test.key.Name: test.value}}
-			valid := sidebyside.Template{Method: http.MethodGet, Target: "/items"}
-			variants, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
+			declared := generate.Declared{Query: []generate.QueryKey{test.key}, NoItem: map[string]string{test.key.Name: test.value}}
+			valid := generate.Template{Method: http.MethodGet, Target: "/items"}
+			variants, unmade := generate.Variants(declared, valid, sidebyside.Answer{Status: http.StatusOK})
 			var targets []string
 			for _, variant := range variants {
 				if variant.Kind == sidebyside.KindNoItem {

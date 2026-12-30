@@ -137,7 +137,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 		return worldRun{}, err
 	}
 	ran = worldRun{log: log, tables: b.tables, windows: b.cmp.Spans()}
-	log.Passed = b.cmp.Passed()
+	log.Passed, log.TimeForms = b.cmp.Passed(), b.cmp.TimeForms()
 	if log.Stopped != nil {
 		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
 		return ran, nil
@@ -145,7 +145,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {
 		return worldRun{}, err
 	}
-	log.Passed = b.cmp.Passed()
+	log.Passed, log.TimeForms = b.cmp.Passed(), b.cmp.TimeForms()
 	if err := b.stopSides(); err != nil {
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
@@ -185,8 +185,13 @@ func joinRuns(runs []worldRun) joined {
 	whole := joined{log: newRunLog(append(slices.Clone(notCoveredByDesign), unsetParts(runs)...)), windows: map[string]any{}}
 	tables, numbers := map[string]bool{}, numbering(runs)
 	passed := map[comparison.Passed]int{}
+	var forms []comparison.TimeForm
 	for k, run := range runs {
 		number := numbers[k]
+		for _, form := range run.log.TimeForms {
+			form.Request = number(form.Request)
+			forms = append(forms, form)
+		}
 		for _, at := range run.log.Passed {
 			count := at.Count
 			at.Count = 0
@@ -250,6 +255,12 @@ func joinRuns(runs []worldRun) joined {
 		if run.windows != nil {
 			whole.windows[run.name] = run.windows
 		}
+	}
+	finer, alone := comparison.TimeFormDifferences(forms)
+	whole.log.Differences = append(whole.log.Differences, finer...)
+	for _, at := range alone {
+		at.Count = 0
+		passed[at]++
 	}
 	for at, count := range passed {
 		at.Count = count

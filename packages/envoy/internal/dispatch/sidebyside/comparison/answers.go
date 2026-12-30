@@ -200,7 +200,7 @@ func (c *Context) sameTag(left, right reply, l, r string) bool {
 		return false
 	}
 	if l == r {
-		return true
+		return c.match(l, r) || shown && digests
 	}
 	why, more := tagsPastTheBody[c.route]
 	switch {

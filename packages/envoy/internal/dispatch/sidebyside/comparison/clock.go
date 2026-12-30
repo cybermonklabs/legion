@@ -203,16 +203,23 @@ func (c *Context) sameTimeText(left, right string) bool {
 	}
 	l, lok := parseTime(left)
 	r, rok := parseTime(right)
-	if !lok || !rok || l.Equal(r) || !sameTimeForm(left, right) {
+	if !lok || !rok || l.Equal(r) || !c.sameTimeForm(left, right) {
 		return false
 	}
 	return c.sameTime(l, r) || !strings.Contains(left+right, ".") && c.sameSecond(l, r)
 }
 
-func sameTimeForm(left, right string) bool {
+func (c *Context) sameTimeForm(left, right string) bool {
 	l, r := timeForm.FindStringSubmatch(left), timeForm.FindStringSubmatch(right)
 	if l == nil || r == nil || l[1] != r[1] || l[3] != r[3] {
 		return false
 	}
-	return len(l[2]) == len(r[2]) || !strings.HasSuffix(l[2], "0") && !strings.HasSuffix(r[2], "0")
+	if len(l[2]) != len(r[2]) && (strings.HasSuffix(l[2], "0") || strings.HasSuffix(r[2], "0")) {
+		return false
+	}
+	if !c.probing {
+		c.written = append(c.written, twoTimes{use: use{within: Pointer(c.within)}, texts: [2]string{left, right},
+			digits: [2]int{max(len(l[2])-1, 0), max(len(r[2])-1, 0)}})
+	}
+	return true
 }

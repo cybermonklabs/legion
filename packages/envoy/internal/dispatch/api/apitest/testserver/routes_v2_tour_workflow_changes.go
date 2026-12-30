@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { AddTourSteps("workflow-changes", workflowChangesTourSteps) }
+func init() { addTourSteps("workflow-changes", workflowChangesTourSteps) }
 
 func workflowChangesTourSteps() []TourStep {
 	return []TourStep{{

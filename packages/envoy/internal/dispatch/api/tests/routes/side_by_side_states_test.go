@@ -105,7 +105,7 @@ func (rec *sideBySideRecording) inState(t *testing.T, w *callerWorld, mount call
 	}
 	named.send = named.send.rekeyed()
 	selected, bound := w.forCaller(t, mount, as)
-	presented := as.present(t, selected, named.send, named.target)
+	presented := as.present(t, selected, callerReleaseProof(t, mount, as, named.send), named.target)
 	rec.sends(as.id)
 	selected.Send(t, bound, presented)
 	if undone != nil {

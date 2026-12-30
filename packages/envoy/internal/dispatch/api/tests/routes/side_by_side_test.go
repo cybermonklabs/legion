@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -213,7 +214,7 @@ func TestSideBySideServe(t *testing.T) {
 	ids := &sidebyside.LineIDs{}
 	uuid.SetRand(ids)
 	pmdoc.SetBlockIDGenerator(func() string { return uuid.Must(uuid.NewRandomFromReader(ids)).String() })
-	world := serveSideBySideWorld(t, storetest.WithTestDeadline(t, opened), serve.World, slog.New(sidebyside.ServerLog(serverLog)))
+	world := serveSideBySideWorld(t, storetest.WithTestDeadline(t, opened), serve.World, slog.New(generate.ServerLog(serverLog)))
 	world.ids = ids
 	type answer struct {
 		published sidebyside.Published
@@ -357,7 +358,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	}
 	world.urls = map[string]string{"": sideBySideListen(t, handler)}
 	identities := deps.Identity.(*callerIdentity)
-	for name, signIn := range map[string]identity.Identity{sidebyside.SignInCookie: identities.cookie, sidebyside.SignInIAP: identities.iap} {
+	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.cookie, generate.SignInIAP: identities.iap} {
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()

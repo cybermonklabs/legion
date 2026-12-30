@@ -1,6 +1,7 @@
 package comparison
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -25,6 +26,13 @@ func (c *Context) OpenRows(changes []Change) []Change {
 	return changes
 }
 
+type sealedToken struct {
+	held   map[string]any
+	sealed string
+}
+
+func (t sealedToken) MarshalJSON() ([]byte, error) { return json.Marshal(t.held) }
+
 func (c *Context) openTokens(row map[string]any) map[string]any {
 	row = maps.Clone(row)
 	of := sidebyside.GitHubConnection{Issuer: Plain(row["issuer"]), Subject: Plain(row["subject"]), UserID: Plain(row["github_user_id"])}
@@ -34,9 +42,9 @@ func (c *Context) openTokens(row map[string]any) map[string]any {
 			continue
 		}
 		if token, err := sidebyside.OpenGitHubToken(c.gitHubTokenKey, kind, of, sealed); err == nil {
-			row[column] = map[string]any{"opened": token}
+			row[column] = sealedToken{held: map[string]any{"opened": token}, sealed: sealed}
 		} else {
-			row[column] = map[string]any{"unopened": sealed, "why": err.Error()}
+			row[column] = sealedToken{held: map[string]any{"unopened": sealed, "why": err.Error()}, sealed: sealed}
 		}
 	}
 	return row

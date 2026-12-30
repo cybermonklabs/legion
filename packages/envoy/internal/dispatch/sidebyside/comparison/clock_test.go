@@ -234,12 +234,12 @@ func TestATimeNamedToTheWholeSecondMatchesWhereItsSecondHoldsTheRequest(t *testi
 	claimed := func(at string) Answer { return jsonAnswer(409, `{"error":"alice claimed this issue at `+at+`"}`) }
 	run := New()
 	at := func(d time.Duration) time.Time { return runStart.Add(d) }
-	run.SetWindow(Base, 0, Window{at(0), at(500*time.Millisecond)})
-	run.SetWindow(Head, 0, Window{at(20*time.Millisecond), at(520*time.Millisecond)})
-	run.SetWindow(Base, 1, Window{at(5970*time.Millisecond), at(5990*time.Millisecond)})
-	run.SetWindow(Head, 1, Window{at(5995*time.Millisecond), at(6015*time.Millisecond)})
-	run.SetWindow(Base, 2, Window{at(6020*time.Millisecond), at(6040*time.Millisecond)})
-	run.SetWindow(Head, 2, Window{at(6045*time.Millisecond), at(6060*time.Millisecond)})
+	run.SetWindow(Base, 0, Window{at(0), at(500 * time.Millisecond)})
+	run.SetWindow(Head, 0, Window{at(20 * time.Millisecond), at(520 * time.Millisecond)})
+	run.SetWindow(Base, 1, Window{at(5970 * time.Millisecond), at(5990 * time.Millisecond)})
+	run.SetWindow(Head, 1, Window{at(5995 * time.Millisecond), at(6015 * time.Millisecond)})
+	run.SetWindow(Base, 2, Window{at(6020 * time.Millisecond), at(6040 * time.Millisecond)})
+	run.SetWindow(Head, 2, Window{at(6045 * time.Millisecond), at(6060 * time.Millisecond)})
 	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T10:00:05Z"), claimed("2026-12-27T10:00:06Z")))
 	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T10:00:00Z"), claimed("2026-12-27T10:00:06Z")), "body /error")
 	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T09:00:05Z"), claimed("2026-12-27T09:00:06Z")), "body /error")
@@ -252,10 +252,10 @@ func TestATimeWithNoFractionMatchesOnlyWhereItsSideMadeItThen(t *testing.T) {
 	saved := func(at string) Answer { return jsonAnswer(200, `{"updated_at":"`+at+`"}`) }
 	run := New()
 	at := func(d time.Duration) time.Time { return runStart.Add(d) }
-	run.SetWindow(Base, 0, Window{at(4990*time.Millisecond), at(5010*time.Millisecond)})
-	run.SetWindow(Head, 0, Window{at(5*time.Second), at(5020*time.Millisecond)})
-	run.SetWindow(Base, 1, Window{at(5400*time.Millisecond), at(5420*time.Millisecond)})
-	run.SetWindow(Head, 1, Window{at(5430*time.Millisecond), at(5450*time.Millisecond)})
+	run.SetWindow(Base, 0, Window{at(4990 * time.Millisecond), at(5010 * time.Millisecond)})
+	run.SetWindow(Head, 0, Window{at(5 * time.Second), at(5020 * time.Millisecond)})
+	run.SetWindow(Base, 1, Window{at(5400 * time.Millisecond), at(5420 * time.Millisecond)})
+	run.SetWindow(Head, 1, Window{at(5430 * time.Millisecond), at(5450 * time.Millisecond)})
 	namedOnly(t, answered(t, run, 0, saved("2026-12-27T10:00:05Z"), saved("2026-12-27T10:00:05.000834Z")))
 	namedOnly(t, answered(t, run, 1, saved("2026-12-27T10:00:05.410834Z"), saved("2026-12-27T10:00:05Z")), "body /updated_at")
 }
@@ -263,6 +263,56 @@ func TestATimeWithNoFractionMatchesOnlyWhereItsSideMadeItThen(t *testing.T) {
 func tokenRow(id, prefix, token string) Change {
 	sum := sha256.Sum256([]byte(token))
 	return Change{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
+}
+
+// A time is written without its last zeros, so one time does not show how finely a side writes its times.
+func TestASideThatWritesItsTimesToFewerDigitsDiffersAtTheEndOfTheRun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name        string
+		left, right []string
+		request     int
+		want, alone []string
+	}{
+		{name: "alike", left: []string{".123456", ".234567"}, right: []string{".345678", ".45678"}},
+		{name: "zeros by chance beside a finer time", left: []string{".123456", ".234567"}, right: []string{".345", ".456789"}},
+		{name: "cut to milliseconds", left: []string{".123456", ".234567"}, right: []string{".345", ".456"}, want: []string{"body /at"}},
+		{name: "written to nanoseconds, first seen at the second request", left: []string{".123456", ".234567"}, right: []string{".345678", ".456789123"}, request: 1, want: []string{"body /at"}},
+		{name: "one time alone", left: []string{".123456"}, right: []string{".345"}, alone: []string{"body /at"}},
+		{name: "one time twice", left: []string{".123456", ".123456"}, right: []string{".345", ".345"}, alone: []string{"body /at"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			run := New()
+			for at := range c.left {
+				for which, start := range [2]time.Time{runStart, runStart.Add(time.Minute)} {
+					start = start.Add(time.Duration(at) * 2 * time.Second)
+					run.SetWindow(Side(which), at, Window{start, start.Add(time.Second)})
+				}
+				said := func(start time.Time, fraction string) Answer {
+					return jsonAnswer(200, `{"at":"`+start.Add(time.Duration(at)*2*time.Second).Format("2006-01-02T15:04:05")+fraction+`Z"}`)
+				}
+				if c.name == "one time twice" {
+					at = 0
+				}
+				if got := answered(t, run, at, said(runStart, c.left[at]), said(runStart.Add(time.Minute), c.right[at])); len(got) != 0 {
+					t.Fatalf("request %d differs by itself: %+v", at, got)
+				}
+			}
+			got, alone := TimeFormDifferences(run.TimeForms())
+			namedOnly(t, got, c.want...)
+			if len(got) > 0 && got[0].Request != c.request {
+				t.Errorf("the difference is charged to request %d, want %d", got[0].Request, c.request)
+			}
+			var places []string
+			for _, passed := range alone {
+				places = append(places, passed.Place)
+			}
+			if !slices.Equal(places, c.alone) {
+				t.Errorf("the places that one time alone shows are %q, want %q", places, c.alone)
+			}
+		})
+	}
 }
 
 // A personal token is random, and its prefix and its hash with it. The pair of tokens the two sides

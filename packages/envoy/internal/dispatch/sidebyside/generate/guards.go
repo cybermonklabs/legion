@@ -1,20 +1,10 @@
-package sidebyside
+package generate
 
 import (
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
-)
-
-// KindGuard is a route's valid request with a guard of it filled in: held with what the recorder has just
-// read from its own server, and stale with the same value after another write changed what was read.
-const KindGuard Kind = "a write guarded by what was just read"
-
-// GuardHeld and GuardStale end a Detail of KindGuard, after the guard's name.
-const (
-	GuardHeld  = ", held"
-	GuardStale = ", stale"
 )
 
 // GuardIfMatch is the one guard that is a header.

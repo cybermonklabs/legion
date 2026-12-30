@@ -463,6 +463,24 @@ func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {
 	}
 }
 
+// One time of a world does not show how finely a side writes its times, and those of two worlds do.
+func TestTheWorldsTogetherShowASideThatWritesItsTimesToFewerDigits(t *testing.T) {
+	t.Parallel()
+	world := func(name, base, head string) worldRun {
+		log := newRunLog(nil)
+		log.Requests = []sidebyside.Request{{World: name, Mount: "GET /a"}, {World: name, Mount: "GET /a"}}
+		log.TimeForms = []comparison.TimeForm{{Route: "GET /a", Place: "body /at", Request: 1, Digits: [2]int{6, 3}, Times: [2][]string{{base}, {head}}}}
+		return worldRun{name: name, log: log}
+	}
+	reads, writes := world("reads", "10:00:00.123456Z", "10:00:09.123Z"), world("writes", "10:01:00.123456Z", "10:01:09.456Z")
+	if alone := joinRuns([]worldRun{reads}).log; len(alone.Differences) != 0 || len(alone.Passed) != 1 || alone.Passed[0].Count != 1 {
+		t.Errorf("one world: differences %+v and passed %+v, want the place passed once", alone.Differences, alone.Passed)
+	}
+	if found := joinRuns([]worldRun{reads, writes}).log.Differences; len(found) != 1 || found[0].Where != "body /at" || found[0].Request != 1 {
+		t.Errorf("two worlds: differences %+v, want one at body /at, charged to request 1", found)
+	}
+}
+
 // Both sides agree about a part of the server that neither has, so the report names each part that no
 // world which sent a request turns on.
 func TestAPartOfTheServerThatNoWorldTurnsOnIsNotCovered(t *testing.T) {
