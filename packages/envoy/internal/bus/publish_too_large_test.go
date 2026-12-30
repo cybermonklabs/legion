@@ -561,11 +561,12 @@ func TestASecondAttemptAtThePayloadLimitIsStoredWithoutLosingItsOrigin(t *testin
 	sender := rig.client.WindowUntil(nil)
 	for _, row := range []struct {
 		name, role, key, storedKey, originProject string
+		refusesPastTheLimit                       bool
 	}{
-		{"a key stored as it is written", "attempt-key-as-written", "dispatch-size", "dispatch-size", "ACME."},
-		{"a key that begins with a space", "attempt-key-space", " dispatch-size", "dispatch-size", "ACME."},
-		{"a key that holds a line break", "attempt-key-line-break", "dispatch\r\nsize", "dispatch  size", "ACME."},
-		{"an origin that names no more than the topic", "attempt-own-origin", "dispatch-size", "dispatch-size", ""},
+		{"a key stored as it is written", "attempt-key-as-written", "dispatch-size", "dispatch-size", "ACME.", true},
+		{"a key that begins with a space", "attempt-key-space", " dispatch-size", "dispatch-size", "ACME.", true},
+		{"a key that holds a line break", "attempt-key-line-break", "dispatch\r\nsize", "dispatch  size", "ACME.", true},
+		{"an origin that names no more than the topic", "attempt-own-origin", "dispatch-size", "dispatch-size", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			topic := contracts.RoleTopicPrefix + row.role
@@ -614,7 +615,7 @@ func TestASecondAttemptAtThePayloadLimitIsStoredWithoutLosingItsOrigin(t *testin
 			if got := KeptCopyAttempt(stored, held.DedupeKey, row.role); got != 2 {
 				t.Errorf("the stored copy reads back as attempt %d, want 2", got)
 			}
-			if row.originProject == "" {
+			if !row.refusesPastTheLimit {
 				return
 			}
 			opaque := strings.Repeat("x", len(storedID))
