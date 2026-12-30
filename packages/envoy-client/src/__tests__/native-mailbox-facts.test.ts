@@ -508,6 +508,17 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
     expect(short.isPastGaps).toBe(false);
     expect(page(state, [], 50).isPastGaps).toBe(true);
   });
+  test("but not where the record has no room for a gap: that page is read, though it ends below the number that its read named", () => {
+    const asked = askNow(hearReach(ready(), "m1", 50n));
+    const full = { gaps: [gap], gaps_full: true } as const;
+    expect(take(asked, mailPage([], spot(40), full))).toMatchObject({
+      kind: "page",
+      gaps: [gap],
+      state: { hasMore: true },
+      isPastGaps: false,
+    });
+    expect(take(asked, mailPage([], spot(40), { gaps: [gap] })).kind).toBe("unreadable");
+  });
   test("but not with none of these", () => {
     expect(numbered(ready(), [], 40, wait).isPastGaps).toBe(false);
     const first = take(askNow(newMailbox("s")), mailPage([], spot(40), wait));

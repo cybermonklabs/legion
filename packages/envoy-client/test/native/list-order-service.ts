@@ -2,6 +2,7 @@ import type {
   HeartbeatMail,
   SessionList,
   SessionListResult,
+  SessionMailPageGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
@@ -21,6 +22,7 @@ export type KnownMail = Extract<HeartbeatMail, { readonly state: "known" }>;
 interface Stored {
   readonly seq: bigint;
   readonly write: string;
+  readonly cameBy?: bigint;
   readonly topics: readonly string[];
   readonly off: readonly string[];
 }
@@ -42,6 +44,11 @@ export class ListService {
   #lowest = 8n;
   #names = 1;
   #writeCount = 0;
+  #stay?: bigint;
+  #lastWrite: string | null = null;
+  readonly #lostWrites = new Set<string>();
+  #gap?: SessionMailPageGap;
+  #gapCount = 0;
   logBefore?: string;
   #proven?: { readonly log: string; readonly seq: bigint };
   #wantsAll = false;
@@ -95,14 +102,31 @@ export class ListService {
 
   forgets(): boolean {
     if (this.list === undefined) return false;
+    this.#loses([this.list, ...this.#before]);
     this.list = undefined;
+    this.#lastWrite = null;
     this.#before = [];
     this.#isLossKnown = true;
     return true;
   }
 
+  isEnded(): boolean {
+    if (this.list === undefined) return false;
+    this.list = undefined;
+    this.#lastWrite = this.#newWrite();
+    this.#before = [];
+    this.#isLossKnown = true;
+    return true;
+  }
+
+  comesBack(): boolean {
+    this.isEnded();
+    this.#stay = (this.#stay ?? 0n) + 1n;
+    return true;
+  }
+
   moves(topic: string): boolean {
-    const hadList = this.forgets();
+    const hadList = this.isEnded();
     const isNews = !this.#added.has(topic);
     this.#added.add(topic);
     return hadList || isNews;
@@ -110,8 +134,16 @@ export class ListService {
 
   goesBack(): boolean {
     if (this.#before.length === 0) return false;
+    this.#loses(this.list === undefined ? [] : [this.list]);
     this.list = this.#before.pop();
     this.#isLossKnown = true;
+    return true;
+  }
+
+  goesBackToItsNumbers(): boolean {
+    const lost = this.list;
+    if (lost === undefined || !this.goesBack()) return false;
+    this.#highest = lost.seq - 1n;
     return true;
   }
 
@@ -123,15 +155,19 @@ export class ListService {
 
   goesFarBack(): boolean {
     if (this.#highest <= MOST_AHEAD) return false;
+    this.#loses([...(this.list === undefined ? [] : [this.list]), ...this.#before]);
     this.#highest = 9n;
-    this.list = { seq: 9n, write: this.#newWrite(), topics: [], off: [] };
+    this.list = { seq: 9n, write: this.#newWrite(), ...this.#stayed(), topics: [], off: [] };
     this.#before = [];
     this.#isLossKnown = true;
     return true;
   }
 
   isRenamed(isRestored: boolean): boolean {
-    if (isRestored) this.list = this.#before.pop();
+    if (isRestored) {
+      this.#loses(this.list === undefined ? [] : [this.list]);
+      this.list = this.#before.pop();
+    }
     this.#wantsAll ||= isRestored;
     this.#names += 1;
     this.#isNamed(`l${this.#names}`);
@@ -189,20 +225,38 @@ export class ListService {
     );
   }
 
-  judges({ base, start, whole, add, remove, saved }: ListCall): Answer {
+  judges({
+    base,
+    start,
+    whole,
+    add,
+    remove,
+    saved,
+    last_write,
+    came_by,
+    new_session,
+  }: ListCall): Answer {
     if (whole && this.#refusesWhole) {
       this.#refusesWhole = false;
-      return { status: "no_list", last_write: null };
+      return this.#hasNoList();
     }
+    const isOfThis = last_write === this.#standingWrite && came_by === (this.#stay ?? null);
+    const isBaseLost = base !== null && this.#lostWrites.has(base.write);
     const isProven = base?.log_id === this.#proven?.log && base?.list_seq === this.#proven?.seq;
     const isOfLog = base?.log_id === this.log && base.list_seq <= this.#highest + MOST_AHEAD;
     const own = isOfLog ? base.list_seq : base !== null && isProven ? this.list?.seq : undefined;
     const isLost =
       this.list === undefined ||
       (own === undefined ? this.#wantsAll : this.#isLossKnown && own > this.list.seq);
-    if (isLost && !whole) return { status: "no_list", last_write: null };
-    if (!isLost && (whole || own !== this.list?.seq))
-      return { status: "changed", list: this.#shows(), context_id: "rights" };
+    if (isLost && !(whole && isOfThis)) return this.#hasNoList();
+    if (!isLost && (whole || own !== this.list?.seq || base?.write !== this.list?.write))
+      return {
+        status: "changed",
+        list: this.#shows(),
+        context_id: "rights",
+        ...(isBaseLost && this.#isLossKnown ? this.#shownGap() : {}),
+      };
+    const gap = isBaseLost || (this.#wantsAll && !new_session) ? this.#shownGap() : {};
     const before = whole ? [] : (this.list?.topics ?? []);
     const asked = [...new Set([...add, ...(whole ? this.#added : [])])];
     const refused: SessionTopicRefusal[] = asked
@@ -233,6 +287,7 @@ export class ListService {
       list: this.#shows(),
       added: [...this.#added].filter((topic) => topics.includes(topic)),
       refused,
+      ...gap,
       ...(later.length > 0 ? { later: { topics: later, retry_after_ms: this.#waitMs } } : {}),
     };
   }
@@ -253,6 +308,37 @@ export class ListService {
     };
   }
 
+  get #standingWrite(): string | null {
+    return this.list?.write ?? this.#lastWrite;
+  }
+
+  #hasNoList(): Extract<SessionListResult, { readonly status: "no_list" }> {
+    const came_by = this.#stay;
+    const last_write = this.#standingWrite;
+    return { status: "no_list", last_write, ...(came_by === undefined ? {} : { came_by }) };
+  }
+
+  #loses(lists: readonly Stored[]): void {
+    if (lists.length === 0) return;
+    for (const { write } of lists) this.#lostWrites.add(write);
+    this.#gapCount += 1;
+    this.#gap = {
+      gap_id: hexId("gap", this.#gapCount),
+      kind: "lost",
+      session: "s",
+      mailbox_id: "m1",
+      since: 1,
+    };
+  }
+
+  #shownGap(): { readonly gap?: SessionMailPageGap } {
+    return this.#gap === undefined ? {} : { gap: this.#gap };
+  }
+
+  #stayed(): { readonly cameBy?: bigint } {
+    return this.#stay === undefined ? {} : { cameBy: this.#stay };
+  }
+
   #moved(): readonly string[] {
     return [...this.#added].filter((topic) => !this.#closed.has(topic));
   }
@@ -260,7 +346,8 @@ export class ListService {
   #writes(topics: readonly string[], off: readonly string[]): boolean {
     if (this.list !== undefined) this.#before.push(this.list);
     this.#highest += 1n;
-    this.list = { seq: this.#highest, write: this.#newWrite(), topics, off };
+    this.list = { seq: this.#highest, write: this.#newWrite(), ...this.#stayed(), topics, off };
+    this.#lastWrite = null;
     this.#wantsAll = false;
     this.#isLossKnown = true;
     this.#proven = undefined;
@@ -273,7 +360,7 @@ export class ListService {
   }
 
   #shows(): SessionList {
-    const { seq, write, topics, off } = this.list ?? {
+    const { seq, write, cameBy, topics, off } = this.list ?? {
       seq: 0n,
       write: hexId(),
       topics: [],
@@ -287,6 +374,7 @@ export class ListService {
       topics,
       leaves_out: topics.map((topic) => ({ topic, what: ["checks"] })),
       taken_off: this.#off(off),
+      ...(cameBy === undefined ? {} : { came_by: cameBy }),
     };
   }
 

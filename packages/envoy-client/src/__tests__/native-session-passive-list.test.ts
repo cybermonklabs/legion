@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { hexId } from "../../test/native/hex-id";
 import {
   ack,
   copy,
@@ -184,6 +185,23 @@ test("FO24.9: a heartbeat that says that no list is in force ends the ten minute
   expect(rig.state.follows.savedList).toMatchObject({ at: { listSeq: 5n }, topics: ["T"] });
   expect(rig.calls("list")).toHaveLength(lists + 2);
   expect(signIns(rig)).toBe(2);
+});
+
+test.each([
+  { holder: "its own rights", context_id: own.context_id, asks: 1 },
+  { holder: "other rights", context_id: other, asks: 0 },
+])("FO24.9: the held number with another write, while the list is one of $holder, brings $asks lists inside the pause", ({
+  context_id,
+  asks,
+}) => {
+  const rig = contended(context_id, ["T"]).advance(2 * MINUTE);
+  const lists = rig.calls("list").length;
+  hear(rig, 4n, { list_write: hexId("another") });
+  expect(rig.calls("list")).toHaveLength(lists + asks);
+  if (asks > 0)
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, whole: false, base: { list_seq: 4n, write: known().list_write } },
+    });
 });
 
 test("FO24.10: a heartbeat with another number ends no ten minutes", () => {

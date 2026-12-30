@@ -133,6 +133,13 @@ export class MailService {
     return { mailbox_id: this.store, copy: { kind: "gap", seq: spot.seq } };
   }
 
+  joinsGaps(): boolean {
+    if (this.gaps.length === 0) return false;
+    this.gaps = [];
+    this.notesGap();
+    return true;
+  }
+
   notesGap(): SessionMailPageGap {
     this.#losses += 1;
     const gap_id = hexId("gap", this.#losses);
