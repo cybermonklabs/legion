@@ -1742,6 +1742,13 @@ func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults 
 	return RefusedBatch{Err: q.err}
 }
 
+// beginProjectWrite opens the transaction of a write on project key once the write has its turn.
+func (s *Server) BeginProjectWrite(ctx context.Context, key string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *Server) ReadyPool() (*store.Pool, error) {

@@ -479,20 +479,36 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func checksOf(entries []PremortemEntry) []string {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checks)
-	if err == nil {
-		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
+	return checks
+}
+
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checksOf(entries))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return PremortemReport{}, nil, fmt.Errorf("lock the issue %s and the documents of the checks its map names: %w", key, err)
 	}
+	return convertLockedPremortem(ctx, tx, proving, recorded, reader, key, slug, entries, unlocked, dryRun)
+}
+
+func missingPremortem(key, slug string) error {
+	return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+}
+
+func convertLockedPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, unlocked core.UnlockedDocuments, dryRun bool) (PremortemReport, []model.Event, error) {
+	if unlocked == nil {
+		return PremortemReport{}, nil, missingPremortem(key, slug)
+	}
+	_, _, err := core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+		return PremortemReport{}, nil, missingPremortem(key, slug)
 	}
 	if err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
+		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s: %w", key, err)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {
@@ -699,13 +715,14 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	key := r.PathValue("key")
+	tx, unlocked, err := s.BeginCheckedWrite(ctx, caller.Reader, key, checksOf(entries))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := convertLockedPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, key, r.PathValue("slug"), entries, unlocked, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
@@ -741,7 +758,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	s.Deps.Docs.PublishRoomSignals(report.signals)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
-		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
+		s.StoreDisplayTrees(ctx, key, core.WalkedTexts(report.texts)...)
 	}
 	core.WriteJSON(w, http.StatusOK, report)
 }
