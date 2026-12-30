@@ -1,0 +1,14 @@
+# nats-session-path-login-without-a-hub-says-ready-while-it-waits: a copy without a hub says that it is ready while it waits for its tables.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/the-other-one-ends
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -535,7 +535,7 @@
+ 	case cfg.NATS.Enabled():
+ 		deps.LoginReady = loginReady(&callout)
+ 	case login.Apart():
+-		deps.LoginReady = login.turn
++		deps.LoginReady = nil
+ 	}
+ 	api.Register(mux, deps)
+ 	answers := answer.NewAnswers(registry)

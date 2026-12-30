@@ -1,15 +1,15 @@
-# nats-session-path-login-late-refusal-ends-nothing: a refusal of the login's database that comes after the answer about the other copies is only in the log, and the copy runs on.
+# nats-session-path-login-late-refusal-ends-nothing: a refusal of the login's database is only in the log, and the copy runs on.
 # package: ./cmd/cipherd/
 # must fail: TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations/recorded-after-no-copy-served
 # must fail: TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations/recorded-after-another-copy-served
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -87,8 +87,6 @@
- 	}
- 	go func() {
- 		select {
--		case err := <-refused:
--			fatal(err)
- 		case <-l.ready:
- 		case <-ctx.Done():
+@@ -97,7 +97,7 @@
+ 		case err == nil:
+ 			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
+ 			return
+-		case refusal && !l.away.Load():
++		case refusal && l.away.Load():
+ 			fatal(err)
  		}
+ 		if !failing || refusal && !refusing {

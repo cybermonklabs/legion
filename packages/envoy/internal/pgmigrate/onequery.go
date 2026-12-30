@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,8 +11,9 @@ import (
 )
 
 const (
-	oneQueryLockTimeout      = 50 * time.Millisecond
-	oneQueryStatementTimeout = 150 * time.Millisecond
+	oneQueryLockTimeout = 50 * time.Millisecond
+	// oneQueryTime is the time of the text and its record together.
+	oneQueryTime = 150 * time.Millisecond
 )
 
 // ExecOneQuery applies one migration, its record in table and its commit in one simple query on conn, which is
@@ -22,15 +24,14 @@ const (
 // The query first waits for the locks that stop no read and no write of a row: lock, the advisory lock of the
 // table's runners, and SHARE UPDATE EXCLUSIVE on each table of FirstLockTables, which moves an autovacuum out of
 // the way. Then it takes ACCESS EXCLUSIVE on those tables with NOWAIT. A lock that the text needs beside them ends
-// it after 50 milliseconds, and each statement of the text after 150. So the text has to be short: a scan or a
-// rewrite of a large table never ends within that.
-//
-// PostgreSQL 13 and later count statement_timeout for each statement of a query, older ones from its start.
+// it after 50 milliseconds. PostgreSQL counts statement_timeout for each statement of a query, so the statements of
+// the text and its record share 150 milliseconds. So the text has to be short: a scan or a rewrite of a large table
+// never ends within that.
 //
 // Where a lock is not free or a statement ran too long, the server has rolled everything back, and ExecOneQuery
 // tries again after a pause, within l's RetryBudget, and logs which sessions held the locks. Any other error can
-// also come from another runner that applied the migration first: the caller reads table again before it counts
-// the error as a failure. ExecOneQuery leaves settings on conn's session (ResetSession).
+// also come from another runner that applied the migration first, so it counts only where table has no record of the
+// migration. ExecOneQuery leaves settings on conn's session (ResetSession).
 func (l Locking) ExecOneQuery(ctx context.Context, conn *pgx.Conn, lock int64, table string, migration Migration) error {
 	switch {
 	case migration.NonTransactional:
@@ -38,7 +39,10 @@ func (l Locking) ExecOneQuery(ctx context.Context, conn *pgx.Conn, lock int64, t
 	case migration.Baseline != nil:
 		return fmt.Errorf("migration %s is a baseline; a runner runs one only on an empty version table (ExecBaseline)", migration.Name)
 	case migration.StatementTimeout != 0:
-		return fmt.Errorf("migration %s declares a statement timeout, and each statement of a migration in one query ends after %s, since it holds up every read of its tables: remove the declaration", migration.Name, oneQueryStatementTimeout)
+		return fmt.Errorf("migration %s declares a statement timeout, and a migration in one query ends after %s, since it holds up every read of its tables: remove the declaration", migration.Name, oneQueryTime)
+	}
+	if err := refuseInOneQuery(migration.SQL); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	l.Timeout = l.firstLockTimeout()
 	if err := l.timeoutRefusal(); err != nil {
@@ -51,9 +55,39 @@ func (l Locking) ExecOneQuery(ctx context.Context, conn *pgx.Conn, lock int64, t
 	if _, err := conn.Exec(ctx, pin, args...); err != nil {
 		return fmt.Errorf("migration %s: pin the settings under which its text is read: %w", migration.Name, err)
 	}
-	return l.retryLockTimeouts(ctx, "a migration", "migration", migration.Name, func(err error) bool {
+	err := l.retryLockTimeouts(ctx, "a migration", "migration", migration.Name, func(err error) bool {
 		return lockTimedOut(err) || ranPastStatementTimeout(err)
 	}, func(ctx context.Context) error { return l.oneQuery(ctx, conn, lock, table, migration) })
+	if err != nil && isRecorded(ctx, conn, table, migration) {
+		return nil
+	}
+	return err
+}
+
+func isRecorded(ctx context.Context, conn *pgx.Conn, table string, migration Migration) bool {
+	var recorded bool
+	err := conn.QueryRow(ctx, `select exists (select from `+pgx.Identifier{table}.Sanitize()+` where version = $1::bigint)`, pgx.QueryExecModeExec, migration.Version).Scan(&recorded)
+	return err == nil && recorded
+}
+
+var endsOneQuery = []string{"abort", "begin", "commit", "end", "prepare", "reset", "rollback", "start"}
+
+// refuseInOneQuery refuses a text that ends the transaction of its query, which would keep a part of the migration
+// without its record, and one that changes how long the query may wait and run.
+func refuseInOneQuery(sql string) error {
+	code := strings.ToLower(WithoutComments(sql))
+	for _, setting := range []string{"lock_timeout", "statement_timeout", "transaction_timeout"} {
+		if strings.Contains(code, setting) {
+			return fmt.Errorf("it names %s, and a migration in one query ends after %s, since it holds up every read of its tables: remove the setting", setting, oneQueryTime)
+		}
+	}
+	for _, statement := range Statements(sql) {
+		reader := Tokens(statement)
+		if word, _ := reader.Next().Name(statement); slices.Contains(endsOneQuery, word) {
+			return fmt.Errorf("it has a statement that begins with %s, and a migration in one query runs in the one transaction of its record, under the limits of the runner: remove the statement", word)
+		}
+	}
+	return nil
 }
 
 func (l Locking) oneQuery(ctx context.Context, conn *pgx.Conn, lock int64, table string, migration Migration) error {
@@ -77,7 +111,7 @@ func (l Locking) oneQuery(ctx context.Context, conn *pgx.Conn, lock int64, table
 	if !isLockNotAvailable(err) {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	return &LockTimeoutError{Migration: migration.Name, Timeout: l.timeout(), Err: err, diagnose: func(ctx context.Context) []string {
+	return &LockTimeoutError{Migration: migration.Name, OneQuery: true, Timeout: l.timeout(), Err: err, diagnose: func(ctx context.Context) []string {
 		return l.holdersNow(ctx, conn, lock, tables)
 	}}
 }
@@ -85,7 +119,7 @@ func (l Locking) oneQuery(ctx context.Context, conn *pgx.Conn, lock int64, table
 func (l Locking) oneQueryText(tables []FirstLockTable, lock int64, table string, migration Migration) string {
 	bounds := setLocal(withTextSettings(
 		setting{"lock_timeout", millisecondsSetting(oneQueryLockTimeout)},
-		setting{"statement_timeout", millisecondsSetting(oneQueryStatementTimeout)},
+		setting{"statement_timeout", millisecondsSetting(max(oneQueryTime/time.Duration(len(Statements(migration.SQL))+1), time.Millisecond))},
 	))
 	var query strings.Builder
 	fmt.Fprintf(&query, "begin isolation level read committed;\n%sselect pg_advisory_xact_lock(%d);\n",
