@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -205,7 +206,7 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
 	mode := ""
-	if data.Batch.Len() == 1 {
+	if own, _ := store.CallersStatements(data.Batch); len(own) <= 1 {
 		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
 	}
 	for _, queued := range data.Batch.QueuedQueries {

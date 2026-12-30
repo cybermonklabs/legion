@@ -87,7 +87,7 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), actor)
-	ctx = store.WithOwnerRules(ctx, "listed rank test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerComputesAdmittedDeliveryRank})
+	ctx = store.WithOwnerRules(ctx, "listed rank test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerComputesAdmittedDeliveryRank, store.OwnerReadsIssueEligibility})
 	tx, err := api.ServerDepsForTest(rig.Served).Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)

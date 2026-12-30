@@ -27,7 +27,7 @@ func TestTheEventRoutesHideTheIssuesOfOtherProjectsAlone(t *testing.T) {
 			`{"artifact":{"id":"d","created_by":{"kind":"system","id":"dispatch"},"versions":[]}}`},
 		"a document that names a hidden issue too": {"artifact.version",
 			`{"references_changed":[{"kind":"issue","id":"PRIV-1"}],"version":{"number":2,"authors":[{"kind":"session","id":"worker","project":"PRIV"}]}}`,
-			`{"version":{"number":2,"authors":[{"kind":"system","id":"dispatch"}]}}`},
+			`{"version":{"number":2,"authors":[]}}`},
 		"a task of the workflow": {"workflow.task.changed", `{"task":"a","session":"worker"}`, ""},
 		"a question": {"ask.opened",
 			`{"references_changed":[{"kind":"issue","id":"PRIV-1"}],"author":{"kind":"session","id":"worker","project":"PRIV"}}`, ""},

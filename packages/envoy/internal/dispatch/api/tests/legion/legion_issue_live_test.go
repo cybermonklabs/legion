@@ -734,6 +734,20 @@ func TestAPageRefusedALegionViewIsAnsweredWhenItResumesOnceItsReaderIsLetInAgain
 	}
 }
 
+func TestAResumedLegionViewIsSentNoSecondSnapshotWhereEverythingIsPublic(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	caller := model.BrowserActor("full@example.com")
+	for name, view := range map[string]core.DeliveryLiveView{"an issue": legionIssueSubscription(world.held), "a board": testserver.LegionView("SEEN")} {
+		page := world.subscribe(t, caller, view)
+		held := page.Snapshot(t, legionIssueSub)
+		world.rig.Hub.Close(page)
+		if sent := sentTo(world.resume(t, caller, view, &core.DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})); strings.Contains(sent, `"type":"snapshot"`) {
+			t.Errorf("the page of %s that holds the newest answer is sent %q, want no second snapshot", name, sent)
+		}
+	}
+}
+
 func TestALegionBoardIsAnsweredWholeOnceItsProjectNamesItsDaemonAgain(t *testing.T) {
 	t.Parallel()
 	world := newHeldLegionIssue(t)

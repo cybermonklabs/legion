@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
@@ -237,4 +239,74 @@ func TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestAProjectsCommittedOrderIsTheSameForEveryReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedIssueWriteProjects(t, database)
+	for key, rank := range map[string]string{"PRIV-1": "a", "PUB-1": "m", "PUB-2": "t"} {
+		apitest.SeedIssueWriteRow(t, database, key, "", "todo", rank, nil)
+	}
+	mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
+	apitest.RequireTaken(t, "have the highest issue wait for PUB-2", testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/v2/issues/PRIV-1",
+		map[string]any{"blocked_by": []string{"PUB-2"}}), http.StatusOK)
+	apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
+	published := apitest.RankOrderPublications(t, database, "PUB")
+	if len(published) != 1 || !slices.Equal(published[0].Payload.RankOrder.Keys, []string{"PUB-2", "PUB-1"}) {
+		t.Fatalf("the wait of PRIV-1 published %+v, want the one order [PUB-2 PUB-1]", published)
+	}
+	for _, person := range []string{"alice", "bob"} {
+		response := testserver.IssueWriteRequest(t, mounted, person, http.MethodGet, "/api/v2/projects/PUB/rank-order", nil)
+		apitest.RequireTaken(t, "read the committed order as "+person, response, http.StatusOK)
+		read, event := apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, response), published[0].Payload.RankOrder
+		if !slices.Equal(read.Keys, event.Keys) || read.Revision != event.Revision {
+			t.Errorf("%s reads the order %v at revision %d, want the published %v at %d", person, read.Keys, read.Revision, event.Keys, event.Revision)
+		}
+	}
+	apitest.RequireTaken(t, "read the order of the hidden project as its member", testserver.IssueWriteRequest(t, mounted, "alice", http.MethodGet, "/api/v2/projects/PRIV/rank-order", nil), http.StatusOK)
+	if hidden := testserver.IssueWriteRequest(t, mounted, "bob", http.MethodGet, "/api/v2/projects/PRIV/rank-order", nil); hidden.Code != http.StatusNotFound {
+		t.Errorf("the order of a hidden project answers %d %s, want 404", hidden.Code, hidden.Body)
+	}
+}
+
+func TestADeliveryRankCountsABlockerItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedIssueWriteProjects(t, database)
+	for key, seed := range map[string]struct{ status, rank string }{
+		"PRIV-1": {"todo", "z"}, "PUB-1": {"in_progress", "n"}, "PUB-2": {"todo", "m"}, "PUB-3": {"todo", "a"},
+	} {
+		apitest.SeedIssueWriteRow(t, database, key, "", seed.status, seed.rank, nil)
+	}
+	mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
+	order := func(person string) (across, line []string) {
+		t.Helper()
+		response := testserver.IssueWriteRequest(t, mounted, person, http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{"PUB-1", "PUB-2"}})
+		apitest.RequireTaken(t, "rank the two issues as "+person, response, http.StatusOK)
+		for _, entry := range apitest.DecodeBody[struct {
+			Order []deliveryrank.OrderEntry `json:"order"`
+		}](t, response).Order {
+			across = append(across, entry.Issue)
+		}
+		response = testserver.IssueWriteRequest(t, mounted, person, http.MethodPost, "/api/v2/projects/PUB/delivery-rank",
+			api.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{"PUB-1", "PUB-2"}})
+		apitest.RequireTaken(t, "rank the project's line as "+person, response, http.StatusOK)
+		return across, apitest.DecodeBody[api.DeliveryRankDecisionForTest](t, response).Bands[0].Starting
+	}
+	require := func(what string, want ...string) {
+		t.Helper()
+		for _, person := range []string{"alice", "bob"} {
+			if across, line := order(person); !slices.Equal(across, want) || !slices.Equal(line, want) {
+				t.Errorf("%s, %s reads the order %v and the line %v, want %v", what, person, across, line, want)
+			}
+		}
+	}
+	apitest.RequireTaken(t, "give both issues the rank of PUB-3", testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/v2/issues/PUB-3",
+		map[string]any{"blocked_by": []string{"PUB-1", "PUB-2"}}), http.StatusOK)
+	require("while nothing blocks the started issue", "PUB-1", "PUB-2")
+	apitest.RequireTaken(t, "have the started issue wait for PRIV-1", testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/v2/issues/PUB-1",
+		map[string]any{"blocked_by": []string{"PRIV-1"}}), http.StatusOK)
+	apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
+	require("while a hidden issue blocks the started one", "PUB-2", "PUB-1")
 }

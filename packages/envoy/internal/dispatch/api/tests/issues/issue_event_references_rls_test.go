@@ -53,7 +53,7 @@ func TestTheEventsOfAPlanLeaveOutAHiddenIssueThatItNeeds(t *testing.T) {
 	database := storetest.Open(t)
 	apitest.SeedIssueWriteProjects(t, database)
 	apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
-	apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+	apitest.SeedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
 	mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
 	testserver.CreateIssueDocument(t, mounted.Handler, "PRIV-1", "plan.md", ":::plan_task{#first}\nBuild the parser.\n:::\n")
 	testserver.CreateIssueDocument(t, mounted.Handler, "PUB-1", "plan.md",

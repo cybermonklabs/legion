@@ -63,7 +63,6 @@ type PullRequestHead struct {
 	Before                   string
 	Reopened                 bool
 	attributionCheck         *headAttributionCheck
-	attributionRead          *headAttributionRead
 	windowClaimKey           string
 	windowClaimRead          bool
 	windowClaimInRepo        bool
@@ -116,17 +115,6 @@ func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, repo
 	}
 	readVia, _, err := pullRequestReadVia(ctx, db, repo, number)
 	return again, readVia != c.readVia, err
-}
-
-type headAttributionRead struct {
-	attributor  *Attributor
-	client      *githubapp.Client
-	messages    *CommitMessageReads
-	payload     pullRequestPayload
-	token       string
-	heldTo      string
-	commitsRepo string
-	at          time.Time
 }
 
 type keptRead struct {
@@ -3084,7 +3072,12 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false, false)
+	var read headRead
+	var stamp bool
+	err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) (err error) {
+		read, stamp, err = a.readPullRequestHead(ctx, a.waits, q, client, messages, repoFull, number, now, false, false)
+		return err
+	})
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -3147,11 +3140,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	var messages *CommitMessageReads
-	if pool.IsRequest() {
-		messages = &CommitMessageReads{}
-	}
-	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, messages, repoFull, sha, now)
+	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
@@ -3211,8 +3200,13 @@ type CommitPulls struct {
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
-// ReadCommitPulls shares messages across the request's commit and persistence reads, so each pull
-// request's commits are fetched once even when its stored attribution needs the owner's view.
+// messages is the results read's memo of the commit-message reads its attributions make, which a
+// read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
+// commits once (CommitMessageReads); the record-time read-through passes nil.
+//
+// The issue a pull request is credited to is decided as the owner, whoever asks: with the caller's
+// rights a branch or a title that names a hidden issue would credit the next issue it names. Such an
+// IssueKey can name an issue its caller may not see, so an answer never shows it.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
@@ -3265,8 +3259,11 @@ func (a *Attributor) ReadCommitPulls(
 		if ownRepo != "" {
 			commitsRepo, commitsToken = ownRepo, ownToken
 		}
-		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, commitsToken, repoFull, key, commitsRepo, payload)
-		if err != nil {
+		var attributed headAttributionResult
+		if err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) (err error) {
+			attributed, err = a.attributePayload(ctx, a.waits, q, client, messages, commitsToken, repoFull, key, commitsRepo, payload)
+			return err
+		}); err != nil {
 			return pulls, err
 		}
 		head := headRow(key, readVia, payload, attributed, nil)
@@ -3278,12 +3275,6 @@ func (a *Attributor) ReadCommitPulls(
 			head.CheckedAt = &now
 			head.readInputs = readInputsOf(attributed, &now, true)
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key)}
-		}
-		if pool.IsRequest() {
-			head.attributionRead = &headAttributionRead{
-				attributor: a, client: client, messages: messages, payload: payload,
-				token: commitsToken, heldTo: repoFull, commitsRepo: commitsRepo, at: now,
-			}
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
@@ -3297,43 +3288,10 @@ func (a *Attributor) ReadCommitPulls(
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
-// Its persistent attribution is resolved again as the owner, without changing pulls or the
-// response-only attribution its caller already holds.
-// It keeps commit keys read by either identity and stores read inputs only for a complete owner read.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
 	ctx = store.WithoutBeforeCommit(ctx)
 	written := 0
 	for _, head := range pulls.Heads {
-		if read := head.attributionRead; read != nil && pool.IsRequest() {
-			var attributed headAttributionResult
-			err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
-				var err error
-				attributed, err = read.attributor.attributePayload(ctx, read.attributor.waits, q, read.client,
-					read.messages, read.token, read.heldTo, head.Repo, read.commitsRepo, read.payload)
-				return err
-			})
-			if err != nil {
-				return written, markHeadNotStored(err)
-			}
-			checkedAt := read.at
-			if head.CheckedAt != nil {
-				checkedAt = *head.CheckedAt
-			}
-			head.IssueKey, head.AttributionSource, head.AttributionReason = attributed.issueKey, attributed.source, attributed.reason
-			head.AttributionComplete, head.CheckedAt, head.attributionCheck = attributed.complete, nil, nil
-			if attributed.complete {
-				facts := heldFacts(read.heldTo, head.Repo, read.payload)
-				facts.CommitMessages = attributed.messages
-				head.CheckedAt = &checkedAt
-				head.attributionCheck = &headAttributionCheck{
-					attributor: read.attributor, facts: facts, headRepo: heldHeadRepository(read.payload, read.heldTo, head.Repo),
-				}
-			}
-			if head.commitKeys == nil {
-				head.commitKeys = readCommitKeys(payloadCommitHead(read.payload), attributed.messages)
-			}
-			head.readInputs = readInputsOf(attributed, head.CheckedAt, true)
-		}
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
 			return written, err
 		}

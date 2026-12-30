@@ -437,8 +437,10 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 			if statusChange {
 				original = apitest.DecodeBody[map[string]json.RawMessage](t, initial)["issue"]
 				projected = apitest.DecodeBody[map[string]json.RawMessage](t, replayed)["issue"]
-				if changed := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayed).Changed; changed == nil || len(changed) != 0 {
-					t.Errorf("the kept reply disclosed unverified changed entries: %s", replayed.Body)
+				changed := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayed).Changed
+				if len(changed) != 1 || changed[0].Key != issue || changed[0].Parent != nil || changed[0].Issue == nil ||
+					len(changed[0].Issue.Needs) != 0 || len(changed[0].Issue.BlockedBy) != 0 {
+					t.Errorf("the kept reply's changed entries are not the answered issue alone, without its relationships: %s", replayed.Body)
 				}
 			}
 			requireKeptRelationshipIssue(t, version, original, projected, []string{}, false)

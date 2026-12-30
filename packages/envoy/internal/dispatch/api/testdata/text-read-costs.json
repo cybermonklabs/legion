@@ -1769,29 +1769,29 @@
   },
   "GET /api/v1/reference-targets": {
     "cold": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 6
     },
     "not modified": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     },
     "warm": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     }
   },
   "GET /api/v1/reference-targets trees": {
     "cold": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 6
     },
     "not modified": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     },
     "warm": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     }
   },
@@ -3325,21 +3325,21 @@
   },
   "GET /api/v2/messages/{id} [a reply with its blocks]": {
     "cold": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 19
     },
     "warm": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 10
     }
   },
   "GET /api/v2/messages/{id} [a reply with its blocks] trees": {
     "cold": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 19
     },
     "warm": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 10
     }
   },
@@ -3405,21 +3405,21 @@
   },
   "GET /api/v2/messages/{id} [with its blocks]": {
     "cold": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 19
     },
     "warm": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 10
     }
   },
   "GET /api/v2/messages/{id} [with its blocks] trees": {
     "cold": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 19
     },
     "warm": {
-      "statements": 22,
+      "statements": 20,
       "round_trips": 10
     }
   },
@@ -3445,29 +3445,29 @@
   },
   "GET /api/v2/reference-targets": {
     "cold": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 6
     },
     "not modified": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     },
     "warm": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     }
   },
   "GET /api/v2/reference-targets trees": {
     "cold": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 6
     },
     "not modified": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     },
     "warm": {
-      "statements": 8,
+      "statements": 6,
       "round_trips": 3
     }
   },

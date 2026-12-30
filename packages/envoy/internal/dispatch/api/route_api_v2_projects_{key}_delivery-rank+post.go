@@ -21,7 +21,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank},
+		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank, store.OwnerReadsIssueEligibility},
 		Method:     http.MethodPost,
 		Pattern:    "/projects/{key}/delivery-rank",
 		Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

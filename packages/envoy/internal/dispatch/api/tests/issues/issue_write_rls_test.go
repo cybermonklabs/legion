@@ -289,6 +289,17 @@ func TestAnIssueCreateRefusesAHiddenTargetInTheOrderOfAMissingOne(t *testing.T) 
 func TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain(t *testing.T) {
 	for _, mode := range []string{"ordinary", "body-named-session"} {
 		t.Run(mode, func(t *testing.T) {
+			calls := []struct {
+				method, path, event string
+				body                map[string]any
+			}{
+				{http.MethodPatch, "/api/v1/issues/PUB-1", "issue.updated", map[string]any{"title": "Renamed visible issue"}},
+				{http.MethodPut, "/api/v2/issues/PUB-1/state", "issue.updated", map[string]any{"state": "backlog", "reason": "It waits."}},
+				{http.MethodPost, "/api/v1/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
+				{http.MethodDelete, "/api/v1/issues/PUB-1/claim", "issue.released", map[string]any{}},
+				{http.MethodPut, "/api/v2/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
+				{http.MethodDelete, "/api/v2/issues/PUB-1/claim", "issue.released", map[string]any{}},
+			}
 			var authorizedAncestors [][]string
 			for _, authorized := range []bool{true, false} {
 				t.Run(fmt.Sprintf("ancestor-visible=%t", authorized), func(t *testing.T) {
@@ -300,17 +311,7 @@ func TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain(t *testing.T) {
 					apitest.SeedExec(t, database, "seed hidden blocker", `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
 					mounted, writer := newIssueAncestorWriter(t, database, mode, authorized)
 					requireIssueAncestorViewer(t, mounted, writer, authorized, []string{"PRIV-2", "PRIV-1"})
-					for index, call := range []struct {
-						method, path, event string
-						body                map[string]any
-					}{
-						{http.MethodPatch, "/api/v1/issues/PUB-1", "issue.updated", map[string]any{"title": "Renamed visible issue"}},
-						{http.MethodPut, "/api/v2/issues/PUB-1/state", "issue.updated", map[string]any{"state": "backlog", "reason": "It waits."}},
-						{http.MethodPost, "/api/v1/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
-						{http.MethodDelete, "/api/v1/issues/PUB-1/claim", "issue.released", map[string]any{}},
-						{http.MethodPut, "/api/v2/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
-						{http.MethodDelete, "/api/v2/issues/PUB-1/claim", "issue.released", map[string]any{}},
-					} {
+					for index, call := range calls {
 						response := mounted.Serve(t, writer.Request(t, call.method, call.path, call.body))
 						apitest.RequireTaken(t, call.method+call.path, response, http.StatusOK)
 						if !authorized && strings.Contains(response.Body.String(), "PRIV-") {
@@ -364,7 +365,7 @@ func TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain(t *testing.T) {
 						}
 					}
 				})
-				if authorized && len(authorizedAncestors) != 5 {
+				if authorized && len(authorizedAncestors) != len(calls) {
 					t.Fatal("authorized counterpart did not complete every issue and claim write")
 				}
 			}

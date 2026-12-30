@@ -61,7 +61,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
-		case oldest > 0 && seq < oldest-1, spec.classes().Reads == ViewReadsLegion:
+		case oldest > 0 && seq < oldest-1, spec.reader != nil && spec.classes().Reads == ViewReadsLegion:
 		default:
 			held = &frame.Resume.Revs
 		}

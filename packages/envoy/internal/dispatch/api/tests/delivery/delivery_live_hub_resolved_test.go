@@ -5,13 +5,16 @@ package delivery_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -408,5 +411,41 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			t.Parallel()
 			row.run(t)
 		})
+	}
+}
+
+func TestTheTimelineKeepsAPriorityInheritedFromAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewHubRig(t, nil)
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.RequireTaken(t, "make a second project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "HID", "name": "Hidden"}, "alice"), http.StatusCreated)
+	parent := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"project": "HID", "title": "Checkout fails for every cart", "priority": 1})
+	child := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Drain the cart queue", "parent": parent})
+	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-time.Hour), child))
+	testserver.SeedMember(t, rig.Database, rig.Deps, "limited@example.com", "restricted", "HUB")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "full@example.com", "full", "")
+	server := api.DeliveryHubServerForTest(rig.Hub)
+	for login, from := range map[string]*string{"full@example.com": &parent, "limited@example.com": nil} {
+		caller := model.BrowserActor(login)
+		viewer, err := api.ServerViewerOfForTest(server, t.Context(), caller)
+		if err != nil {
+			t.Fatalf("read the projects %s sees: %v", login, err)
+		}
+		caller.Viewer = &viewer
+		frame := testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "priority=P1"))
+		frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(server).Epoch(), viewer.Sees
+		conn := testserver.NewFakeLiveConn()
+		rig.Hub.Subscribe(conn, frame)
+		var timeline struct {
+			PRs []delivery.DeliveryPRView `json:"prs"`
+		}
+		if body := conn.Snapshot(t, "t").Body; json.Unmarshal(body, &timeline) != nil || len(timeline.PRs) != 1 {
+			t.Errorf("%s reads the pull requests of P1 %s, want the one of %s", login, body, child)
+			continue
+		}
+		if pr := timeline.PRs[0]; pr.Priority == nil || *pr.Priority != "P1" || !reflect.DeepEqual(pr.PriorityFrom, from) {
+			t.Errorf("%s reads %s at the priority %v from %v, want P1 from %v", login, child, pr.Priority, pr.PriorityFrom, from)
+		}
 	}
 }
