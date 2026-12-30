@@ -297,7 +297,7 @@ func TestTheDeliveryRankFunctionsChangeOwnerBesideHeldTables(t *testing.T) {
 func TestAnUpgradeAfterADeliveryRankRollbackAppliesTheMigrationAgain(t *testing.T) {
 	t.Parallel()
 	for script, applied := range map[string]string{
-		"20261228185300_rank_revision_readers":        `select to_regprocedure('public.dispatch_issue_rank_revision(text)') is not null`,
+		"20261228185300_rank_revision_readers":        `select coalesce((select prosrc like '%unnest(subjects)%' from pg_proc where oid = to_regprocedure('public.dispatch_read_issue_rank_revisions(text[])')), false)`,
 		"20261229063508_delivery_rank_trigger_owners": `select prosecdef from pg_proc where oid = 'public.delivery_rank_queue_inputs()'::regprocedure`,
 	} {
 		t.Run(script, func(t *testing.T) {

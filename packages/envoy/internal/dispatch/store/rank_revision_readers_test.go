@@ -121,6 +121,16 @@ func TestTheRankReadersAnswerWhatTheReaderSees(t *testing.T) {
 	} {
 		reader.wantRevisions(t, tx, reader.name, reader.issues, reader.projects)
 	}
+	for asked, want := range map[string]string{
+		`array['PUB-1', 'PRIV-1', 'PUB-1', null]`: "PUB-1:41 PUB-1:41",
+		`array[]::text[]`:                         "",
+		`null`:                                    "",
+	} {
+		var listed string
+		if err := member.read(t, tx, `select coalesce(string_agg(issue_key || ':' || revision, ' '), '') from public.dispatch_issue_rank_revisions(`+asked+`)`, &listed); err != nil || listed != want {
+			t.Errorf("a member reads the list %s as %q: %v, want %q", asked, listed, err, want)
+		}
+	}
 	rankReadersExec(t, tx, `update projects set visibility = 'public' where key = 'PRIV'`)
 	rankReadersExec(t, tx, `update delivery_rank_project_revisions set revision = 99 where project_key = 'PRIV'`)
 	member.wantRevisions(t, tx, "a member while nothing is private", "PUB-1:41 PUB-2:0 PRIV-1:97", "PUB:43 ZERO:0 PRIV:99")

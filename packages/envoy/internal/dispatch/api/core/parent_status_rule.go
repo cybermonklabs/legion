@@ -476,7 +476,7 @@ type ParentStatusConflict struct {
 type parentStatusConflictIssue struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
-	Status   string `json:"status"`
+	Status   string `json:"status" closedset:"issue_status"`
 	Relation string `json:"relation"`
 	of       string
 	reason   string

@@ -478,7 +478,15 @@ var EveryReaderForTest = EveryReader
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-var FootnoteParseOfForTest = footnoteParseOf
+func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	if err != nil {
+		panic(err)
+	}
+	return parse
+}
+
+var NestedBlocksForTest = nestedBlocks
 
 func GitHubSnippetFilesComparedForTest(v *GitHubSnippetFiles) *func() { return &v.compared }
 

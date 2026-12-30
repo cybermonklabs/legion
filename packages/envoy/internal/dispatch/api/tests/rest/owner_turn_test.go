@@ -122,7 +122,10 @@ func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	}))
 	requireOneStands := func(when string) {
 		t.Helper()
-		count := process.awaitPlaces(t, "each writer of the busy issue to wait somewhere", waiting...)
+		count := testwait.Until(t, "one writer of the busy issue to stand at the lock and each other one to wait somewhere", func() (turnCount, bool) {
+			count := process.count(t, waiting)
+			return count, len(count.Running) == 0 && count.AtLock >= 1
+		})
 		if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != writers-1 {
 			t.Errorf("%s, of %d writers behind another process's lock, %s; want 1 at the lock and %d in memory", when, writers, count, writers-1)
 		}

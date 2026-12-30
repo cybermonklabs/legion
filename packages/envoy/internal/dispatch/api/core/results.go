@@ -81,6 +81,7 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -151,7 +152,15 @@ func (s *Server) discoverIssueChecks(
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
@@ -165,6 +174,9 @@ func (s *Server) discoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err

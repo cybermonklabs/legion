@@ -346,8 +346,14 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 	if len(snapshot) == 0 {
 		return result, nil
 	}
+	schema := pmdoc.ServedSchema()
 	s.taskProgressTest.count(ctx, result.keys)
-	written, remaining, err := s.publishTaskProgress(ctx, s.countTaskProgress(snapshot))
+	counted := s.countTaskProgress(snapshot)
+	if schemaMovedFrom(schema) != nil {
+		result.remaining = true
+		return result, nil
+	}
+	written, remaining, err := s.publishTaskProgress(ctx, counted)
 	if err != nil {
 		return result, err
 	}
