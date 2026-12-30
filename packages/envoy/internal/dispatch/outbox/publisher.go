@@ -43,7 +43,6 @@ const (
 	// listener can still have a message stored there by a stream update, until the host's
 	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
-	documentTopicPrefix = dispatchTopicPrefix + "document."
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention still being sent to that session (sendState waiting): long enough for the relay that
 	// holds the send to settle it, short enough that the copy follows a failed send promptly.
@@ -887,7 +886,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		switch {
 		case dest.intent != nil:
 			if role := intentRole(*dest.intent); role != "" {
-				key = contracts.RoleTopicPrefix + role
+				key = contracts.RoleTopic(role)
 			}
 		case dest.role != "":
 			key = subjectnames.OldForm(dest.subject)
@@ -1941,7 +1940,7 @@ func addRoute(d *destinations, route *string) error {
 }
 
 func (d *destinations) addRole(role, label, id, reason string) {
-	dest := destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id, role: role, reason: reason}
+	dest := destination{subject: contracts.RoleTopic(role), label: label, id: id, role: role, reason: reason}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 }
@@ -2587,11 +2586,11 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
 		}
-		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
+		topic = contracts.DispatchDocumentSubject(event.Project, slug, event.Type)
 	} else if event.IssueKey != nil {
 		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
-		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
+		topic = contracts.DispatchProjectSubject(event.Project, event.Type)
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
