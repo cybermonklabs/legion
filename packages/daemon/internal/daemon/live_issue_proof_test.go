@@ -188,11 +188,6 @@ func (p *liveIssueProof) waitFor(what string, want func(api.Issue) bool) api.Iss
 	return last
 }
 
-func (p *liveIssueProof) push(to string) {
-	p.t.Helper()
-	p.github.head(to)
-}
-
 type liveSession struct {
 	p          *liveIssueProof
 	token      claim.Token
@@ -329,7 +324,6 @@ type liveGitHub struct {
 	reviews           githubReviews
 	mu                sync.Mutex
 	sha               string
-	conflicting       bool
 }
 
 func (p *liveIssueProof) serveGitHub(g *liveGitHub) {
@@ -343,12 +337,6 @@ func (g *liveGitHub) head(sha string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sha = sha
-}
-
-func (g *liveGitHub) conflicts(yes bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.conflicting = yes
 }
 
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -371,7 +359,7 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
+	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, true, g.mergeState)}
 	if g.reportEmptyChecks {
 		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
 			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
@@ -408,7 +396,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": g.base})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
-			"number": g.number, "state": "open", "mergeable": !g.conflicting,
+			"number": g.number, "state": "open", "mergeable": true,
 			"base": map[string]string{"ref": g.base, "sha": liveBaseSHA},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
 		}
@@ -477,19 +465,4 @@ func liveBatchNode(number int, head, branch, base string, mergeable bool, state 
 		node["mergeStateStatus"] = strings.ToUpper(state)
 	}
 	return node
-}
-
-func (c *liveSession) moveBack(to phase.Phase, reason string) (int, api.Failure) {
-	t := c.p.t
-	t.Helper()
-	status, body := c.p.d.request(http.MethodPost, "/legion/v1/phase/backward",
-		api.PhaseBackwardRequest{GrantID: c.grant(), To: to, Reason: reason}, false)
-	if status == http.StatusOK {
-		return status, api.Failure{}
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(body, &failure); err != nil {
-		t.Fatalf("decode the %s's refused backward move %s: %v", c.role, body, err)
-	}
-	return status, failure
 }
