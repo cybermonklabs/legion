@@ -231,7 +231,8 @@ test("surfaces prepare at the same time, read only, with their own last preparat
 });
 
 // Fails if a surface that needs no store replica starts again from an empty checkpoint when the
-// replica check cannot vouch for its stored read, or if one such step spares its whole surface.
+// replica check cannot vouch for its stored read, or if one such step, first or last, spares its
+// whole surface.
 test("only a surface whose every step needs no store replica keeps its checkpoint when its stored read is unverified", async () => {
   const model = openModel(":memory:", migrations);
   const errors = quiet();
@@ -241,6 +242,7 @@ test("only a surface whose every step needs no store replica keeps its checkpoin
       step("a"),
       step("b"),
       step("c"),
+      step("d"),
     ]);
     const seen: Record<string, { last: string | null; reset: boolean | undefined }[]> = {};
     const watch = (surface: string, needsStoreReplica?: false): RefreshStep => ({
@@ -257,7 +259,7 @@ test("only a surface whose every step needs no store replica keeps its checkpoin
     await prepareSurfaces(
       model.db,
       surfaceGenerationRead(model.db, "experiment_memberships"),
-      [watch("a", false), watch("b"), watch("c", false), watch("c")],
+      [watch("a", false), watch("b"), watch("c", false), watch("c"), watch("d"), watch("d", false)],
       { ...cut(2), previous: null },
       signal(),
       5_000,
@@ -267,6 +269,10 @@ test("only a surface whose every step needs no store replica keeps its checkpoin
       a: [{ last: first.id, reset: false }],
       b: [{ last: null, reset: true }],
       c: [
+        { last: null, reset: true },
+        { last: null, reset: true },
+      ],
+      d: [
         { last: null, reset: true },
         { last: null, reset: true },
       ],

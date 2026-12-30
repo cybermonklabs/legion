@@ -152,11 +152,12 @@ export interface RefreshStep {
   needsPullCredits?: true;
   /**
    * Set to false when the surface's data comes from neither the store nor the core's store data,
-   * so the store's replica status says nothing about it: a recovered store source does not reset
-   * its checkpoint, it keeps no pending store source, and at each publication with a replica
-   * check its stored read, kept or not, counts as verified. The record qualifies: its data is
-   * MLflow's readings, and the core's memberships only choose which experiments are read. A
-   * surface needs no replica only when every one of its steps sets this.
+   * so the store's replica status says nothing about it. Then a stored read that the replica check
+   * has not verified does not reset its checkpoint, the surface keeps no pending store source, and
+   * at each publication with a replica check its stored read, when it has one and no unverified
+   * history, counts as verified. The record qualifies: its data is MLflow's readings, and the
+   * core's memberships only choose which experiments are read. A surface needs no replica only
+   * when every one of its steps sets this.
    */
   needsStoreReplica?: false;
   /**

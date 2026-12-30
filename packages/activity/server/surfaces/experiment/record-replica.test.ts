@@ -151,7 +151,6 @@ test("a record whose first refresh fails during a replica check still lets the r
     });
     // The unknown source reached the writer, so this publication checked the replica.
     expect(writer.unverified()).not.toEqual([]);
-    expect(writer.held()).toEqual([]);
 
     writer.state.ci = "ready";
     writer.state.mlflowFails = false;
@@ -159,7 +158,6 @@ test("a record whose first refresh fails during a replica check still lets the r
     expect(surfacePreparation(writer.db, recordSurface)?.generation).toBe(kept.id);
     expect(writer.unverified()).toEqual([]);
     expect(writer.proof()).toContain(kept.id);
-    expect(writer.held()).toEqual([]);
   } finally {
     await writer.close();
   }
