@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1Issues = core.DeclareRoute(core.RouteDecl{
@@ -62,6 +63,7 @@ var routePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
 		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
+	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).createIssue(arg0, arg1)
 	},
