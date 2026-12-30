@@ -1,0 +1,17 @@
+# service-end-pane-registration-asks-nothing: a pane is registered without a question for the end of the pod or the account that registers it.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_panes_registration_by_a_pod
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_panes_registration_by_a_pod
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_panes_registration_by_an_account
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_panes_registration_by_an_account
+--- a/packages/envoy/internal/cipher/oauthstore/pane_sessions.go
++++ b/packages/envoy/internal/cipher/oauthstore/pane_sessions.go
+@@ -115,7 +115,7 @@
+ 	}
+ 	defer func() { _ = tx.Rollback(ctx) }()
+ 	var stored PaneSessionRegistration
+-	err = serviceends.Admit(ctx, tx, registrant.Origin)
++	err = serviceends.Admit(ctx, tx)
+ 	if err == nil {
+ 		stored, err = s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+ 	}

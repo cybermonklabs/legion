@@ -1,0 +1,15 @@
+# service-end-login-at-the-databases-level: a login runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_pods_login
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_machines_login
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -227,7 +227,7 @@
+ }
+ 
+ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.UUID, error) {
+-	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.Store.Pool.Begin(ctx)
+ 	if err != nil {
+ 		return uuid.Nil, err
+ 	}

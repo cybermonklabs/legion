@@ -1,0 +1,18 @@
+# service-end-enrollment-forgets-its-login: a launcher whose pod or account has ended enrolls a runtime.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/an_enrollment_of_another_runtime_by_the_pods_launcher
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/an_enrollment_of_another_runtime_by_the_pods_launcher
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_session_of_a_machines_launcher
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_session_of_a_machines_launcher
+# must fail: TestAnOlderReleasesRowOfAnEndedPodGivesNothing
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -66,7 +66,7 @@
+ 
+ func (s *Service) admitCreate(ctx context.Context, tx pgx.Tx, cred Credential, in Enrollment) error {
+ 	live, err := s.admitLogin(ctx, tx, cred.ID, func(login serviceends.Origin) []serviceends.Origin {
+-		return []serviceends.Origin{login, runtimeOrigin(in.Kind, in.RuntimeID)}
++		return []serviceends.Origin{runtimeOrigin(in.Kind, in.RuntimeID)}
+ 	})
+ 	if err == nil && !live {
+ 		return ErrUnauthenticated

@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var ErrActorBindingUnavailable = errors.New("actor binding is absent, ended or conflicts with a registered generation")
@@ -37,13 +39,15 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 
 // RegisterActorBinding stores the registrar's grant and takes the session name for holder in
 // the same transaction, including on an exact retry. It returns any displaced live holder.
-func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
+func (s *Store) RegisterActorBinding(ctx context.Context, from serviceends.Origin, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	defer s.Rollback(ctx)
-	// The live-session index serializes simultaneous registrations, including the first one.
+	if err := s.Admit(ctx, from); err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+	}
 	db := s.db(ctx)
 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
@@ -53,7 +57,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
@@ -125,7 +128,6 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	db := tx
-	// An ended row also fences a first registration that has not committed or has not arrived.
 	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
 		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
 		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
@@ -141,7 +143,6 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	if err != nil {
 		return err
 	}
-	// This statement starts after the lock, so it sees tokens a concurrent mint committed.
 	if _, err := db.Exec(ctx, `update oauth_access_tokens set active = false where signature in (
 		select signature from oauth_actor_access_tokens where binding_id = $1
 	)`, id); err != nil {

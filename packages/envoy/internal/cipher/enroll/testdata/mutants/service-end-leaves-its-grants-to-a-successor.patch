@@ -1,0 +1,14 @@
+# service-end-leaves-its-grants-to-a-successor: an end keeps the grants of an ended pod for the next pod of its session.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/a_pod's_own_enrollments,_in_each_slot_and_state
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -145,7 +145,7 @@
+ 		}
+ 	}
+ 	for _, id := range enrollments {
+-		if _, err := s.endEnrollment(ctx, tx, id, end.By, "enrollment.revoked", endedReason, endTerminal); err != nil {
++		if _, err := s.endEnrollment(ctx, tx, id, end.By, "enrollment.revoked", endedReason, endMayCarry); err != nil {
+ 			return Inspection{}, fmt.Errorf("enroll: end an enrollment of an ended pod: %w", err)
+ 		}
+ 	}

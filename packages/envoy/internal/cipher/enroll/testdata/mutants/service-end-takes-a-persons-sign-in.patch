@@ -1,0 +1,14 @@
+# service-end-takes-a-persons-sign-in: an end of a machine's account retires the login of a person who signed in on the machine.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/each_login_of_an_account
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -20,7 +20,7 @@
+ func (s *Service) loginOrigin(subject *string, podUID string, expires time.Time) serviceends.Origin {
+ 	var account string
+ 	if subject != nil && podUID == "" {
+-		if read := s.Subjects.ReadSubject(*subject); read.Kind == identity.SubjectMachine {
++		if read := s.Subjects.ReadSubject(*subject); read.Kind == identity.SubjectMachine || read.Kind == identity.SubjectSignIn {
+ 			account = read.Account.Address
+ 		}
+ 	}

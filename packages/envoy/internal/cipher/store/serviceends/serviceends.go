@@ -27,7 +27,8 @@ const (
 	// KindAccount is the kind of an end whose record is the address of a Google account.
 	KindAccount = "service"
 
-	googleTokenLife = time.Hour
+	// GoogleTokenLife is how long an identity token of Google lives at most.
+	GoogleTokenLife = time.Hour
 )
 
 // ErrEnded refuses a right to a caller whose pod or account has ended.
@@ -62,7 +63,7 @@ type End struct {
 // approved. A Google token lives for an hour at most, and skew more by its verifier's clock, so its login
 // counts as made that long before expires: never later than its token was.
 func LoginOrigin(account, podUID string, expires time.Time, skew time.Duration) Origin {
-	return Origin{Pod: podUID, Account: account, Issued: expires.Add(-googleTokenLife - skew)}
+	return Origin{Pod: podUID, Account: account, Issued: expires.Add(-GoogleTokenLife - skew)}
 }
 
 // EndedSQL is the SQL condition that an authority has ended. pod, account and issued are the SQL expressions
