@@ -67,6 +67,15 @@ interface SentRead {
   readonly at: number;
 }
 
+interface OpenRead extends SentRead {
+  readonly couldWin: readonly number[];
+}
+
+interface Find {
+  readonly epoch: bigint;
+  readonly by: readonly number[];
+}
+
 interface SentRelease {
   readonly call: number;
   readonly at: number;
@@ -109,7 +118,9 @@ export interface Lease {
   readonly heard: Heard;
   readonly over: bigint;
   readonly claims: readonly SentClaim[];
-  readonly reads: readonly SentRead[];
+  readonly lastClaim: number;
+  readonly finds: readonly Find[];
+  readonly reads: readonly OpenRead[];
   readonly releases: readonly SentRelease[];
   readonly tried: { readonly epoch: bigint; readonly call: number } | undefined;
   readonly lastCall: number;
@@ -175,6 +186,8 @@ export function newLease(me: Lease["me"]): Lease {
     heard: { epoch: 0n, after: 0, by: 0 },
     over: 0n,
     claims: [],
+    lastClaim: 0,
+    finds: [],
     reads: [],
     releases: [],
     tried: undefined,
@@ -431,9 +444,10 @@ export function sent(
   switch (verb) {
     case "read": {
       const read = { call: number, at: now };
+      const open = { ...read, couldWin: couldWin(lease) };
       return {
         ...next,
-        reads: lease.endedAfter === undefined ? [read] : [...lease.reads, read],
+        reads: lease.endedAfter === undefined ? [open] : [...lease.reads, open],
         lastRead: read,
       };
     }
@@ -449,6 +463,8 @@ export function sent(
         .filter((claim) => !isYoung(claim) && canStillWin([claim], lease.lookedAt, END_MARGIN_MS))
         .at(-1);
       const claims = lease.claims.filter(isYoung);
+      const isKept = (one: number) => claims.some(({ call }) => call === one);
+      const finds = lease.finds.filter(({ by }) => by.every(isKept));
       if (old !== undefined) claims.unshift({ ...old, isOpen: false, isOld: true });
       const isCounted = word.isAnswered && claim?.isAfterLoss;
       return {
@@ -457,6 +473,8 @@ export function sent(
           ...claims,
           { call: number, at: now, word: word.number, isOpen: true, isSettled: false },
         ],
+        lastClaim: number,
+        finds,
         claim: claim && { ...claim, isAfterLoss: false },
         streak: isCounted ? { length: streak.length + 1, at: now } : streak,
         claimedAt: now,
@@ -511,12 +529,18 @@ export function claimAnswered(
 ): LeaseChange {
   const claim = before.claims.find((one) => one.call === call);
   if (claim === undefined) return concluded(before, now, random);
-  const isOfWord = isWanted(before) && claim.word === before.word.number;
-  const settled: Lease = {
+  const without: Lease = {
     ...answered(before, call, "claim"),
     claims: before.claims.filter((one) => one !== claim),
-    claim: before.claim !== undefined && call > before.claim.after ? undefined : before.claim,
     rightsAt: claim.at - before.rightsAt >= CLAIM_CAN_ARRIVE_MS ? NEVER : before.rightsAt,
+  };
+  const left = settledBy(without, findsAfter(before.finds, call, answer));
+  const isRefusal = answer.result === "refused" && answer.reason === "held_by_other";
+  if (isRefusal && call < before.lastClaim) return overtaken(left, call, now, random);
+  const isOfWord = isWanted(before) && claim.word === before.word.number;
+  const settled: Lease = {
+    ...left,
+    claim: before.claim !== undefined && call > before.claim.after ? undefined : before.claim,
   };
   const { word } = settled;
   const lease = isOfWord ? { ...settled, word: { ...word, isAnswered: true } } : settled;
@@ -532,8 +556,13 @@ export function claimAnswered(
     return holds(told(proved), call, epoch, now, random);
   }
   if (answer.reason === "not_allowed") return notAllowed(lease, call, now, random);
-  if (!counts(lease, call)) return concluded(uncounted, now, random);
+  if (!counts(lease, call)) return overtaken(uncounted, call, now, random);
   return heldByOther(told(hears(lease, call)), answer.holder ?? undefined, now, random, true);
+}
+
+function overtaken(lease: Lease, call: number, now: number, random: () => number): LeaseChange {
+  const wasOurs = epochOf(lease) !== undefined && call > lease.heard.after;
+  return wasOurs ? superseded(lease, call, now, random) : concluded(lease, now, random);
 }
 
 function told(lease: Lease): Lease {
@@ -573,7 +602,8 @@ export function readAnswered(
   const own = epochOf(lease);
   const isOurs = isHeldBy(lease.me, holder);
   const known = isOurs ? { ...lease, wasHeld: true } : lease;
-  const isStale = epoch < lease.over || (own !== undefined && epoch < own);
+  const isOlder = epoch === lease.heard.epoch && call < lease.heard.by;
+  const isStale = epoch < lease.over || (own !== undefined && epoch < own) || isOlder;
   if (isStale) return concluded(known, now, random);
   if (holder === null || (isOurs && holder.handed_back)) {
     const free = hears(endBlind(known, call, "nobody"), call, epoch);
@@ -587,21 +617,37 @@ export function readAnswered(
   const named = endBlind(known, call, "ours");
   if (epoch === own) return holds(named, call, epoch, now, random);
   const isClaimed = isWanted(lease) && !lease.isRefused;
-  const claims = settledBy(lease.claims, before.lookedAt, call, marginOf(lease));
+  const isOut = (one: number) => lease.claims.some((claim) => claim.call === one);
+  const by = lease.lastClaim > call ? [] : read.couldWin.filter(isOut);
   const claim = isClaimed ? { at: now, after: lease.lastCall, isAfterLoss: false } : undefined;
-  return holds({ ...named, claims, claim }, call, epoch, now, random);
+  const found = settledBy({ ...named, claim }, [...lease.finds, { epoch, by }]);
+  return holds(found, call, epoch, now, random);
 }
 
-function settledBy(
-  claims: readonly SentClaim[],
-  lookedAt: number,
-  read: number,
-  marginMs: number
-): readonly SentClaim[] {
-  const out = claims.filter((claim) => canStillWin([claim], lookedAt, marginMs));
-  const [only] = out;
-  if (only === undefined || only.isOld || out.length > 1 || only.call > read) return claims;
-  return claims.map((claim) => (claim === only ? { ...claim, isSettled: true } : claim));
+function couldWin({ claims, lookedAt }: Lease): readonly number[] {
+  const out = claims.filter((claim) => canStillWin([claim], lookedAt, END_MARGIN_MS));
+  return out.some(({ isOld }) => isOld) ? [] : out.map(({ call }) => call);
+}
+
+function findsAfter(
+  finds: readonly Find[],
+  call: number,
+  answer: Definite<RoleClaimAnswer>
+): readonly Find[] {
+  const named = answer.result === "held" ? answer.holder_epoch : undefined;
+  return finds
+    .filter(({ epoch, by }) => epoch !== named || !by.includes(call))
+    .map(({ epoch, by }) => ({ epoch, by: by.filter((one) => one !== call) }));
+}
+
+function settledBy(lease: Lease, finds: readonly Find[]): Lease {
+  const won = finds.filter(({ by }) => by.length === 1).flatMap(({ by }) => by);
+  const isWon = ({ call }: SentClaim) => won.includes(call);
+  return {
+    ...lease,
+    finds: finds.filter(({ by }) => by.length > 1),
+    claims: lease.claims.map((claim) => (isWon(claim) ? { ...claim, isSettled: true } : claim)),
+  };
 }
 
 function endBlind(lease: Lease, read: number, holder: Known["kind"]): Lease {

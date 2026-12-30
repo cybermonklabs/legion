@@ -10,6 +10,18 @@ export type Order = readonly OrderEvent[];
 
 const HELD: Order = ["want", "claim served"];
 const HANDLED: Order = [...HELD, "handled"];
+const PASSED_ON: Order = [...HELD, "other takes", "push", "read served"];
+const ASKED: Order = ["ask", "time", "read served"];
+
+const LATE_ANSWERS: readonly Order[] = [
+  ["other takes", "want", "claim arrives", "time"],
+  [...HELD, "want", "time", "claim newest arrives", "other takes"],
+  [...PASSED_ON, "beat", "read arrives", "other takes", "want", "time"],
+];
+const TWO_CLAIMS: readonly Order[] = [
+  ["want", "time", "release", "ends"],
+  ["want", ...ASKED, "claim answer lost", ...ASKED, "release"],
+];
 
 const STARTS: readonly Order[] = [
   [],
@@ -31,7 +43,7 @@ const STARTS: readonly Order[] = [
   [...HANDLED, "take blind", "release"],
   [...HANDLED, "receipt served", "release", "release served", "beat"],
   [...HELD, "other takes"],
-  [...HELD, "other takes", "push", "read served"],
+  PASSED_ON,
   [...HANDLED, "other takes", "take blind", "receipt served", "release"],
   [...HELD, "connection", "leases are lost", "claim arrives", "push"],
   ["earlier process holds", ...HELD],
@@ -42,8 +54,8 @@ const STARTS: readonly Order[] = [
   [...HELD, "rights go", "claim served"],
 ];
 
-export const EARLY_STARTS = STARTS.slice(0, 14);
-export const LATER_STARTS = STARTS.slice(14);
+export const EARLY_STARTS = [...STARTS.slice(0, 14), ...TWO_CLAIMS];
+export const LATER_STARTS = [...STARTS.slice(14), ...LATE_ANSWERS];
 
 export interface OrderSearch {
   readonly orders: number;

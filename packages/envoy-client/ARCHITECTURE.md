@@ -127,7 +127,7 @@ The lease imports nothing of the hand-over: `step` tells it in `Beside` whether 
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 28 starts, half of the starts each, on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 33 starts, about half of the starts each, on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
 Their judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
 They end the program with the same `endTimes` and `hasEnded` as `RoleMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
@@ -168,11 +168,12 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 
 | Fact | What alone changes it |
 | --- | --- |
-| The host's last word, with a number | A new word. The answer to a claim that went out for that number ends it, and so does `not_allowed`, whichever call brings it |
+| The host's last word, with a number | A new word. The answer to a claim that went out for that number ends it, but a `held_by_other` only where no later claim has gone out. `not_allowed` ends it, whichever call brings it |
 | Each claim that is out, from the moment it is sent | Its own definite answer, or a `read` that settles it. `unavailable` is no answer: the service can have stored the claim all the same |
+| The claims of which one has won an epoch that a `read` has named | The definite answer of one of them, which takes that claim out. If that answer names the same epoch, nobody can say any more who won it, and the fact goes |
 | Each release that is out, and that one went out for this epoch | An answer that ends the epoch, or a later claim that is answered `held` |
-| Who has the role, as the service said last | An answer that counts. One with an epoch counts if none before had a higher one. One without counts only if its call went out after the library first heard of the newest epoch, and after each call that has said something of the holder since |
-| The highest epoch that is over | It only rises, and no answer makes a hold of it again |
+| Who has the role, as the service said last | An answer that counts. One with a higher epoch than any before counts, however old its call. One with the newest epoch counts only if its call went out after each call that has said something of the holder since. One without an epoch counts only if its call also went out after the library first heard of the newest epoch. A `held_by_other` for a claim that a later claim has followed never counts |
+| The highest epoch that is over | It only rises, and no answer makes a hold of it again. A `held_by_other` for a claim that went out during a hold ends the epoch of that hold, whether it counts or not |
 | The rights refuse the role | New rights alone. The mode of a release is a fact of its own: a refusal makes it `release`, and a hand-back after that counts again |
 | Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
@@ -189,10 +190,21 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   A `read` goes beside it after a `superseded`, and a `read` or a release does while the program ends.
   A claim that waits behind a call has not gone out, so it cannot win and nothing waits for it.
 
-- A claim that went out can win until it is settled: by its own answer, by a `read` that went out at least 5 seconds later (10 at the end of the program), or, where it is the only one, by a `read` that names a new epoch of this session.
+- A claim that went out can win until it is settled: by its own answer, by a `read` that went out at least 5 seconds later (10 at the end of the program), or by a `read` that names a new epoch of this session which only this claim can have won.
   `release` answers `taken` only then.
+  Only this claim can have won it where no claim went out between that `read` and its answer, and where each other claim that could still win when the `read` went out has an answer of its own that names another epoch or none.
+  That answer can come before the answer to the `read` or after it.
+  For this count a claim can still win until a `read` from at least 10 seconds after it has been answered, also before the program ends.
+  A `read` that is answered later takes no claim out of the count: that a claim is too old to win does not say that it has not won this epoch.
   When another claim goes out, requests older than 12 minutes leave the wire, but the newest unsettled one stays as the doubt for them all.
   That entry settles by a later look alone, never by the rule for a single claim's newly named epoch.
+
+- A `held_by_other` for a claim that a later claim has followed does not say who has the role, since it names no epoch and the later claim can still win.
+  So it ends no wish of the host and brings no `lost`.
+  But where the session held its epoch when the refused claim went out, another one had the role after that, and no epoch comes back.
+  So that epoch is over, and the library asks `read` at once, as after a `superseded`.
+  Else the host would believe in its hold until the next heartbeat.
+  The refusal of the last claim does the same where a later `read` was answered first and named the hold.
 
 - An epoch of this session that is not over is a whole hold, however the library heard of it.
   Where the host wants the role, it hears `held`, its mail is read, and a soft claim follows, so that the service knows where to push.
@@ -220,7 +232,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - A wait cannot be made without the time that ends it.
   A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
-  One of more than a day counts as a day, so that no single answer can stop a role for good.
+  The whole wait is at most a day, including its random part, so that no single answer can stop a role for good.
 
 - Each call to the service counts its own time without an answer.
   An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
@@ -256,7 +268,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   It looks on each new connection too, where no claim goes, since one that breaks every 80 seconds never comes to a regular heartbeat.
   After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
 
-- What the host has handled is owed until its receipt is answered or an answer names another holder.
+- What the host has handled is owed until its receipt is answered or an answer that counts names another holder.
   The word that an epoch is over says nothing about a message, so its receipt goes again under the next epoch of this session.
   Once the program ends, no claim goes out any more.
   Where something is owed, or the host has let the role go, a `read` goes at once and again each second, as long as the library does not know who has the role or a claim can still win.
