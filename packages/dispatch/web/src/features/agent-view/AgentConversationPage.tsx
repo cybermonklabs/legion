@@ -37,6 +37,7 @@ import {
   linkHoverText,
   linkText,
   liveDotBg,
+  pressClearance,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
@@ -268,6 +269,7 @@ export function AgentConversationPage({
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
   const [contextOpen, setContextOpen] = useState(false);
+  if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
@@ -439,7 +441,7 @@ export function AgentConversationPage({
   const top = (
     <>
       <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1"
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 ${pressClearance}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">

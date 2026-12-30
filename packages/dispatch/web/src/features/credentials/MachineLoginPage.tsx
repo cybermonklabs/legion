@@ -8,7 +8,7 @@ import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
@@ -99,6 +99,7 @@ export function MachineLoginPage(): ReactNode {
 
   const lookup = useKeyedWrite<RecordResponse, string>({
     inline: true,
+    stored: false,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
     onSuccess: (lookedUp) =>
@@ -121,6 +122,7 @@ export function MachineLoginPage(): ReactNode {
         bounds
       ),
     inline: true,
+    stored: false,
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
@@ -154,6 +156,7 @@ export function MachineLoginPage(): ReactNode {
     write: (_variables, bounds) =>
       api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
     inline: true,
+    stored: false,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
@@ -197,7 +200,7 @@ export function MachineLoginPage(): ReactNode {
   return (
     <section className="space-y-6">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
-      <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
+      <form className={`flex flex-wrap items-end gap-3 ${pressClearance}`} onSubmit={submit}>
         <Field
           label="Code shown on the machine"
           {...(lookup.isError ? { describedBy: lookupErrorId } : {})}

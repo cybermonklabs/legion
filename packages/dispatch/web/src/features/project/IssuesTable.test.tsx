@@ -679,9 +679,7 @@ test("a partially refused batch keeps selection and identifies the writes alread
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" }).getAttribute("data-moved")).toBe(
     "true"
   );
@@ -1157,18 +1155,28 @@ test("x selects the focused issue and the bar is told, in the order the table li
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.keyboard("j");
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   await user.keyboard("j");
   await user.keyboard("x");
   expect(readSelectedIssues()).toEqual(["CORE-1", "CORE-2"]);
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
-    false
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
+});
+
+test("a click that moves no focus, as Safari makes it, on the one marked row's checkbox takes the focus from the bar it closes", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2")]);
+  const box = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  await user.click(box);
+  const clear = screen.getByRole("button", { name: "Clear selection" });
+  act(() => clear.focus());
+  expect(document.activeElement).toBe(clear);
+  act(() => box.click());
+  expect(box).not.toBeChecked();
+  expect(clear.isConnected).toBe(false);
+  expect(document.activeElement).toBe(box);
 });
 
 test("an issue the table stops listing drops out of the selection and out of what the bar acts on", async () => {
@@ -1181,8 +1189,8 @@ test("an issue the table stops listing drops out of the selection and out of wha
   await waitFor(() => expect(readSelectedIssues()).toEqual(["CORE-1"]));
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
   await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
-  const second = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" });
-  expect(second.checked).toBe(false);
+  const second = await screen.findByRole("checkbox", { name: "Select CORE-2" });
+  expect(second).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 

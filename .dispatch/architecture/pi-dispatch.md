@@ -7,6 +7,8 @@ depends_on:
   dispatch-client: build
   dispatch-server: runtime
   envoy-client: build
+  pi-shared: build
   skills: runtime
+  test-fixtures: build
 paths: [plugins/pi-dispatch]
 ---

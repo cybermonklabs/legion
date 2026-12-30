@@ -16,6 +16,9 @@ import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
+  pressClearance,
+  pressClearanceAbove,
+  pressClearanceStack,
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -82,13 +85,15 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
       >
         {text}
       </span>
-      <Button onClick={() => copy(text)} variant="secondary-compact">
-        {status === "copied"
-          ? "Copied"
-          : status === "idle"
-            ? "Copy your text"
-            : "Copy failed - select the text"}
-      </Button>
+      <span className={`block ${pressClearanceAbove}`}>
+        <Button onClick={() => copy(text)} variant="secondary-compact">
+          {status === "copied"
+            ? "Copied"
+            : status === "idle"
+              ? "Copy your text"
+              : "Copy failed - select the text"}
+        </Button>
+      </span>
     </span>
   );
 }
@@ -252,7 +257,7 @@ export function PendingWritesIndicator(): ReactNode {
           aria-label="Each pending change"
           className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
-          <ul className="space-y-1 xl:any-pointer-coarse:space-y-3">
+          <ul className={`space-y-1 ${pressClearanceStack}`}>
             {named.map((row) => {
               const uploaded = uploadedPercent(row);
               const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
@@ -264,7 +269,7 @@ export function PendingWritesIndicator(): ReactNode {
               const draft = checking?.draft.draft.body ?? writeDraft(row);
               return (
                 <li
-                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-4"
+                  className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
                   data-pending-write={row.id}
                   key={row.id}
                 >

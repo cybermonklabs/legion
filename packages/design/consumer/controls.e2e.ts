@@ -7,6 +7,7 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  targetsKeepOff,
 } from "./rows";
 
 const ROWS = [...CONTROL_ROWS, "labels"] as const;
@@ -210,14 +211,63 @@ for (const width of [1440, 390]) {
   });
 }
 
+const radioRows = (page: Page) =>
+  page
+    .getByTestId("radio-list")
+    .locator("label")
+    .evaluateAll((rows) => {
+      const list = rows[0]?.parentElement?.getBoundingClientRect();
+      return rows.map((row, index) => {
+        const box = row.getBoundingClientRect();
+        const above = rows[index - 1]?.getBoundingClientRect().bottom ?? list?.top;
+        return {
+          fills: box.width === list?.width,
+          gap: box.top - (above ?? 0),
+          height: box.height,
+        };
+      });
+    });
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a list of radios has rows of ${height} px over its whole width at ${width}`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const row = { fills: true, gap: 0, height };
+    expect(await radioRows(page)).toEqual([row, row]);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const width of [390, 1440]) {
+    test(`a list of radios has rows of 44 px and no gap at ${width}`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const row = { fills: true, gap: 0, height: 44 };
+      expect(await radioRows(page)).toEqual([row, row]);
+    });
+  }
 
   test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     await measureTargets(page);
+  });
+
+  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect(await targetsKeepOff(page)).toEqual([]);
   });
 
   test("a text button keeps a 44 px target", async ({ page }) => {
@@ -329,6 +379,33 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await page.keyboard.press("ArrowRight");
   await expect(high).toHaveAttribute("aria-checked", "true");
   await expect(high).toBeFocused();
+});
+
+test("a tick leaves the checkbox of a table row where it stands, with the tick in its middle", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+  const place = () =>
+    box.evaluate((node) => {
+      const row = node.closest("tr")?.getBoundingClientRect();
+      const { height, top } = node.getBoundingClientRect();
+      return { height, inRow: top - (row?.top ?? Number.NaN), rowHeight: row?.height };
+    });
+  const empty = await place();
+  await box.click();
+  await expect(box).toBeChecked();
+  expect(await place()).toEqual(empty);
+  const offCentre = await box.evaluate((node) => {
+    const tick = node.querySelector("svg")?.getBoundingClientRect();
+    const own = node.getBoundingClientRect();
+    if (tick === undefined) return null;
+    return [
+      tick.left + tick.width / 2 - (own.left + own.width / 2),
+      tick.top + tick.height / 2 - (own.top + own.height / 2),
+    ].map((off) => Math.abs(off) < 0.01);
+  });
+  expect(offCentre).toEqual([true, true]);
 });
 
 async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
@@ -865,65 +942,102 @@ test.describe("a small button beside its neighbours", () => {
       const seen = await page.evaluate(() => {
         const frame = document.querySelector('[data-row="small-neighbours"]');
         if (frame === null) return null;
-        const areaOf = (node: Element) => {
+        type Box = { bottom: number; left: number; right: number; top: number };
+        const areaOf = (node: Element): Box => {
           const box = node.getBoundingClientRect();
           const before = getComputedStyle(node, "::before");
           const grown = before.position === "absolute";
-          const width = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
-          const height = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
+          const wide = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
+          const tall = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
           const x = box.left + box.width / 2;
           const y = box.top + box.height / 2;
           return {
-            left: x - width / 2,
-            right: x + width / 2,
-            top: y - height / 2,
-            bottom: y + height / 2,
+            bottom: y + tall / 2,
+            left: x - wide / 2,
+            right: x + wide / 2,
+            top: y - tall / 2,
           };
         };
-        const meets = (
-          one: DOMRect | ReturnType<typeof areaOf>,
-          other: DOMRect | ReturnType<typeof areaOf>
-        ) =>
+        const over = (one: Box, other: Box) =>
+          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+        const meets = (one: Box, other: Box) =>
           Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
-          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5;
+          over(one, other) > 0.5;
+        const named = (node: Element) => (node.textContent ?? "").trim();
         const controls = [...frame.querySelectorAll("button")];
-        const neighbours = [
-          ...controls.map((node) => ({
-            what: `the face of ${(node.textContent ?? "").trim()}`,
-            node,
-          })),
+        const beside = [
           ...[...frame.querySelectorAll("[data-scroller]")].map((node) => ({
-            what: "the scrolling box",
             node,
+            what: "the scrolling box",
           })),
           ...[...frame.querySelectorAll("[data-words]")].map((node) => ({
-            what: "the words",
             node,
+            what: "the words",
           })),
         ];
-        const faults: string[] = [];
-        const faces: string[] = [];
-        for (const control of controls) {
-          const area = areaOf(control);
-          const name = (control.textContent ?? "").trim();
-          faces.push(`${name} ${control.getBoundingClientRect().height.toFixed(0)}`);
-          for (const neighbour of neighbours) {
-            if (neighbour.node === control) continue;
-            const box = neighbour.node.getBoundingClientRect();
-            if (meets(area, box))
-              faults.push(
-                `${name}'s press area reaches over ${neighbour.what} by ${(
-                  Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top)
-                ).toFixed(1)} px`
-              );
+        const measure = () => {
+          const faults: string[] = [];
+          for (const [index, control] of controls.entries()) {
+            const area = areaOf(control);
+            for (const other of controls.slice(index + 1)) {
+              const theirs = areaOf(other);
+              if (meets(area, theirs)) {
+                faults.push(
+                  `the press areas of ${named(control)} and ${named(other)} meet over ${over(
+                    area,
+                    theirs
+                  ).toFixed(1)} px`
+                );
+              }
+            }
+            for (const neighbour of beside) {
+              if (neighbour.node.contains(control) || control.contains(neighbour.node)) continue;
+              const face = neighbour.node.getBoundingClientRect();
+              if (meets(area, face)) {
+                faults.push(
+                  `${named(control)}'s press area reaches over ${neighbour.what} by ${over(
+                    area,
+                    face
+                  ).toFixed(1)} px`
+                );
+              }
+            }
           }
-        }
-        return { faces, faults, wrapped: controls.length };
+          return faults;
+        };
+        const wrapped = frame.querySelector('[data-case="wrapped"]');
+        const lines = [...(wrapped?.querySelectorAll("button") ?? [])].map((node) =>
+          node.getBoundingClientRect()
+        );
+        const first = lines[0];
+        const second = lines[1];
+        const kept = wrapped instanceof HTMLElement ? wrapped.style.rowGap : "";
+        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = "8px";
+        const tooClose = measure();
+        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = kept;
+        return {
+          faces: controls.map(
+            (node) => `${named(node)} ${node.getBoundingClientRect().height.toFixed(0)}`
+          ),
+          faults: measure(),
+          tooClose,
+          wraps:
+            lines.length === 2 && first !== undefined && second !== undefined
+              ? second.top >= first.bottom - 0.5
+              : false,
+        };
       });
       expect(seen, "the page draws no neighbour cases").not.toBeNull();
       console.log(`NEIGHBOURS at ${width} px: faces ${seen?.faces.join(", ")}`);
+      expect(seen?.wraps, "the wrapped case drew its two buttons on one line").toBe(true);
+      expect(seen?.faces.length).toBe(5);
       expect(seen?.faults ?? []).toEqual([]);
-      expect(seen?.wrapped).toBe(4);
+      if (width === 1280) {
+        expect(
+          seen?.tooClose ?? [],
+          "an 8 px gap between two 28 px faces left their press areas apart"
+        ).not.toEqual([]);
+      }
     });
   }
 });
