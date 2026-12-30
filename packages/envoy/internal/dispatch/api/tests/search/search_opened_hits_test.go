@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -70,6 +71,20 @@ func requireOpenedHitRefused(t *testing.T, what string, response *httptest.Respo
 	if got, _ := testserver.RefusalOf(t, response); response.Code != code.Status() || got != code.Name() {
 		t.Fatalf("%s answered %d %s, want %d %s", what, response.Code, response.Body.String(), code.Status(), code.Name())
 	}
+}
+
+func openPageHit(t *testing.T, handler http.Handler, search string, page []displaymodel.SearchResult, kind, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	return openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), openedHitOf(displaymodel.SearchResult{Kind: kind, ID: id}, rankOnPage(t, page, kind, id)))
+}
+
+func rankOnPage(t *testing.T, page []displaymodel.SearchResult, kind, id string) int {
+	t.Helper()
+	place := slices.IndexFunc(page, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })
+	if place < 0 {
+		t.Fatalf("the search answered %v, want %s %s among its hits", resultKinds(page), kind, id)
+	}
+	return place + 1
 }
 
 func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word string) {
@@ -182,4 +197,85 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 		t.Errorf("the same body under the first key answered its 404 afresh, want the first answer replayed")
 	}
 	requireOpenedHits(t, database, "the same body under the first key", search, stored)
+}
+
+func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	seen := apitest.CreateInteractionIssue(t, rig.Handler, "SEEN", "Lanternwick harbour wall", "Notes on the harbour wall.")
+	hidden := apitest.CreateInteractionIssue(t, rig.Handler, "HIDDEN", "Lanternwick tide tables", "Notes on the tide tables.")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HIDDEN")
+	machine := testserver.NewBrokerCaller(t)
+	sessionListing := func(session, project string) func(method, target string, body any) *httptest.ResponseRecorder {
+		token := "a-token-of-alice-listing-" + project
+		answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+		answer.Session, answer.Projects = session, []string{project}
+		rig.Broker.Says(token, answer)
+		return func(method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			request := machine.Presenting(t, method, target, token, body)
+			if method == http.MethodPost {
+				request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			}
+			return rig.Serve(request)
+		}
+	}
+	reads := sessionListing("ses_a1a1a1a1a1a1", "HIDDEN")
+	readsNot := sessionListing("ses_b2b2b2b2b2b2", "SEEN")
+
+	response := reads(http.MethodGet, "/api/v1/search?q=lanternwick", nil)
+	search := apitest.SearchIDOf(t, "the search of the session that reads HIDDEN", response)
+	page := apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
+	hiddenRank, seenRank := rankOnPage(t, page, "issue", hidden.Key), rankOnPage(t, page, "issue", seen.Key)
+	api.ServerDetachedForTest(rig.Served).Wait()
+	hits := "/api/v2/search-records/" + search + "/opened-hits"
+	at := func(rank int, id string) map[string]any {
+		return map[string]any{"kind": "issue", "id": id, "rank": rank}
+	}
+
+	wrong := readsNot(http.MethodPost, hits, at(hiddenRank, "HIDDEN-999"))
+	requireOpenedHitRefused(t, "a wrong guess at the hidden hit's rank", wrong, apicode.OpenedHitNotAtRank)
+	right := readsNot(http.MethodPost, hits, at(hiddenRank, hidden.Key))
+	requireOpenedHitRefused(t, "the hidden hit at its rank", right, apicode.OpenedHitNotAtRank)
+	_, wrongText := testserver.RefusalOf(t, wrong)
+	if _, text := testserver.RefusalOf(t, right); text != wrongText {
+		t.Errorf("the hidden hit is refused %q, want a wrong guess's %q", text, wrongText)
+	}
+	requireOpenedHits(t, rig.Database, "after the session that may not read HIDDEN guessed twice", search)
+
+	if opened := readsNot(http.MethodPost, hits, at(seenRank, seen.Key)); opened.Code != http.StatusCreated {
+		t.Fatalf("the hit of SEEN, for the session that may not read HIDDEN, answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	if opened := reads(http.MethodPost, hits, at(hiddenRank, hidden.Key)); opened.Code != http.StatusCreated {
+		t.Fatalf("the hit of HIDDEN, for the session that reads it, answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	requireOpenedHits(t, rig.Database, "each hit opened by a session that may read it", search,
+		storedOpenedHit{Rank: seenRank, Kind: "issue", ItemID: seen.Key}, storedOpenedHit{Rank: hiddenRank, Kind: "issue", ItemID: hidden.Key})
+}
+
+func TestAnOpenedHitOfEachKindIsStoredUntilItsItemIsGone(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	corpus := seedKindSearchCorpus(t, handler, "KIND", "Astrolabe survey")
+	onNoProject := apitest.SeedConversationFileComment(t, database)
+	search, page := searchPage(t, handler, "/api/v1/search?q=astrolabe", 5)
+	projectless, projectlessPage := searchPage(t, handler, "/api/v1/search?q=zebraquill&keywords_only=true", 1)
+	api.ServerDetachedForTest(served).Wait()
+
+	for kind, id := range kindOf(corpus) {
+		if opened := openPageHit(t, handler, search, page, kind, id); opened.Code != http.StatusCreated {
+			t.Errorf("the hit %s %s answered %d %s, want 201", kind, id, opened.Code, opened.Body.String())
+		}
+	}
+	if opened := openPageHit(t, handler, projectless, projectlessPage, "comment", onNoProject); opened.Code != http.StatusCreated {
+		t.Errorf("a comment on a conversation's file, which belongs to no project, answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+
+	if removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+corpus.commentID, nil, "alice"); removed.Code != http.StatusOK {
+		t.Fatalf("alice deletes her comment: %d %s", removed.Code, removed.Body.String())
+	}
+	stored := openedHitsOf(t, database, search)
+	requireOpenedHitRefused(t, "the comment, deleted since the search",
+		openPageHit(t, handler, search, page, "comment", corpus.commentID), apicode.OpenedHitNotAtRank)
+	requireOpenedHits(t, database, "after the deleted comment", search, stored...)
 }

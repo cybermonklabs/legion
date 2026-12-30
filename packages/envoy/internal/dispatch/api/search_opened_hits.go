@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
@@ -30,12 +31,16 @@ type searchOpenedHit struct {
 }
 
 func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
 	search := r.PathValue("id")
 	if _, err := uuid.Parse(search); err != nil {
 		core.WriteError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
 		return
 	}
-	hit, err := s.storeSearchOpenedHit(r.Context(), search, core.V2Body[searchOpenedHitInput](r))
+	hit, err := s.storeSearchOpenedHit(core.WithRequestViewer(r.Context(), caller), caller, search, core.V2Body[searchOpenedHitInput](r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -43,7 +48,11 @@ func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, hit)
 }
 
-func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
+func (s *server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return searchOpenedHit{}, err
+	}
 	callerKind, callerID := searchorigin.Caller(ctx)
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -67,10 +76,20 @@ func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input 
 		return searchOpenedHit{}, core.Errorf(apicode.SearchRecordNotYours,
 			"search record %s is another caller's search: a hit is recorded only for the caller's own search", search)
 	}
-	if place := input.Rank - offset - 1; place < 0 || place >= len(kinds) || kinds[place] != input.Kind || ids[place] != input.ID {
-		return searchOpenedHit{}, core.Errorf(apicode.OpenedHitNotAtRank,
-			"search record %s holds no result of that kind and id at rank %d, the place in its answer's results plus its offset %d",
-			search, input.Rank, offset)
+	notAtRank := core.Errorf(apicode.OpenedHitNotAtRank,
+		"search record %s holds no result of that kind and id that the caller may see now at rank %d, the place in its answer's results plus its offset %d",
+		search, input.Rank, offset)
+	place := input.Rank - offset - 1
+	if place < 0 || place >= len(kinds) {
+		return searchOpenedHit{}, notAtRank
+	}
+	stored := searchRecordShown{Kind: kinds[place], ID: ids[place]}
+	reading, err := s.readSearchRecordTargets(ctx, tx, caller, viewer, []searchRecordShown{stored})
+	if err != nil {
+		return searchOpenedHit{}, err
+	}
+	if _, readable := reading.readable(stored); !readable || stored.Kind != input.Kind || stored.ID != input.ID {
+		return searchOpenedHit{}, notAtRank
 	}
 	hit := searchOpenedHit{SearchID: search, Rank: input.Rank, Kind: input.Kind, ID: input.ID}
 	if err := tx.QueryRow(ctx, `
