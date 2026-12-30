@@ -19,6 +19,7 @@ import type {
   AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
+  MessageDeliveryMode,
 } from "@legion/contracts";
 import {
   type AgentStreamConversationFrame,
@@ -88,6 +89,7 @@ import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { MODE_LABELS } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -282,7 +284,7 @@ function ConversationFixture({
   );
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
-      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
+      {sidebar ? <Sidebar user={{ kind: "user", login: "sami" }} /> : null}
       {links ? <SessionLinks /> : null}
       {inMain ? <main>{routes}</main> : routes}
     </AgentWorkspaceNavigation.Provider>
@@ -674,6 +676,45 @@ describe("the activity pane", () => {
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
   });
+
+  test("at 390 px a pill opens its list in a sheet with a ×, focus goes into it and back to the pill, and after a press outside closes it the message box takes letters", async () => {
+    setPageWidth(390);
+    openStopView().frame(PLAN);
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const sheet = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(sheet).toHaveFocus());
+    expect(sheet).toHaveAttribute("data-sheet");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close To-do" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+
+    await userEvent.click(pill);
+    await screen.findByRole("dialog", { name: "To-do" });
+    await userEvent.click(screen.getByTestId("agent-thread"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const box = within(screen.getByTestId("agent-composer")).getByRole("textbox");
+    await userEvent.click(box);
+    await userEvent.keyboard("q");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("q");
+  });
+
+  test("at 800 px with the pane closed a pill opens its list in a popover with no ×, and focus goes into it and back to the pill", async () => {
+    setPageWidth(800);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    await userEvent.click(toggle());
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const popover = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(popover).toHaveFocus());
+    expect(popover).not.toHaveAttribute("data-sheet");
+    expect(within(popover).queryByRole("button", { name: "Close To-do" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+  });
 });
 
 describe("Stop", () => {
@@ -736,7 +777,7 @@ describe("Stop", () => {
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveTextContent(/^Send$/)
     );
 
     await sendFromLiveView(user, "A message before Stop");
@@ -930,9 +971,8 @@ describe("Stop", () => {
     spies.push(send);
     openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
     const user = userEvent.setup();
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" });
-    await waitFor(() => expect(mode).toHaveValue("steer"));
-    await user.selectOptions(mode, "aside");
+    await modeSettled("steer");
+    await pickMode(user, "aside");
     const again = await screen.findByRole("button", { name: "Send again" });
     act(() => {
       again.click();
@@ -1348,7 +1388,7 @@ describe("Stop", () => {
     await user.click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveTextContent(/^Send$/)
     );
     await sendFromLiveView(user, "Try again");
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -1515,10 +1555,6 @@ function SessionLinks(): ReactNode {
   );
 }
 
-function agentsLink(): HTMLElement {
-  return screen.getByRole("link", { name: /^Agents/ });
-}
-
 const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
@@ -1558,7 +1594,6 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
-  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 test("the live view retries a read mark that failed to save", async () => {
@@ -1576,15 +1611,19 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
   await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
   await onFakeClock(async () => {
     await act(async () => {
       refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
     });
     await jump(FIRST_BACKOFF_MS);
-    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
   });
+  const [first, retried] = putAgentState.mock.calls;
+  expect(retried?.[0]).toBe(SESSION);
+  expect(retried?.[1]).toEqual(first?.[1]);
+  expect(retried?.[2]).toEqual(keyedAttempt);
+  expect(retried?.[2]?.key).toBe(first?.[2]?.key);
 });
 
 test("the live view attributes other people's messages to the session to their authors", async () => {
@@ -1959,6 +1998,124 @@ test.each(["live", "on replay", "in earlier turns"])(
   }
 );
 
+test("a read and a question that carry their kind draw their own rows, and without it draw as calls with no kind, the older ask as its question", async () => {
+  const html =
+    '<form><p>Ship it?</p><label><input type="radio" name="go" value="yes">Yes</label></form>';
+  const calls = [
+    {
+      argsText: JSON.stringify({ path: "notes.md" }),
+      toolCallId: "call-read",
+      toolName: "read",
+      described: {
+        kind: "read",
+        startedAt: 201,
+        status: "in_progress",
+        view: { kind: "read", path: "notes.md" },
+      },
+    },
+    {
+      argsText: JSON.stringify({ html }),
+      toolCallId: "call-ask",
+      toolName: "ask",
+      described: {
+        kind: "question",
+        startedAt: 203,
+        status: "in_progress",
+        view: { kind: "question", question: { choices: ["Yes"], question: "Ship it?" } },
+      },
+    },
+  ] as const;
+  const results = [
+    {
+      output: "a.ts\nb.ts",
+      toolCallId: "call-read",
+      toolName: "read",
+      described: { endedAt: 210, status: "failed" },
+    },
+  ] as const;
+  const journal = (described: boolean): AgentStreamFrame[] => [
+    userFrame(1, 100, "Look around"),
+    {
+      kind: "message",
+      message: {
+        at: 200,
+        id: "a200",
+        parts: calls.map(({ described: fields, ...part }) => ({
+          ...part,
+          type: "tool-call" as const,
+          ...(described && fields),
+        })),
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    },
+    ...results.map(
+      ({ described: fields, output, toolCallId, toolName }, index): AgentStreamFrame => ({
+        kind: "tool-result",
+        result: {
+          at: 210 + index,
+          isError: toolName === "read",
+          output,
+          toolCallId,
+          ...(described && fields),
+          toolName,
+        },
+        seq: 3 + index,
+        v: 1,
+      })
+    ),
+  ];
+  const drawn = async (described: boolean) => {
+    const user = userOnFakeClock();
+    answeringView(journal(described));
+    await tick(1_000);
+    const thread = screen.getByTestId("agent-thread");
+    const rows = within(thread).getAllByTestId("agent-tool-call");
+    const [readRow] = rows as [HTMLElement];
+    await user.click(within(readRow).getByTestId("agent-tool-header"));
+    await tick(0);
+    const output = within(readRow).getByTestId("agent-tool-result").textContent;
+    const read = rows.map((row) => ({
+      kind: row.dataset.kind ?? null,
+      question:
+        row.querySelector('[data-testid="agent-native-question"], [data-testid="agent-question"]')
+          ?.textContent ?? null,
+      words: [...within(row).getByTestId("agent-tool-header").children]
+        .map((part) => part.textContent ?? "")
+        .filter((text) => text !== "")
+        .slice(0, 2),
+    }));
+    cleanup();
+    return { output, read };
+  };
+  await onFakeClock(async () => {
+    expect(await drawn(false)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: null, question: null, words: ["read", "failed"] },
+        {
+          kind: null,
+          question: expect.stringContaining("Ship it?"),
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+    expect(await drawn(true)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: "read", question: null, words: ["notes.md", "failed"] },
+        {
+          kind: "question",
+          question: "Ship it?Yes",
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+  });
+});
+
 test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
   const source = "Oh My Pi background result:";
   const body =
@@ -2329,11 +2486,57 @@ test("a shell command's report takes over the person's own message rather than d
   const own = within(thread).getAllByTestId("agent-message-user");
   expect(own).toHaveLength(1);
   expect(own[0].textContent).toContain("!cat missing.txt");
-  expect(own[0].textContent).toContain("The command ended with exit status 1.");
+  expect(within(own[0]).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
   expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
   expect(within(thread).queryAllByTestId("agent-dispatch-reply")).toHaveLength(0);
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
+
+test("a person's !command output that Dispatch stored draws as a terminal block with the command, what it printed and its exit code", async () => {
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", "!cat missing.txt"), replies: [sessionReply("m1", SHELL_REPORT)] },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = await thread.findByTestId("agent-message-user");
+  const terminal = await within(row).findByTestId("agent-terminal");
+  expect(within(row).getByText("!cat missing.txt")).toBeInTheDocument();
+  expect(within(terminal).getByText("cat missing.txt")).toBeInTheDocument();
+  expect(within(terminal).getByTestId("agent-terminal-output").textContent).toBe(
+    "cat: missing.txt: No such file or directory"
+  );
+  expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
+  expect(row.textContent).not.toContain("```");
+  expect(row.textContent).not.toContain("The command ended with exit status 1.");
+});
+
+test.each([
+  ["tagged with a message Dispatch has not given yet", "m1"],
+  ["with no message of Dispatch", undefined],
+])(
+  "a replayed message that starts with ! and holds a fenced block, %s, draws as written and not as a command",
+  async (_, dispatchMessageId) => {
+    const text = "!Please explain this output\n\n```\nHello\n```";
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), text, dispatchMessageId)],
+    });
+
+    const thread = within(await screen.findByTestId("agent-thread"));
+    const row = await thread.findByTestId("agent-message-user");
+    await within(row).findByText("Hello");
+    expect(row.textContent).toContain("!Please explain this output");
+    expect(within(row).queryByTestId("agent-terminal")).toBeNull();
+    expect(row.textContent).not.toContain("exit 0");
+  }
+);
 
 test.each(["SIGTERM", "36"])(
   "a replayed report of a shell command killed by %s takes over the person's own message",
@@ -2363,7 +2566,7 @@ test.each(["SIGTERM", "36"])(
   }
 );
 
-test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
+test("a shell report replayed before the first stored read keeps its frame's row and position, and draws in the terminal block once Dispatch's copy arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
   const at = Date.parse("2026-09-27T21:16:18Z");
@@ -2384,7 +2587,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   await thread.findByText(output);
   const [earlier, row, later] = thread.getAllByTestId("agent-message-user");
   expect(row).toHaveAttribute("data-message-id", frame.message.id);
-  const printed = within(row).getByText(output);
+  expect(within(row).queryByTestId("agent-terminal")).toBeNull();
   const followUp = "Try again from the project directory.";
   await act(async () => {
     firstRead.resolve([
@@ -2411,7 +2614,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   expect(users[1]).toBe(row);
   expect(users[2]).toBe(later);
   expect(row).toHaveAttribute("data-message-id", "dispatch:command");
-  expect(within(row).getByText(output)).toBe(printed);
+  expect(within(row).getByTestId("agent-terminal-output").textContent).toBe(output);
 });
 
 test("a stored shell command keeps its row through a live report and then the stored reply", async () => {
@@ -2467,7 +2670,7 @@ test("a stored shell command keeps its row through a live report and then the st
 test("a stored shell command report stays in its command row when replay arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
-  const ending = "The command ended with exit status 1.";
+  const ending = "exit 1";
   const followUp = "Try again from the project directory.";
   const differentOutput = "Output from a different shell report.";
   const report = message("report", SHELL_REPORT, {
@@ -2575,10 +2778,11 @@ test("a stored shell report takes the earliest reply time without reordering its
 
   const thread = within(await screen.findByTestId("agent-thread"));
   const row = await thread.findByTestId("agent-message-user");
-  expect([...row.querySelectorAll("pre code")].map((code) => code.textContent?.trim())).toEqual([
-    output,
-    otherOutput,
-  ]);
+  expect(
+    [...row.querySelectorAll('[data-testid="agent-terminal-output"]')].map((code) =>
+      code.textContent?.trim()
+    )
+  ).toEqual([output, otherOutput]);
   expect(
     row.compareDocumentPosition(thread.getByText(before)) & Node.DOCUMENT_POSITION_PRECEDING
   ).toBeTruthy();
@@ -2593,13 +2797,15 @@ test.each([
     "!cat note.md",
     "````\na ``` fenced note\n````",
     ["a ``` fenced note"],
+    "exit 0",
   ],
-  ["empty", "!true", "The command printed nothing.", ["The command printed nothing."]],
+  ["empty", "!true", "The command printed nothing.", ["The command printed nothing."], "exit 0"],
   [
     "could not start",
     "!pwd",
     "The command printed nothing.\n\nThe command could not start: shell not found.",
     ["The command printed nothing.", "The command could not start: shell not found."],
+    null,
   ],
   [
     "cut and timed out",
@@ -2610,28 +2816,32 @@ test.each([
       "The output was cut at 8000 characters.",
       "The command was stopped after 120000 ms.",
     ],
+    null,
   ],
   [
     "stopped",
     "!wait",
     "The command printed nothing.\n\nThe command was stopped.",
     ["The command was stopped."],
+    null,
   ],
   [
     "killed",
     "!wait",
     "The command printed nothing.\n\nThe command was killed by SIGTERM.",
     ["The command was killed by SIGTERM."],
+    null,
   ],
   [
     "numbered signal",
     "!wait",
     "The command printed nothing.\n\nThe command was killed by 36.",
     ["The command was killed by 36."],
+    null,
   ],
 ] as const)(
-  "a %s shell report shows in the command row without replay",
-  async (_, command, report, lines) => {
+  "a %s shell report shows in the command row's terminal block without replay",
+  async (_, command, report, lines, exit) => {
     const source = message("command", command);
     const reply = sessionReply(source.id, `${command}\n\n${report}`);
     renderLiveView({
@@ -2644,7 +2854,9 @@ test.each([
     const thread = within(await screen.findByTestId("agent-thread"));
     const row = within(await thread.findByTestId("agent-message-user"));
     expect(row.getByText(command)).toBeInTheDocument();
-    for (const line of lines) expect(row.getByText(line)).toBeInTheDocument();
+    const terminal = within(row.getByTestId("agent-terminal"));
+    for (const line of lines) expect(terminal.getByText(line)).toBeInTheDocument();
+    expect(terminal.queryByTestId("agent-terminal-exit")?.textContent ?? null).toBe(exit);
     expect(thread.queryByTestId("agent-dispatch-reply")).toBeNull();
   }
 );
@@ -2711,7 +2923,7 @@ test("a shell command replay without a matching stored report leaves other repli
 
   const thread = within(await screen.findByTestId("agent-thread"));
   const own = within(await thread.findByTestId("agent-message-user"));
-  await own.findByText("The command ended with exit status 1.");
+  await own.findByText("exit 1");
   expect(thread.getAllByTestId("agent-dispatch-reply").map((row) => row.textContent)).toEqual([
     expect.stringContaining(comment),
     expect.stringContaining(nestedResult),
@@ -2893,15 +3105,8 @@ test("the live view sends as Send by default where the session takes it, and as 
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
 
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  expect(
-    within(mode)
-      .getAllByRole("option")
-      .map((option) => option.textContent)
-  ).toEqual(["Send", "Aside", "BTW"]);
+  await modeSettled("steer");
+  expect(await modesOffered()).toEqual(["Send", "Aside", "BTW"]);
   await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
@@ -2924,15 +3129,47 @@ test("the live view sends as Send by default where the session takes it, and as 
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const asideOnly = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(asideOnly.value).toBe("aside"));
+  await modeSettled("aside");
+  expect(await modesOffered()).toEqual(["Aside"]);
+});
+
+test("the delivery picker opens a list of modes that a press or the keys choose from, and its choice reaches the Send", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = acceptSends();
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await modeSettled("steer");
+  const picker = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(picker);
+  const list = await screen.findByRole("listbox", { name: "Delivery modes" });
   expect(
-    within(asideOnly)
+    within(list)
       .getAllByRole("option")
       .map((option) => option.textContent)
-  ).toEqual(["Aside"]);
+  ).toEqual(["Send", "Aside", "BTW"]);
+  await user.click(within(list).getByRole("option", { name: "Aside" }));
+  await modeSettled("aside");
+  expect(picker).toHaveFocus();
+
+  await user.keyboard("{ArrowDown}");
+  await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.keyboard("b");
+  await user.keyboard("{Enter}");
+  const input = await modeSettled("btw");
+  await user.click(input);
+  await user.paste("try the other branch");
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
+      SESSION,
+      { body: "try the other branch", delivery: "btw" },
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
+  );
 });
 
 const dropped = () =>
@@ -2957,10 +3194,7 @@ test("the live view's send retries under one key", async () => {
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -2995,10 +3229,7 @@ test("leaving the live view leaves its send being tried, under its key", async (
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -3026,10 +3257,7 @@ async function renderSendingView(): Promise<void> {
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 }
 
 test("Send stays open with text while an earlier send is out or late, and each press is its own turn", async () => {
@@ -3130,7 +3358,7 @@ test.each([
   await modeSettled("steer");
   await screen.findByText("Last turn before sending");
   const user = userEvent.setup();
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), mode);
+  await pickMode(user, mode);
   const input = await modeSettled(mode);
   await type(user, input, "try the other branch");
   await user.keyboard("{Enter}");
@@ -3265,7 +3493,7 @@ test("a bound Aside taken before an earlier Send moves with its reply, keeps bot
   const first = message("take-order-send", "Earlier waiting Send");
   await act(async () => held[0]?.resolve(first));
   await waitFor(() => expect(firstRow).toHaveAttribute("data-testid", "agent-message-user"));
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "aside");
+  await pickMode(user, "aside");
   const asideInput = await modeSettled("aside");
   await type(user, asideInput, "Later Aside");
   await user.keyboard("{Enter}");
@@ -5007,12 +5235,6 @@ test("the live view says a session advertising no delivery mode takes no message
 
 test("the live view says the session may have ended only from a current agent list", async () => {
   const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
-  const modes = async () =>
-    [
-      ...((await screen.findByRole("combobox", { name: "Delivery mode" })) as HTMLSelectElement)
-        .options,
-    ].map((option) => option.textContent);
-
   renderLiveView({
     agentState: {},
     agents: new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING }),
@@ -5023,7 +5245,7 @@ test("the live view says the session may have ended only from a current agent li
     AGENT_LIST_REFILLING
   );
   expect(screen.queryByText(/may have ended/)).not.toBeInTheDocument();
-  expect(await modes()).toEqual(["Send", "Aside", "BTW"]);
+  expect(await modesOffered()).toEqual(["Send", "Aside", "BTW"]);
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -5036,7 +5258,7 @@ test("the live view says the session may have ended only from a current agent li
   await screen.findByTestId("agent-list-unreachable");
   expect(screen.queryByTestId("agent-list-refilling")).not.toBeInTheDocument();
   expect(screen.queryByText(/may have ended/)).not.toBeInTheDocument();
-  expect(await modes()).toEqual(["Send", "Aside", "BTW"]);
+  expect(await modesOffered()).toEqual(["Send", "Aside", "BTW"]);
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -5898,10 +6120,7 @@ async function renderWithCommands(commands?: AgentStreamCommand[]): Promise<HTML
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     replay: commands === undefined ? [] : [commandsFrame(1, commands)],
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
   return within(screen.getByTestId("agent-composer")).getByRole("textbox") as HTMLTextAreaElement;
 }
 
@@ -6034,7 +6253,7 @@ test("no command completion is offered without a command list or in BTW", async 
   }
   const input = await renderWithCommands(COMMANDS);
 
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await pickMode(user, "btw");
   await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
   await type(user, input, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
@@ -6140,12 +6359,12 @@ test("a pick at the start writes the runnable command, and one inside a sentence
 test("picking a delivery mode from the slash list sets Send as and writes no text", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
 
   await type(user, input, "/bt");
   await waitFor(() => expect(commandOptions()).toEqual(["BTWdelivery mode"]));
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(mode.value).toBe("btw"));
+  await waitFor(() => expect(mode).toHaveTextContent(/^BTW$/));
   expect(input.value).toBe("");
   expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
 });
@@ -6176,8 +6395,7 @@ test("a frame of the stream leaves the / list's highlight on the row the reader 
   );
 
   await user.keyboard("{Enter}");
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await modeSettled("aside");
 });
 
 const MODELS = ["anthropic/model-a", "openai/model-c", "anthropic/model-b", "custom/model@v2:high"];
@@ -6626,7 +6844,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   const createAgentMessage = spyOnSwitchSends();
   const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await pickMode(user, "btw");
 
   await pickIn(user, () => picker("Model"), "custom/model@v2:high");
   await waitFor(() =>
@@ -6862,12 +7080,29 @@ function sendHeld(): boolean {
   return heldNotDisabled(sendButton(), "Send");
 }
 
-async function modeSettled(expected: string): Promise<HTMLTextAreaElement> {
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe(expected));
+async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {
+  const mode = await screen.findByRole("combobox", { name: "Delivery mode" });
+  await waitFor(() => expect(mode.textContent).toBe(MODE_LABELS[expected]));
   return composerInput();
+}
+
+async function pickMode(user: UserEvent, mode: MessageDeliveryMode): Promise<void> {
+  await user.click(screen.getByRole("combobox", { name: "Delivery mode" }));
+  const list = await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.click(within(list).getByRole("option", { name: MODE_LABELS[mode] }));
+  await modeSettled(mode);
+}
+
+async function modesOffered(): Promise<(string | null)[]> {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "Delivery mode" }));
+  const list = await screen.findByRole("listbox", { name: "Delivery modes" });
+  const offered = within(list)
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
+  return offered;
 }
 
 async function midTurnShown(): Promise<void> {

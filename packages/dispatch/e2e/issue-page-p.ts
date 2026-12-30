@@ -821,14 +821,24 @@ export async function labelsAgainstTheCount(
   );
 }
 
-export function holdLabelsAtTheirChips(page: Page): Promise<void> {
-  return propertiesLine(page).evaluate((line) => {
-    const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
-    const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
-    if (box === null || last === undefined) throw new Error("the header draws no label");
-    const width = Math.ceil(last.getBoundingClientRect().right - box.getBoundingClientRect().left);
-    box.style.flex = `0 0 ${width}px`;
-  });
+export async function holdLabelsAtTheirChips(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        propertiesLine(page).evaluate((line) => {
+          const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
+          const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
+          if (box === null || last === undefined) throw new Error("the header draws no label");
+          if (box.classList.contains("invisible")) return "still reading its labels";
+          const width = Math.ceil(
+            last.getBoundingClientRect().right - box.getBoundingClientRect().left
+          );
+          box.style.flex = `0 0 ${width}px`;
+          return "held";
+        }),
+      { message: "the header did not finish reading how many labels fit" }
+    )
+    .toBe("held");
 }
 
 export function titlesOfLines(page: Page, lines: readonly number[]): Promise<string[]> {

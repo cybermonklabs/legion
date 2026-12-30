@@ -1113,7 +1113,11 @@ open to anyone else, rather than binding in it, and a session whose environment 
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
 a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
+where the id spelled out passed 100 on a macOS temp directory. In a Legion issue pod the base is
+the first of the three: the runtime tells a role on Claude Code
+`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own off the issue
+volume, whose 9p reports two links for every socket where Claude Code binds one and holds to one.
+A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
 the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 `<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
@@ -1126,6 +1130,10 @@ conversation is in the live view and a person's Send has one place to go.
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+Claude Code refuses a request body over 4,194,304 characters (`MOD_POST_CHARS_MAX`), so the event worker ends a batch before it passes that limit.
+An event over the limit alone goes without the bytes of its pictures and documents, which no reader of the event uses: each such `source` names its size in `bytes` in place of its `data`.
+An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
+If even that is too large, the event carries one text that names its size.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
@@ -1210,15 +1218,34 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
 
+Each tool call in those frames, and in a subagent's pages, carries its kind, taken from the tool's
+name (`src/claude-tool-kinds.ts`): Bash is execute, Read read, Edit, MultiEdit, NotebookEdit and
+Write edit, Grep and Glob search, WebFetch and WebSearch fetch, AskUserQuestion question, Agent
+and Task subagent, TodoWrite and the task tools plan, and every other tool, an MCP tool included,
+other. A call also carries what its own input names, such as a command, a path, a search and where
+it looks, an address, a subagent's title and type, a question with its choices, or a to-do list. A
+result carries the end time of its own row, so a live view and a later replay give one time, its
+status, and what its row's `toolUseResult` names: an edit's changed lines from `structuredPatch`,
+TodoWrite's list with what changed in it, or TaskList's list. A call that the row records as
+denied (`toolDenialKind`) is incomplete; one whose result is an error is failed, and no status is
+read from the words of a result. A call carries no start time and no running state, because
+Claude Code records neither. When a result's record reaches the view only after that result was
+sent, as when Claude Code writes a later row first, the result carries no view, a denied one
+reads failed, and its end time is the one the stream itself saw, until the page is built again.
+
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
-Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. The row carries a
-cursor once that record has given a row, and its page holds that record alone, in file order, drawn
-as the session's own page draws its rows. A page says that the sessions its rows come from are
-unknown. The prompt the parent wrote opens a record and shows as a row of Claude Code, since the
-runtime records no person behind it. Where a subagent's call has no result yet, as with a
-foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json` joins the
-subagent to its call; the plugin reads the meta files it does not hold already when it finds the
-session's transcript and on each watch or replay message. It writes nothing in a subagent record.
+Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
+of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
+file already takes. The row carries a cursor once that record has given a row, and its page holds
+that record alone, in file order, drawn as the session's own page draws its rows, but for a row a
+plugin wrote that nothing confirms: a subagent's record has no row-identity index, so the page
+leaves such a row out, where the session's own page draws it. A page says that the sessions its
+rows come from are unknown. The prompt the parent wrote opens a record and shows as a row of
+Claude Code, since the runtime records no person behind it. Where a subagent's call has no result
+yet, as with a foreground Agent call, the `toolUseId` in the record's `agent-<agent id>.meta.json`
+joins the subagent to its call; the plugin reads the meta files it does not hold already when it
+finds the session's transcript and on each watch or replay message. It writes nothing in a
+subagent record.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

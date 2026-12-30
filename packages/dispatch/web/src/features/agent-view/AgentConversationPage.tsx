@@ -1,7 +1,15 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
-import { Button } from "@legion/design/ui";
+import {
+  Button,
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -33,7 +41,6 @@ import {
 import {
   canvasText,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
@@ -54,6 +61,7 @@ import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writ
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
+import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
@@ -276,6 +284,8 @@ export function AgentConversationPage({
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const [modesOpen, setModesOpen] = useState(false);
+  if (modesOpen && !front) setModesOpen(false);
   const [contextOpen, setContextOpen] = useState(false);
   if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
@@ -604,19 +614,30 @@ export function AgentConversationPage({
             className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-4"
             data-testid="agent-composer-facts"
           >
-            <select
-              aria-label="Delivery mode"
-              className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-              data-testid="agent-delivery-picker"
-              onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
+            <Select<MessageDeliveryMode>
+              items={MODE_LABELS}
+              onOpenChange={setModesOpen}
+              onValueChange={setPicked}
+              open={modesOpen}
               value={mode}
             >
-              {modes.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {MODE_LABELS[candidate]}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                aria-label="Delivery mode"
+                className="shrink-0"
+                data-testid="agent-delivery-picker"
+                sizing="content"
+              >
+                <SelectValue />
+                <Icon name="chevron-down" />
+              </SelectTrigger>
+              <SelectPopup align="start" aria-label="Delivery modes">
+                {modes.map((candidate) => (
+                  <SelectItem key={candidate} value={candidate}>
+                    {MODE_LABELS[candidate]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
             {}
             {agent === undefined && current ? (
               <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
@@ -682,7 +703,9 @@ export function AgentConversationPage({
               }
               inert={child !== null}
             >
-              {thread}
+              <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
+                {thread}
+              </PillSheet.Provider>
             </div>
             {child === null ? null : (
               <ErrorBoundary
