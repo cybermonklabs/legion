@@ -16,6 +16,7 @@ import { installFakeLiveSockets } from './live-socket-harness';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
+const C = 'c'.repeat(40);
 const REPO = 'acme/matrix';
 const NUMBER = 7;
 const URL = `https://github.com/${REPO}/pull/${NUMBER}`;
@@ -32,7 +33,11 @@ type ResidualMinutes = (typeof residualMinutes)[number];
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}`;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number];
+const roundElevenCases = [
+  'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
+  'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
+] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -43,6 +48,7 @@ class ProxyModel {
   readonly checks = new Map<string, { state: Check; revision: number; whole: boolean }>([
     [A, { state: 'pending', revision: 1, whole: false }],
     [B, { state: 'empty', revision: 1, whole: false }],
+    [C, { state: 'failure', revision: 1, whole: false }],
   ]);
   readonly fail = new Map<string, 'error' | 'keep' | 'rate'>();
   missingFailure = false;
@@ -73,13 +79,13 @@ class ProxyModel {
 
   body(path: string, stored = false) {
     if (path === PULL_PATH || path === UNFURL_PATH) {
-      const title = `Pull ${this.head === A ? 'A' : 'B'} v${this.revision} ${this.state}`;
+      const title = `Pull ${this.head[0].toUpperCase()} v${this.revision} ${this.state}`;
       const state = this.state === 'open' ? 'open' : 'closed';
       return path === PULL_PATH
         ? { title, head: { sha: this.head }, state, merged: this.state === 'merged', updated_at: new Date(this.updatedAt).toISOString() }
         : { title: `Unfurl ${title}`, body: '', state, pull_request: { merged_at: this.state === 'merged' ? new Date(this.updatedAt).toISOString() : null } };
     }
-    const parts = path.match(/\/commits\/([ab]+)\/check-runs\?|\/actions\/runs\?head_sha=([ab]+)/);
+    const parts = path.match(/\/commits\/([abc]+)\/check-runs\?|\/actions\/runs\?head_sha=([abc]+)/);
     const head = parts?.[1] ?? parts?.[2];
     if (head === undefined || head.length !== 40 || !path.endsWith('per_page=100&page=1')) throw Error(`unexpected real card request: ${path}`);
     const check = this.checks.get(head);
@@ -104,7 +110,7 @@ class ProxyModel {
     const source = init?.headers?.['X-Dispatch-Source'];
     const forced = cacheControl?.toLowerCase().split(',').some((part) => part.trim() === 'no-cache') ?? false;
     const body = JSON.stringify(this.body(path));
-    const head = path.match(/\/commits\/([ab]+)\/check-runs\?|head_sha=([ab]+)/);
+    const head = path.match(/\/commits\/([abc]+)\/check-runs\?|head_sha=([abc]+)/);
     const stored = (path === PULL_PATH && this.storedPull) ||
       (head !== null && this.checks.get(head[1] ?? head[2])?.whole === true);
     const seen = (proxy: Hit['proxy'], upstream?: Hit['upstream']) => this.hits.push({ path, proxy, upstream, cacheControl, source, at: now });
@@ -173,6 +179,7 @@ const cases: Timing[] = [
   'settled-idle', 'never-settles', 'visible-focus', 'short-focus', 'warm-mount', 'burst-ci',
   'whole-with-unrecorded-failure', 'warm-whole', 'whole-then-focus', 'whole-to-incomplete', 'lost-whole',
   'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'retry-with-notice', 'remount-after-notice',
+  ...roundElevenCases,
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
 ];
@@ -185,8 +192,9 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const client = appQueryClient();
   const fake = new ProxyModel();
   const startsSettled = name.startsWith('settled-') ||
-    ['visible-focus', 'short-focus', 'age', 'warm-mount', 'age-reopen', 'lost-whole'].includes(name);
+    ['visible-focus', 'short-focus', 'age', 'warm-mount', 'age-reopen', 'lost-whole', 'lost-reopen-signal', 'pull-without-notice'].includes(name);
   if (startsSettled) fake.result(A, 'success');
+  if (name === 'lost-reopen-signal') fake.result(A, 'success', true);
   if (['busy-ci', 'busy-with-durable', 'burst-ci', 'rapid-ci'].includes(name)) fake.storedPull = true;
   if (name === 'age') fake.updatePull(A, 'merged');
   if (name === 'warm-mount') {
@@ -201,6 +209,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const cards = (mounted: boolean) => <QueryClientProvider client={client}><Feed>
     {mounted && <div data-testid="link"><GitHubLink link={{ kind: 'github_pr', url: URL }} /></div>}
     {name === 'two-cards' && <GitHubLink link={{ kind: 'github_pr', url: URL }} />}
+    {name === 'same-pull-alias' && <div data-testid="alias"><GitHubLink link={{ kind: 'github_pr', url: URL + '/?tab=checks' }} /></div>}
     {mountUnfurl(name) && <div data-testid="unfurl"><Unfurl body={URL} /></div>}
   </Feed></QueryClientProvider>;
   const view = render(cards(true));
@@ -282,8 +291,22 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     let focusedVerdict: string | undefined;
     let firstRateAt: number | undefined;
     let earlyRetryReads: number | undefined;
+    let adjacentReads: { pull: number | undefined; checks: number | undefined } | undefined;
+    let releasedCompleteness: boolean | undefined;
+    let shortestGaps: { pull: number | null; checkRuns: number | null; workflowRuns: number | null } | undefined;
     const checkPath = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
     const listReads = () => fake.hits.filter((hit) => hit.path === checkPath);
+    const changeVisibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+      act(() => {
+        focusManager.setFocused(state === 'visible');
+        window.dispatchEvent(new Event('visibilitychange'));
+      });
+    };
+    const shortestGap = (path: string) => {
+      const times = fake.hits.filter((hit) => hit.path === path).map((hit) => hit.at);
+      return times.length < 2 ? null : Math.min(...times.slice(1).map((time, index) => time - times[index]));
+    };
 
     switch (name) {
       case 'control':
@@ -440,6 +463,99 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           if (name === 'busy-with-durable') check(A);
         }
         break;
+      case 'trigger-burst':
+      case 'unchanged-trigger-burst':
+        for (let cycle = 0; cycle < 120; cycle++) {
+          await at(2_000 + cycle * 30_000);
+          if (name === 'trigger-burst') fake.updatePull(A, 'open');
+          act(() => window.dispatchEvent(new Event('focus')));
+          changeVisibility('hidden');
+          await tick(100, 100);
+          changeVisibility('visible');
+          if (name === 'trigger-burst') fake.result(A, cycle % 2 === 0 ? 'pending' : 'success');
+          notice(A);
+        }
+        await at(60 * MINUTE);
+        shortestGaps = {
+          pull: shortestGap(PULL_PATH),
+          checkRuns: shortestGap(checkPath),
+          workflowRuns: shortestGap(`repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`),
+        };
+        break;
+      case 'tight-mixed': {
+        await at(2_000);
+        fake.result(A, 'failure');
+        notice(A);
+        await at(11_900);
+        fake.updatePull(A, 'open');
+        act(() => window.dispatchEvent(new Event('focus')));
+        await at(17_000);
+        adjacentReads = {
+          pull: fake.hits.find((hit) => hit.path === PULL_PATH && hit.at >= started + 11_900)?.at,
+          checks: listReads().find((hit) => hit.at >= started + 11_900)?.at,
+        };
+        break;
+      }
+      case 'accepted-then-former-head':
+        await at(2_000);
+        notice(A, 'open');
+        await at(28_000);
+        expect(inspect().observedHead).toBe('a');
+        await at(31_000);
+        fake.result(B, 'success');
+        fake.updatePull(B, 'open');
+        act(() => window.dispatchEvent(new Event('focus')));
+        await at(baseline ? 39_000 : 37_000);
+        intermediate = inspect();
+        if (!baseline) expect(intermediate.observedHead).toBe('b');
+        await at(42_000);
+        fake.updatePull(C, 'open');
+        check(C);
+        break;
+      case 'whole-false-during-read': {
+        const hold = Promise.withResolvers<void>();
+        let held = false;
+        const read = fake.read.bind(fake);
+        if (!baseline) {
+          fake.read = async (path, init) => {
+            const result = read(path, init);
+            if (!held && path === checkPath && init?.headers?.['X-Dispatch-Source'] === 'github') {
+              held = true;
+              await hold.promise;
+            }
+            return result;
+          };
+        }
+        await at(2_000);
+        fake.result(A, 'success', true);
+        notice(A);
+        await at(14_000);
+        if (!baseline) expect(held).toBe(true);
+        fake.result(A, 'success');
+        notice(A);
+        await at(28_000);
+        if (!baseline) expect(inspect().checks).toBe('pending');
+        hold.resolve();
+        await at(40_000);
+        releasedCompleteness = client.getQueryData<{ whole?: boolean }>(['github-link-checks', URL, A])?.whole;
+        expect(inspect().checks).toBe('success');
+        fake.missingFailure = true;
+        break;
+      }
+      case 'lost-reopen-signal':
+        await at(10_000);
+        fake.result(A, 'success');
+        fake.missingFailure = true;
+        fake.invalidate(A);
+        await at(30 * MINUTE);
+        intermediate = inspect();
+        break;
+      case 'pull-without-notice':
+        await at(2_000);
+        fake.updatePull(A, 'merged');
+        break;
+      case 'same-pull-alias':
+        break;
       case 'visible-focus':
       case 'short-focus': {
         const focusAt = name === 'short-focus' ? 2_000 : 31_000;
@@ -558,7 +674,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
     }
     expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads }));
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, releasedCompleteness, adjacentReads: adjacentReads === undefined ? undefined : {
+      pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
+      checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
+    } }));
     if (name === 'busy-ci' || name === 'busy-with-durable') {
       expect({ upstreamWithinBase: ten.github <= 30, chargedWithinBase: ten.charged200 <= 16 })
         .toEqual({ upstreamWithinBase: true, chargedWithinBase: true });
@@ -597,6 +716,21 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (!baseline && name === 'age-reopen') expect(intermediate?.checks).toBe('failure');
     if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(32);
     if (!baseline && name === 'hidden') expect(hour?.lists).toBe(2);
+    if (name === 'tight-mixed' && !baseline) {
+      expect(adjacentReads?.pull).toBeNumber();
+      expect(adjacentReads?.checks).toBeNumber();
+      expect((adjacentReads?.checks ?? 0) - (adjacentReads?.pull ?? 0)).toBeGreaterThanOrEqual(1_000);
+      expect(end.checks).toBe('failure');
+    }
+    if (name === 'same-pull-alias' && !baseline) {
+      expect(view.getByTestId('alias').textContent).toContain('checks: pending');
+      expect(ten.lists).toBe(6);
+    }
+    if (name === 'whole-false-during-read') {
+      if (!baseline) expect(releasedCompleteness).toBe(false);
+      expect(end.checks).toBe('failure');
+    }
+    if (name === 'accepted-then-former-head') expect(end.observedHead).toBe('c');
     if (residualAppearance !== undefined) {
       expect(recovery ?? Infinity).toBeLessThanOrEqual(baseline ? 45_000 : 5 * MINUTE);
     }
