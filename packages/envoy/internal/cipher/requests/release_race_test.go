@@ -2,17 +2,21 @@ package requests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -586,5 +590,153 @@ func testLegacyCutoffReleasesTheUnsentGoogleReservation(t *testing.T) {
 				t.Fatal("the legacy cutoff left a Google reservation for a mint that never started")
 			}
 		})
+	}
+}
+
+type legacySpendProof func(context.Context, string) (identity.PodClaims, error)
+
+func (verify legacySpendProof) Verify(ctx context.Context, token string) (identity.PodClaims, error) {
+	return verify(ctx, token)
+}
+
+func (legacySpendProof) VerifyAccount(context.Context, string) (identity.AccountClaims, error) {
+	return identity.AccountClaims{}, errors.New("account verification is outside this spend fixture")
+}
+
+func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer       = "https://central.issuer.example"
+		roster       = "engineering@example.com"
+		account      = "system:serviceaccount:engineering:agent-session"
+		podName      = "original-legacy-pod"
+		podUID       = "original-pod-uid"
+		podProof     = "original-pod-proof"
+		audience     = "legacy-pod-audience"
+		workerReader = "fixture-worker-reader"
+		name         = "HELD_KEY"
+		value        = "held-value"
+	)
+	start := time.Now()
+	cutover := start.Add(-time.Hour)
+	hardEnd := cutover.Add(7 * 24 * time.Hour)
+	fixed := clocktest.New(start)
+	var state atomic.Int32
+	var reads atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+workerReader {
+			t.Error("worker request did not use the broker's existing reader")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/authentication.k8s.io/v1/tokenreviews":
+			var check struct {
+				Spec struct {
+					Token     string   `json:"token"`
+					Audiences []string `json:"audiences"`
+				} `json:"spec"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&check); err != nil || check.Spec.Token != podProof || !slices.Equal(check.Spec.Audiences, []string{audience}) {
+				t.Error("worker received the wrong TokenReview proof or audience")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
+				"authenticated": true, "audiences": []string{audience}, "user": map[string]any{
+					"username": account, "extra": map[string][]string{
+						"authentication.kubernetes.io/pod-name": {podName}, "authentication.kubernetes.io/pod-uid": {podUID},
+					},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
+			reads.Add(1)
+			metadata := map[string]string{"name": podName, "namespace": "engineering", "uid": podUID}
+			switch state.Load() {
+			case 1:
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"kind": "Status", "reason": "NotFound"})
+				return
+			case 2:
+				metadata["uid"] = "replacement-pod-uid"
+			case 3:
+				metadata["deletionTimestamp"] = start.UTC().Format(time.RFC3339Nano)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Running"}})
+		default:
+			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	m, _, _, _ := newPlaceholderFixture(t, bound(rule(name, "example")))
+	m.Clock = fixed
+	m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+	groups := groupstest.New()
+	groups.Set(roster, fixtureOperator)
+	m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+	m.Persons.Pod = legacySpendProof(func(_ context.Context, token string) (identity.PodClaims, error) {
+		if token != podProof {
+			return identity.PodClaims{}, errors.New("unexpected projected token")
+		}
+		return identity.PodClaims{Issuer: "central", Subject: account, PodUID: podUID}, nil
+	})
+	m.Persons.Persons = &podperson.Persons{
+		Issuer: "central", Audiences: []string{audience}, Rosters: map[string]string{"engineering": roster},
+		Domain: "example.com", Groups: groups, Now: fixed.Now,
+		Workers: map[string]podperson.ManagedWorker{"central": {
+			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
+			Worker:   &podperson.APIServer{URL: worker.URL, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
+		}},
+	}
+	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: account}
+	enrollment, key := pod.enrollAs(t, m.Store, podUID, issuer)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`, enrollment, cutover.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	retag(t, m, policytest.Secret(name, fixtureOperator, policy.TierAgent, value))
+	_, grant := grantOf(t, m, enrollment, key, "read the held key", name)
+	held, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if err != nil || held.Airlock == nil || held.Airlock.ProxyPassword == "" || len(held.Values) != 0 {
+		t.Fatalf("the held grant did not give the legacy client its Airlock placeholder: %v", err)
+	}
+	password := held.Airlock.ProxyPassword
+	proved := WithAirlockPodToken(t.Context(), podProof)
+	for podState, description := range []string{"original", "missing", "same name replacement", "deleting"} {
+		t.Run(description, func(t *testing.T) {
+			state.Store(int32(podState))
+			conn, connErr := m.AirlockConnection(proved, password)
+			values, _, cacheErr := m.AirlockValues(proved, grant)
+			release, releaseErr := m.Values(t.Context(), grant, enrollment, ReleaseCall{PodToken: podProof})
+			if podState == 0 {
+				if connErr != nil || conn.GrantID != grant || !conn.LegacyOwnerUntil.Equal(hardEnd) || conn.RequirePodProof {
+					t.Errorf("current Pod connection: grant %q, deadline %v, proof required %t, error %v", conn.GrantID, conn.LegacyOwnerUntil, conn.RequirePodProof, connErr)
+				}
+				if cacheErr != nil || values[name].Slots[SlotValue] != value {
+					t.Errorf("current Pod cache fill did not obtain the value: %v", cacheErr)
+				}
+				if releaseErr != nil || release.Airlock == nil || len(release.Values) != 0 {
+					t.Errorf("current Pod release did not hand out only placeholders: %v", releaseErr)
+				}
+				return
+			}
+			if !errors.Is(connErr, ErrGrantNotLive) || conn.GrantID != "" {
+				t.Errorf("connection admitted the %s Pod: %v", description, connErr)
+			}
+			if !errors.Is(cacheErr, ErrGrantNotLive) || len(values) != 0 {
+				t.Errorf("cache fill admitted the %s Pod: %v", description, cacheErr)
+			}
+			if !errors.Is(releaseErr, ErrGrantNotLive) || release.Airlock != nil || len(release.Values) != 0 {
+				t.Errorf("direct release admitted the %s Pod: %v", description, releaseErr)
+			}
+		})
+	}
+	before := reads.Load()
+	if conn, err := m.AirlockConnection(t.Context(), password); err != nil || conn.GrantID != grant || reads.Load() != before {
+		t.Errorf("legacy connection without proof before the cutoff returned %q, %v, or performed a Pod lookup", conn.GrantID, err)
+	}
+	fixed.Set(hardEnd)
+	if _, err := m.AirlockConnection(t.Context(), password); !errors.Is(err, ErrGrantNotLive) || reads.Load() != before {
+		t.Errorf("legacy connection without proof at the cutoff returned %v or performed a Pod lookup", err)
 	}
 }
