@@ -529,6 +529,9 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			changed := false
 			if err == nil {
+				if err := s.putAnchorsBack(ctx, tx, artifactID, tree, block.node, whole); err != nil {
+					return settlementReconciliation{}, err
+				}
 				changed, err = putDecidedWordingBack(block.node, whole, ask)
 			}
 			switch {
