@@ -34,7 +34,7 @@ type taskWaitingNotice struct {
 
 // taskNoticeState is what the daemon said about one launch, and when it says it again. A launch
 // whose text Dispatch records as read is done: nothing says it again, and no end of a turn brings
-// it back.
+// it back. Only a refusal that the agent hears later does, because its answer promises a message.
 type taskNoticeState struct {
 	session string
 	nextAt  time.Time
@@ -151,6 +151,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			continue
 		}
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
+		read := word.TaskText != nil && word.TaskText.ReadAt != nil
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
@@ -158,15 +159,17 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			continue
 		case err != nil:
 			return err
-		case word.TaskText != nil && word.TaskText.ReadAt != nil:
+		case read && !n.refusals.owes(row.TaskLaunch):
 			n.finished(token, row.TaskLaunch)
 			continue
-		case !word.Eligible || !taskTextWaitsUnread(word):
+		case !word.Eligible || !read && !taskTextWaitsUnread(word):
 			continue
 		}
 		if err := n.sendOne(ctx, token, row); err != nil {
 			sendErrors = errors.Join(sendErrors, err)
+			continue
 		}
+		n.refusals.paid(row.TaskLaunch)
 	}
 	return sendErrors
 }
@@ -187,6 +190,9 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 		state, ok := held[row.TaskLaunch]
 		if !ok || state.session != row.Session {
 			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
+		}
+		if n.refusals.owes(row.TaskLaunch) {
+			state.done = false
 		}
 		kept[row.TaskLaunch] = state
 		if state.due(now) {

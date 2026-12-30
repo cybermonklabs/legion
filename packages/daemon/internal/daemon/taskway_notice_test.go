@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -53,6 +54,12 @@ func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 }
 
 func (r *taskNoticeRig) pass() { r.notices.pass(context.Background()) }
+
+func (r *taskNoticeRig) passes(d time.Duration) {
+	for until := r.at.Add(d); r.at.Before(until); r.at = r.at.Add(taskNoticePace) {
+		r.pass()
+	}
+}
 
 func TestAnAgentIsToldOnceThatATaskWaitsAndAgainOnlyAfterTheGap(t *testing.T) {
 	t.Parallel()
@@ -188,6 +195,53 @@ func TestATaskTheWorkerAlreadyReadIsSaidNoMore(t *testing.T) {
 	if len(rig.sent) != 0 || rig.authority.asked != 1 {
 		t.Fatalf("after Dispatch said the text was read the daemon asked %d times and sent %+v, want one ask and nothing sent",
 			rig.authority.asked, rig.sent)
+	}
+}
+
+func TestAnAgentThatReadItsTaskGetsTheMessageThatARefusalPromised(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		failures, want int
+		asks           bool
+	}{
+		"at once":                           {want: 1},
+		"after a send that failed":          {want: 1, failures: 1},
+		"not when it asked again by itself": {asks: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
+			agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
+			rig.notices.refusals = agent.runs.refusals
+			deliver := rig.notices.send
+			rig.notices.send = func(ctx context.Context, message notify.Message) error {
+				if tc.failures--; tc.failures >= 0 {
+					return errors.New("the session is not live")
+				}
+				return deliver(ctx, message)
+			}
+			rig.authority.textRead = true
+			rig.passes(time.Minute)
+			rig.authority.err = &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
+			if answer := agent.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskWait {
+				t.Fatalf("got the answer %+v, want wait", answer)
+			}
+			rig.passes(10 * time.Minute)
+			if len(rig.sent) != 0 {
+				t.Fatalf("Dispatch still refuses the launch, and the agent was told that its task waits: %+v", rig.sent)
+			}
+			rig.authority.err = nil
+			if tc.asks {
+				if answer := agent.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart {
+					t.Fatalf("got the answer %+v, want may-start", answer)
+				}
+			}
+			rig.passes(30 * time.Minute)
+			if len(rig.sent) != tc.want {
+				t.Fatalf("Dispatch takes the launch again, and the agent got %d messages, want %d", len(rig.sent), tc.want)
+			}
+		})
 	}
 }
 

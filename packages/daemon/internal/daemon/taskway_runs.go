@@ -62,6 +62,29 @@ func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyR
 type taskCustodyRefusals struct {
 	mu   sync.Mutex
 	seen map[claim.TaskLaunch]map[string]bool
+	owed map[claim.TaskLaunch]bool
+}
+
+// owe keeps that the agent of a refused launch was promised a message. The daemon holds it in memory alone.
+func (r *taskCustodyRefusals) owe(launch claim.TaskLaunch) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owed == nil {
+		r.owed = make(map[claim.TaskLaunch]bool)
+	}
+	r.owed[launch] = true
+}
+
+func (r *taskCustodyRefusals) owes(launch claim.TaskLaunch) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.owed[launch]
+}
+
+func (r *taskCustodyRefusals) paid(launch claim.TaskLaunch) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.owed, launch)
 }
 
 func (r *taskCustodyRefusals) note(log *slog.Logger, launch claim.TaskLaunch, err error) {
@@ -255,6 +278,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			continue
 		case dispatchForbidden(err):
 			refusals.note(t.logger(), row.TaskLaunch, err)
+			refusals.owe(row.TaskLaunch)
 			forbidden = err
 			continue
 		case err != nil:
@@ -306,6 +330,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	if text == nil || text.BoundAt == nil {
 		return wait("Dispatch does not hold this task's text yet. Ask again.")
 	}
+	refusals.paid(current.TaskLaunch)
 	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
 		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
 }
