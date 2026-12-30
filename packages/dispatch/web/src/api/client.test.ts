@@ -461,6 +461,33 @@ test("a page with no build names none, and still names its capabilities", async 
   expect(headers.get("Dispatch-Web-Capabilities")).toBe(CAPABILITIES);
 });
 
+test("a development issue composer sends its source and key without a build timestamp", async () => {
+  const script = runningPage("/src/main.tsx");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "__DISPATCH_BUILD__");
+  Object.defineProperty(globalThis, "__DISPATCH_BUILD__", {
+    configurable: true,
+    value: String(Date.now()),
+  });
+  const stub = scriptedFetch([() => Response.json({ id: "message-1" }, { status: 201 })]);
+  try {
+    await createApiClient(stub.fetch).createMessage(
+      "CORE-1",
+      { body: "Ready for review" },
+      { key: "message-write" }
+    );
+    expect(stub.requests).toHaveLength(1);
+    expect(stub.requests[0]?.path).toBe("/api/v1/issues/CORE-1/messages");
+    const headers = new Headers(stub.requests[0]?.init?.headers);
+    expect(headers.get("Dispatch-Web-Build")).toBeNull();
+    expect(headers.get("Dispatch-Message-Source")).toBe("issue-composer");
+    expect(headers.get("Idempotency-Key")).toBe("message-write");
+  } finally {
+    script.remove();
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "__DISPATCH_BUILD__");
+    else Object.defineProperty(globalThis, "__DISPATCH_BUILD__", previous);
+  }
+});
+
 for (const kind of ["comment", "message"] as const) {
   test(`the Inbox's ${kind} thread read times only an Inbox press and preserves its answer`, async () => {
     const rumSpies = spyOnRum("changed");

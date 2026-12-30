@@ -102,7 +102,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+core.IssueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+core.IssueCloseChecksText+searchRoutePatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  (&server{Server: s}).patchIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchIssueV2Input{}},
@@ -146,6 +146,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.RankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
+			apicode.Refusal{Condition: apicode.SearchRouteDestinationUnavailable, Code: apicode.PreconditionFailed},
+			apicode.Refusal{Condition: apicode.SearchRouteClaimUnreadable, Code: apicode.EnvoyUnavailable},
 		)...),
 	}
 })

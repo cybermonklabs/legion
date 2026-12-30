@@ -63,15 +63,22 @@ func controllerProjectionReady(row pgx.Row) (bool, error) {
 
 func (g *ControllerDeliveryGate) write(ctx context.Context, write func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, g.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		ready, err := controllerProjectionReady(tx.QueryRow(ctx, controllerDeliveryInitialized+` for update`))
-		if err != nil {
+		if err := lockControllerDeliveryProjection(ctx, tx); err != nil {
 			return err
-		}
-		if !ready {
-			return ErrControllerDeliveryUninitialized
 		}
 		return write(tx)
 	})
+}
+
+func lockControllerDeliveryProjection(ctx context.Context, tx pgx.Tx) error {
+	ready, err := controllerProjectionReady(tx.QueryRow(ctx, controllerDeliveryInitialized+` for update`))
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return ErrControllerDeliveryUninitialized
+	}
+	return nil
 }
 
 // Initialize installs a snapshot once. The caller must hold off authoritative claim writers
@@ -117,6 +124,14 @@ func (g *ControllerDeliveryGate) State(ctx context.Context, sessionID string) (l
 
 const controllerDeliveryStateSQL = `select initialized, ` + controllerDeliveryStateFields + `
 		from public.controller_delivery_projection cross join (values ($1::text)) as recipient(session_id) where singleton`
+
+// LockControllerDeliveryState keeps the recipient's claim state fixed until tx ends.
+func LockControllerDeliveryState(ctx context.Context, tx pgx.Tx, sessionID string) (listenerwire.ControllerDeliveryState, error) {
+	if err := lockControllerDeliveryProjection(ctx, tx); err != nil {
+		return listenerwire.ControllerDeliveryState{}, err
+	}
+	return scanControllerDeliveryState(tx.QueryRow(ctx, controllerDeliveryStateSQL, sessionID))
+}
 
 // WithLockedState keeps membership changes ordered with a decision based on one session's state.
 func (g *ControllerDeliveryGate) WithLockedState(ctx context.Context, sessionID string, apply func(listenerwire.ControllerDeliveryState) error) error {

@@ -1373,16 +1373,20 @@ What a reader sees while two servers are serving:
   can load the earlier version again, which offers it again at the next such event, and nothing
   is lost. A page that fails to load one of its files reloads itself, at most three times in five
   minutes.
-- Every page names its version to Dispatch. Once every server has run one version for an hour,
-  and no server of another version has run in that hour, Dispatch closes the live connection of a
-  page of another version, which then offers the same notice, even if its reader dismissed it,
-  and receives no live updates until it reloads. The hour counts from when the last server of
-  another version stopped, so a rollout that took longer, a rollback, and a rollout stopped
-  halfway and undone each give open pages their hour. A page in a background tab reloads itself
-  instead, within the same budget of three reloads in five minutes, unless it has a change still
-  being sent, an open dialog or a field with text in it. While two versions are serving, no page
-  is closed for its version. A version's hour starts when its first server registers to serve, not
-  when `migrate` stored its files.
+- Older tagged dashboard builds can pass while two builds serve and for ten minutes after the fleet settles on one build.
+  The ten minutes start at the later of the remaining build's first serving registration and the last registry evidence that another build served.
+  Publishing assets does not restart that clock.
+  An attempt to open a live connection from a retired page closes with code `4002`.
+  HTTP requests subject to that grace period receive `410 BUILD_RETIRED` after it expires and before Dispatch claims an idempotency key.
+  When Dispatch cannot verify the serving build for a request subject to retirement, it returns a retryable `503 DATABASE_UNAVAILABLE`.
+  Current dashboards offer **Reload** and preserve drafts. Agent Live View can resume a Send after reload with its original recipient and key even after the tab reads the refusal.
+  If **Send this to the agent** in Search reads a retirement refusal, reopen Search on the issue after reloading a dashboard that supports Search draft recovery. The saved text is there for another deliberate Send. A recent saved request with a monotonic timestamp can resume under its original key if reload interrupts the refusal. A request without that timestamp, or one that could already have reached **Stop trying**, waits for **Retry** in Pending Changes. A failed save of the Stop state leaves the last saved body in the tab.
+  A page in a background tab can reload itself within the budget of three reloads in five minutes when it has no change still being sent, open dialog, or unsaved text.
+- On `POST /api/v1/issues/{key}/messages`, an explicitly marked issue composer Send goes through normal authorization and idempotency checks after retirement.
+  Requests without one usable `Dispatch-Web-Build` also go through normal admission, including browser builds that predate the header and command-line requests.
+  If a tagged legacy Threads tab reloads before it reads the refusal, the saved Send can resume with the original recipient.
+  If the tab reads the refusal first, reload restores its text. Choose the recipient again and press **Send** once.
+  If a rollout interrupts an epic merge while it records the reason, reload and choose **Finish** in the interrupted table action.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 
@@ -1390,6 +1394,36 @@ Dispatch announces a new version on NATS (`server.started`) once every running s
 not as each one starts: a rollout announces once its last old server has stopped, restarting
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
+
+### Retiring Search's automatic issue messages
+
+The Search offer can assign its configured session only while the controller claim authority is available. The issue write checks the configured session and its controller claim under the same transaction locks. A controller claim or a pending change for that session returns HTTP 409, and the offer sends no intake message.
+
+1. Match each API backend's image digest to the verified release, switch every served address and proxy, and wait for the earlier API's connections to drain and the ten-minute build grace to expire. Send a superseded tab's automatic Search POST to `/api/v1/issues/{key}/messages` through each backend. Record its idempotency key and build header. Require HTTP `410 BUILD_RETIRED`, zero rows for the key in `request_keys`, and zero matching messages in the receiving session's inbox. Reload the stale tab while its refusal is held and check that it sends no automatic message after reload. Stop the cutover if a backend digest, response, key, or receipt differs.
+2. After the last pre-fix API can no longer accept or finish writes, record the cutoff from PostgreSQL. Run `psql "$DATABASE_URL" -XAt -v ON_ERROR_STOP=1 -c 'SELECT clock_timestamp()'` and save its timestamp once. Open `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v cutoff="$cutoff"` with that value in `cutoff`. Keep the same cutoff on every read. The first query checks delivery intents, including claims and scheduled retries. The second checks attempts by the time of the original message. It includes attempts made during the drain and older messages with no intent row.
+
+   ```sql
+   SELECT state, count(*)
+   FROM delivery_intents
+   WHERE created_at <= :'cutoff'::timestamptz
+     AND post_kind = 'message' AND reason = 'direct'
+     AND state IN ('pending', 'queued', 'kept')
+   GROUP BY state;
+
+   SELECT d.state, count(*)
+   FROM message_deliveries AS d
+   JOIN messages AS m ON m.id = d.message_id
+   WHERE m.created_at <= :'cutoff'::timestamptz
+     AND d.state IN ('pending', 'queued')
+   GROUP BY d.state;
+   ```
+
+   Run the queue checks after every earlier API backend has stopped and its in-flight writes have finished, with the worker outbox held. Use the deployment's queue release decision before admitting the listener or releasing the worker. The stored rows cannot distinguish an automatic Search message from a deliberate Send. After release, use the issue composer's **Send** and require one matching model turn in the receiving session. For each affected controller, identify the inbox consumer with `nats consumer ls ENVOY_NOTIFICATIONS`. Use `nats consumer info ENVOY_NOTIFICATIONS "$consumer" --json` and check that `ack_floor.stream_seq` reaches the last sequence in the drain receipts.
+3. Keep an API that contains the retirement gate serving during a rollback. Before switching production traffic, qualify the browser pair on an issue with a live agent. Require one 410 and zero automatic inbox receipts from a superseded tab. Require a matching model turn in the named receiving session for each deliberate Send, including the interrupted Send that the rollback browser resumes once with the original key and identical request bytes. For a definitive Search refusal, check that a separate draft or compact label reopens with the original text in Search and waits for **Send**. A full saved request must show its original label in Pending Changes and wait for **Retry** with the original key and request bytes. If a check fails, keep the verified API and dashboard serving while you test another pair. Before starting the rolled-back workers, repeat the serving digest and drain checks with the recorded cutoff. Record the browser build, signed-in identity, issue, receiving session, HTTP results, broker receipts, and matching model turns.
+
+   An older dashboard can drop the press time when it saves a compact Search refusal again. If the clock moved backward before that Send, Search can show an earlier draft first when you return to the current dashboard. Pending Changes still holds the exact newer text.
+
+   In the rollback test, also check that a saved Stop produces zero automatic POSTs in both dashboards and that the current dashboard produces zero when storage refuses every Stop update. An unchanged older dashboard can replay a stopped request only if the request was already saved as pending, storage refused every attempt to record Stop, and the older dashboard reloads it while its automatic retry window still applies. The older dashboard sees the last saved pending state. The current dashboard keeps the text and waits for **Retry**.
 
 ### Roles
 

@@ -588,7 +588,7 @@ function heldUnder(
     } else if (
       held.status === "refused" &&
       endedWithoutVerdict(held.refusal) &&
-      (!compose || !isRefusal(held.refusal))
+      (!compose || !isRefusal(held.refusal) || retriesUnderItsKey(held.refusal))
     ) {
       if (!here) movedPrimary ??= held;
       additional?.push(held);
@@ -677,10 +677,11 @@ export class HeldSends {
     mutationKey: MutationKey,
     next: SentRequest,
     visibleDraft: SentDraft
-  ): RefusedComposeWrite | undefined {
+  ): { readonly prior?: RefusedComposeWrite; readonly replaces: number[] } {
     const rows = this.#writes.picked({ named: mutationKey });
     const name = hashKey(mutationKey);
     const now = Date.now();
+    const replaces: number[] = [];
     let retry: RefusedComposeWrite | undefined;
     let definitive: RefusedComposeWrite | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -690,9 +691,9 @@ export class HeldSends {
       if (write?.status !== "refused" || hashKey(write.detail.mutationKey) !== name) continue;
       const { draft, request } = write.detail;
       if (!sameAddress(request, next)) continue;
-      if (isRefusal(write.refusal) || refusedByDispatch(write.refusal)) {
+      if (refusedByDispatch(write.refusal)) {
         definitive ??= write;
-        this.#writes.supersede(write.id);
+        replaces.push(write.id);
         continue;
       }
       if (
@@ -706,7 +707,7 @@ export class HeldSends {
         retry = write;
       }
     }
-    return retry ?? definitive;
+    return { prior: retry ?? definitive, replaces };
   }
 
   sendingNow(mutationKey: MutationKey): boolean {
@@ -737,16 +738,19 @@ export class HeldSends {
     if (held !== undefined && held.status !== "refused") return false;
     if (request.edit?.olderBuild === true) return false;
     let wire: WriteRequest | undefined;
-    let takesPlaceOf: number | undefined;
+    let takesPlaceOf: number | readonly number[] | undefined;
+    let unseen: RefusedComposeWrite["unseen"];
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
     if (isComposeSend(mutationKey)) {
-      const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
+      const { prior, replaces } = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
+      takesPlaceOf = replaces;
       if (prior !== undefined) {
         retry = prior.detail;
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
-          this.#writes.supersede(prior.id);
+          unseen = prior.unseen;
+          replaces.push(prior.id);
         } else {
           request = requestFor(prior.detail.request, prior.refusal, request);
         }
@@ -784,6 +788,7 @@ export class HeldSends {
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
+        unseen,
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined

@@ -7,6 +7,7 @@ import {
   ApiError,
   busyRetryAfterMs,
   goesUnderKey,
+  isBuildRetired,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
@@ -112,7 +113,12 @@ export class WriteDiscardedError extends Error {
 }
 
 export function retriesUnderItsKey(refusal: Error | undefined): boolean {
-  return refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError);
+  return (
+    (refusal !== undefined &&
+      isBuildRetired(refusal) &&
+      unseenBefore.get(refusal) === "under-key") ||
+    (refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError))
+  );
 }
 
 export type Unseen = "elsewhere" | "under-key";

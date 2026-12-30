@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -27,7 +28,8 @@ import (
 // (TestEveryRowThatDoesNotAnswerAsOfRefusesIt), so a chain that dropped routeContext fails here.
 func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	apitest.RegisterTestDashboard(t, database)
 	const name = "GET /api/v1/issues/{key}"
 	table := testserver.ReadOnlyTable()
 	index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })

@@ -58,7 +58,7 @@ export type KeptField =
 
 export type KeptRequest = Pick<
   WriteRequest,
-  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
+  "ifMatch" | "issueComposer" | "messageSource" | "method" | "path" | "underKey"
 > &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
@@ -70,6 +70,8 @@ export interface KeptWrite {
   readonly presentation: Presentation;
   readonly target: string | null;
   readonly pressedAt: number;
+  readonly draftPressedAt?: number;
+  readonly replaySince?: number;
   readonly state: KeptState;
   readonly request: KeptRequest | null;
   readonly sent: boolean;
@@ -106,6 +108,7 @@ const keptFieldShape = shape.either(
 
 const keptRequestFields = {
   ifMatch: shape.optional(shape.string),
+  issueComposer: shape.optional(shape.oneOf(true)),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
@@ -127,6 +130,7 @@ type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
 const keptEntryShape = shape.record({
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
   detail: shape.unknown,
+  draftPressedAt: shape.optional(shape.number),
   issue: shape.optional(shape.nullable(shape.string)),
   key: shape.string,
   keyed: shape.optional(shape.boolean),
@@ -136,6 +140,7 @@ const keptEntryShape = shape.record({
   made: shape.optional(shape.string),
   presentation: shape.oneOf(...PRESENTATIONS),
   pressedAt: shape.number,
+  replaySince: shape.optional(shape.number),
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
   state: keptStateShape,
@@ -220,28 +225,82 @@ export class WriteStorage {
     this.#unload = unload;
   }
 
-  static #settled(write: Pick<KeptWrite, "presentation" | "state">): boolean {
-    return write.state.status === "refused" || write.presentation === "quiet";
+  static #settled(write: Pick<KeptWrite, "presentation" | "state">, kept: boolean): boolean {
+    return write.presentation === "quiet" || (kept && write.state.status === "refused");
   }
 
-  keep(write: KeptWrite): boolean {
+  keep(write: KeptWrite): boolean;
+  keep(write: KeptWrite, retainRefusedLabel: boolean): boolean | "label";
+  keep(write: KeptWrite, retainRefusedLabel = false): boolean | "label" {
     if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
-    let kept = this.#storage !== undefined;
-    try {
-      this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
-    } catch {
-      removeEntry(this.#storage, name);
-      kept = false;
+    const stopping = write.state.status === "late" && write.state.stopping;
+    const saved =
+      this.#storage !== undefined && (write.request === null || stopping)
+        ? readEntry(this.#storage, name)
+        : undefined;
+    const previous = keptEntryShape(saved) && saved.login === write.login ? saved : undefined;
+    let snapshot: KeptWrite | KeptEntry = write;
+    if (write.request === null && previous?.request != null) {
+      const stopped = write.state.status === "refused" && write.state.refusal.kind === "stopped";
+      if (!stopping && !stopped) {
+        this.#confirm(write.key, WriteStorage.#settled(write, false));
+        return false;
+      }
+      snapshot = { ...previous, state: write.state };
     }
-    this.#confirm(write.key, WriteStorage.#settled(write));
-    return kept;
+    const state: KeptState = stopping
+      ? { status: "refused", refusal: { kind: "stopped" } }
+      : snapshot.state;
+    let kept = this.#storage !== undefined;
+    let keptLabel = false;
+    try {
+      this.#storage?.setItem(name, JSON.stringify({ ...snapshot, state, version: FORMAT_VERSION }));
+    } catch {
+      kept = false;
+      if (stopping) {
+        const fallback = previous?.request == null ? snapshot : previous;
+        try {
+          this.#storage?.setItem(
+            name,
+            JSON.stringify({ ...fallback, state, version: FORMAT_VERSION })
+          );
+          kept = this.#storage !== undefined;
+        } catch {}
+      } else if (
+        retainRefusedLabel &&
+        write.request !== null &&
+        state.status === "refused" &&
+        state.refusal.kind === "api"
+      ) {
+        const refusal = { ...state.refusal, message: "Reload to recover your Search draft." };
+        try {
+          this.#storage?.setItem(
+            name,
+            JSON.stringify({
+              ...snapshot,
+              carried: null,
+              request: null,
+              sent: false,
+              state: { status: "refused", refusal },
+              version: FORMAT_VERSION,
+            })
+          );
+          keptLabel = this.#storage !== undefined;
+        } catch {}
+      }
+    }
+    this.#confirm(write.key, WriteStorage.#settled(write, kept || keptLabel));
+    return keptLabel ? "label" : kept;
   }
 
-  keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
+  keepNothing(
+    write: Pick<KeptWrite, "key" | "presentation" | "state">,
+    preservePrevious = false
+  ): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
-    this.#confirm(write.key, WriteStorage.#settled(write));
+    if (!preservePrevious) removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    this.#confirm(write.key, WriteStorage.#settled(write, false));
   }
 
   forget(key: string): void {
