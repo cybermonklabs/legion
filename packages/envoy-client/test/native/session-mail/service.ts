@@ -56,6 +56,7 @@ export class SessionService {
               isAway: false,
               canWritePresence: true,
               canNoteGaps: true,
+              canReadMoves: true,
               isFanoutHeld: false,
               pageSize: 100,
             },
@@ -69,6 +70,8 @@ export class SessionService {
             notices: [],
             topicRules: new Map(),
             cameBy: new Map(),
+            oldTopics: new Map(),
+            emptyLooks: new Map(),
             holds: {},
             serial: 0,
             connectionSerial: 0,
@@ -173,9 +176,12 @@ export class SessionService {
   }
 
   /** @internal The move's mailbox and handovers are outside the read-service model. */
-  move(session: string, place: bigint): void {
+  move(session: string, place: bigint, topics: readonly string[] = []): void {
     this.#state.cameBy.set(session, place);
-    this.#ledger.record(session).first_list_open = true;
+    this.#state.oldTopics.set(session, [...topics]);
+    const record = this.#ledger.record(session);
+    record.place_set_for = place;
+    record.first_list_open = true;
   }
 
   hold(seq: bigint, retry_after_ms?: number): void {

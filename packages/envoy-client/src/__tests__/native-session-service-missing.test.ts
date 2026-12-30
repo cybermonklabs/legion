@@ -6,6 +6,7 @@ import {
   bench,
   C,
   HOUR,
+  noList,
   openLost,
   Program,
   SESSION,
@@ -156,7 +157,7 @@ test("a base that an old entry of the log still has is lost all the same", async
   await program.stored({ start: false, base: second, add: [B] });
   service.holdFanout(true);
   service.restore({ log: later.log });
-  expect(await program.list({ base })).toEqual({ status: "no_list" });
+  expect(await program.list({ base })).toEqual(noList(4));
   expect(service.gaps(SESSION)).toEqual([openLost(0)]);
 });
 
@@ -238,7 +239,7 @@ test("while the session's own end goes back in, its calls wait", async () => {
   }
   service.growLog(5n);
   expect(await program.mail()).toEqual({ code: "no_list" });
-  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
+  expect(await program.list({ start: false, base })).toEqual(noList(3));
 });
 
 test("a record whose 32nd gap is that of an own end gives no page until the end stands again", async () => {

@@ -24,41 +24,49 @@ export function asOne(first: Loss, ...others: readonly Loss[]): Loss {
   }, first);
 }
 
-function newestLost(gaps: readonly SessionMailPageGap[], mailbox: string) {
-  return gaps.filter((gap) => gap.kind === "lost" && gap.mailbox_id === mailbox).slice(-2);
+type Gaps = Pick<SessionRecord, "gaps">;
+type LostPlace = Pick<SessionMailPageGap, "kind" | "session" | "mailbox_id">;
+type Pair = readonly [SessionMailPageGap, SessionMailPageGap];
+
+function newestLost(gaps: readonly SessionMailPageGap[], { session, mailbox_id }: LostPlace) {
+  return gaps
+    .filter(
+      (gap) => gap.kind === "lost" && gap.session === session && gap.mailbox_id === mailbox_id
+    )
+    .at(-1);
 }
 
-function newestPair(
-  gaps: readonly SessionMailPageGap[]
-): readonly [SessionMailPageGap, SessionMailPageGap] | undefined {
-  for (const { mailbox_id } of [...gaps].reverse()) {
-    const [older, newer] = newestLost(gaps, mailbox_id);
+/** @internal Of all pairs of one session and one mailbox the one whose later gap was noted last, with the newest one before it. */
+function newestPair(gaps: readonly SessionMailPageGap[]): Pair | undefined {
+  for (let index = gaps.length - 1; index > 0; index -= 1) {
+    const newer = gaps[index];
+    const older = newer?.kind === "lost" ? newestLost(gaps.slice(0, index), newer) : undefined;
     if (older !== undefined && newer !== undefined) return [older, newer];
   }
   return undefined;
 }
 
-export function hasRoom({ gaps }: SessionRecord, mailbox: string): boolean {
+/** @internal Whether the record can take this gap, alone or joined, or once two others are joined for it. */
+export function hasRoom({ gaps }: Gaps, gap: LostPlace): boolean {
   return (
     gaps.length < MOST_GAPS ||
-    newestLost(gaps, mailbox).length > 0 ||
+    (gap.kind === "lost" && newestLost(gaps, gap) !== undefined) ||
     newestPair(gaps) !== undefined
   );
 }
 
-function join(
-  record: SessionRecord,
-  [older, newer]: readonly [SessionMailPageGap, SessionMailPageGap],
-  id: () => string
-): SessionMailPageGap {
+/** @internal The joined gap stands in the place of the later one. */
+function join(record: Gaps, [older, newer]: Pair, id: () => string): SessionMailPageGap {
   const { kind, session, mailbox_id } = older;
-  const gap = { gap_id: id(), kind, session, mailbox_id, ...asOne(older, newer) };
-  record.gaps = [...record.gaps.filter((value) => value !== older && value !== newer), gap];
-  return gap;
+  const joined = { gap_id: id(), kind, session, mailbox_id, ...asOne(older, newer) };
+  record.gaps = record.gaps
+    .filter((gap) => gap !== older)
+    .map((gap) => (gap === newer ? joined : gap));
+  return joined;
 }
 
 export function noteGap(
-  record: SessionRecord,
+  record: Gaps,
   gap: SessionMailPageGap,
   id: () => string
 ): SessionMailPageGap {
@@ -66,14 +74,18 @@ export function noteGap(
   const pair = gaps.length > MOST_GAPS ? newestPair(gaps) : undefined;
   if (gaps.length > MOST_GAPS && pair === undefined) throw new Error("the record has no room");
   record.gaps = gaps;
-  return pair === undefined ? gap : join(record, pair, id);
+  if (pair === undefined) return gap;
+  const joined = join(record, pair, id);
+  return pair.includes(gap) ? joined : gap;
 }
 
 export function noteLostList(
-  record: SessionRecord,
+  record: Gaps,
   gap: SessionMailPageGap,
   id: () => string
 ): SessionMailPageGap {
-  const open = newestLost(record.gaps, gap.mailbox_id).at(-1);
-  return open === undefined ? noteGap(record, gap, id) : join(record, [open, gap], id);
+  const open = newestLost(record.gaps, gap);
+  if (open === undefined) return noteGap(record, gap, id);
+  record.gaps = [...record.gaps, gap];
+  return join(record, [open, gap], id);
 }

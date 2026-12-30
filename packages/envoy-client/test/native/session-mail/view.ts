@@ -107,6 +107,21 @@ export function listInForce(
   };
 }
 
+/** @internal The answer that no list counts. It names the session's last entry, of whichever stay on the path. */
+export function noList(state: ServiceState, session: string, now: number) {
+  const { log, records, cameBy } = state;
+  const standing = [log, records]
+    .map(({ lists }) => lists.get(session))
+    .find((entry) => entry !== undefined && now - entry.writtenAt < RETAIN_MS);
+  const last = listInForce(state, session, now).current ?? standing;
+  const came_by = cameBy.get(session);
+  return {
+    status: "no_list" as const,
+    last_write: last?.list.write ?? null,
+    ...(came_by === undefined ? {} : { came_by }),
+  };
+}
+
 /** @internal The number that fan-out's row names above the newest list, so both stores have lost it. An older entry can still stand in
  * the log at the row's number: that one is no loss. */
 function lostRow(
@@ -178,7 +193,9 @@ export function serviceView(
   let writeBack: ServiceView["writeBack"];
   if (isMissing) writeBack = { write_id: current.write_id, log_id: log.id, above: floor };
   else if (isAwaited && pending !== undefined) writeBack = { ...pending, above: floor };
-  const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
+  const canNote =
+    settings.canNoteGaps &&
+    hasRoom(record, { kind: "lost", session, mailbox_id: state.mailboxes.id });
   return {
     ...recovery,
     losses,
@@ -201,7 +218,8 @@ export function serviceView(
 /** @internal How a `list` stands to the view: whether it hears `no_list`, and which gap a whole one brings. */
 export function listBasis(
   { record, current, wanted }: ServiceView,
-  { base, whole, new_session }: SessionListChange
+  { base, whole, new_session }: SessionListChange,
+  isFirst: boolean
 ) {
   const isNone =
     current === undefined ||
@@ -216,7 +234,6 @@ export function listBasis(
   return {
     isNone,
     isNew,
-    isGapDue:
-      isNone && whole && current?.ended !== true && !isNew && record.first_list_open !== true,
+    isGapDue: isNone && whole && current?.ended !== true && !isNew && !isFirst,
   };
 }

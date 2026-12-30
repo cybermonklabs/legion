@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { encodeHeartbeatAnswer } from "@legion/contracts/envoy-native";
-import { bench, SESSION } from "../../test/native/session-mail/bench";
+import { bench, SESSION, START } from "../../test/native/session-mail/bench";
 import type { ServiceOrderEvent } from "../../test/native/session-mail/service-order-events";
 import {
   askService,
@@ -69,5 +69,5 @@ test("equal gap descriptions keep two independent search identities", async () =
   const first = service.noteGap(SESSION);
   const second = service.noteGap(SESSION);
   expect(first.since).toBe(second.since);
-  expect([...gapsIn(service.moment()).keys()]).toEqual([first.gap_id, second.gap_id]);
+  expect([...gapsIn(service.moment(), START).keys()]).toEqual([first.gap_id, second.gap_id]);
 });

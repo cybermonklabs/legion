@@ -1,20 +1,39 @@
+import { endedThrough } from "./log";
 import { RETAIN_MS } from "./recovery-view";
-import type { FanoutRow, FanoutStore, LogStore, StoredList } from "./types";
+import type {
+  FanoutRow,
+  FanoutStore,
+  LogEntry,
+  LogStore,
+  RecordStore,
+  ServiceState,
+  StoredList,
+} from "./types";
 
-/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss, unless the
- * row's number belongs to another log, or its list had ended by age when `entry` was stored. */
+/** @internal The age at which the entry in a row can have ended by it, which leaves an hour for clocks that differ. */
+const ENDED_MS = RETAIN_MS - 3_600_000;
+
+export function taken(entry: StoredList, { id }: RecordStore, isGapDue = false): FanoutRow {
+  return { ...structuredClone(entry), isGapDue, takenUnder: id };
+}
+
+/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss, but for two
+ * cases. The row's entry was taken under another identity of the log or the records: the service's own gap tells that loss. Or it
+ * had ended by its age: it is below the log's first number, and was old enough when `entry` was stored. */
 export function nextRow(
   row: FanoutRow | undefined,
-  entry: StoredList,
-  storedAt: number
+  { entry, storedAt }: Extract<LogEntry, { readonly kind: "list" }>,
+  { log, records }: Pick<ServiceState, "log" | "records">,
+  now: number
 ): FanoutRow {
   const isBroken =
     row !== undefined &&
-    storedAt - row.writtenAt < RETAIN_MS &&
     row.list.log_id === entry.list.log_id &&
+    row.takenUnder === records.id &&
+    !(storedAt - row.writtenAt >= ENDED_MS && row.log_seq <= endedThrough(log, now)) &&
     row.write_id !== entry.write_id &&
     row.write_id !== entry.write_before;
-  return { ...structuredClone(entry), isGapDue: isBroken || row?.isGapDue === true };
+  return taken(entry, records, isBroken || row?.isGapDue);
 }
 
 /** @internal The number up to which fan-out has read the present log: the lowest of its place and the ends that the log has had since. */
@@ -31,6 +50,22 @@ export function readThrough({ place }: FanoutStore, { id, returns }: LogStore): 
 /** @internal Fan-out wrote a row for the entry at `log_seq` under this bucket. A start that cannot be compared counts as passed. */
 export function hadRow({ began }: FanoutStore, { id }: LogStore, log_seq: bigint): boolean {
   return began === undefined || began.log_id !== id || log_seq >= began.log_seq;
+}
+
+/** @internal Whether a session without a row had one that is lost: it is not new, and fan-out has passed an entry of it under this
+ * bucket. `entry` names the one before it, if the log had any. */
+export function isRowLost(
+  fanout: FanoutStore,
+  log: LogStore,
+  { write_before, first_write }: StoredList,
+  hasMail: boolean
+): boolean {
+  const before = log.entries.find(
+    (read) => read.kind === "list" && read.entry.write_id === write_before
+  );
+  const isNew = write_before === undefined && first_write === undefined && !hasMail;
+  const passed = before?.kind === "list" ? before.entry.log_seq : -1n;
+  return !isNew && hadRow(fanout, log, passed);
 }
 
 /** @internal The newest list of each session that fan-out has passed without a row to show for it. */
