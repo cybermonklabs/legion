@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "usecases",
+    srcs = [
+        "bridge_documents_testhooks.go",
+        "bridge_issues_testhooks.go",
+        "issue_ask_repair.go",
+        "parent_status_repair.go",
+        "parent_status_rule.go",
+        "server_embedding.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/usecases",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/poolguard",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

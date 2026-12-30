@@ -1,6 +1,6 @@
---- a/packages/envoy/internal/dispatch/api/plan_dependencies.go
-+++ b/packages/envoy/internal/dispatch/api/plan_dependencies.go
-@@ -342,7 +342,7 @@
+--- a/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
+@@ -118,7 +118,7 @@
  ) ([]*model.Event, error) {
  	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
  	var events []*model.Event

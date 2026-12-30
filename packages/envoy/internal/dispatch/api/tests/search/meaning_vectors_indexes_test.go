@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -39,7 +39,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+	search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
 	for _, kind := range store.MeaningGraphKinds {
 		name := store.MeaningGraphName("meaning_vectors_p_vect", kind.Key)
 		var valid bool

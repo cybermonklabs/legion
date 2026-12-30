@@ -6,18 +6,19 @@ import (
 	"context"
 	"io"
 	"net/http"
+	apiMoveHttp "net/http"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
-
-const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
 
@@ -34,26 +35,6 @@ type BoundaryMaskFieldsForTest struct {
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
 
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
-
-var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
-
 var CallerKindNameForTest = callerKindName
 
 var CallerRuleAlternativeForTest = callerRuleAlternative
@@ -64,15 +45,7 @@ var ComposedRoutesForTest = composedRoutes
 
 const DocumentOwnerNoneForTest = documentOwnerNone
 
-type DocumentSocketForTest = documentSocket
-
-var EventLogRecordVisibilityForTest = eventLogRecordVisibility
-
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
-
-const HorizonLagSecondsForTest = horizonLagSeconds
-
-const HorizonObserveEveryForTest = horizonObserveEvery
 
 const IncludedPageMaxForTest = includedPageMax
 
@@ -84,15 +57,7 @@ var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
 
 var LinkSuccessorForTest = linkSuccessor
 
-const MaintenanceSweepBatchForTest = maintenanceSweepBatch
-
-var MarkPathIDHiddenForTest = markPathIDHidden
-
-type MarkStaleV2ForTest = markStaleV2
-
 var MaskedBoundaryForTest = maskedBoundary
-
-var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -116,12 +81,6 @@ var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
 
-type PersonNodesV2QueryForTest = personNodesV2Query
-
-func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
-
-const PremortemConvertRouteForTest = premortemConvertRoute
-
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
 
 var ProvesControllerSessionForTest = provesControllerSession
@@ -134,17 +93,9 @@ var RawFieldMatchForTest = rawFieldMatch
 
 type ReadWritesForTest = readWrites
 
-type ReferenceRowV2ForTest = referenceRowV2
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
-
-var RequestKeyExpiredForTest = requestKeyExpired
-
-var RequestKeyLoginForTest = requestKeyLogin
-
-type RequestKeyReceivedForTest = requestKeyReceived
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
@@ -176,14 +127,16 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
 
-var ServerDeleteLegionSettingForTest = (*server).deleteLegionSetting
+var ServerDeleteLegionSettingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apilegion.Server{Server: apiMoveServer.Server}).DeleteLegionSetting(arg0, arg1)
+}
 
 var ServerGateCallerRuleForTest = (*server).gateCallerRule
 
 var ServerGateControllerRuleForTest = (*server).gateControllerRule
 
 func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return v.getMeV2
+	return (&apiaccess.Server{Server: v.Server}).GetMeV2
 }
 
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
@@ -199,8 +152,6 @@ var ServerJudgeRulesForTest = (*server).judgeRules
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
-
-type ServerProcessForTest = serverProcess
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
@@ -222,13 +173,13 @@ func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) 
 
 var ServerViewerAtForTest = (*server).ViewerAt
 
-func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
+func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return (&apiaccess.Server{Server: v.Server}).Whoami
+}
 
 var ServerWithinGoingRunForTest = (*server).withinGoingRun
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
-
-const SessionAnswersOldestForTest = sessionAnswersOldest
 
 var ShapelessRoutesForTest = shapelessRoutes
 
@@ -243,11 +194,5 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
-
-const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
-
-var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
-
-type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

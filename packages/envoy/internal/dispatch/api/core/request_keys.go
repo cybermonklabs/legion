@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"strconv"
 )
 
 const (
@@ -615,4 +616,23 @@ func (a *KeyedAnswer) Deliver() {
 		return
 	}
 	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
+}
+
+const requestKeyAgentToken = "agent-token"
+
+func RequestKeyLogin(actor model.Actor, human bool) string {
+	switch {
+	case human:
+		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
+	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
+		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
+	case actor.Owner != nil:
+		return model.CanonicalLogin(*actor.Owner)
+	case actor.Service != nil:
+		return ServiceLoginPrefix + *actor.Service
+	default:
+		return requestKeyAgentToken
+	}
 }

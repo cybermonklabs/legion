@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
@@ -137,7 +138,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 	want := classify(ordinaryErr)
 	want.established = established
 	discarded := request(discardedWrap)
-	actor, repeatedErr := api.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
+	actor, repeatedErr := documents.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
 	got := classify(repeatedErr)
 	got.established = repeatedErr == nil
 	if got.established != want.established {

@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -107,7 +107,7 @@ func (startup *startupState) startSearchIndexBuild() {
 		return
 	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
-		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
@@ -124,7 +124,7 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
-		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
@@ -132,5 +132,5 @@ func (startup *startupState) searchIndexBuildRetry() time.Duration {
 	if startup.boot.SearchIndexRetry > 0 {
 		return startup.boot.SearchIndexRetry
 	}
-	return api.SearchIndexBuildRetry
+	return search.SearchIndexBuildRetry
 }
