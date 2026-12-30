@@ -209,7 +209,6 @@ go_library(
         "files.go",
         "forward_merges.go",
         "gate_task_missing_evidence.go",
-        "github_snippet_authority.go",
         "going.go",
         "going_agent.go",
         "going_approval_membership.go",

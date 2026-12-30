@@ -25,6 +25,7 @@ import (
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -439,7 +440,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.github.mu.Lock()
 	rig.github.branches[snippetRepository+"@main"] = snippetCommit
 	rig.github.mu.Unlock()
-	clock.Add(int64(store.GitHubSnippetBranchFresh - time.Second))
+	clock.Add(int64(dispatchgithub.SnippetBranchFresh - time.Second))
 	sent := rig.github.Sent()
 	answer, _ = rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, snippetBranchHead, 1, 2)
