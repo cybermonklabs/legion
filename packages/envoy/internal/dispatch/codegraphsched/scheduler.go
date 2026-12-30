@@ -140,11 +140,10 @@ func (s *Scheduler) Repair(ctx context.Context) error {
 				from codegraph_sources s, codegraph_engines e
 				where (c.test, c.repository_id) = (s.test, s.repository_id) and (c.test, c.engine_hash) = (e.test, e.hash)
 				and c.test = $1 and c.chain_id = $2 and c.due_version = $3 and c.last_run_sequence = $4
-				and s.enabled and not s.authorization_only and s.default_branch = $5 and s.repo = $8 and e.state in ('preparing', 'active')
-				and c.last_error <> $9
-				and not exists (select 1 from codegraph_runs r where r.test = $1 and r.work_key = $6
-				                and r.state = 'open' and r.request->>'Target' = $7)`,
-				chain.Source.Test, chain.ID, chain.dueVersion, chain.lastSequence, chain.Source.DefaultBranch, buildKey(chain.ID), head, chain.Source.Repo, sequenceHistoryLost)
+				and s.enabled and not s.authorization_only and s.default_branch = $5 and s.repo = $6 and e.state in ('preparing', 'active')
+				and c.last_error <> $8
+				and not exists (select 1 from codegraph_runs r where `+eligibleOpenBuild+` and r.request->>'Target' = $7)`,
+				chain.Source.Test, chain.ID, chain.dueVersion, chain.lastSequence, chain.Source.DefaultBranch, chain.Source.Repo, head, sequenceHistoryLost)
 			return err
 		})
 		errs = append(errs, err)
@@ -453,12 +452,13 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				chain.lastError == sequenceHistoryLost || (chain.lastSequence == 0) != (snapshot.lastSequence == 0) {
 				return err
 			}
-			covered, err := tx.Exec(ctx, `update codegraph_chains set covered_version = $3
-				where test = $1 and chain_id = $2 and exists (
-					select 1 from codegraph_runs r where r.test = $1 and r.work_key = $4
-					and r.state = 'open' and r.request->>'Target' = $5)`,
-				chain.Source.Test, chain.ID, snapshot.dueVersion, buildKey(chain.ID), head)
-			if err != nil || covered.RowsAffected() != 0 {
+			eligible, err := tx.Exec(ctx, `update codegraph_chains c set covered_version = $3
+				from codegraph_sources s, codegraph_engines e
+				where c.test = $1 and c.chain_id = $2
+				and (c.test, c.repository_id) = (s.test, s.repository_id) and (c.test, c.engine_hash) = (e.test, e.hash)
+				and exists (select 1 from codegraph_runs r where `+eligibleOpenBuild+` and r.request->>'Target' = $4)`,
+				chain.Source.Test, chain.ID, snapshot.dueVersion, head)
+			if err != nil || eligible.RowsAffected() != 0 {
 				return err
 			}
 			if held, err := jobHeld(ctx, tx, chain.Source.Test, chain.ID, kind, s.now()); err != nil || held {
