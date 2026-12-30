@@ -111,19 +111,19 @@ func registrationEndpoint(rawURL, token string) (*url.URL, error) {
 	return endpoint, nil
 }
 
-func (r engineRegistration) checkIndexEngine(engine Engine) error {
-	if engine.Release != r.Release {
-		return fmt.Errorf("index engine release %q does not match registration release %q", engine.Release, r.Release)
+func (r engineRegistration) checkEngine(source, release string, settings map[string]string) error {
+	if release != r.Release {
+		return fmt.Errorf("%s engine release %q does not match registration release %q", source, release, r.Release)
 	}
-	if engine.Settings == nil {
-		return errors.New("index engine is missing settings")
+	if settings == nil {
+		return fmt.Errorf("%s engine is missing settings", source)
 	}
-	settings, err := json.Marshal(engine.Settings)
+	encoded, err := json.Marshal(settings)
 	if err != nil {
-		return fmt.Errorf("encode index engine settings: %w", err)
+		return fmt.Errorf("encode %s engine settings: %w", source, err)
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(settings)) != r.SettingsDigest {
-		return errors.New("index engine settings digest does not match registration")
+	if fmt.Sprintf("%x", sha256.Sum256(encoded)) != r.SettingsDigest {
+		return fmt.Errorf("%s engine settings digest does not match registration", source)
 	}
 	return nil
 }

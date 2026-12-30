@@ -895,7 +895,7 @@ func TestReadyRejectsZeroRawSize(t *testing.T) {
 
 			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
 			var out bytes.Buffer
-			err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
+			err := Ready(t.Context(), store, gateBuckets, ImageIdentity{Hash: gateHash, Release: gateRelease, Settings: map[string]string{}}, lagClient, &out)
 			if tc.zeroRaw && err == nil {
 				t.Errorf("Ready accepted a zero-size raw database:\n%s", &out)
 			} else if !tc.zeroRaw && err != nil {
