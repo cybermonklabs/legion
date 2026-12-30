@@ -639,6 +639,48 @@ func TestARepeatWaitsUntilTheProgramHasTheMessage(t *testing.T) {
 	})
 }
 
+func TestAPromptWaitsForTheInterruptedWorkThatCannotStartYet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs < 3 {
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-1", "Do it.").next()
+		r.crash()
+		own := false
+		var back func()
+		r.daemon.onChange = func(state agentrun.State) {
+			own = own || state.Turn != ""
+			if own && state.Turn == "" && back == nil {
+				back = r.journalAway()
+			}
+		}
+		finish := make(chan struct{})
+		r.worksFirst(finish)
+		r.launch()
+		close(finish)
+		pass(time.Second)
+		if back == nil {
+			t.Fatal("the journal was there all the time, so this test shows nothing")
+		}
+		v := r.viewAs(ana, "write")
+		asked := v.prompt("m-81", "Use main.")
+		pass(time.Second)
+		v.ended(asked, "")
+		back()
+		pass(time.Minute)
+		if refusal := v.refused[asked]; refusal == nil || !strings.Contains(fmt.Sprint(refusal.Data), "session_busy") {
+			t.Fatalf("the prompt got the answer %s and the error %v, want that the session is busy", v.answers[asked], refusal)
+		}
+		wantPrompts(t, r, "Do it.", "was interrupted")
+	})
+}
+
 func TestNoMessageGoesIntoATurnThatIsStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
@@ -732,7 +774,14 @@ func TestAMessageThatIsAWithheldCommandNeverGoesIn(t *testing.T) {
 }
 
 func TestAMessageGoesInOnceOverARestart(t *testing.T) {
-	for name, shown := range map[string]bool{"the conversation shows it": true, "the conversation does not show it": false} {
+	for name, tc := range map[string]struct {
+		shown bool
+		later time.Duration
+	}{
+		"the conversation shows it":                 {shown: true, later: time.Second},
+		"the conversation shows it, not yet proven": {shown: true, later: 20 * time.Millisecond},
+		"the conversation does not show it":         {later: time.Second},
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := steered(t)
@@ -740,7 +789,8 @@ func TestAMessageGoesInOnceOverARestart(t *testing.T) {
 					turn.Show()
 					select {
 					case text := <-turn.Steers():
-						if shown {
+						if tc.shown {
+							time.Sleep(10 * time.Millisecond)
 							turn.ShowSteered(text)
 						}
 					case <-turn.Done():
@@ -752,10 +802,11 @@ func TestAMessageGoesInOnceOverARestart(t *testing.T) {
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+				pass(tc.later)
 				r.dies()
 				pass(time.Minute)
 				v = r.viewAs(ana, "write")
-				if shown {
+				if tc.shown {
 					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 					v.saw("m-81 is saved")
 					return

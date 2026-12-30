@@ -30,7 +30,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 		return "", refusal
 	}
 	m.Blocks = a.taken(m.Blocks)
-	for passed := (*turn)(nil); ; {
+	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
 		case refusal != nil:
@@ -50,7 +50,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 			}
 			a.mu.Unlock()
 			return legionacp.OutcomePromptRequired, nil
-		case t == nil || t == passed || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
 				return "", refusal
@@ -80,9 +80,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 		switch {
 		case took:
 			return legionacp.OutcomeInjected, nil
-		case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrSteerRefused):
-			passed = t
-		default:
+		case !errors.Is(err, acpclient.ErrIdle) && !errors.Is(err, acpclient.ErrNoSteering) && !errors.Is(err, acpclient.ErrSteerRefused):
 			return "", internal(err)
 		}
 	}
@@ -147,7 +145,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			a.mu.Unlock()
 			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
 		case saved.State == journal.MessageStarted:
-			a.hub.MessageState(m.ID, legionacp.MessageSaved)
+			if !looked {
+				a.hub.MessageState(m.ID, legionacp.MessageSaved)
+			}
 			a.mu.Unlock()
 			return true, nil
 		case held != nil && !held.going && (held.turn.runs() || held.steered && !saved.Dropped):
