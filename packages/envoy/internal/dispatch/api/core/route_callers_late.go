@@ -32,7 +32,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, _, err := s.ResolveRecordedActor(r, caller, human, supplied)
+		actor, _, err := s.resolveRecordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

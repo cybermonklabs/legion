@@ -1,6 +1,7 @@
 package ciphertoken
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -16,7 +17,27 @@ const (
 // listed one, so that a token that lost its project stays who it was and never becomes the token of
 // the same person that lists none.
 func (c Caller) Principal() string {
-	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, withOmitted(c.Projects, c.OmittedProjects), c.ReadOnly)
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, withOmitted(c.NamedProjects(), c.OmittedProjects), c.ReadOnly)
+}
+
+// NamedProjects answers every project the token names, those among them included that Dispatch
+// refused its person when Cipher last asked, which Projects leaves out.
+func (c Caller) NamedProjects() []string {
+	if c.IssuedProjects != nil {
+		return c.IssuedProjects
+	}
+	return c.Projects
+}
+
+// RefusedProjects answers the projects of NamedProjects that Projects leaves out.
+func (c Caller) RefusedProjects() []string {
+	var refused []string
+	for _, project := range c.NamedProjects() {
+		if !slices.Contains(c.Projects, project) {
+			refused = append(refused, project)
+		}
+	}
+	return refused
 }
 
 func IdentityPrincipal(subject string) string {
@@ -24,6 +45,12 @@ func IdentityPrincipal(subject string) string {
 		return ""
 	}
 	return principalIdentity + subject
+}
+
+// TokenlessPrincipal reports whether principal is one that a request without a broker token gives:
+// none, or the identity that it was verified as.
+func TokenlessPrincipal(principal string) bool {
+	return principal == "" || strings.HasPrefix(principal, principalIdentity)
 }
 
 func (c Caller) ActsForPersonOf(principal string) bool {
