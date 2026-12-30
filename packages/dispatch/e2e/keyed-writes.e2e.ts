@@ -1235,6 +1235,7 @@ test("an upload whose answer is lost, refused before its key is read, says the f
     expect(stored, "the first attempt stored the file").toBe(201);
     const made = await attempts();
     expect(made.map((attempt) => attempt.ended)).toEqual(["error", "load"]);
+    expect(made[0]?.key ?? "", "the first attempt goes under a key").not.toBe("");
     expect(made[1]?.key, "the try again goes under the first key").toBe(made[0]?.key);
     expect(made[1]?.status).toBe(403);
     await expect(

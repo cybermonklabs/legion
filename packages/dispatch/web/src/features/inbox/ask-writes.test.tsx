@@ -10,11 +10,13 @@ import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { answerAskInput } from "./answer-ask";
+import { answerFailure } from "./answer-failure";
 import type { AskPress } from "./ask-writes";
 import { issueAsk } from "./inbox-fixture";
 import {
   type OutstandingAnswerWrite,
   type OutstandingAnswerWrites,
+  type PressSurface,
   useInboxAnswerWrite,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
@@ -71,17 +73,45 @@ test("switching answer surfaces keeps the write state without handing its payloa
   }
 });
 
+const FORBIDDEN = "This attempt was forbidden";
+
 interface ShownWrite {
   readonly error: string | undefined;
   readonly press: () => void;
   readonly retry: () => void;
 }
 
+const ANSWER_SURFACE: PressSurface = {
+  current: {
+    label: () => "Answer",
+    request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, [], "")),
+    scope: "card",
+  },
+};
+
 const INBOX_WRITES = [
+  {
+    answers: answerAskAnswers,
+    doubt: "Dispatch has not confirmed your answer: it may have been saved.",
+    name: "answer",
+    refusal: "Could not save your answer.",
+    useShown: (): ((ask: Ask) => ShownWrite) => {
+      const writes = useOutstandingAnswerWrites();
+      return (ask) => {
+        const { error, method } = writes.of(ask.id);
+        return {
+          error: error === null ? undefined : answerFailure({ error, method }).message,
+          press: () => writes.press({ ask }, ANSWER_SURFACE),
+          retry: () => writes.retry(ask.id, ANSWER_SURFACE),
+        };
+      };
+    },
+  },
   {
     answers: answerAskHandOns,
     doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
     name: "hand-on",
+    refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {
       const writes = useAskHandOnWrites();
       return (ask) => {
@@ -94,6 +124,7 @@ const INBOX_WRITES = [
     answers: answerAskSnoozes,
     doubt: "Dispatch has not confirmed the snooze: it may have been saved.",
     name: "snooze",
+    refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {
       const writes = useAskSnoozeWrites();
       return (ask) => {
@@ -105,12 +136,11 @@ const INBOX_WRITES = [
 ];
 
 test.each(INBOX_WRITES)(
-  "a Retry of a $name keeps the doubt of its own question, and gives it to no other",
-  async ({ answers, doubt, useShown }) => {
+  "a Retry of the $name keeps the doubt of its own question, and gives it to no other",
+  async ({ answers, doubt, refusal, useShown }) => {
     jest.useFakeTimers();
     const lost = issueAsk({ id: "ask-lost" });
     const refused = issueAsk({ id: "ask-refused" });
-    const forbidden = "This attempt was forbidden";
     const tries = { [lost.id]: 0, [refused.id]: 0 };
     const answered = answers();
     answered.mockImplementation((id: string): Promise<never> => {
@@ -118,13 +148,13 @@ test.each(INBOX_WRITES)(
       return Promise.reject(
         id === lost.id && tries[id] === 1
           ? new NetworkError(`/api/v1/asks/${id}`, new TypeError("Failed to fetch"))
-          : new ApiError(403, { code: "FORBIDDEN", error: forbidden }, undefined, undefined, true)
+          : new ApiError(403, { code: "FORBIDDEN", error: FORBIDDEN }, undefined, undefined, true)
       );
     });
     const { result, unmount } = renderHook(useShown, { wrapper: signedIn() });
     const expectBoth = () => {
       expect(result.current(lost).error).toStartWith(doubt);
-      expect(result.current(refused).error).toBe(forbidden);
+      expect(result.current(refused).error).toBe(refusal);
     };
     try {
       act(() => result.current(lost).press());

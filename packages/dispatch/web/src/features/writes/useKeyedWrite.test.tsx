@@ -33,7 +33,7 @@ import type { Ask } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -1377,6 +1377,108 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
       expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }])
     );
     expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+function renderRequestWrite() {
+  const client = signedInClient();
+  const hook = renderHook(
+    () =>
+      useKeyedWrite({
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        request: (choice: string) =>
+          answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  return { hook, writes: writesOf(client) };
+}
+
+const lostAnswer = () =>
+  new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"));
+const refusedEarly = () =>
+  new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "This attempt was forbidden" },
+    undefined,
+    undefined,
+    true
+  );
+
+test.each(["the surface", "Pending changes"] as const)(
+  "after a lost answer and a refusal, a Retry in %s that lands leaves no row and no failure to retry again",
+  async (place) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers()
+      .mockRejectedValueOnce(lostAnswer())
+      .mockRejectedValueOnce(refusedEarly())
+      .mockResolvedValue({ id: "ask-1" } as Ask);
+    const { hook, writes } = renderRequestWrite();
+
+    try {
+      act(() => hook.result.current.mutate("Ship"));
+      await tick(2_000);
+      expect(answerAsk).toHaveBeenCalledTimes(2);
+      const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+      expect(endedWithoutVerdict(hook.result.current.error)).toBe(true);
+      expect(writes.rows()).toMatchObject([{ key: firstKey, status: "refused" }]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+
+      const [row] = writes.rows();
+      act(() =>
+        place === "the surface" ? hook.result.current.retry() : writes.retry(row?.id ?? 0)
+      );
+      await tick(0);
+
+      expect(answerAsk).toHaveBeenCalledTimes(3);
+      expect(answerAsk.mock.calls[2]?.[2].key).not.toBe(firstKey);
+      expect(writes.rows()).toEqual([]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).toBeNull();
+      expect(hook.result.current.error).toBeNull();
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test("a Retry that takes the place of a row keeps the doubt that a Retry in Pending changes left on it", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(refusedEarly())
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedEarly())
+    .mockRejectedValueOnce(refusedEarly());
+  const { hook, writes } = renderRequestWrite();
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(0);
+    expect(endedWithoutVerdict(hook.result.current.error)).toBe(false);
+
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(2_000);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(4);
+    expect(endedWithoutVerdict(hook.result.current.error)).toBe(true);
+    expect(writes.rows()).toHaveLength(1);
   } finally {
     hook.unmount();
     writes.clear();

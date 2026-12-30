@@ -585,7 +585,7 @@ test("an upload the reader stopped says what Upload does, staged and let go", as
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the upload", "stored", {
+      stoppedWriteNote("the upload of notes.md", "stored", {
         anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
       })
     );
@@ -779,36 +779,46 @@ test("an upload answered KEY_COMMITTED lets go of the staged file, says it was s
   }
 });
 
-test("a file chosen after a refused upload carries no failure of the file before it", async () => {
-  const user = userEvent.setup();
-  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
-    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
-  );
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new ApiError(400, { code: "ARTIFACT_INPUT", error: "bad.md could not be read" })
-  );
-  const view = renderHarness();
+test.each([
+  { cancels: true, how: "after Cancel" },
+  { cancels: false, how: "in its place" },
+])(
+  "a file chosen $how, after a refusal that was read, carries no failure of the file before it",
+  async ({ cancels }) => {
+    const user = userEvent.setup();
+    const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    );
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+      new ApiError(400, { code: "ARTIFACT_INPUT", error: "bad.md could not be read" })
+    );
+    const view = renderHarness();
 
-  try {
-    const bad = new File(["bad"], "bad.md", { type: "text/markdown" });
-    const good = new File(["good"], "good.md", { type: "text/markdown" });
-    await user.upload(screen.getByLabelText("Upload artifact"), [bad]);
-    await screen.findByText("bad.md");
-    await user.click(screen.getByRole("button", { name: "Upload" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("bad.md could not be read");
+    try {
+      const bad = new File(["bad"], "bad.md", { type: "text/markdown" });
+      const good = new File(["good"], "good.md", { type: "text/markdown" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [bad]);
+      await screen.findByText("bad.md");
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("bad.md could not be read");
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await user.upload(screen.getByLabelText("Upload artifact"), [good]);
-    await screen.findByText("good.md");
+      if (cancels) {
+        await user.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(screen.queryByText("bad.md")).not.toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      }
+      await user.upload(screen.getByLabelText("Upload artifact"), [good]);
+      await screen.findByText("good.md");
 
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(uploadArtifact).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    uploadArtifact.mockRestore();
-    ownerArtifactText.mockRestore();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      uploadArtifact.mockRestore();
+      ownerArtifactText.mockRestore();
+    }
   }
-});
+);
 
 test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the artifacts again", async () => {
   jest.useFakeTimers();
