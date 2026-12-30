@@ -833,6 +833,7 @@ func checkReopenedMembers(t *testing.T) {
 	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
 		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
 	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, member.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RolePlanner, Generation: carried.Generation}, clock))
 
 	run("the re-admitted tree's branches and relaunches")
 	run("the relaunches left over the branches")

@@ -157,6 +157,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts)
 		return starts, err
 	}
+	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("control: %v", err)
+	}
 	if starts, err := startsAtTwo(); err != nil || starts != 0 {
 		t.Fatalf("the carry queued %d starts of the implementer at generation 2, %v; want none: the read of the carried child's tasks starts its worker", starts, err)
 	}
