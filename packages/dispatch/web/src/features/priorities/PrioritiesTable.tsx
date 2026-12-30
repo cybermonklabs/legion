@@ -11,7 +11,6 @@ import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
-import { TOUCH_QUERY, useMediaQuery } from "../shell/useDialog";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
 import { newPriorityActionIn, useNewPriority } from "./NewPriority";
@@ -27,7 +26,6 @@ import {
   PRIORITY_PHONE_HIDDEN,
   PRIORITY_ROW_ATTRIBUTE,
   PRIORITY_SORTING,
-  PRIORITY_TOUCH_LAYOUT,
   type PriorityItem,
   rankMove,
 } from "./priorities-model";
@@ -76,8 +74,7 @@ export function PrioritiesTable({
 }): ReactNode {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableAddress(VIEW_ADDRESS);
-  const touch = useMediaQuery(TOUCH_QUERY);
-  const stored = useTableLayout(LAYOUT_KEY, touch ? PRIORITY_TOUCH_LAYOUT : PRIORITY_LAYOUT);
+  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
   const { compact } = stored.responsive;
   const visibility = useMemo(
     () => (compact ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),

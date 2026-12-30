@@ -43,7 +43,6 @@ export interface LayoutColumns extends StoredColumns {
   readonly trailing?: number;
   readonly fits?: Readonly<Partial<Record<string, ColumnFit>>>;
   readonly yields?: Readonly<Partial<Record<string, number>>>;
-  readonly wholeHeaders?: readonly string[];
 }
 
 export interface TableLayoutModel {
@@ -166,6 +165,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   const responsive = useMemo(() => {
     const { fills, ids, minimums = {}, pins, sizes = {}, trailing = 0, yields = {} } = columns;
     const { fitted, headerFloors } = measured;
+    const heading = (id: string) => headerFloors[id] ?? 0;
+    const least = (id: string) => Math.max(minimums[id] ?? 0, heading(id));
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
         const fit = fitted[id]?.width;
@@ -181,11 +182,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const desktop =
       boxWidth >= PHONE_BOX_BELOW ||
       (fills !== undefined && others() + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
-    if (desktop)
-      for (const [id, floor] of Object.entries(headerFloors)) {
-        const width = widths[id];
-        if (width !== undefined && width < floor) widths[id] = floor;
-      }
+    if (!desktop) Object.assign(widths, pins?.phone.widths);
+    for (const [id, width] of Object.entries(widths)) widths[id] = Math.max(width, heading(id));
     const fill = () => {
       if (fills === undefined || sizing[fills] !== undefined) return;
       const room = () => Math.floor(boxWidth - boxEdge) - others();
@@ -199,14 +197,9 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
           sizing[id] !== undefined
         )
           continue;
-        widths[id] = Math.max(
-          minimums[id] ?? 0,
-          fitted[id]?.narrowest ?? 0,
-          headerFloors[id] ?? 0,
-          width - short
-        );
+        widths[id] = Math.max(least(id), fitted[id]?.narrowest ?? 0, width - short);
       }
-      widths[fills] = Math.max(minimums[fills] ?? 0, room());
+      widths[fills] = Math.max(least(fills), room());
     };
     if (pins === undefined) {
       if (desktop) fill();
@@ -217,12 +210,12 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      Object.assign(widths, phone.widths);
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
         widths[flexible] = Math.max(
           phone.flexibleMin,
+          heading(flexible),
           fills === undefined || sizing[flexible] !== undefined
             ? Math.min(flexibleWidth, spare)
             : spare
@@ -233,7 +226,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const pinned = [...wide.columns];
     if (flexibleWidth !== undefined)
       widths[flexible] = Math.max(
-        minimums[flexible] ?? 0,
+        least(flexible),
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
@@ -298,18 +291,14 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   }, [above, box, fitHeight, measure]);
 
   const fit = useCallback((): Measured | undefined => {
-    const { fits, wholeHeaders } = columns;
+    const { fits } = columns;
     const box = scrollRef.current;
-    if ((fits === undefined && wholeHeaders === undefined) || box === null) return undefined;
+    if (box === null) return undefined;
     const fitsColumn = (id: string) => fits?.[id] !== undefined;
-    const keepsHeader = (id: string) => wholeHeaders?.includes(id) === true;
     const { headers, rows } = needs.current;
     const held = pageRows.current;
     if (held !== undefined) for (const row of rows.keys()) if (!held.has(row)) rows.delete(row);
-    const shown = [...box.querySelectorAll<HTMLTableCellElement>("thead th[data-column]")].filter(
-      (header) =>
-        fitsColumn(header.dataset.column ?? "") || keepsHeader(header.dataset.column ?? "")
-    );
+    const shown = [...box.querySelectorAll<HTMLTableCellElement>("thead th[data-column]")];
     if (shown.length === 0 || shown.every((header) => header.offsetWidth === 0)) return undefined;
     const windowWidth = window.innerWidth;
     readWidth.current = windowWidth;
@@ -322,7 +311,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       if (headerRead?.markup !== markup || headerRead.windowWidth !== windowWidth)
         unread.push({
           cell: header,
-          narrowest: keepsHeader(id),
+          narrowest: true,
           keep: (need) => headers.set(id, { markup, need, windowWidth }),
         });
       if (!fitsColumn(id)) continue;
@@ -370,7 +359,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         })
       ),
       headerFloors: Object.fromEntries(
-        ids.filter(keepsHeader).map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
+        ids.map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
       ),
     };
   }, [columns, rowAttribute]);
@@ -399,7 +388,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     [fit, keepFit]
   );
   useLayoutEffect(() => {
-    if ((columns.fits === undefined && columns.wholeHeaders === undefined) || box === null) return;
+    if (box === null) return;
     keepFit(fit());
     const refit = () => {
       if (window.innerWidth !== readWidth.current) keepFit(fit());
@@ -429,7 +418,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       observer.disconnect();
       drawn.current = null;
     };
-  }, [box, columns.fits, columns.wholeHeaders, fit, keepFit]);
+  }, [box, fit, keepFit]);
 
   return {
     attachAbove,
