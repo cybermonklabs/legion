@@ -38,8 +38,7 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{},
-		func(r *ownerStepsRig) { r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, "" })
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 	root := r.key
 	plan := r.document("plan.md", ":::plan_task{#a role=\"implementer\" agent=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n")
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
