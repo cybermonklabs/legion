@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -1632,7 +1633,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     });
     expect(calls).toHaveLength(4);
     expect(calls.at(-1)?.url.searchParams.has("since")).toBe(false);
-    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("{}");
   });
 
   test("a failed read after an omission cannot reuse the old list", async () => {
@@ -1662,7 +1663,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     respond = omissionResponse;
     const omitted = await readSessionAnswers(options);
     expect(omitted.source).toBe("omitted");
-    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe("{}");
 
     respond = failureResponse;
     const inProcess = await readSessionAnswers(options);
@@ -1784,13 +1785,60 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       );
     await readSessionAnswers({ ...baseOptions, session: sessionA });
 
-    expect(existsSync(cacheFile(root, sessionA))).toBe(false);
+    expect(readFileSync(cacheFile(root, sessionA), "utf8")).toBe("{}");
     expect(existsSync(cacheFile(root, sessionB))).toBe(true);
 
     respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
     const bResult = await readSessionAnswers({ ...baseOptions, session: sessionB });
     expect(bResult.source).toBe("cache");
     expect(bResult.text).toContain("newest words");
+  });
+
+  test("invalidation succeeds when the directory is read-only but the file is writable", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const omissionResponse = () =>
+      Response.json(missing, {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: later,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+        },
+      });
+    const failureResponse = () => json({ code: "INTERNAL", error: "database is down" }, 500);
+    let respond: () => Response = () => listed(recent);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    await readSessionAnswers(options);
+    const file = cacheFile(root, session);
+    expect(existsSync(file)).toBe(true);
+    const savedCache = readFileSync(file, "utf8");
+    expect(JSON.parse(savedCache).dispatch_url).toBe(dispatch.url);
+
+    const sessionDir = join(root, "sessions", session);
+    chmodSync(sessionDir, 0o500);
+    try {
+      respond = omissionResponse;
+      const omitted = await readSessionAnswers(options);
+      expect(omitted.source).toBe("omitted");
+      expect(readFileSync(file, "utf8")).toBe("{}");
+
+      respond = failureResponse;
+      const failed = await readSessionAnswers(options);
+      expect(failed.source).toBe("failure");
+      expect(failed.text).not.toContain("newest words");
+
+      const control = newSession();
+      mkdirSync(join(root, "sessions", control), { recursive: true });
+      writeFileSync(cacheFile(root, control), readFileSync(file, "utf8"));
+      const fromDisk = await readSessionAnswers({ ...options, session: control });
+      expect(fromDisk.source).toBe("failure");
+    } finally {
+      chmodSync(sessionDir, 0o700);
+    }
   });
 
   test("an omission of an unrelated field leaves the list available", async () => {

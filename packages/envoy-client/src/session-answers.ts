@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, constants, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -450,8 +450,10 @@ export function recoverSessionAnswersSnapshot(
     } catch {}
     return undefined;
   };
-  const memory = recover(state.sessions.get(session)?.get(url)?.cache);
+  const entry = state.sessions.get(session)?.get(url);
+  const memory = recover(entry?.cache);
   if (memory !== undefined) return memory;
+  if (entry?.omittedAtCut) return undefined;
   try {
     return recover(readCacheFile(sessionDirectory(options.env, session), url));
   } catch {
@@ -625,9 +627,10 @@ export async function readSessionAnswers(
   if (!dispatch.enabled) {
     const url = options.dispatchUrl;
     if (url === undefined) return carry(undefined, dispatch.error);
+    const entry = entries.get(url);
+    if (entry?.omittedAtCut) return carry(undefined, dispatch.error);
     const cache =
-      entries.get(url)?.cache ??
-      (directory === undefined ? undefined : readCacheFile(directory, url));
+      entry?.cache ?? (directory === undefined ? undefined : readCacheFile(directory, url));
     return carry(cache, dispatch.error);
   }
   const { url } = dispatch;
@@ -639,7 +642,7 @@ export async function readSessionAnswers(
     omittedAtCut: false,
   };
   entries.set(url, current);
-  if (current.cache === undefined && directory !== undefined) {
+  if (current.cache === undefined && !current.omittedAtCut && directory !== undefined) {
     current.cache = readCacheFile(directory, url);
   }
   const noRoute = (): SessionAnswersRead => {
@@ -688,10 +691,17 @@ export async function readSessionAnswers(
             current.noRouteReported = false;
             current.omittedAtCut = true;
             if (directory !== undefined) {
+              const filePath = join(directory, CACHE_FILE);
               try {
-                const parsed = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
-                if (parsed?.dispatch_url === url) {
-                  rmSync(join(directory, CACHE_FILE), { force: true });
+                const fd = openSync(filePath, constants.O_RDWR | constants.O_NOFOLLOW);
+                try {
+                  const parsed = JSON.parse(readFileSync(fd, "utf-8"));
+                  if (parsed?.dispatch_url === url) {
+                    ftruncateSync(fd, 0);
+                    writeSync(fd, "{}", 0, "utf-8");
+                  }
+                } finally {
+                  closeSync(fd);
                 }
               } catch {}
             }
