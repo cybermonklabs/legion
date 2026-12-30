@@ -1148,11 +1148,11 @@ type renewCheck struct {
 // holding no lock once the wait ends, and attempts again, at most renewAttempts times in all, so a
 // lease it extends rests on a check made after its last wait.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
+	check, err := s.checkRenewingPod(ctx, id, podToken)
+	if err != nil {
+		return Renewal{}, err
+	}
 	for attempt := 1; ; attempt++ {
-		check, err := s.checkRenewingPod(ctx, id, podToken)
-		if err != nil {
-			return Renewal{}, err
-		}
 		renewal, err := s.renewChecked(ctx, id, check)
 		if !errors.Is(err, errEnrollmentRowBusy) || attempt == renewAttempts {
 			return renewal, err
