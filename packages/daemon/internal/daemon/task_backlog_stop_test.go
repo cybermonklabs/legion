@@ -1138,24 +1138,30 @@ func TestBacklogStopAReadTakesAParkAsItsDeliveredEventDoes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			route := func(t *testing.T, delivered bool) backlogStopTaken {
+			route := func(name string, delivered bool) backlogStopTaken {
 				t.Helper()
-				rig := newBacklogStopRig(t, tc.people)
-				if tc.key == backlogStopChild {
-					rig.child(t, tc.at)
+				var taken backlogStopTaken
+				if !t.Run(name, func(t *testing.T) {
+					rig := newBacklogStopRig(t, tc.people)
+					if tc.key == backlogStopChild {
+						rig.child(t, tc.at)
+					}
+					park := rig.client.moveAs(t, tc.key, "status", tc.by, tc.role, backlogStopTo("backlog"))
+					if delivered {
+						rig.receive(t, park)
+					} else {
+						rig.read(t, tc.key, tc.people)
+						rig.client.noWrites(t)
+					}
+					taken = backlogStopTakenOf(t, rig.w.pool, tc.key)
+				}) {
+					t.FailNow()
 				}
-				park := rig.client.moveAs(t, tc.key, "status", tc.by, tc.role, backlogStopTo("backlog"))
-				if delivered {
-					rig.receive(t, park)
-				} else {
-					rig.read(t, tc.key, tc.people)
-					rig.client.noWrites(t)
-				}
-				return backlogStopTakenOf(t, rig.w.pool, tc.key)
+				return taken
 			}
-			want := route(t, true)
+			want := route("the control, the park delivered", true)
 			tc.check(t, want)
-			if got := route(t, false); got != want {
+			if got := route("the read", false); got != want {
 				t.Errorf("%s after the read of the park at 2 = %+v, want it as the delivered park leaves it, %+v", tc.key, got, want)
 			}
 		})

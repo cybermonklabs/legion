@@ -431,9 +431,9 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	return hold, nil
 }
 
-func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, change *intake.TaskIssueLifecycle, fact *intake.DispatchIssue, unnamed bool) (int64, error) {
+func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, change *intake.TaskIssueLifecycle, fact *intake.DispatchIssue) (int64, error) {
 	runs := intake.TaskIssueParked(current.DispatchStatus) && !intake.TaskIssueParked(current.Status)
-	if fact.Seq <= current.LastDispatchSeq+1 && !runs && !unnamed {
+	if fact.Seq <= current.LastDispatchSeq+1 && !runs {
 		return fact.Seq, nil
 	}
 	events, err := q.work.dispatch.EventsAfter(ctx, current.Key, current.LastDispatchSeq)
@@ -452,7 +452,7 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 		return fact.Seq, err
 	}
 	fact.ParkSeq = park.Seq
-	if park.Seq == fact.Seq && !unnamed || park.Seq <= current.LastDispatchSeq && intake.TaskIssueParked(current.Status) {
+	if park.Seq == fact.Seq || park.Seq <= current.LastDispatchSeq && intake.TaskIssueParked(current.Status) {
 		return fact.Seq, nil
 	}
 	var head struct {
@@ -1239,7 +1239,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		if current != nil && !workflow.ClosedHere(*current) {
-			if stopAt, err = q.parkProof(ctx, *current, &change, &fact, hint.Event == 0 && fact.StatusMoveSeq == 0); err != nil {
+			if stopAt, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
 				return false, err
 			}
 		}
@@ -1499,9 +1499,7 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // recoverTaskStop stops an issue whose stop Dispatch's current facts show and no delivered event
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
 // at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
-// event's. The stop keeps the mover the workflow names for the current status and the sequence of
-// its move (stopActorOfRead); where the workflow names none, the park's own event in the log names
-// them (parkProof), so the stop holds the work beneath the issue as the delivered event's would.
+// event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
 func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
@@ -1517,8 +1515,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	}
 	change.Actor = record.StopActorDispatch
 	if change.Parked {
-		change.Actor = stopActorOfRead(snapshot, *local, &fact)
-		change.ParentParked = fact.ManagingParentPark && snapshot.Status == "backlog"
+		change.Actor = stopActorOfRead(snapshot, *local)
 	}
 	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: fact.Seq, Kind: "issue.updated", Lifecycle: true}
 	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
@@ -1541,15 +1538,12 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	return true, nil
 }
 
-// stopActorOfRead names who made a stop taken from a read, and gives fact what the delivered event
-// would give it: that mover, the status role Dispatch checked for the move, and the move's sequence.
-// The workflow names who set the current status, a current fact (R53), when it names a move this
-// record has not seen; the stop keeps that actor and that move's sequence, so the engine holds the
-// work beneath the issue and fences its queued starts at that event, and a controller's park of a
-// verifying issue keeps the verification, as the delivered event and the listing do. Otherwise the
-// read does not say who made the move, and the stop keeps record.StopActorDispatch, which no session
-// can clear: a lost notification must not weaken a person's or the controller's stop (R35, R36).
-func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue, fact *intake.DispatchIssue) string {
+// stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
+// status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
+// actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
+// the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
+// weaken a person's or the controller's stop (R35, R36).
+func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
 	if snapshot.People == nil {
 		return record.StopActorDispatch
 	}
@@ -1559,23 +1553,8 @@ func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue, fac
 		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
 		return record.StopActorDispatch
 	}
-	role := ""
-	if status.WriterRole != nil {
-		role = *status.WriterRole
-	}
-	controller := role == string(claim.RoleController)
-	mover := source.Actor
-	switch {
-	case mover.Person() && mover.ID != "":
-		fact.PersonActor, fact.StatusMoveSeq = mover.ID, source.Sequence
-	case mover.Kind == "session" && mover.ID != "" && mover.ID != dispatch.DaemonSession(snapshot.Issue):
-		fact.ActorSession, fact.StatusMoveSeq = mover.ID, source.Sequence
-		if controller {
-			fact.StatusRole, fact.Requester, fact.ControllerStatusMove = claim.RoleController, claim.RoleController, true
-		}
-		fact.ManagingParentPark = role == "managing_parent"
-	}
-	return record.StopActorOf(mover.Kind, mover.ID, controller)
+	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
+	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error
