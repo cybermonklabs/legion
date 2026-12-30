@@ -1218,7 +1218,6 @@ func TestUnheldRoleInitHelper(t *testing.T) {
 func TestAnAgentRunWhoseNamespaceIsNotHeldEndsWithTheLastSaveOfItsConversation(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	helper := exec.Command(ownExecutable(t), reentry(t, "TestUnheldAgentRunHelper")...)
 	helper.Env = append(os.Environ(), unheldAgentRunEnv+"=1")
 	if output, err := helper.CombinedOutput(); err != nil {
@@ -1264,7 +1263,7 @@ func TestUnheldAgentRunHelper(t *testing.T) {
 	testwait.Eventually(t, "the generation of the refused start to end", func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return m.child == nil
+		return m.lastExit != nil && m.lastExit.Generation == command.Generation
 	})
 	r.wantRow(transcript, "{\"n\":1}\n", "after the generation of the refused start")
 }
