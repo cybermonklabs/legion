@@ -37,7 +37,7 @@ func (message deliveryMessage) storedAt(now time.Time) time.Time {
 	if message.metadata == nil {
 		return now
 	}
-	return message.metadata.Timestamp
+	return now
 }
 
 type followedWakeMemo struct {
