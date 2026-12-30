@@ -80,7 +80,6 @@ type Caller struct {
 	SandboxUID    string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
-	IssuedAt      time.Time
 	Service       string
 	Projects      []string
 	ProjectScope  string
@@ -108,6 +107,10 @@ type Caller struct {
 	PathProblem     string
 	PathInstall     string
 	ListDiffers     string
+	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
+	// handover of the session's name, so a holder that relies on it being false asks the broker
+	// again (RecheckCurrent).
+	SessionHeldByAnother bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

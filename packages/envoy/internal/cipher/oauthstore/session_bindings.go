@@ -131,17 +131,29 @@ type LiveSessionHolding struct {
 }
 
 func (s *Store) LiveSessionHolder(ctx context.Context, session string) (LiveSessionHolding, error) {
-	var held LiveSessionHolding
-	err := s.db(ctx).QueryRow(ctx, `select binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
+	held, err := s.LiveSessionHolders(ctx, []string{session})
+	return held[session], err
+}
+
+// LiveSessionHolders reads the live binding of each of sessions in one statement. A name with no
+// live binding has no entry in the answer.
+func (s *Store) LiveSessionHolders(ctx context.Context, sessions []string) (map[string]LiveSessionHolding, error) {
+	rows, err := s.db(ctx).Query(ctx, `select binding.session, binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
 		from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
-		where binding.session = $1 and binding.expires_at > now()`, session).Scan(&held.Holder, &held.Pane, &held.Registrar, &held.Person)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return LiveSessionHolding{}, nil
-	}
+		where binding.session = any($1::text[]) and binding.expires_at > now()`, sessions)
 	if err != nil {
-		return LiveSessionHolding{}, fmt.Errorf("read the live holder of the session name: %w", err)
+		return nil, fmt.Errorf("read the live holders of session names: %w", err)
 	}
-	return held, nil
+	holdings := make(map[string]LiveSessionHolding)
+	var session string
+	var held LiveSessionHolding
+	if _, err := pgx.ForEachRow(rows, []any{&session, &held.Holder, &held.Pane, &held.Registrar, &held.Person}, func() error {
+		holdings[session] = held
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the live holders of session names: %w", err)
+	}
+	return holdings, nil
 }
 
 type SessionHandover struct {

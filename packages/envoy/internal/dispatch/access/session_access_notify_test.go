@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -57,11 +58,11 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 		silent(what + "'s second notification")
 	}
 
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", time.Time{}); err != nil {
+	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
 		t.Fatalf("tie the session: %v", err)
 	}
 	announced("the session's first tie")
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", time.Time{}); err != nil {
+	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
 		t.Fatalf("tie the session again: %v", err)
 	}
 	silent("a tie a row already holds")
@@ -101,52 +102,54 @@ func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
 	}
 	check(alice, true)
 	check(bob, true)
-	if _, err := TieSession(ctx, database.Pool, session, alice, time.Time{}); err != nil {
+	if _, err := TieSession(ctx, database.Pool, session, alice, ProofHeld); err != nil {
 		t.Fatalf("tie the session to alice on a new proof: %v", err)
 	}
 	check(alice, false)
 	check(bob, true)
 }
 
-func TestAnOlderTokenNeverMakesItsPersonTheNewest(t *testing.T) {
+func TestOnlyTheBrokersWordTakesASessionFromItsPerson(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	const session = "ses-handed-from-alice-to-bob-and-back"
+	const handed, unowned = "ses-handed-from-alice-to-bob-and-back", "ses-first-proved-by-an-earlier-person"
 	const alice, bob = "alice@example.com", "bob@example.com"
-	made := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
-	for _, proof := range []struct {
-		what, login string
-		issued      time.Time
-		newest      string
-		ties        int
+	for _, step := range []struct {
+		what, session, login string
+		proof                SessionProof
+		want                 error
+		newest               string
+		ties                 int
 	}{
-		{"alice's first token", alice, made, alice, 1},
-		{"a token of bob's older than alice's", bob, made.Add(-time.Minute), alice, 2},
-		{"that token of bob's again", bob, made.Add(-time.Minute), alice, 2},
-		{"bob's token after the session went to bob", bob, made.Add(time.Minute), bob, 3},
-		{"alice's first token again", alice, made, bob, 3},
-		{"bob's next token", bob, made.Add(2 * time.Minute), bob, 3},
-		{"alice's token after the session came back", alice, made.Add(3 * time.Minute), alice, 4},
-		{"a token of bob's of no known age", bob, time.Time{}, bob, 5},
-		{"alice's first token after a tie of no known age", alice, made, alice, 6},
+		{"alice's first proof", handed, alice, ProofUnasked, nil, alice, 1},
+		{"bob's, with the broker not asked", handed, bob, ProofUnasked, ErrSessionHolderUnasked, alice, 1},
+		{"bob's, while alice holds the name", handed, bob, ProofHeldByAnother, nil, alice, 2},
+		{"bob's again, while alice holds the name", handed, bob, ProofHeldByAnother, nil, alice, 2},
+		{"bob's, once no other person holds the name", handed, bob, ProofHeld, nil, bob, 3},
+		{"bob's next, with the broker not asked", handed, bob, ProofUnasked, nil, bob, 3},
+		{"alice's, with the broker not asked", handed, alice, ProofUnasked, ErrSessionHolderUnasked, bob, 3},
+		{"alice's, while bob holds the name", handed, alice, ProofHeldByAnother, nil, bob, 3},
+		{"alice's, once she has the name back", handed, alice, ProofHeld, nil, alice, 4},
+		{"the first proof of a session, while another person holds its name", unowned, alice, ProofHeldByAnother, nil, alice, 1},
+		{"bob's of that session, once no other person holds its name", unowned, bob, ProofHeld, nil, bob, 2},
 	} {
-		newest, err := TieSession(ctx, database.Pool, session, proof.login, proof.issued)
-		if err != nil {
-			t.Fatalf("%s: %v", proof.what, err)
+		newest, err := TieSession(ctx, database.Pool, step.session, step.login, step.proof)
+		if !errors.Is(err, step.want) {
+			t.Fatalf("%s: %v, want %v", step.what, err, step.want)
 		}
-		if want := proof.login == proof.newest; newest != want {
-			t.Errorf("%s made its person the newest: %t, want %t", proof.what, newest, want)
+		if want := step.login == step.newest; newest != want {
+			t.Errorf("%s answers that its person is the newest: %t, want %t", step.what, newest, want)
 		}
 		for _, login := range []string{alice, bob} {
-			another, err := SessionOfAnotherPerson(ctx, database.Pool, session, login)
-			if want := login != proof.newest; err != nil || another != want {
-				t.Errorf("after %s the session is another person's than %s: %t, err %v, want %t", proof.what, login, another, err, want)
+			another, err := SessionOfAnotherPerson(ctx, database.Pool, step.session, login)
+			if want := login != step.newest; err != nil || another != want {
+				t.Errorf("after %s the session is another person's than %s: %t, err %v, want %t", step.what, login, another, err, want)
 			}
 		}
 		var ties int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = $1`, session).Scan(&ties); err != nil || ties != proof.ties {
-			t.Errorf("after %s the session has %d ties, err %v, want %d", proof.what, ties, err, proof.ties)
+		if err := database.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = $1`, step.session).Scan(&ties); err != nil || ties != step.ties {
+			t.Errorf("after %s the session has %d ties, err %v, want %d", step.what, ties, err, step.ties)
 		}
 	}
 }
@@ -167,7 +170,7 @@ func TestConcurrentProofsOfTheSamePersonWriteOneTie(t *testing.T) {
 	finished := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := TieSession(ctx, database.Pool, session, login, time.Time{})
+			_, err := TieSession(ctx, database.Pool, session, login, ProofUnasked)
 			finished <- err
 		}()
 	}

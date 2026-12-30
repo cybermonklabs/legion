@@ -14,14 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-func TestEveryLiveIntrospectionStatesItsIssueAndItsValidity(t *testing.T) {
+func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, person, servedBob)
 	f := newExchangeFixture(t, d.configure)
 	key := newKey(t)
-	started := time.Now().Unix()
 	f.registers(t, account, "pod-validity", "validity-session")
 	named := f.exchanged(t, exchangeForm(f.podToken(t, "pod-validity", nil), oauthwire.SubjectTokenTypeKubernetes, "validity-session"), key)
 	machine := f.devBoxToken(t, key, person)
@@ -38,9 +37,6 @@ func TestEveryLiveIntrospectionStatesItsIssueAndItsValidity(t *testing.T) {
 			answer := f.introspected(t, row.token)
 			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
 				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 8", row.name, answer)
-			}
-			if now := time.Now().Unix(); answer.IssuedAt < started || answer.IssuedAt > now {
-				t.Errorf("a newly minted %s token has iat %d, want between %d and %d", row.name, answer.IssuedAt, started, now)
 			}
 		})
 	}

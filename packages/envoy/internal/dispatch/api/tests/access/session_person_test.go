@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -310,36 +309,111 @@ func TestTheNewestTieOfASessionDecidesItsPerson(t *testing.T) {
 	apitest.WantStatus(t, "alice's token names the session her broker token proved again", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
 }
 
-// TestAnOlderBrokerTokenLeavesTheSessionWithItsNewPerson: a token names the person of the moment it
-// was made and lives on after the broker gives its session to another person. A request with
-// alice's older token leaves the session bob's, and alice's next token, which the broker made after
-// it gave the session back to her, makes it hers.
-func TestAnOlderBrokerTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
+func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCaller, person, session string, heldByAnother bool) {
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Session, answer.SessionHeldByAnother = person, session, heldByAnother
+	p.rig.Broker.Says(token, answer)
+}
+
+// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token names the person of the moment
+// it was made and lives on after the broker gives its session's name to another person. A request
+// with such a token leaves the session with the person who holds the name: where the answer Dispatch
+// kept for it is older than the handover, where the token was made after it, from a grant of before,
+// and where the session went back and forth. Alice and bob each get it with the first request after
+// the broker gave them the name.
+func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
 	bob, alice := p.tokens(t, []string{})
-	made := time.Now().Add(-time.Hour)
-	says := func(token, person, jkt string, issued time.Time) {
-		answer := apitest.PersonScopedTokenAnswer(jkt)
-		answer.Person, answer.IssuedAt = person, issued.Unix()
-		p.rig.Broker.Says(token, answer)
-	}
 	bobsCaller := testserver.NewBrokerCaller(t)
-	const older, bobs, newer = "alices-token-before-the-handover", "bobs-token-after-the-handover", "alices-token-after-she-got-it-back"
-	says(older, apitest.BrokerTestPerson, p.caller.Jkt, made)
-	says(bobs, apitest.SessionPersonOther, bobsCaller.Jkt, made.Add(time.Minute))
-	says(newer, apitest.BrokerTestPerson, p.caller.Jkt, made.Add(2*time.Minute))
-
-	p.proves(t, "bob", bobsCaller, bobs)
-	for range 2 {
-		p.proves(t, "alice, with her token from before the handover,", p.caller, older)
-		apitest.WantStatus(t, "bob's token names the session that is his", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
-		apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session that went to bob", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
+	const bobs, fromGrant, again = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it", "alices-token-after-she-got-it-back"
+	brokerSays := func(alices, bobsHeldByAnother bool) {
+		for _, token := range []string{p.token, fromGrant, again} {
+			p.brokerSays(token, p.caller, apitest.BrokerTestPerson, apitest.BrokerTestSession, alices)
+		}
+		p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, apitest.BrokerTestSession, bobsHeldByAnother)
+	}
+	isBobs := func(after string) {
+		t.Helper()
+		apitest.WantStatus(t, "after "+after+" bob's token names the session", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
+		apitest.RequireSessionOfAnotherPersonRefused(t, "after "+after+" alice's token names the session", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
+	}
+	isAlices := func(after string) {
+		t.Helper()
+		apitest.WantStatus(t, "after "+after+" alice's token names the session", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
+		apitest.RequireSessionOfAnotherPersonRefused(t, "after "+after+" bob's token names the session", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
 	}
 
-	p.proves(t, "alice, with her token from after she got it back,", p.caller, newer)
-	apitest.WantStatus(t, "alice's token names the session that came back to her", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session that went back to alice", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
+	p.proves(t, "alice", p.caller, p.token)
+	brokerSays(true, false)
+	p.proves(t, "bob", bobsCaller, bobs)
+	isBobs("the handover")
+	asked := p.rig.Broker.Count()
+	p.proves(t, "alice", p.caller, p.token)
+	isBobs("a request with alice's token of before the handover, whose kept answer is older than it")
+	if asked = p.rig.Broker.Count() - asked; asked != 1 {
+		t.Errorf("the broker was asked %d times about alice's earlier token, want once", asked)
+	}
+	p.proves(t, "alice", p.caller, fromGrant)
+	isBobs("a request with alice's token from a grant of before the handover")
+
+	brokerSays(false, true)
+	p.proves(t, "alice", p.caller, again)
+	isAlices("the handover back")
+	p.proves(t, "bob", bobsCaller, bobs)
+	isAlices("a request with bob's token of before the handover back")
+}
+
+// TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession: Dispatch asks the broker who holds
+// a session's name before it gives the session to another person. With no answer it refuses the
+// request and records nobody.
+func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, _ := p.tokens(t, []string{})
+	bobsCaller := testserver.NewBrokerCaller(t)
+	const bobs, alices = "bobs-token-of-the-session", "alices-token-of-the-session"
+	const session = "a-session-that-went-to-bob"
+	p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, session, false)
+	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, false)
+	p.proves(t, "alice", p.caller, alices)
+	p.proves(t, "bob", bobsCaller, bobs)
+	ties := func() (count int) {
+		t.Helper()
+		if err := p.rig.Database.Pool.QueryRow(t.Context(), `select count(*) from session_owners where session_id = $1`, session).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := ties()
+	p.rig.Broker.Answers(alices, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	refused := p.rig.Serve(p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", alices, nil))
+	if refused.Code != http.StatusServiceUnavailable {
+		t.Errorf("alice's request with no answer from the broker = %d %s, want 503", refused.Code, refused.Body)
+	}
+	if after := ties(); after != before {
+		t.Errorf("the refused request changed the session's ties from %d to %d", before, after)
+	}
+	apitest.WantStatus(t, "bob's token names the session that is still his", p.commentAs(t, bob.Token, session), http.StatusCreated)
+}
+
+// TestTheFirstPersonOfASessionIsRecordedWhoeverHoldsItsName: a session with no recorded person takes
+// the first one a token proves, also where the broker says that another person holds the name, whom
+// the answer does not name. That person's own first request then makes the session theirs.
+func TestTheFirstPersonOfASessionIsRecordedWhoeverHoldsItsName(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, alice := p.tokens(t, []string{})
+	bobsCaller := testserver.NewBrokerCaller(t)
+	const alices, bobs, session = "alices-token-of-an-unrecorded-session", "bobs-token-of-an-unrecorded-session", "a-session-dispatch-has-not-seen"
+	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, true)
+	p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, session, false)
+	p.proves(t, "alice", p.caller, alices)
+	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session before his first request in it", p.commentAs(t, bob.Token, session))
+	p.proves(t, "bob", bobsCaller, bobs)
+	apitest.WantStatus(t, "bob's token names the session after his first request in it", p.commentAs(t, bob.Token, session), http.StatusCreated)
+	p.proves(t, "alice", p.caller, alices)
+	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session that is bob's", p.commentAs(t, alice.Token, session))
 }
 
 // TestATieAnotherProcessWroteMakesThisOneTieAgain: Dispatch runs more than one process, and each
@@ -366,7 +440,7 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 		return remembered()
 	})
 
-	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, time.Time{}); err != nil {
+	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("another process ties the session to bob: %v", err)
 	}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session another process tied to bob last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
@@ -394,6 +468,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		return held
 	}
 	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
+	presented := p.caller.Presenting(t, http.MethodGet, "/api/v1/whoami", p.token, nil)
 	records.Forget()
 	// A change of a project's access holds the person's lock, which a tie takes shared.
 	holder, err := p.rig.Database.Pool.Begin(t.Context())
@@ -406,7 +481,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	}
 	tied := make(chan error, 1)
 	go func() {
-		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, context.WithoutCancel(t.Context()), proof)
+		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented.WithContext(context.WithoutCancel(t.Context())), proof)
 	}()
 	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
 		var waiting bool
@@ -429,7 +504,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	if remembered() {
 		t.Fatal("this process remembers the tie a proof wrote across a forget; want the next proof to tie the session again")
 	}
-	if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, t.Context(), proof); err != nil {
+	if err := core.ServerRecordSessionTokenForTest(p.rig.Served.Server, presented, proof); err != nil {
 		t.Fatalf("the next proof ties the session: %v", err)
 	}
 	if !remembered() {

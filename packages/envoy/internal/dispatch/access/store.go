@@ -7,10 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -734,19 +732,40 @@ end
 `
 }
 
+// SessionProof is what the broker says of a session's name beside a token that names the session
+// and a person. A token keeps the person of the moment it was made and lives on after the broker
+// gives the name to another person, so the token alone does not say whose session it is now.
+type SessionProof int
+
+const (
+	// ProofUnasked is a token whose answer does not say that another person holds the session's
+	// name, and can be one that Dispatch kept from before a handover.
+	ProofUnasked SessionProof = iota
+	// ProofHeld is a token whose session's name no other person holds, as the broker answered when
+	// it was asked again for this proof.
+	ProofHeld
+	// ProofHeldByAnother is a token whose session's name another person holds, by any answer of
+	// the broker.
+	ProofHeldByAnother
+)
+
+// ErrSessionHolderUnasked is TieSession's answer, with nothing written, to a proof that would take
+// the session from another person and is ProofUnasked. The broker is asked under none of the locks
+// of TieSession, so the caller asks it and calls again.
+var ErrSessionHolderUnasked = errors.New("the session is another person's, and the broker was not asked who holds its name")
+
 // TieSession records a broker-proved session's canonical login (model.CanonicalLogin), and answers
-// whether login is the session's newest owner. issued is when the broker made the token that proved
-// it, zero where the broker does not say. A tie of a token older than the one that made another
-// person the newest is recorded as a past one, since the broker gave the session to that person
-// after it made the older token. It preserves every past owner for SessionContentClause and appends
-// a tie only when login is not the sole newest owner. A newest tie is strictly later than the
-// previous one, even if the database clock did not advance. The person lock orders the tie with
-// project access changes, and the session lock orders proofs of the same session across processes.
-// Both locks wait as every lock of this package does (store.ExecLockWait). A separate statement
-// reads the newest rows after the locks are held, so it sees ties committed while it waited.
+// whether login is the session's sole newest owner after it. It preserves every past owner for
+// SessionContentClause and appends a tie only when login is not the sole newest owner. A proof of
+// ProofHeldByAnother makes nobody the newest of a session that has an owner: it is recorded just
+// before the newest one, once. Every other new tie is strictly later than the previous one, even
+// if the database clock did not advance. The person lock orders the tie with project access
+// changes, and the session lock orders proofs of the same session across processes. Both locks wait
+// as every lock of this package does (store.ExecLockWait). A separate statement reads the newest
+// rows after the locks are held, so it sees ties committed while it waited.
 // A committed change announces itself on events.SessionAccessChannel.
-func TieSession(ctx context.Context, pool *store.Pool, session, login string, issued time.Time) (newest bool, err error) {
-	tokenIssued := pgtype.Timestamptz{Time: issued, Valid: !issued.IsZero()}
+func TieSession(ctx context.Context, pool *store.Pool, session, login string, proof SessionProof) (newest bool, err error) {
+	var owned, tied bool
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := store.ExecLockWait(ctx, tx, `
 			with person_locked as (
@@ -756,32 +775,39 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string, is
 		`, session, login, accessrule.SessionOwnerLock); err != nil {
 			return err
 		}
-		var announced *string
 		return tx.QueryRow(ctx, `
 			with held as (
-				select coalesce(bool_and(login = $2), false) as tied,
-					coalesce(bool_and(login = $2) or $3 >= max(token_issued_at), true) as newest, max(first_at) as at
+				select count(*) > 0 as owned, coalesce(bool_and(login = $2), false) as tied, max(first_at) as at
 				from (`+newestSessionOwners("$1")+`) newest
 			), written as (
-				insert into session_owners (session_id, login, first_at, token_issued_at)
-				select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
-					else at - interval '1 microsecond' end, $3
+				insert into session_owners (session_id, login, first_at)
+				select $1, $2, case when owned and $4 then at - interval '1 microsecond'
+					else greatest(clock_timestamp(), at + interval '1 microsecond') end
 				from held
-				where not tied and (newest or not exists (select 1 from session_owners where session_id = $1 and login = $2))
+				where not tied and (not owned or $3 or $4 and not exists (
+					select 1 from session_owners where session_id = $1 and login = $2))
 				returning 1
 			)
-			select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
-		`, session, login, tokenIssued).Scan(&newest, &announced)
+			select owned, tied, (select `+events.AnnounceSessionAccess+`::text from written) from held
+		`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&owned, &tied, nil)
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return false, fmt.Errorf("tie a session to its person: %w", err)
+	case !owned || tied || proof == ProofHeld:
+		return true, nil
+	case proof == ProofUnasked:
+		return false, ErrSessionHolderUnasked
 	}
-	return newest, nil
+	return false, nil
 }
 
+// newestSessionOwners selects the newest session_owners rows, login and first_at, of the session
+// the SQL expression session names: every row of its latest first_at, so two persons tied at one
+// time are both read.
 func newestSessionOwners(session string) string {
 	return `
-	select login, first_at, token_issued_at from public.session_owners
+	select login, first_at from public.session_owners
 	where session_id = ` + session + ` order by first_at desc fetch first row with ties
 `
 }

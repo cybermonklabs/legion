@@ -102,9 +102,11 @@ An otherwise admissible answer with missing, invalid or exhausted validity admit
 Missing or invalid validity reports the broker unavailable. Zero is expired, without grace.
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
-`iat` is when the broker made the token.
-Dispatch orders the tokens of one session by it, so that a token from before the session went to another person leaves the session with the new person.
-NATS still uses `exp` and `not_held_until` to bound its user's protocol expiry.
+NATS still uses those fields to bound its user's protocol expiry.
+`session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on, by a declared handover or once the name ran out.
+The person is the one that the holder acts for, so an account counts as the person that its exchange entry names.
+The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
+Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
 It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -117,7 +118,25 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	if err != nil || !answer.Active {
 		return answer, err
 	}
+	if namesPersonAndSession(answer) {
+		held, err := p.store.LiveSessionHolder(ctx, answer.Session)
+		if err != nil {
+			return oauthwire.Introspection{}, err
+		}
+		answer.SessionHeldByAnother = p.heldByAnother(held, answer, request.GetSession().GetUsername())
+	}
 	return p.withHold(ctx, answer, person)
+}
+
+func namesPersonAndSession(answer oauthwire.Introspection) bool {
+	return answer.Active && answer.Person != "" && answer.Session != ""
+}
+
+func (p *Provider) heldByAnother(held oauthstore.LiveSessionHolding, answer oauthwire.Introspection, principal string) bool {
+	if held.Holder == principal || answer.Machine != "" && held.Holder == google.Principal(answer.Machine) {
+		return false
+	}
+	return anotherPerson(p.holdingPerson(held), answer.Person)
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry
@@ -188,9 +207,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
-	}
-	if issued := request.GetRequestedAt(); !issued.IsZero() {
-		answer.IssuedAt = issued.Unix()
 	}
 	if err != nil {
 		if malformed != nil {

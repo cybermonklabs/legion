@@ -15,11 +15,11 @@ To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWN
 ### The person a session acts for
 
 A results token ties its session to nobody: its entry can take the runs of every ref that its `RefPattern` matches, so the person that it names need not be the one whose code the run executes.
-Each request under a broker-issued token ties its session to the token's person (`api`'s `recordSessionToken`, `access.TieSession`), and a session acts for the person whose broker token proved it last.
-A token that the broker made before the one that made another person the newest (`session_owners.token_issued_at`) writes a row dated before the newest, so the session keeps acting for that person.
+Each request under a broker-issued token ties its session to the token's person (`api`'s `recordSessionToken`, `access.TieSession`), and a session acts for the person of its newest row.
 A tie any process writes is announced on `dispatch_session_access_changed`, and each process then forgets every session it remembers, as it does when its notice connection reconnects, so the next proof of each session ties it again.
-The broker gives a session's name to another person once its holder has let it go, so a session can be tied to two persons in turn.
-A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person; an older token's proof writes none for a person that the session already has.
+The broker gives a session's name to another person once its holder has let it go, so a session can be tied to two persons in turn, and a token of the first one lives on.
+So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
+A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.
 The person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row.
 Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 

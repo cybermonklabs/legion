@@ -100,6 +100,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
 	}
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
 	} else if answer.Person != "" {
@@ -110,9 +111,6 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
-	}
-	if answer.IssuedAt > 0 {
-		caller.IssuedAt = time.Unix(answer.IssuedAt, 0).UTC()
 	}
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		caller.Consented, caller.SignIn = []string{}, answer.SignIn
