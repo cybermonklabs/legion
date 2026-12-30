@@ -1,4 +1,5 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
+import type { ListCall } from "../../src/native/follows";
 import type { SessionNews } from "../../src/native/session-news";
 import {
   type Due,
@@ -11,8 +12,10 @@ import {
 } from "./list-order-facts";
 import { ELSEWHERE, type ListHost } from "./list-order-host";
 import type { RemovalJudge } from "./list-order-removals";
-import { TOPICS } from "./list-order-service";
+import { OWN, TOPICS } from "./list-order-service";
 import { isMarkedFollow, type WishJudge } from "./list-order-wishes";
+
+const KINDS = ["follow", "unfollow"] as const;
 
 /** Each list that is taken in, beside the one that the host has saved: each difference is told once, with its cause. */
 export class SavedListJudge {
@@ -24,6 +27,7 @@ export class SavedListJudge {
   #known?: Place & { readonly topics: readonly string[] };
   readonly #restoring = new Set<string>();
   readonly #unproved = new Set<string>();
+  readonly #tried = { follow: new Set<string>(), unfollow: new Set<string>() };
   #isForgotten = false;
 
   constructor(host: ListHost, wishes: WishJudge, removals: RemovalJudge, fault: Fault) {
@@ -40,6 +44,7 @@ export class SavedListJudge {
   starts(): void {
     const { savedList } = this.#host.disk;
     this.#restoring.clear();
+    for (const kind of KINDS) this.#tried[kind].clear();
     this.#known =
       savedList === undefined
         ? undefined
@@ -69,15 +74,23 @@ export class SavedListJudge {
     return this.#known?.topics.includes(topic);
   }
 
+  /** By rule 10 what an own try without an answer can have brought needs no word. */
+  tries({ add, remove }: ListCall): void {
+    for (const topic of add) this.#tried.follow.add(topic);
+    for (const topic of remove) this.#tried.unfollow.add(topic);
+  }
+
+  has(topic: string): boolean {
+    return this.#had(topic) === true;
+  }
+
   comesBack(topic: string, isUnknown: boolean): void {
-    if (this.#wishes.newest(topic)?.kind !== "follow" || this.#restoring.has(topic)) return;
+    if (isUnknown || this.#restoring.has(topic)) return;
+    if (this.#wishes.newest(topic)?.kind !== "follow") return;
     const had = this.#had(topic);
     const isMarked = this.#wishes.open.some((wish) => wish.topic === topic && isMarkedFollow(wish));
     if (!isMarked && had !== true) return;
-    if (isUnknown) {
-      this.#due.mayRestore.add(topic);
-      this.#due.mayLeave.add(topic);
-    } else this.#due.restored.add(topic);
+    this.#due.restored.add(topic);
   }
 
   compares(
@@ -85,28 +98,34 @@ export class SavedListJudge {
     how: {
       readonly holds: boolean;
       readonly isExplained: boolean;
+      readonly isAnswered: boolean;
       readonly isTold: boolean;
       readonly isNews: Owed;
     }
   ): void {
-    const { holds, isExplained, isTold, isNews } = how;
+    const { holds, isExplained, isAnswered, isTold, isNews } = how;
     const due = this.#due;
     const had = this.#had(topic);
-    const wish = this.#wishes.newest(topic);
-    if (wish !== undefined) {
-      if (wish.kind === "unfollow" && holds && had !== true && isNews !== "no")
-        due.mayAdd.add(topic);
-      if (wish.kind === "follow" && !holds && had === true) due.mayLeave.add(topic);
+    if (isExplained || due.restored.has(topic) || this.#restoring.has(topic)) return;
+    const kind = holds ? "follow" : "unfollow";
+    if (this.#wishes.newest(topic)?.kind === kind) return;
+    const isHeardGone = isTold || this.#isForgotten;
+    if (had === undefined && !isHeardGone) return;
+    const isOvertaken = this.#wishes.open.some(
+      (wish) => wish.topic === topic && wish.kind === kind
+    );
+    if (isOvertaken || (!isAnswered && this.#tried[kind].has(topic))) {
+      if (had !== holds) (holds ? due.mayAdd : due.mayLeave).add(topic);
       return;
     }
-    const isHeardGone = isTold || this.#isForgotten;
-    if (isExplained || (had === undefined && !isHeardGone)) return;
     if (!holds && had) due.left.add(topic);
     if (!holds || isNews === "no" || had) return;
-    (isNews === "may" ? due.addedIfSaved : due.added).add(topic);
+    if (had === undefined) due.mayAdd.add(topic);
+    else (isNews === "may" ? due.addedIfSaved : due.added).add(topic);
   }
 
   adopts(list: SessionList): void {
+    for (const kind of KINDS) this.#tried[kind].clear();
     if (this.#known === undefined)
       for (const topic of TOPICS)
         if (
@@ -150,6 +169,22 @@ export class SavedListJudge {
   comparesTopics(on: readonly string[], words: readonly SessionNews[]): void {
     const due = this.#due;
     const off = words.flatMap(({ takenOff }) => takenOff);
+    const moved = words.flatMap(({ takenOn }) =>
+      takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic)
+    );
+    mustTell(this.#fault, "rule 25: a topic added after a move is", moved, due.moved);
+    mayTell(this.#fault, "rule 25: a topic is told as added after a move", moved, [
+      ...due.moved,
+      ...due.mayMove,
+    ]);
+    if (
+      words.some(({ takenOn }) =>
+        takenOn.some(({ reason }) => reason !== "move" && reason !== ELSEWHERE)
+      )
+    )
+      this.#fault("rule 10: a topic is told as followed with another reason than its own");
+    if ([...on, ...off.map(({ topic }) => topic)].includes(OWN))
+      this.#fault("rule 10: a name of the session itself is told as taken on or off");
     const left = off.filter(({ reason }) => reason === ELSEWHERE).map(({ topic }) => topic);
     const removed = off.filter(({ reason }) => reason !== ELSEWHERE).map(({ topic }) => topic);
     if (on.some((topic) => this.#restoring.has(topic)))
@@ -157,6 +192,8 @@ export class SavedListJudge {
     mustTell(this.#fault, "rule 10: a restored topic is", on, due.restored);
     mustTell(this.#fault, "rule 10: a topic that another program added is", on, due.added);
     mayTell(this.#fault, "rule 10: a topic is told as followed", on, [
+      ...due.moved,
+      ...due.mayMove,
       ...due.restored,
       ...due.added,
       ...due.mayRestore,
