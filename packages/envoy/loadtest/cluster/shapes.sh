@@ -5,6 +5,7 @@ cmd_shape() {
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  headroom_mix_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
@@ -170,9 +171,9 @@ shape_hub_claim() {
     HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
     # shellcheck disable=SC2016
     SHAPE_HUB_CLAIM=$(jq -cn --argjson b "$HUB_NEED_BYTES" --argjson g "$HUB_CLAIM_GI" --argjson w "$HUB_WRITE_BYTES_PER_SECOND" --argjson r "$HUB_R" \
-      --argjson wu "$HUB_WU" --argjson win "$HUB_W" --argjson p60 "$SHAPE_PAST_60_SIZE_SECONDS" \
+      --argjson wu "$HUB_WU" --argjson win "$HUB_W" --argjson p60 "$SHAPE_PAST_60_SIZE_SECONDS" --argjson share "${OPT[share]:-null}" \
       '{basis: "every_byte_sent", bytes: $b, claim_gi: $g, write_bytes_per_second: $w, rate_multiple: $r, warmup_seconds: $wu, window_seconds: $win,
-        past_60_size_seconds: (if $p60 == 0 then null else $p60 end)}')
+        past_60_size_seconds: (if $p60 == 0 then null else $p60 end)} + (if $share == null then {} else {share: $share} end)')
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
   fi
 }
@@ -218,11 +219,102 @@ shape_own_late() {
   note "shape: LATE from its own steps: at $at the measured replay's warm-up would start past --start-by $SHAPE_START_BY, so no replay runs; the run ends with its record and down, and exits $SHAPE_OWN_LATE_EXIT"
 }
 
+headroom_mix_split() {
+  REST_ARGS=() HEADROOM_MIX=()
+  local f
+  while [ $# -gt 0 ]; do
+    if [ "$1" != --headroom-mix ]; then
+      REST_ARGS+=("$1")
+      shift
+      continue
+    fi
+    [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+(\.[0-9]+)?=. ]] ||
+      die "shape: --headroom-mix '${2:-}' is not F=FILE: a factor of --headroom and the load by agents that its step sends"
+    f=${2%%=*}
+    [ -z "${HEADROOM_MIX[$f]+set}" ] || die "shape: --headroom-mix names the factor $f twice"
+    HEADROOM_MIX[$f]=${2#*=}
+    [[ ${2#*=} != *.gz ]] || HEADROOM_MIX[$f]=$(load_file_unpack headroom-mix "${2#*=}") || exit 1
+    shift 2
+  done
+}
+
+# A load by agents is sent at its file's one multiple and at a share of at most 1, so a step above the
+# measured load needs a load of its own, made of the same week and hour for that many more agents.
+shape_headroom_mixes() {
+  local f file why
+  for f in "${!HEADROOM_MIX[@]}"; do
+    [[ " ${HEADROOM_LIST[*]} " == *" $f "* ]] || die "shape: --headroom-mix $f='${HEADROOM_MIX[$f]}' names no factor of --headroom '${OPT[headroom]:-}'"
+  done
+  [ -f "${OPT[mix]:-}" ] || return 0
+  if [ "$(mix_schema "${OPT[mix]}")" != 2 ]; then
+    ((${#HEADROOM_MIX[@]} == 0)) ||
+      die "shape: --headroom-mix is for a load by agents (schema 2), and --mix '${OPT[mix]}' is a day's capture (schema 1), whose headroom steps take its --rate-multiple times the factor"
+    return 0
+  fi
+  for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
+    file=${HEADROOM_MIX[$f]:-}
+    [ -n "$file" ] ||
+      die "shape: --headroom $f needs --headroom-mix $f=FILE: --mix '${OPT[mix]}' is a load by agents, which no multiple or share takes above its own load; make FILE with loadgen mix-agents and the flags that made --mix, but -target $(headroom_target "$f")"
+    [ -f "$file" ] || die "shape: --headroom-mix $f='$file' is not a file"
+    # shellcheck disable=SC2016 # jq's variables
+    why=$(jq -rn --argjson want "$(headroom_target "$f")" --slurpfile a "${OPT[mix]}" --slurpfile b "$file" '
+      $a[0].agents as $a | $b[0] as $file | ($file.agents // {}) as $b
+      | if $file.schema != 2 then "has schema \($file.schema), and not 2, a load by agents"
+        elif ($b.multiple | type) != "number" then "names no agents.multiple"
+        else first(("hour", "week_sha256", "hour_sha256", "capture_sha256", "schedule_sha256", "registered", "closes", "chosen_by")
+            | select($a[.] != $b[.]) | "has agents.\(.) \($b[.] | tojson), and --mix \($a[.] | tojson): it is no load of the same week and hour"),
+          (select($b.target != $want) | "is a load of \($b.target) agents, and not of \($want), the factor times those of --mix"),
+          ""
+        end' 2>/dev/null) || die "shape: --headroom-mix $f='$file' is not the JSON of loadgen mix-agents"
+    why=${why%%$'\n'*}
+    [ -z "$why" ] || die "shape: --headroom-mix $f='$file' $why"
+  done
+}
+
+headroom_target() { jq -r --argjson f "$1" '.agents.target * $f | round' "${OPT[mix]}"; }
+
+shape_load_json() {
+  local f loads phase=null
+  loads=$(shape_load_one "${OPT[mix]}") || return 1
+  [ -z "${OPT[phase-mix]:-}" ] || phase=$(shape_load_one "${OPT[phase-mix]}") || return 1
+  loads=$(jq -c --argjson share "${OPT[share]:-null}" --argjson mix "$loads" --argjson phase "$phase" -n '{mix: $mix} + (if $share == null then {} else {share: $share} end)
+    + (if $phase == null then {} else {phase_mix: $phase} end)') || return 1
+  for f in "${!HEADROOM_MIX[@]}"; do
+    loads=$(jq -c --arg f "$f" --argjson one "$(shape_load_one "${HEADROOM_MIX[$f]}")" '.headroom[$f] = $one' <<<"$loads") || return 1
+  done
+  printf '%s\n' "$loads"
+}
+
+shape_load_one() {
+  jq -c --arg file "${1##*/}" --arg sha "$(sha256_of "$1")" '{file: $file, sha256: $sha, schema} + (if .agents then {multiple: .agents.multiple, target: .agents.target} else {} end)' "$1"
+}
+
+# The steps after the hour are planned before anything is made, since a plan refused after it would cost the run.
+shape_later_plans_check() (
+  local loadgen=$1 copy=$2 f
+  [ -n "${OPT[schedule]:-}" ] || return 0
+  ((${#HEADROOM_LIST[@]} + ${#PREWARM_LIST[@]} > 0)) || [ -n "${OPT[connection-memory-split]:-}$SWAP_MODE" ] || return 0
+  unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
+  REPLAY_MEAN_RATE=1 OPT[duration]=${SHAPE_HEADROOM_DURATION:-${OPT[duration]}}
+  replay_mix_schedule_check shape "$loadgen" "$copy"
+  for f in "${!HEADROOM_MIX[@]}"; do
+    headroom_mix_take "$f"
+    replay_mix_schedule_check shape "$loadgen" "$copy"
+  done
+)
+
+headroom_mix_take() {
+  OPT[mix]=${HEADROOM_MIX[$1]}
+  OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"
+  OPT[session-multiple]=${OPT[rate-multiple]}
+}
+
 shape_headroom_opts() {
   local spec=${OPT[headroom]:-} factors=() f seen=" "
   HEADROOM_LIST=() SHAPE_HEADROOM_DURATION="" SHAPE_HEADROOM_SECONDS=0
   if [ -z "$spec" ]; then
     if [ -z "${OPT[connection-memory-split]:-}" ]; then
+      ((${#HEADROOM_MIX[@]} == 0)) || die "shape: --headroom-mix belongs to --headroom: the load of a headroom step"
       [ -z "${OPT[headroom-duration]:-}" ] || die "shape: --headroom-duration belongs to --headroom: the headroom steps after the measured replay"
       return 0
     fi
@@ -243,6 +335,7 @@ shape_headroom_opts() {
   fi
   valid duration "$SHAPE_HEADROOM_DURATION" || die "shape: --headroom-duration '$SHAPE_HEADROOM_DURATION' is not a whole number of s, m or h"
   SHAPE_HEADROOM_SECONDS=$(duration_seconds "$SHAPE_HEADROOM_DURATION")
+  shape_headroom_mixes
 }
 
 prewarm_settings_json() {
@@ -453,8 +546,8 @@ shape_prewarm_unlisted() {
 
 shape_run_json() {
   # shellcheck disable=SC2016
-  jq -n --arg c "$1" --argjson w "${OPT[wave]}" --arg k "${OPT[run-kind]}" --arg r "$3" --slurpfile u "$2" --argjson sp "$(sql_proxy_record)" \
-    '{dump_snapshot: ($u[0].source.snapshot_time // null), copy: $c, wave: $w, kind: $k, replay_start: (if $r == "" then null else $r end), sql_proxy: $sp}' >"$RUN_DIR/run.json" ||
+  jq -n --arg c "$1" --argjson w "${OPT[wave]}" --arg k "${OPT[run-kind]}" --arg r "$3" --slurpfile u "$2" --argjson sp "$(sql_proxy_record)" --argjson load "$(shape_load_json)" \
+    '{dump_snapshot: ($u[0].source.snapshot_time // null), copy: $c, wave: $w, kind: $k, replay_start: (if $r == "" then null else $r end), sql_proxy: $sp, load: $load}' >"$RUN_DIR/run.json" ||
     die "shape: writing $RUN_DIR/run.json failed"
   runner_put "$RUN_DIR/run.json" /work/steps/shape/run.json
   runner_put "$RUN_DIR/run.json" /work/steps/shape/run-measured.json
@@ -509,6 +602,7 @@ shape_unschedule() {
   SHAPE_SCHEDULE=$(jq -cn --arg f "${OPT[schedule]##*/}" --argjson m "${OPT[schedule-start-minute]-0}" --argjson s "$steps" \
     '{file: $f, start_minute: $m, steps: $s}') || die "shape: recording the schedule failed"
   unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
+  REPLAY_MEAN_RATE=1
 }
 
 shape_record() {
@@ -1190,15 +1284,22 @@ scaled() {
 }
 
 shape_headroom() {
-  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]}
+  local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-}
   OPT[duration]=$SHAPE_HEADROOM_DURATION
   for f in "${HEADROOM_LIST[@]}"; do
-    OPT[rate-multiple]=$(scaled "$rate" "$f") OPT[session-multiple]=$(scaled "$sess" "$f")
+    if [ -n "${HEADROOM_MIX[$f]:-}" ]; then
+      headroom_mix_take "$f"
+    else
+      OPT[rate-multiple]=$(scaled "$rate" "$f") OPT[session-multiple]=$(scaled "$sess" "$f")
+    fi
+    # No load file holds the merges: loadgen run publishes them beside the mix, at a rate of their own.
+    [ -z "$merges" ] || OPT[merges-per-day]=$(scaled "$merges" "$f")
     dispatch_start
     replay_mix_run "headroom-$f" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break
   done
-  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration
+  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix
+  [ -z "$merges" ] || OPT[merges-per-day]=$merges
 }
 
 shape_connection_memory() {
