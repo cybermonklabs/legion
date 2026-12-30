@@ -19,6 +19,7 @@ go_library(
         "hidden.go",
         "items.go",
         "listed.go",
+        "losses.go",
         "members.go",
         "privacy.go",
         "recipient.go",

@@ -92,6 +92,13 @@ func (s *server) socketViewContext(ctx context.Context, stream core.LiveStreamer
 	return model.WithSocketReader(ctx, reader), epoch, nil
 }
 
+func (s *server) renewedSocketView(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
+	if live, ok := stream.(*core.LiveSubscriptionStream); ok {
+		live.Socket.ForgetReader()
+	}
+	return s.socketViewContext(ctx, stream)
+}
+
 func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
 	if lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); ok && lazy.Read.Load() && lazy.Err == nil {
 		reader.Viewer = &lazy.Viewer
