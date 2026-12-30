@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PopupContainer } from "../../components/panel-nesting";
 import { parseIssueListReference } from "../refs/routes";
 import {
   type ClassifyStandaloneParagraph,
@@ -60,6 +61,18 @@ export function DocumentParagraphs({
   const contextClassifier = useContext(StandaloneParagraphClassifier);
   const classify = classifier ?? contextClassifier;
   const [lines, setLines] = useState<readonly LineHost[]>([]);
+  const [popupContainer] = useState(() => {
+    const container = document.createElement("div");
+    container.style.display = "contents";
+    return container;
+  });
+  const showsWidgets = active && lines.length > 0 && classify !== undefined && editor !== undefined;
+  useLayoutEffect(() => {
+    if (!showsWidgets) return;
+    // Body-portaled controls must leave the page with their tab.
+    document.body.append(popupContainer);
+    return () => popupContainer.remove();
+  }, [showsWidgets, popupContainer]);
   useLayoutEffect(() => {
     if (editor === undefined || classify === undefined) return;
     const replaces: EditorLineHosts["replaces"] = (source, paragraph) => {
@@ -82,7 +95,9 @@ export function DocumentParagraphs({
   // Keep widget DOM for the tab's scroll restoration while React pauses hidden effects.
   return classifyParagraphHosts(lines, classify).map(({ element, ordinal, paragraph }) =>
     createPortal(
-      <Activity mode={active ? "visible" : "hidden"}>{paragraph.render(ordinal)}</Activity>,
+      <PopupContainer.Provider value={popupContainer}>
+        <Activity mode={active ? "visible" : "hidden"}>{paragraph.render(ordinal)}</Activity>
+      </PopupContainer.Provider>,
       element,
       `${paragraph.kind}-${ordinal}`
     )

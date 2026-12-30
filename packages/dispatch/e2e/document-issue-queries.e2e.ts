@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { openDocument, seedIssueArtifact, spec } from "./document-pages";
 import { documentEditor } from "./editor";
-import { pickFromList } from "./filters";
+import { listOf, pickFromList } from "./filters";
 import { sql } from "./psql";
 import { setNextIssueNumber } from "./seed";
 import { expect, type Locator, test } from "./test";
@@ -345,6 +345,141 @@ test("returning to Spec restores the reader's place among issue lists", async ({
   await page.keyboard.press("s");
   await expect(page).toHaveURL(document.path);
   await expectKeys(target, [issue.key]);
+  await expect
+    .poll(() =>
+      target.evaluate((table, was) => Math.abs(table.getBoundingClientRect().top - was), top)
+    )
+    .toBeLessThanOrEqual(2);
+});
+
+// SLOW(>=2s): opens and leaves two real document tabs with a popup open.
+test("browser Back closes the issue list popup and keeps the destination address", async ({
+  page,
+}) => {
+  const heading = "Popup ownership";
+  const query = "dispatch://issues?label=popup-check";
+  const document = await spec.seed(`# ${heading}\n\n${query}`);
+  const verification = await seedIssueArtifact(
+    document.owner.issue,
+    "verification.md",
+    "# Back to Verification",
+    "verification"
+  );
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Popup match",
+    labels: ["popup-check"],
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await openDocument(page, document, heading);
+  const specTable = page.getByRole("table", { name: "Issues: Label popup-check table" });
+  await expectKeys(specTable, [issue.key]);
+  await page.getByRole("tab", { name: "Verification", exact: true }).click();
+  await expect(page).toHaveURL(verification.path);
+  const destination = page.url();
+  await page.getByRole("tab", { name: "Spec", exact: true }).click();
+  await expect(page).toHaveURL(document.path);
+  const trigger = page.getByTestId("list1-pager").getByRole("button", { name: /Rows per page/ });
+  await trigger.click();
+  const option = listOf(trigger).getByRole("option", { name: "25 per page", exact: true });
+  await expect(option).toBeVisible();
+  const popoverId = await trigger.getAttribute("aria-controls");
+  expect(popoverId).toBeTruthy();
+  const popover = page.locator(`[id="${popoverId}"]`);
+  await page.goBack();
+  await expect(page).toHaveURL(destination);
+  await expect(page.getByRole("tabpanel", { name: "Verification", exact: true })).toContainText(
+    "Back to Verification"
+  );
+  const visibleAfterBack = await popover.isVisible();
+  if (visibleAfterBack) {
+    await popover.getByRole("option", { name: "25 per page", exact: true }).click();
+  }
+  await expect.soft(page).toHaveURL(destination);
+  await expect(visibleAfterBack, "the Spec pager popup closes on Browser Back").toBe(false);
+});
+
+// SLOW(>=2s): a real access event invalidates the lists while the reader visits another tab.
+test("returning to Spec restores scroll after an access change clears issue lists", async ({
+  page,
+}) => {
+  const heading = "Reader place while issue lists reload";
+  const label = "scroll-reset-check";
+  const probeLabel = "scroll-access-probe";
+  const query = `dispatch://issues?label=${label}`;
+  const document = await spec.seed(
+    [`# ${heading}`, ...Array.from({ length: 8 }, () => query)].join("\n\n")
+  );
+  const verification = await seedIssueArtifact(
+    document.owner.issue,
+    "verification.md",
+    `# An access refresh probe\n\ndispatch://issues?label=${probeLabel}`,
+    "verification"
+  );
+  await createProject({ key: "OTHER", name: "Unrelated access project" });
+  const probeIssue = await createIssue({
+    project: "CORE",
+    title: "Refreshes on an access event",
+    labels: [probeLabel],
+  });
+  const keys: string[] = [];
+  for (let row = 0; row < 6; row++) {
+    const issue = await createIssue({
+      project: "CORE",
+      title: `Scroll reset row ${row + 1}`,
+      labels: [label],
+    });
+    keys.push(issue.key);
+  }
+  await page.setViewportSize({ width: 1440, height: 640 });
+  await openDocument(page, document, heading);
+  const panel = page.getByRole("tabpanel", { name: "Spec", exact: true });
+  const tables = panel.getByRole("table", { name: `Issues: Label ${label} table` });
+  await expect(tables).toHaveCount(8);
+  const target = tables.nth(6);
+  const targetKeys = () =>
+    rows(target).evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-issue-row")).sort()
+    );
+  keys.sort();
+  await expect.poll(targetKeys).toEqual(keys);
+  await target.evaluate((table) => table.scrollIntoView({ behavior: "instant", block: "center" }));
+  await expect(target).toBeInViewport();
+  await expect(tables.first()).not.toBeInViewport();
+  const top = await target.evaluate((table) => table.getBoundingClientRect().top);
+  await page.evaluate(() => {
+    document.body.dataset.issueQueryScroll = "same-page";
+  });
+
+  await page.keyboard.press("t");
+  await page.keyboard.press("k");
+  await expect(page).toHaveURL(verification.path);
+  const probe = page.getByRole("table", { name: `Issues: Label ${probeLabel} table` });
+  await expectKeys(probe, [probeIssue.key]);
+  const listFor = (url: URL, selected: string) =>
+    url.pathname === "/api/v2/issues" && url.searchParams.get("label") === selected;
+  const refresh = page.waitForResponse((response) => listFor(new URL(response.url()), probeLabel));
+  await putProjectAccessPerson("OTHER", "bob@example.com");
+  expect([200, 304]).toContain((await refresh).status());
+  const release = Promise.withResolvers<void>();
+  const returningQuery = (url: URL) => listFor(url, label);
+  await page.route(returningQuery, async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    const returning = page.waitForRequest((request) => returningQuery(new URL(request.url())));
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
+    await expect(page).toHaveURL(document.path);
+    await returning;
+    await expect(panel.getByText("Loading issues…", { exact: true }).first()).toBeVisible();
+    await expect(rows(target)).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect.poll(targetKeys).toEqual(keys);
+  await expect(page.locator("body")).toHaveAttribute("data-issue-query-scroll", "same-page");
   await expect
     .poll(() =>
       target.evaluate((table, was) => Math.abs(table.getBoundingClientRect().top - was), top)

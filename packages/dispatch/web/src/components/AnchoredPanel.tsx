@@ -16,7 +16,12 @@ import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { firstFocusableIn, focusableIn } from "./focus-place";
-import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
+import {
+  closeUnderDialogs,
+  EnclosingPanel,
+  type HoldPanel,
+  usePopupContainer,
+} from "./panel-nesting";
 import { leastHeight, moveAnchor } from "./panel-room";
 
 const PANEL_WIDTH = 256;
@@ -67,6 +72,7 @@ export function AnchoredPanel({
   role?: "dialog" | "menu";
   staysPut?: boolean;
 }): ReactNode {
+  const popupContainer = usePopupContainer();
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<Placement>({ left: 0, top: 0 });
   const dismiss = useRef(onDismiss);
@@ -305,6 +311,6 @@ export function AnchoredPanel({
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the panel's own Tab stop after it, which no reader rests on: its focus is answered at once (`followFocus`). */}
       <span ref={endEdge} style={EDGE} tabIndex={0} />
     </>,
-    document.body
+    popupContainer
   );
 }

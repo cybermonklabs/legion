@@ -1,7 +1,7 @@
 import { Button, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
 import { userStateQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
@@ -105,6 +105,25 @@ export function IssueQueryTable({
       priorities: priorities.map((value) => (value === "" ? "none" : `P${value}`)),
     })
   );
+  const sectionRef = useRef<HTMLElement>(null);
+  const loadedHeight = useRef(0);
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    if (section === null) return;
+    // A returning tab can restore its scroll offset while the rows reload.
+    section.style.minHeight =
+      read.isPending && loadedHeight.current > 0 ? `${loadedHeight.current}px` : "";
+    if (!read.isSuccess) return;
+    const rememberHeight = () => {
+      const height = section.getBoundingClientRect().height;
+      if (height > 0) loadedHeight.current = height;
+    };
+    rememberHeight();
+    const sizes =
+      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(rememberHeight);
+    sizes?.observe(section);
+    return () => sizes?.disconnect();
+  }, [read.isPending, read.isSuccess]);
   const userState = useQuery(userStateQuery()).data;
   const answer = read.isError ? noRows : (read.data ?? noRows);
   const items = useMemo(() => buildItems(answer, (actor) => actor.id), [answer]);
@@ -211,7 +230,12 @@ export function IssueQueryTable({
     .join("; ");
   const label = description === "" ? "Issues" : `Issues: ${description}`;
   return (
-    <section aria-label={label} className="my-3 min-w-0 space-y-2" {...TABLE_FRAME_MARK}>
+    <section
+      aria-label={label}
+      className="my-3 min-w-0 space-y-2"
+      ref={sectionRef}
+      {...TABLE_FRAME_MARK}
+    >
       {description === "" ? null : (
         <div className="flex flex-wrap gap-2" ref={layout.attachAbove}>
           {chips.map(([field, values]) =>

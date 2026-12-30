@@ -8,6 +8,7 @@ import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
+import { usePopupContainer } from "../../components/panel-nesting";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
@@ -196,6 +197,7 @@ export function DefinePopover({
   retryKey: string;
   words: string;
 }): ReactNode {
+  const popupContainer = usePopupContainer();
   const panelRef = useRef<HTMLDivElement>(null);
   const client = useQueryClient();
   const latest = useRef({ place, words });
@@ -418,6 +420,6 @@ export function DefinePopover({
         </div>
       )}
     </div>,
-    document.body
+    popupContainer
   );
 }

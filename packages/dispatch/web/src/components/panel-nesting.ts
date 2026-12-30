@@ -11,6 +11,11 @@ import {
 export type HoldPanel = (panel: HTMLElement) => () => void;
 
 export const EnclosingPanel = createContext<HoldPanel | null>(null);
+export const PopupContainer = createContext<HTMLElement | null>(null);
+
+export function usePopupContainer(): HTMLElement {
+  return useContext(PopupContainer) ?? document.body;
+}
 
 interface OpenPanel {
   readonly anchorRef: RefObject<HTMLElement | null>;
