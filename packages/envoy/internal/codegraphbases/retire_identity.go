@@ -460,6 +460,49 @@ func isHistoricalRetirementIndex(name string) bool {
 	}) == -1
 }
 
+func validRetirementEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name
+}
+
+func retirementDirectoryEntryMatches(dir int, name string, identity retirementIdentity, flags int) (bool, error) {
+	var current unix.Stat_t
+	if err := unix.Fstatat(dir, name, &current, flags); err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			return false, nil
+		}
+		return false, err
+	}
+	return current.Mode&unix.S_IFMT == unix.S_IFDIR && (retirementIdentity{uint64(current.Dev), current.Ino}) == identity, nil
+}
+
+func (r retirementDirectoryRetry) changed(checkout string) error {
+	return fmt.Errorf("%w: %w at %q via %q", errRetirementUnknown, errRetirementRetryTargetChanged, r.Path, filepath.Join(checkout, r.Alias))
+}
+
+func (r retirementDirectoryRetry) check(checkout string, dir int) error {
+	if filepath.Dir(r.Path) != checkout {
+		return r.changed(checkout)
+	}
+	canonical := filepath.Base(r.Path)
+	for i, name := range [...]string{canonical, r.Alias} {
+		flags := unix.AT_SYMLINK_NOFOLLOW
+		if i == 1 {
+			if name == canonical {
+				continue
+			}
+			flags = 0
+		}
+		matches, err := retirementDirectoryEntryMatches(dir, name, r.Identity, flags)
+		if err != nil {
+			return fmt.Errorf("%w: inspect retirement retry entry %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
+		}
+		if !matches {
+			return r.changed(checkout)
+		}
+	}
+	return nil
+}
+
 func retirementIndexPath(checkout, name string, removal retirementRemoval, recorded bool) (string, string, error) {
 	names := []string{name}
 	if recorded {
