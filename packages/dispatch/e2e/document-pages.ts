@@ -9,7 +9,7 @@ import {
   latestVersion,
   patchIssue,
 } from "./api";
-import { documentEditor, placeCaret } from "./editor";
+import { documentEditor, type PageReading, placeCaret } from "./editor";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -87,12 +87,12 @@ export const spec = DOCUMENT_PAGES[0];
 export const documentViewport = { width: 1440, height: 900 };
 export const withinFive = { timeout: 5_000 };
 
-export function insertButton(page: Page) {
-  return page.getByRole("button", { name: "Insert", exact: true });
+export function insertButton(page: Page, { behindDialog = false }: PageReading = {}) {
+  return page.getByRole("button", { name: "Insert", exact: true, includeHidden: behindDialog });
 }
 
-export function insertMenu(page: Page) {
-  return page.getByRole("menu", { name: "Insert", exact: true });
+export function insertMenu(page: Page, { behindDialog = false }: PageReading = {}) {
+  return page.getByRole("menu", { name: "Insert", exact: true, includeHidden: behindDialog });
 }
 
 export function item(menu: Locator, name: string) {

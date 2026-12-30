@@ -113,7 +113,7 @@ function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch 
   return { key: "ACME-4", patch, refusable: true, status: "done" };
 }
 
-const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
+const pendingStatus = () => screen.getByLabelText("Pending status");
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 

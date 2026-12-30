@@ -8303,7 +8303,7 @@ test.each([
     if (settled) act(press);
     if (key === "n") {
       expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+      expect(screen.queryByRole("dialog", { hidden: true, name: "New message" })).toBeNull();
     } else {
       expect(second.getByRole("radio", { name: `b choice ${key}` })).toBeChecked();
     }
@@ -11802,7 +11802,7 @@ test("a decline from the column's card keeps its row while it is out after the s
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "History back" }));
+    await user.click(screen.getByText("History back"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);

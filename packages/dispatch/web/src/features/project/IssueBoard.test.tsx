@@ -1381,7 +1381,9 @@ test("a keyboard move refused under the rule keeps its focus through the questio
     act(() => within(retro).getByRole("article", { name: "CORE-2 Bravo" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>
-      expect(within(retro).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+      expect(
+        within(retro).getByRole("article", { hidden: true, name: "CORE-2 Bravo" })
+      ).toBeTruthy()
     );
     const question = await screen.findByRole("dialog", { name: "Move CORE-2 to Done?" });
     expect(
@@ -3036,9 +3038,11 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const doneColumn = within(board).getByRole("region", { name: "Done" });
+      const doneColumn = within(board).getByRole("region", { hidden: true, name: "Done" });
       await waitFor(() =>
-        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(
+          within(doneColumn).getByRole("article", { hidden: true, name: "CORE-1 Parent" })
+        ).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -3047,6 +3051,7 @@ for (const reader of [
         "opened another dialog and put the focus on the body": document.body,
         "put the focus on the body": document.body,
         "put the focus on the card's own link": within(doneColumn).getByRole("article", {
+          hidden: true,
           name: "CORE-1 Parent",
         }),
       };

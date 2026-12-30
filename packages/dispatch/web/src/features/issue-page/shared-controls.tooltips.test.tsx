@@ -509,7 +509,7 @@ const MOUNTS: readonly Mount[] = [
     ),
   },
   {
-    name: "ApprovalChip, each state, and the Request changes dialog",
+    name: "ApprovalChip, each state",
     node: () => (
       <>
         <ApprovalChip
@@ -522,14 +522,22 @@ const MOUNTS: readonly Mount[] = [
           variant="header"
         />
         <ApprovalChip artifact={notesWith({ latest_version: 3, state: "approved", version: 3 })} />
+        <ApprovalChip
+          artifact={notesWith({ latest_version: 3, state: "changes_requested", version: 3 })}
+        />
       </>
     ),
+  },
+  {
+    name: "ApprovalChip, the Request changes dialog",
+    node: () => (
+      <ApprovalChip
+        artifact={notesWith({ latest_version: 3, state: "awaiting" })}
+        variant="header"
+      />
+    ),
     settle: async (view, user) => {
-      const [requestChanges] = within(view.container).getAllByRole("button", {
-        name: "Request changes",
-      });
-      if (requestChanges === undefined) throw new Error("no Request changes");
-      await user.click(requestChanges);
+      await user.click(within(view.container).getByRole("button", { name: "Request changes" }));
       await within(view.container).findByRole("dialog", { name: "Request changes" });
     },
   },
@@ -1444,10 +1452,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     mountNamed("the design package's Button and IconButton, refused"),
     ["Write a reason first.", "Only the owner assigns."],
   ],
-  [
-    mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
-  ],
+  [mountNamed("ApprovalChip, each state"), ["Approved at version 3; the latest version is 5"]],
+  [mountNamed("ApprovalChip, the Request changes dialog"), ["Say what needs to change."]],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
     [localTime("2026-09-10T00:00:00Z"), localTime("2026-09-11T00:00:00Z")],
@@ -1718,7 +1724,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
     [
-      mountNamed("ApprovalChip, each state, and the Request changes dialog"),
+      mountNamed("ApprovalChip, each state"),
       (view) => [...view.container.querySelectorAll("button[aria-haspopup='dialog']")].slice(1, 2),
     ],
     [agentsAtHeartbeat, (view) => [scope(view).getByTestId("agent-unresponsive")]],

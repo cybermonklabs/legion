@@ -1,4 +1,9 @@
-import { type DialogProps, holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
+import {
+  type DialogProps,
+  holdPageModal,
+  innermostModal,
+  moveAcrossModal,
+} from "@legion/design/ui";
 import {
   type RefObject,
   useContext,
@@ -355,7 +360,7 @@ export function useDialog<T extends HTMLElement>({
       }
     });
 
-    const releaseModal = container === null ? undefined : holdModal(container);
+    const releaseModal = container === null ? undefined : holdPageModal(container);
 
     const handleTab = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.defaultPrevented || container === null) {
