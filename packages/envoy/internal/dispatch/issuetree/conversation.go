@@ -218,7 +218,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.created_at, m.created_at, a.created_at, n.made_at),
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
-	a.row_state, a.row_answer, a.node_answer,
+	a.row_state, a.row_answer, a.node_answer, a.resolution,
 	served.addresses,
 	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
@@ -483,12 +483,12 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var kind, id, text, supertag, state, visibility, aboveWords string
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
-		var author, aboveAuthor, attributes, values, answer, nodeAnswer, removedBy, deletedBy []byte
+		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
 		var askState, revision *string
 		var serves []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
-			&attributes, &values, &askState, &answer, &nodeAnswer, &serves, &revision, &aboveWords, &aboveAuthor,
+			&attributes, &values, &askState, &answer, &nodeAnswer, &resolution, &serves, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
 			&removedBy, &removedAt, &deletedAt, &deletedBy); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
@@ -557,6 +557,15 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 				n.Answer = &displaymodel.IssueTreeAnswer{
 					By: model.Actor{Kind: "user", ID: current.User, Act: current.Act},
 					At: current.At, Selected: selected, Text: current.Text,
+				}
+			}
+			if len(resolution) > 0 {
+				var closed model.AskResolution
+				if err := json.Unmarshal(resolution, &closed); err != nil {
+					return nil, fmt.Errorf("decode the resolution of ask %s: %w", id, err)
+				}
+				n.Resolution = &displaymodel.IssueTreeResolution{
+					Kind: closed.Kind, Reason: closed.Reason, By: closed.Actor, At: closed.At,
 				}
 			}
 		}
