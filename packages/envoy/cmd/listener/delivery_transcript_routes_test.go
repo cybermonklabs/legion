@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -236,6 +237,38 @@ func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 		route.answer("the next message", route.send(t, next, dispatch))
 		route.record(t)
 	})
+}
+
+// TestTranscriptModelSizesAKeyedDispatchPublishToTheByte holds row 11's model to the bytes the
+// publish route measures: a Dispatch publish to a live holder, sized by the model to the room a
+// session copy leaves, is accepted, and one byte more is refused.
+func TestTranscriptModelSizesAKeyedDispatchPublishToTheByte(t *testing.T) {
+	t.Parallel()
+	tr := newDeliveryTranscript("model edge")
+	const role = "corpus-route"
+	topic := contracts.RoleTopicPrefix + role
+	for at, size := range []transcriptSize{{"the max", false, 0}, {"the max plus 1", false, 1}} {
+		t.Run(size.name, func(t *testing.T) {
+			in := tr.input(at, "a dispatch publish with a live holder at "+size.name)
+			calibration, dispatch := transcriptPublishFields(in, "dispatch", topic, "the calibration")
+			route := newTranscriptRoute(t, in, "/v1/messages/publish", dispatch)
+			route.holdDrain(t, role)
+			claimRole(t, route.rig.deps, transcriptHolder, role)
+			if !route.calibrate(t, calibration, dispatch) {
+				t.Fatal("the calibration was refused")
+			}
+			fields, _ := transcriptPublishFields(in, "dispatch", topic, "the input")
+			fields["message"] = transcriptText(size, transcriptAdmissionOverhead(t, calibration, topic))
+			answer := route.send(t, fields, dispatch)
+			want := http.StatusOK
+			if size.off > 0 {
+				want = http.StatusRequestEntityTooLarge
+			}
+			if answer.status != want {
+				t.Fatalf("an input of %d bytes at %s: status %d, want %d: %s", len(fields["message"].(string)), size.name, answer.status, want, strings.TrimSpace(answer.raw))
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
