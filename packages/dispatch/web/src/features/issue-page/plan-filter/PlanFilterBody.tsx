@@ -33,7 +33,7 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
-import { lineOrKindWord, useNodeLine } from "../node-line";
+import { useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
@@ -494,13 +494,13 @@ function CycleLine({
 function useTaskLine(task: TreeNode): {
   readonly marks: Readonly<Record<string, string>>;
   readonly reads: ReactNode;
-  readonly words: string;
+  readonly words: ReactNode;
 } {
-  const { line, reads } = useNodeLine(task, { surface: "plan-task-line" });
+  const { line, named, reads } = useNodeLine(task, { surface: "plan-task-line" });
   return {
     marks: line === "" ? pageChrome : authorText,
     reads,
-    words: lineOrKindWord(line, task.type),
+    words: named,
   };
 }
 

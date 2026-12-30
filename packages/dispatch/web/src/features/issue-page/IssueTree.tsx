@@ -34,7 +34,7 @@ import {
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
 import {
@@ -988,13 +988,13 @@ function withoutIds(ids: ReadonlySet<string>, drop: readonly string[]): Readonly
 }
 
 function CrumbName({ node }: { node: TreeNode }): ReactNode {
-  const { line, reads } = useNodeLine(node, { surface: "outline-crumb" });
+  const { line, named, reads } = useNodeLine(node, { surface: "outline-crumb" });
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   if (deleted !== null) return <DeletedLine deleted={deleted} />;
   return (
     <>
       {reads}
-      {lineOrKindWord(line, node.type)}
+      {named}
       {line === undefined ? null : <EditedMark at={node.editedAt} marks={pageChrome} />}
     </>
   );

@@ -24,6 +24,8 @@ test("a message text source records an explicitly unknown author", () => {
   const message: TextSource = identity;
   // @ts-expect-error A kind that can be a message requires an explicit author argument.
   textSourceOf(textSourceKind(message.kind), message.id, message.issue, message.document);
+  // @ts-expect-error A literal message kind also requires an explicit author argument.
+  textSourceOf("message", message.id, message.issue, message.document);
   const source = textSourceOf("message", message.id, message.issue, message.document, undefined);
   expect(source).toStrictEqual({ ...identity, authorKind: undefined });
 });

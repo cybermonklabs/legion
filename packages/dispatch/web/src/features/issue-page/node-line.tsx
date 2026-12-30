@@ -17,10 +17,8 @@ import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
 export function useNodeLine(
   node: Pick<TreeNode, "id" | "source" | "text" | "tree" | "type">,
   {
-    localizeAgentTimestamps = false,
     surface,
   }: {
-    readonly localizeAgentTimestamps?: boolean;
     readonly surface:
       | "issue-pin"
       | "issue-page-history-block"
@@ -33,6 +31,7 @@ export function useNodeLine(
   line: string | undefined;
   reads: ReactNode;
   rendered: ReactNode;
+  named: ReactNode;
 } {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
@@ -52,7 +51,7 @@ export function useNodeLine(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
     {
-      agentTimestampSource: localizeAgentTimestamps ? source : undefined,
+      agentTimestampSource: source,
       firstLine: markdown !== undefined,
       issue: source?.issue,
       surface,
@@ -62,7 +61,8 @@ export function useNodeLine(
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;
   const line = words === undefined ? undefined : drawnLine(firstLineOf(words, key));
-  return { line, reads, rendered: renderPlainHeadline(line, text) };
+  const rendered = renderPlainHeadline(line, text);
+  return { line, reads, rendered, named: line === "" ? NODE_TYPE_NAMES[type] : rendered };
 }
 
 export function lineOrKindWord(line: string | undefined, type: NodeType): string {
@@ -70,11 +70,11 @@ export function lineOrKindWord(line: string | undefined, type: NodeType): string
 }
 
 export function FirstLine({ node }: { node: TreeNode }): ReactNode {
-  const { line, reads } = useNodeLine(node, { surface: "node-row-first-line" });
+  const { reads, rendered } = useNodeLine(node, { surface: "node-row-first-line" });
   return (
     <span data-node-first-line="" {...authorText}>
       {reads}
-      {line ?? ""}
+      {rendered}
     </span>
   );
 }
@@ -106,13 +106,13 @@ export function NodeParentLine({
 function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean }): ReactNode {
   const parent = line.reference === undefined ? undefined : parseNodeReference(line.reference);
   const href = parent === undefined ? undefined : referenceHref(parent);
-  const { line: drawn, reads } = useNodeLine(line, { surface: "node-row-parent-line" });
+  const { named, reads } = useNodeLine(line, { surface: "node-row-parent-line" });
   const deleted = postDeletion({ deleted_at: line.deletedAt, deleted_by: line.deletedBy });
   const words =
     deleted === null ? (
       <>
         {reads}
-        {lineOrKindWord(drawn, line.type)}
+        {named}
         <EditedMark at={line.editedAt} marks={pageChrome} />
       </>
     ) : (

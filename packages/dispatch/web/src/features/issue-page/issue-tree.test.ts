@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
-import { renderHook, waitFor } from "@testing-library/react";
+import { render, renderHook, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import type {
   Artifact,
   ArtifactBlock,
@@ -29,6 +30,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { parseNodeReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
@@ -1435,6 +1437,36 @@ test("the issue's own line reads a label after its key, and names nothing in its
     expect(named.result.current.line).toBe(`${KEY} 1. Ship it now.`);
   } finally {
     named.unmount();
+  }
+});
+
+test("a collapsed message headline localizes UTC only for the stored session author", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const body = `The window opens at ${utc}.`;
+  function Headline({ author }: { author: "session" | "user" }) {
+    return useNodeLine(
+      {
+        id: "m1",
+        source: textSourceOf("message", "m1", KEY, undefined, author),
+        text: body,
+        tree: undefined,
+        type: "message",
+      },
+      { surface: "node-row-first-line" }
+    ).rendered;
+  }
+  const wrapper = publishingNames(new Map());
+  const session = render(createElement(Headline, { author: "session" }), { wrapper });
+  const human = render(createElement(Headline, { author: "user" }), { wrapper });
+  try {
+    await waitFor(() => {
+      expect(session.container.querySelector("time")?.dateTime).toBe(utc);
+      expect(human.container.textContent).toBe(body);
+      expect(human.container.querySelector("time")).toBeNull();
+    });
+  } finally {
+    session.unmount();
+    human.unmount();
   }
 });
 

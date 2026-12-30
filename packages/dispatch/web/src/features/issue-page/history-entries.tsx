@@ -44,7 +44,7 @@ import type {
   NamedBlock,
 } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -529,21 +529,20 @@ function BlockLine({
 }
 
 function BlockName({ block }: { block: HistoryBlock }): ReactNode {
-  const { line, reads } = useNodeLine(block.node, { surface: "issue-page-history-block" });
+  const { line, named, reads } = useNodeLine(block.node, { surface: "issue-page-history-block" });
   const marks = line === "" ? pageChrome : authorText;
-  const words = lineOrKindWord(line, block.node.type);
   return (
     <>
       {reads}
       {block.path === undefined ? (
-        <span {...marks}>{words}</span>
+        <span {...marks}>{named}</span>
       ) : (
         <Link
           className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
           to={block.path}
           {...marks}
         >
-          {words}
+          {named}
         </Link>
       )}
     </>

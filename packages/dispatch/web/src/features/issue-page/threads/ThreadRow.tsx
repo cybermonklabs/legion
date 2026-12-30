@@ -38,7 +38,7 @@ function FirstLine({
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
     },
-    { localizeAgentTimestamps: true, surface: "node-row-first-line" }
+    { surface: "node-row-first-line" }
   );
   return (
     <span

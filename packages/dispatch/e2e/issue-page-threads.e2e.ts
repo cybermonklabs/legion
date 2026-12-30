@@ -2547,6 +2547,31 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   }
 });
 
+async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
+  const page = timestamp.page();
+  await page.evaluate(() => navigator.clipboard.writeText("pending headline copy"));
+  const selected = await timestamp.evaluate((time) => {
+    const selection = document.getSelection();
+    selection?.selectAllChildren(time);
+    return selection?.toString();
+  });
+  expect(selected).toBe("3/8/2026, 1:30:00 AM");
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const plain = await navigator.clipboard.readText();
+        if (!item?.types.includes("text/html")) return { plain, rich: undefined };
+        const html = await (await item.getType("text/html")).text();
+        const time = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain, rich: time?.textContent };
+      })
+    )
+    .toEqual({ plain: utc, rich: utc });
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+}
+
 // SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
 test("Threads localizes the stored session reply and keeps the human message as written", async ({
   browser,
@@ -2570,6 +2595,7 @@ test("Threads localizes the stored session reply and keeps the human message as 
     timezoneId: "America/New_York",
   });
   try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await withIssuePage(context, READER);
     const page = await context.newPage();
     await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
@@ -2590,6 +2616,7 @@ test("Threads localizes the stored session reply and keeps the human message as 
     await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
     await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
     await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionLine.locator(stamp), utc);
 
     const pinnedSession = conversationItemId("message", sessionRoot.id);
     const pinnedHuman = conversationItemId("message", human.id);
@@ -2605,6 +2632,7 @@ test("Threads localizes the stored session reply and keeps the human message as 
     await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
     await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
     await expect(humanPin.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionPin.locator(stamp), utc);
   } finally {
     await context.close();
   }

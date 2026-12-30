@@ -226,7 +226,7 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads, rendered } = useNodeLine(
+  const { line, named, reads } = useNodeLine(
     {
       id,
       source: textSourceOf(
@@ -240,13 +240,13 @@ function PinLine({
       tree: record.tree,
       type: kind,
     },
-    { localizeAgentTimestamps: true, surface: "issue-pin" }
+    { surface: "issue-pin" }
   );
   return (
     <>
       {reads}
       <span {...(line === "" ? pageChrome : authorText)}>
-        {line === "" ? NODE_TYPE_NAMES[kind] : rendered}
+        {named}
       </span>
     </>
   );
