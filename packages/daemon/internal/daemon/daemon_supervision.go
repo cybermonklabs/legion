@@ -113,14 +113,11 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, log *slog.Logger) error {
+// prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
+func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
-	claims, err := st.LiveClaims(ctx, p.project)
-	if err != nil {
-		return err
-	}
 	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, claims, cfg, registry); err != nil {
+	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
 		return err
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
@@ -153,12 +150,8 @@ func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
 	return nil
 }
 
-func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
+func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	claims, err := st.LiveClaims(boot, p.project)
-	if err != nil {
-		return nil, err
-	}
 	releaseStopped, err := readReleaseStoppedClaims(boot, st, p.project, claims, log)
 	if err != nil {
 		return nil, err
@@ -283,6 +276,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskClaim:            st.HasTaskClaim,
 		TaskStartDue:         p.taskStartDue,
 		TaskProcessHeld:      st.TaskProcessHeld,
+		TaskSessionOwed:      st.TaskSessionOwed,
 		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
 			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.NewStore().HeldRefreshPending(ctx, tx, issue)

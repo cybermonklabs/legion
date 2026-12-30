@@ -9,25 +9,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var workflowAsksSQL = `
-	select a.id::text, a.kind, a.state, a.author, a.question, a.options, a.multiple, a.answer, a.resolution,
-	       a.approval, ` + inboxsql.AskedOfPersonExpression + `,
-	       case when latest.id = a.handed_back_reply_id then 'human' else coalesce(latest.turn, 'human') end,
+	select a.id::text, a.kind, a.row_state, a.author, a.question, a.options, a.multiple, a.row_answer, a.row_resolution,
+	       a.approval, a.person, a.turn,
 	       coalesce(revision.seq, 0), origin.id, origin.seq, origin.created_at, origin.actor,
-	       ` + asks.NodeAnswerColumn("a") + `,
+	       a.node_answer,
 	       answered.id, answered.seq, answered.created_at, answered.actor
-	from asks a
-	join issues i on i.key = a.issue_key
-	join projects p on p.key = i.project_key
-	left join lateral (
-		select c.id, c.turn from comments c where c.ask_id = a.id
-		order by c.created_at desc, c.id desc limit 1
-	) latest on true
+	from ` + askrows.Judged(
+	askrows.ID, askrows.IssueKey, askrows.CreatedAt, askrows.Kind, askrows.RowState, askrows.Author, askrows.Question,
+	askrows.Options, askrows.Multiple, askrows.RowAnswer, askrows.RowResolution, askrows.Approval, askrows.Person,
+	askrows.Turn, askrows.NodeAnswer, askrows.AnsweredAtText,
+) + ` a
 	left join lateral (
 		select e.id, e.seq, e.created_at, e.actor from events e
 		where e.payload->>'id' = a.id::text and e.issue_key = $1 and e.type = 'ask.opened' and e.created_at is not null
@@ -41,7 +38,7 @@ var workflowAsksSQL = `
 	left join lateral (
 		select e.id, e.seq, e.created_at, e.actor from events e
 		where e.payload->>'id' = a.id::text and e.issue_key = $1 and e.type = 'ask.answered' and e.created_at is not null
-		  and e.payload->'answer'->>'at' = ` + asks.NodeAnsweredAtTextOf("a") + `
+		  and e.payload->'answer'->>'at' = a.answered_at_text
 		  and e.actor->>'kind' = 'user' and e.actor->>'id' = e.payload->'answer'->>'user'
 		order by e.id limit 1
 	) answered on true
@@ -90,12 +87,6 @@ func workflowAsksOf(ctx context.Context, q core.Queryer, issue string, id *strin
 		if fact.Approval != nil {
 			if fact.Approval.Approved != nil {
 				fact.Approval.Approved.By = workflowstore.WorkflowPublicActor(fact.Approval.Approved.By)
-			}
-			for _, document := range fact.Approval.Documents {
-				if document.RequestedVersion < document.Version {
-					fact.WaitingOn = "agent"
-					break
-				}
 			}
 		}
 		if fact.State != asks.StateOpen {

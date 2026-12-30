@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -110,7 +111,6 @@ func (r *taskCustodyRefusals) note(log *slog.Logger, launch claim.TaskLaunch, er
 }
 
 type taskwayRunRecorder interface {
-	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
 	RecordTaskwayRun(ctx context.Context, run store.TaskwayRun, at time.Time) error
 	SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error)
 }
@@ -446,24 +446,29 @@ func (t *taskwayRuns) Forgot(token claim.Token) {
 }
 
 type taskwayRunReader interface {
-	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
+	TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[claim.Token]store.TaskwayRun, error)
 }
 
-func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []supervise.Claim, cfg config.Config,
-	runs *taskway.Registry,
-) error {
+func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []supervise.Claim, runs *taskway.Registry) error {
+	living := map[claim.Token]taskway.Run{}
 	for _, c := range claims {
 		loc := c.Locator
 		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) ||
 			loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
 			continue
 		}
-		run, held, err := reader.TaskwayRun(ctx, c.Token)
-		switch {
-		case err != nil:
-			return fmt.Errorf("read the recorded agent run of %s: %w", c.Token, err)
-		case held && run.Generation == c.Generation:
-			runs.Ordered(c.Token, taskway.Run{Generation: run.Generation, PodUID: loc.Sandbox.PodUID})
+		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.Sandbox.PodUID}
+	}
+	if len(living) == 0 {
+		return nil
+	}
+	recorded, err := reader.TaskwayRuns(ctx, slices.Collect(maps.Keys(living)))
+	if err != nil {
+		return fmt.Errorf("read the recorded agent runs of the living claims: %w", err)
+	}
+	for token, run := range living {
+		if record, held := recorded[token]; held && record.Generation == run.Generation {
+			runs.Ordered(token, run)
 		}
 	}
 	return nil

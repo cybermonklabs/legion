@@ -36,10 +36,11 @@ type agentLive struct {
 
 func newAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	state, work := t.TempDir(), t.TempDir()
 	g := newSessionRigWith(t, Config{}, shimwire.LauncherHelloAck{AgentRuns: true})
 	return &agentLive{
 		conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
-		state: t.TempDir(), work: t.TempDir(), self: ownExecutable(t),
+		state: state, work: work, self: ownExecutable(t),
 	}
 }
 

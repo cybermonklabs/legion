@@ -1,0 +1,15 @@
+# nats-proof-takes-one-export-twice: an account that exports one subject twice is compared, whichever of the two a server took.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/one_export_twice
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -110,9 +110,6 @@
+ 			o.keys(where, row, kind, "accounts")
+ 		}
+ 		export := crossing{account: account, kind: kind, subject: o.text(where, "a subject of another form", row[kind], subjectForm)}
+-		if exported[export] {
+-			o.add(where + ": one subject twice")
+-		}
+ 		exported[export] = true
+ 		importers, _ := row["accounts"].([]any)
+ 		if len(importers) == 0 {

@@ -38,32 +38,32 @@ interface ToolHeaders {
 
 const TOOL_HEADERS: Readonly<Record<string, ToolHeaders>> = {
   call_20: {
-    ended: "exec_command echo step done",
-    running: "exec_command echo step running…",
+    ended: "echo step done",
+    running: "echo step running",
   },
   "context-remaining-call": {
     ended: "get_context_remaining done",
-    running: "get_context_remaining running…",
+    running: "get_context_remaining running",
   },
   "custom-call": {
     ended: "apply_patch done",
-    running: "apply_patch running…",
+    running: "apply_patch running",
   },
   "image-generation": {
     ended: "image_generation done",
-    running: "image_generation running…",
+    running: "image_generation running",
   },
   "search-call": {
-    ended: "tool_search done",
-    running: "tool_search running…",
+    ended: "find the project tool done",
+    running: "find the project tool running",
   },
   "shell-call": {
-    ended: "local_shell done",
-    running: "local_shell running…",
+    ended: "printf shell done",
+    running: "printf shell running",
   },
   "web-search": {
-    ended: "web_search Codex rollout format done",
-    running: "web_search Codex rollout format running…",
+    ended: "Codex rollout format done",
+    running: "Codex rollout format running",
   },
 };
 const NO_ARGUMENTS = "(no arguments)";
@@ -233,7 +233,10 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
           tools: parts("agent-tool-call").map((card) => ({
             args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
             header: collapse(card.querySelector("button")?.innerText ?? ""),
-            output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+            output:
+              card.querySelector(
+                '[data-testid="agent-tool-result"], [data-testid="agent-terminal-output"]'
+              )?.textContent ?? null,
           })),
           words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
         };
@@ -251,8 +254,11 @@ function rowIds(rows: Locator): Promise<string[]> {
 
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
-  for (let left = folds; left > 0; left -= 1) await closed.first().click();
+  let folds = await settledValue(`${what}: its closed folds`, () => closed.count());
+  for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
+    await closed.first().click();
+    folds = await closed.count();
+  }
 }
 
 const softly = expect.configure({ soft: true });

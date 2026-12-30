@@ -160,6 +160,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
+		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
+		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
 		Releaser:             s.supervisor.deps.Runtime,

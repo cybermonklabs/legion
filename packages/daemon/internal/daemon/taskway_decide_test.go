@@ -125,7 +125,7 @@ func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: 8, PodUID: "pod-8"})
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
-		&endRecorder{runs: map[claim.Token]store.TaskwayRun{}}, time.Now, quietLogger())
+		&endRecorder{}, time.Now, quietLogger())
 	other, err := claim.NewToken("s1", "S1-3", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)

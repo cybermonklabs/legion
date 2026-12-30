@@ -13,6 +13,7 @@ go_library(
         "agentrun.go",
         "claude.go",
         "claude_save.go",
+        "claude_sources.go",
         "gitlocks.go",
         "gitpack.go",
         "homelayers.go",
@@ -152,6 +153,8 @@ go_test(
         "claude_opens_linux_test.go",
         "claude_orders_test.go",
         "claude_save_test.go",
+        "claude_source_order_test.go",
+        "claude_sources_test.go",
         "claude_start_test.go",
         "claude_test.go",
         "codex_test.go",
@@ -208,6 +211,7 @@ go_test(
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
         "testpg_disk_test.go",
+        "testpg_recovery_test.go",
         "testpg_reset_line_test.go",
         "testpg_test.go",
         "virtual_test.go",
@@ -239,6 +243,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         ":testpg_cluster",  # keep
+        "//packages/contracts:fixtures/claude-pane/moved-sources.ndjson",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -305,12 +310,14 @@ go_test(
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/daemon/internal/vwsclient",
+            "//packages/envoy/procchildren",
         ],
         "//conditions:default": [],
     }),

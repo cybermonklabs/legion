@@ -25,8 +25,9 @@ func taskwayStore(t *testing.T) *Store {
 func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {
 	t.Parallel()
 	ctx, s := context.Background(), taskwayStore(t)
-	if run, ok, err := s.TaskwayRun(ctx, taskwayToken); ok || err != nil {
-		t.Fatalf("a claim that never had such a run reads %+v, %t, %v; want none", run, ok, err)
+	asked := []claim.Token{taskwayToken, "legion-legion-legion-302-implementer"}
+	if runs, err := s.TaskwayRuns(ctx, asked); len(runs) != 0 || err != nil {
+		t.Fatalf("claims that never had such a run read %+v, %v; want none", runs, err)
 	}
 	ordered := TaskwayRun{Claim: taskwayToken, Generation: 3}
 	next := TaskwayRun{Claim: taskwayToken, Generation: 4}
@@ -41,8 +42,8 @@ func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {
 		if err := s.RecordTaskwayRun(ctx, step.write, at(1)); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		if got, ok, err := s.TaskwayRun(ctx, taskwayToken); err != nil || !ok || got != step.want {
-			t.Fatalf("after %s the claim reads %+v, %t, %v; want %+v", step.name, got, ok, err, step.want)
+		if got, err := s.TaskwayRuns(ctx, asked); err != nil || len(got) != 1 || got[taskwayToken] != step.want {
+			t.Fatalf("after %s the claims read %+v, %v; want only %+v", step.name, got, err, step.want)
 		}
 	}
 }

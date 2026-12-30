@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -21,7 +22,7 @@ func TestAnEmptySettingWithNoRecordedRunAddsNoAgentBootRequirements(t *testing.T
 	p := plan{project: "legion"}
 	var runtimeRuns *taskwayRuns
 	p.setAgentRuns = func(runs *taskwayRuns) { runtimeRuns = runs }
-	if err := prepareAgentRuns(t.Context(), cfg, &p, st, slog.New(slog.NewJSONHandler(logged, nil))); err != nil {
+	if err := prepareAgentRuns(t.Context(), cfg, &p, st, nil, slog.New(slog.NewJSONHandler(logged, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if p.agentRuns != nil || p.agentRegistry != nil || runtimeRuns != nil {
@@ -46,10 +47,67 @@ func TestAnEmptySettingWithNoRecordedRunAddsNoAgentBootRequirements(t *testing.T
 	if err := st.RecordTaskwayRun(t.Context(), store.TaskwayRun{Claim: token, Generation: 1}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareAgentRuns(t.Context(), cfg, &p, st, quietLogger()); err != nil {
+	if err := prepareAgentRuns(t.Context(), cfg, &p, st, liveClaimsOf(t, st, p.project), quietLogger()); err != nil {
 		t.Fatal(err)
 	}
 	if p.agentRuns == nil || p.agentRegistry == nil || runtimeRuns == nil {
 		t.Fatal("recorded living run did not activate recovery")
+	}
+}
+
+// TestABootThatRestoresAgentRunsReadsTheLiveClaimsOnce has recorded runs in its world, because a
+// project that ran an agent program keeps that record at every later boot.
+func TestABootThatRestoresAgentRunsReadsTheLiveClaimsOnce(t *testing.T) {
+	t.Parallel()
+	cfg := workflowConfig(t, workflowNATS(t))
+	var run previousRun
+	for _, key := range []string{cfg.Project + "-1", cfg.Project + "-2"} {
+		c := previousClaim(t, cfg, key, key, claim.RoleImplementer, supervise.StateReady)
+		c.Locator = agentPodLocator(c.Token, c.Generation)
+		c.Locator.Sandbox.Namespace, c.Locator.Sandbox.Container = "legion-test", runtime.IssuePodContainer
+		c.Locator.Incarnation = runtime.SandboxIncarnation(c.Locator.Sandbox.PodUID, c.Generation)
+		run.claims = append(run.claims, c)
+	}
+	putPreviousRun(t, cfg, run)
+	st := openTestStore(t, cfg)
+	for _, c := range run.claims {
+		if err := st.RecordTaskwayRun(t.Context(), store.TaskwayRun{Claim: c.Token, Generation: c.Generation}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trace := &claimsTrace{}
+	o := fakeRuntime(agentProgramRuntime{Runtime: fake.NewRuntime()}, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.storeTracer = trace
+	type bootResult struct {
+		restored int
+		sent     []tracedStatement
+	}
+	ready := make(chan bootResult, 1)
+	o.bootSupervisor = func(s *supervisor) {
+		boot := bootResult{sent: trace.since(0)}
+		for _, c := range run.claims {
+			if s.deps.AgentRun(c.Token, c.Generation) {
+				boot.restored++
+			}
+		}
+		ready <- boot
+	}
+	startDaemon(t, cfg, o)
+	boot := <-ready
+	if boot.restored != len(run.claims) {
+		t.Fatalf("UNKNOWN: the boot restored %d of %d agent runs, so its reads show nothing about a boot that does", boot.restored, len(run.claims))
+	}
+	claims, runs := 0, 0
+	for _, statement := range boot.sent {
+		if (claimsRead{tracedStatement: statement}).matches("internal/store Store.LiveClaimsTx 1") {
+			claims++
+		}
+		if strings.Contains(statement.SQL, "taskway_runs") {
+			runs++
+		}
+	}
+	if claims != 1 || runs != 1 {
+		t.Errorf("the boot read the live claims in %d statements and their agent runs in %d, want one each", claims, runs)
 	}
 }

@@ -49,7 +49,7 @@ func TestTheSettingOfAgentRolesRefusesARuntimeThatRunsNoAgentProgram(t *testing.
 			cfg := config.Config{ACPRoles: tc.roles}
 			cfg.Runtime.Name = "tmux"
 			p := plan{project: "legion"}
-			if err := prepareAgentRuns(t.Context(), cfg, &p, taskCustodyTestStore(t), quietLogger()); err != nil {
+			if err := prepareAgentRuns(t.Context(), cfg, &p, taskCustodyTestStore(t), nil, quietLogger()); err != nil {
 				t.Fatal(err)
 			}
 			err := checkAgentLauncher(cfg, tc.runtime)

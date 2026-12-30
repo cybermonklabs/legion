@@ -287,10 +287,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
 			"project", cfg.Project, "releases", ended)
 	}
-	if err := prepareAgentRuns(boot, cfg, &plan, st, log); err != nil {
-		abandonStart()
-		return err
-	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -346,10 +342,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
-		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
-			abandonStart()
-			return err
-		}
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
@@ -439,10 +431,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var apps appauth.Source
 	claimApps := roleApps(planRole)
 	var pauses *projectPause
+	claims, err := st.LiveClaims(boot, plan.project)
+	if err != nil {
+		abandonStart()
+		return err
+	}
+	if err := prepareAgentRuns(boot, cfg, &plan, st, claims, log); err != nil {
+		abandonStart()
+		return err
+	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
+			abandonStart()
+			return err
+		}
 	}
-	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		abandonStart()
 		return err
@@ -479,7 +484,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
-		workflow.admission.ReportCapabilities(s.reportCapabilities)
+		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
@@ -499,8 +504,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if bound == 0 {
 				bound = admissionReconcileBound
 			}
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+			err = workflow.admitAtBoot(probing, log, bound)
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
@@ -541,6 +545,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
+		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
 		}
 	}
 

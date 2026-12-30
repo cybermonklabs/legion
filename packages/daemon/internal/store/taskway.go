@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // TaskwayRun is a claim's newest run that was ordered with an agent program.
@@ -36,19 +36,26 @@ func (s *Store) RecordTaskwayRun(ctx context.Context, run TaskwayRun, at time.Ti
 	return nil
 }
 
-func (s *Store) TaskwayRun(ctx context.Context, token claim.Token) (TaskwayRun, bool, error) {
-	run := TaskwayRun{Claim: token}
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select generation from taskway_runs where claim_token = $1`, string(token)).
-			Scan(&run.Generation)
+// TaskwayRuns reads the newest run with an agent program of each of these claims that has one.
+func (s *Store) TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[claim.Token]TaskwayRun, error) {
+	return ReadOnly(ctx, s.pool, "read the runs with an agent program", func(ctx context.Context, tx pgx.Tx) (map[claim.Token]TaskwayRun, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, `select claim_token, generation from taskway_runs where claim_token = any($1)`, tokens)
+		if err != nil {
+			return nil, err
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TaskwayRun])
+		if err != nil {
+			return nil, err
+		}
+		runs := make(map[claim.Token]TaskwayRun, len(found))
+		for _, run := range found {
+			runs[run.Claim] = run
+		}
+		return runs, nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TaskwayRun{}, false, nil
-	}
-	if err != nil {
-		return TaskwayRun{}, false, fmt.Errorf("read the run of %s with an agent program: %w", token, err)
-	}
-	return run, true, nil
 }
 
 // SaveTurnEnd keeps the first record of a turn's end, and reports whether this call saved it.
