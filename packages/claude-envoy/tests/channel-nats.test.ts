@@ -377,6 +377,8 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
     if (refusals < 2) {
       refusals += 1
+      const authenticator = options.authenticator as Authenticator
+      authenticator("nonce")
       throw new errors.AuthorizationError("Authorization Violation")
     }
     return fake.dial(options)

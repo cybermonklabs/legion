@@ -15,9 +15,9 @@ import (
 
 func TestManagingParentParkAndResume(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -59,11 +59,11 @@ func requireManagingParkHistory(t *testing.T, rig *testserver.LegionStatusRig, p
 
 func TestManagingParentResumeRefusals(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			const successor = "ses-r35-successor"
 			for _, version := range []string{"v1", "v2"} {
 				t.Run(version, func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 							caller := architect
 							switch scenario.name {
 							case "person stop":
-								setChildStatusAsPerson(t, rig, child, "backlog")
+								testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 							case "controller stop":
 								apitest.RequireTaken(t, "the controller stops the child", patch.Write(t, rig, controller, child, "backlog", false), http.StatusOK)
 							case "unknown prior actor":
@@ -115,12 +115,12 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 									rig.PublishRoles(t, parent, testserver.ArchitectOf(successor))
 									caller = rig.ProvenSession(t, successor)
 								case "later person stop while parked":
-									setChildStatusAsPerson(t, rig, child, "backlog")
+									testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 								case "later controller stop while parked":
 									apitest.RequireTaken(t, "the controller stops the parked child while editing its title", controller.Send(t, http.MethodPatch,
 										"/api/"+version+"/issues/"+child, map[string]any{"status": "backlog", "title": "Stopped by the controller"}), http.StatusOK)
 								case "later move to icebox while parked":
-									setChildStatusAsPerson(t, rig, child, "icebox")
+									testserver.SetChildStatusAsPerson(t, rig, child, "icebox")
 								}
 							}
 							before := childStatusSnapshotOf(t, rig, child)
@@ -137,14 +137,14 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
 	t.Parallel()
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			for _, stop := range []string{"person", "controller"} {
 				t.Run(stop, func(t *testing.T) {
 					child := rig.Issue(t, nil, parent, "in_progress")
@@ -173,7 +173,7 @@ func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
 
 func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, unlistedProject.serving)
+	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	stored := testserver.RuleRig{Database: rig.Database}
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
 	const childArchitect = "ses-architect-of-the-parked-child"
@@ -181,8 +181,8 @@ func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
 		name, session, parentArchitect, statusRole string
 	}{
 		{name: "child architect", session: childArchitect, parentArchitect: apitest.ChildStatusArchitect},
-		{name: "project controller", session: childStatusController, parentArchitect: apitest.ChildStatusArchitect},
-		{name: "controller who also manages the child", session: childStatusController, parentArchitect: childStatusController, statusRole: "controller"},
+		{name: "project controller", session: apitest.ChildStatusController, parentArchitect: apitest.ChildStatusArchitect},
+		{name: "controller who also manages the child", session: apitest.ChildStatusController, parentArchitect: apitest.ChildStatusController, statusRole: "controller"},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
@@ -215,16 +215,16 @@ func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
 	t.Parallel()
 	for _, project := range []struct {
 		name    string
-		project managementProject
+		project testserver.ManagementProject
 	}{
-		{name: "listed", project: listedProject},
-		{name: "unlisted", project: unlistedProject},
+		{name: "listed", project: testserver.ListedProject},
+		{name: "unlisted", project: testserver.UnlistedProject},
 	} {
 		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.project.serving)
+			rig := testserver.ProvenSessionsRigOn(t, project.project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			for _, stop := range []string{"person", "controller"} {
 				for _, departure := range []string{"clear_parent", "non_legion_parent"} {
 					for _, status := range []string{"todo", "in_progress"} {
@@ -272,14 +272,14 @@ func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
 func TestManagingParentCannotUndoARepeatStopBeforeFirstAdmission(t *testing.T) {
 	t.Parallel()
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := provenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			controller := rig.ProvenSession(t, childStatusController)
+			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			for _, stopper := range []struct {
 				name string
 				as   apitest.LegionCredential
@@ -340,7 +340,7 @@ func TestManagingParentCannotUndoARepeatStopBeforeFirstAdmission(t *testing.T) {
 
 func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	caller := testserver.NewBrokerCaller(t)
@@ -359,7 +359,7 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 					writeID := uuid.NewString()
 					seq := apitest.IssueLastSeq(t, rig.Database, child)
 					body["write_id"], body["expected_sequence"] = writeID, seq
-					key = markedStatusWriteKey(writeID, seq, 0)
+					key = apitest.MarkedStatusWriteKey(writeID, seq, 0)
 				}
 				send := func() int {
 					request := caller.Presenting(t, route.method, path, "r35-architect", body)

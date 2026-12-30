@@ -327,6 +327,42 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 	listener.waitHealthy(t)
 }
 
+func TestAListenerWhoseGrantRefusesAStoreBucketsOpenNamesItAndStaysUnready(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	update := "$JS.API.STREAM.UPDATE.KV_" + bus.SessionBucket
+	server, uri := testnats.StartConfig(t, publishDeniedConfig(public), []string{"-js"}, false)
+	env := []string{bus.NkeySeedEnvVar + "=" + seed}
+	listenertest.Provision(t, uri, env)
+	if err := server.Reload(t, publishDeniedConfig(public, update)); err != nil {
+		t.Fatalf("refuse the update of the session bucket after provisioning: %v", err)
+	}
+	env = append(env, "ENVOY_SESSION_MAX_AGE="+(2*bus.SessionBucketMaxAge).String())
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "box-open-refused", env...)
+	const while = "the NATS grant refused the update of its " + bus.SessionBucket + " bucket"
+	refusals := func() []map[string]any {
+		return linesIn(listener.Output.String(), storeBucketRefusedLine,
+			map[string]any{"level": "ERROR", "bucket": bus.SessionBucket, "grant": listenerGrant})
+	}
+	if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused open of %s %d times within 45 s, want it named at each try:\n%s",
+			bus.SessionBucket, len(refusals()), listener.Output.String())
+	}
+	for index, wait := range []string{"1s", "2s"} {
+		record := refusals()[index]
+		if subject := fmt.Sprint(record["subject"]); record["retry_in"] != wait || subject != update {
+			t.Fatalf("refusal %d = %v, want retry_in %s and subject %s", index+1, record, wait, update)
+		}
+	}
+	if err := server.Reload(t, publishDeniedConfig(public)); err != nil {
+		t.Fatalf("restore the session bucket's grant: %v", err)
+	}
+	listener.waitHealthy(t)
+}
+
 func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, while string) {
 	t.Helper()
 	subject := "$JS.API.STREAM.INFO.KV_" + bucket

@@ -15,7 +15,11 @@ import (
 )
 
 func (s *Server) ResolveIssueRef(ctx context.Context, ref string) (string, error) {
-	keys, err := s.IssueRefKeys(ctx, ref)
+	return resolveIssueRefOn(ctx, s.Deps.Store.Pool, ref)
+}
+
+func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, error) {
+	keys, err := IssueRefKeysOn(ctx, q, ref)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +44,7 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 }
 
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
-	return issueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	return IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
 }
 
 func validateIssueRef(ref string) error {
@@ -52,7 +56,7 @@ func validateIssueRef(ref string) error {
 	return err
 }
 
-func issueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error) {
+func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
 		var key string

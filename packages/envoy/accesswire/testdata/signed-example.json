@@ -1,0 +1,20 @@
+{
+  "public_key": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "tOnWJe56BqXRTPeR9Mi99n3B6Oe0LsAWevHrVrxbIF8",
+    "y": "hkpTk9TPGJwVMlL1Art6CkazF-i_FxI1oNZuwE9tDCY"
+  },
+  "question": {
+    "challenge": "K5ZQ3VJH2NQXW7B4T6RMD5PLCA",
+    "record": "eyJhbGciOiJFUzI1NiIsImtpZCI6IlF4LWd0ZWxSbGxDb3IyWk9FdThjOHBSMVB5ZkVYYWpiTThqM3hYZVF2cUUiLCJ0eXAiOiJkaXNwYXRjaC1hY2Nlc3MtcmVjb3JkK2p3dCJ9.eyJudW1iZXIiOjE3OTg1MzEyMDAwMDAwMDAsImhhc2giOiJzaGEyNTY6MTUwMjI3OWJlNmYxMTU0YWFmMGQzYjYzMzU3ZTgwYzc2NTQ5NTQwZjVjMThmNDUyNTY3ZjY5NGI1OGNkZDAxYyJ9.ArvEDS5KJiDK5UKN-xOR47TTQqX4qcLAyzgS0FmixOeW32Mrg_pHGRtDs-g0spWagNKWUM2vSSC5AlBJtWmJgQ"
+  },
+  "answer": {
+    "signed": "eyJhbGciOiJFUzI1NiIsImtpZCI6IlF4LWd0ZWxSbGxDb3IyWk9FdThjOHBSMVB5ZkVYYWpiTThqM3hYZVF2cUUiLCJ0eXAiOiJkaXNwYXRjaC1hY2Nlc3MtYW5zd2VyK2p3dCJ9.eyJjaGFsbGVuZ2UiOiJLNVpRM1ZKSDJOUVhXN0I0VDZSTUQ1UExDQSIsInJlY29yZCI6ImV5SmhiR2NpT2lKRlV6STFOaUlzSW10cFpDSTZJbEY0TFdkMFpXeFNiR3hEYjNJeVdrOUZkVGhqT0hCU01WQjVaa1ZZWVdwaVRUaHFNM2hZWlZGMmNVVWlMQ0owZVhBaU9pSmthWE53WVhSamFDMWhZMk5sYzNNdGNtVmpiM0prSzJwM2RDSjkuZXlKdWRXMWlaWElpT2pFM09UZzFNekV5TmpBd01EQXdNREVzSW1oaGMyZ2lPaUp6YUdFeU5UWTZNelptWlRBMFl6aGlZek16TXpVM09XRTJZV0kxTnprM05UQmtNRE5rTlRKa01UaGxZamhqTkRWak1EWXhaV1ZsWm1JM04yWXhaalF6Tm1ZeFpqRmhOeUo5LjJxc0ltXzZjOXg2d2ZMUVU4WTFZdEpzbFBaTlhpMUdlWElJQ2ZzN0RMeF9OSzM3dVlvdnBDd3Zja19oRTNyVkx1N3M5YjhWRzlWNk1HTmhOYV9PdmtBIiwid2FpdF9tcyI6MjAwMH0.LpteaCAWWQf_mpoqjsT7LWYCzSZMSrMiGbvfFXU7lR9PBM6iliMOLVsBEGR8vjGmmZUd8P4IQ3v6pmNDf_-aqA",
+    "list": "H4sIAAAAAAAAA4XSW0/CMBgG4P/yXhfSDhmxV3rBhcF4QZaYSAgp7HNW1nbpNtQQ/rsZHnZE73pYv33P2x7x7LyBFAyZd6+0K3LI1RF7+oDE4i6ag2HnSRUUb1QBiYAH4UiIkQgjLuR0JifhWASTq2n4BIa8UAVBIvP6UI0YPB10rp2FnDFYZSiGXEFZdUPvymQpjXfOgGFLtrOy16az4tKkfWzN4N4secj+HkNGLkup+l23+Joh8a7MKixiynVisT6xH/f97XIx7A5GXET8WnIuOW+By22qdy0vb3j/1zUo/Y9rycCxX0lD8LicP1wSBDwSXE4qwXjavjTKlNc2aTFE0HCk2pZ5t4G6u8HtRn/N2fFcFfIn/9rffxyGzJZ8PvxyepFUMXzXLm2ZU4y/sq1rn/tLtdHFF3boiuzmxaWXojh9At3a4KNPAwAA"
+  },
+  "answer_unknown": {
+    "signed": "eyJhbGciOiJFUzI1NiIsImtpZCI6IlF4LWd0ZWxSbGxDb3IyWk9FdThjOHBSMVB5ZkVYYWpiTThqM3hYZVF2cUUiLCJ0eXAiOiJkaXNwYXRjaC1hY2Nlc3MtYW5zd2VyK2p3dCJ9.eyJjaGFsbGVuZ2UiOiJLNVpRM1ZKSDJOUVhXN0I0VDZSTUQ1UExDQSIsInVua25vd24iOnRydWUsIndhaXRfbXMiOjIwMDB9.aZFmy-2QwTiDwCITPcBQX2LgqO7wgUf3-fx2ZVN9fRqfE40DOFX5L2JNKzcYCXG93gcSHS_hRD5MMwDWlIEmSQ"
+  },
+  "list": "{\"form\":1,\"projects\":[{\"key\":\"KITE\",\"created_at\":\"2026-11-16T01:57:36.123456Z\",\"state\":\"private\",\"revision\":7,\"named\":[\"ana@example.com\",\"ben@example.com\",\"kim@example.com\",\"olga@example.com\"],\"owner\":\"olga@example.com\",\"people\":[\"ben@example.com\"],\"groups\":[\"design\"]},{\"key\":\"LARK\",\"created_at\":\"2026-12-01T09:00:00Z\",\"state\":\"public\",\"revision\":0,\"named\":[\"ben@example.com\",\"kim@example.com\"],\"owner\":\"ben@example.com\",\"people\":[\"kim@example.com\"],\"groups\":[]},{\"key\":\"WREN\",\"created_at\":\"2026-12-20T10:30:00.5Z\",\"state\":\"preparing\",\"revision\":12,\"named\":[\"linus@example.com\"],\"people\":[\"linus@example.com\"],\"groups\":[]}],\"groups\":[{\"name\":\"design\",\"owner\":\"ana@example.com\",\"members\":[\"ana@example.com\",\"kim@example.com\"]},{\"name\":\"unused\",\"owner\":\"ben@example.com\",\"members\":[]}],\"limited\":[\"kim@example.com\"],\"on_hold\":[\"linus@example.com\"]}"
+}

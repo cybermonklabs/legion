@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,8 +85,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		findings:   heldTableLockFindings,
 		controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes")},
 	}
-	requireTheSetTakesNoHeldLock(t, set)
-	store := previousReleaseStore(t, set.leftOut())
+	templates := previousReleaseTemplates(t, set.leftOut())
+	requireTheSetTakesNoHeldLock(t, set, previousReleaseStore(t, templates))
+	store := previousReleaseStore(t, templates)
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
 	})
@@ -113,12 +115,12 @@ var versionPassLockSet = migrationLockSet{
 
 func TestTheVersionPassMigrationsTakeNoLockOnATableOfThePreviousRelease(t *testing.T) {
 	t.Parallel()
-	requireTheSetTakesNoHeldLock(t, versionPassLockSet)
+	requireTheSetTakesNoHeldLock(t, versionPassLockSet, previousReleaseStore(t, previousReleaseTemplates(t, versionPassLockSet.leftOut())))
 }
 
 func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
-	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, versionPassLockSet.leftOut()))
+	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, previousReleaseTemplates(t, versionPassLockSet.leftOut())))
 }
 
 func TestTheLockReadAndTheRunnerRefuseAColumnAddedToArtifactVersions(t *testing.T) {
@@ -160,7 +162,7 @@ func appliedSince(t *testing.T, store *Store, before []int) []string {
 	t.Helper()
 	after := recordedVersions(t, store)
 	var applied []string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 			applied = append(applied, migration.Name)
 		}
@@ -171,7 +173,7 @@ func appliedSince(t *testing.T, store *Store, before []int) []string {
 func migrationsFrom(t *testing.T, version int) []string {
 	t.Helper()
 	var names []string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if migration.Baseline == nil && migration.Version >= version {
 			names = append(names, migration.Name)
 		}
@@ -179,11 +181,10 @@ func migrationsFrom(t *testing.T, version int) []string {
 	return names
 }
 
-func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet) {
+func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet, read *Store) {
 	t.Helper()
 	ctx := context.Background()
 	migrations := embeddedSet(t, set.migrations)
-	read := previousReleaseStore(t, set.leftOut())
 	for _, migration := range migrations {
 		locks := migrationLocks(t, read, migration)
 		for _, lock := range locks {
@@ -449,7 +450,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 func embeddedSet(t *testing.T, names []string) []pgmigrate.Migration {
 	t.Helper()
 	var set []pgmigrate.Migration
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		if slices.Contains(names, migration.Name) {
 			set = append(set, migration)
 		}
@@ -463,7 +464,7 @@ func embeddedSet(t *testing.T, names []string) []pgmigrate.Migration {
 func freeVersionsBelow(t *testing.T, version, count int) []int {
 	t.Helper()
 	held := map[int]bool{}
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range migratedTemplates.migrations(t) {
 		held[migration.Version] = true
 	}
 	var free []int
@@ -478,21 +479,28 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-func previousReleaseStore(t *testing.T, leftOut []string) *Store {
+func previousReleaseTemplates(t *testing.T, leftOut []string) *templateLadder {
 	t.Helper()
-	shipped := shippedMigrations(t)
-	first := embeddedSet(t, leftOut)[0].Version
-	below := 0
-	for _, migration := range shipped {
-		if migration.Version < first {
-			below = migration.Version
-		}
-	}
-	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
+	base := slices.DeleteFunc(slices.Clone(migratedTemplates.migrations(t)), func(migration pgmigrate.Migration) bool {
 		return slices.Contains(leftOut, migration.Name) || coversAny(migration, leftOut)
 	})
-	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion)
+	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return base })
+	ladder.useBaseline = true
+	admin := adminDatabaseURL(t)
+	t.Cleanup(func() {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
+			t.Errorf("drop the previous release's templates: %v", err)
+		}
+	})
+	return ladder
+}
+
+func previousReleaseStore(t *testing.T, templates *templateLadder) *Store {
+	t.Helper()
+	admin := adminDatabaseURL(t)
+	migrations := templates.migrations(t)
+	template := templates.template(t, admin, migrations[len(migrations)-1].Version)
+	store := openTemplateCopy(t, admin, template)
 	seedThePreviousRelease(t, store)
 	return store
 }

@@ -41,10 +41,10 @@ func (r *ownerStepsRig) childHoldsTheRoot() string {
 
 func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state record.PullRequestState) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%s's pull request #%d recorded %s", child, number, state), func() bool {
-		pr := r.d.state().Issues[child].PullRequest
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%s's pull request #%d recorded %s", child, number, state), r.d.stateMeets(func(s api.State) bool {
+		pr := s.Issues[child].PullRequest
 		return pr != nil && pr.Number == number && pr.State == string(state)
-	})
+	}))
 }
 
 func (r *ownerStepsRig) personSetsChildDone(child string) {
@@ -74,10 +74,10 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 	t := r.t
 	t.Helper()
 	var state api.State
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		state = r.d.state()
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		state = s
 		return state.Issues[r.key].Phase == phase.Implementing && slices.Contains(state.Admission.Waiting, r.key)
-	}) {
+	})) {
 		t.Fatalf("after %s, %s stands in %q, admission.waiting %v; want it in implementing, waiting in the line", after, r.key,
 			state.Issues[r.key].Phase, state.Admission.Waiting)
 	}

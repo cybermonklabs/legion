@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -26,6 +27,12 @@ const (
 	goingActionsPath   = "/api/v2/going-actions"
 )
 
+var GoingCLIOnly = struct {
+	Action, Argument, command string `json:"-" dispatch:"private"`
+}{
+	Action: "dispatch_issue_update", Argument: "remove_external_link", command: "dispatch issue-update --remove-external-link",
+}
+
 const (
 	GoingWriteNoToolYet     = "no dispatch tool performs it yet"
 	GoingWriteProjectAccess = "who may see a project, and its members, is an owner's or an administrator's own decision"
@@ -40,10 +47,11 @@ type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
 
-	Path         map[string]string `json:"-" dispatch:"private"`
-	WhenArgument string            `json:"-" dispatch:"private"`
-	WhenValue    any               `json:"-" dispatch:"private"`
-	Body         map[string]any    `json:"-" dispatch:"private"`
+	Path         map[string]string            `json:"-" dispatch:"private"`
+	WhenArgument string                       `json:"-" dispatch:"private"`
+	WhenValue    any                          `json:"-" dispatch:"private"`
+	Body         map[string]any               `json:"-" dispatch:"private"`
+	Members      map[string]goingtools.Member `json:"-" dispatch:"private"`
 }
 
 // GoingAction is one action an agent may propose: a dispatch tool that writes, with the
@@ -157,51 +165,30 @@ func (e GoingArgumentError) Error() string {
 // An argument whose presence picks the row goes in its body. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
-// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
-// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
+// An argument only the dispatch command performs (goingCLIOnly) is refused 400 GOING_INPUT before
+// any request instead of being forwarded as a field the route ignores.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
-	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+	if _, named := arguments[GoingCLIOnly.Argument]; action == GoingCLIOnly.Action && named {
 		response := httptest.NewRecorder()
 		WriteVersionedError(response, c.Catalogue.Version, apicode.GoingInput, 0,
-			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+			GoingCLIOnly.Argument+" is CLI-only. Use "+GoingCLIOnly.command+".")
 		return response.Result(), nil
 	}
 	if reason := CheckGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
 	}
-	if reason := checkGoingOneOf(action, arguments); reason != "" {
+	if reason := CheckGoingOneOf(action, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
 	}
-	route, path, chosen := chooseGoingRoute(entry, arguments, c.Session)
+	route, path, chosen := ChooseGoingRoute(entry, arguments, c.Session)
 	if !chosen {
-		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
+		return nil, GoingArgumentError{Action: action, Reason: GoingNoRouteReason(entry)}
 	}
-	unsent := make(map[string]bool, len(route.Path))
-	for _, argument := range route.Path {
-		unsent[argument] = true
-	}
-	if c.Catalogue.Version == ApiV2 {
-		for _, row := range entry.Routes {
-			if row.WhenArgument != "" && row.WhenValue != nil {
-				unsent[row.WhenArgument] = true
-			}
-		}
-	}
-	body := map[string]any{}
-	for name, value := range arguments {
-		if unsent[name] {
-			continue
-		}
-		body[name] = value
-	}
-	for member, value := range route.Body {
-		body[member] = value
-	}
-	encoded, err := json.Marshal(body)
+	encoded, err := json.Marshal(GoingRequestBody(entry, route, arguments, c.Catalogue.Version))
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", action, err)
 	}
@@ -216,12 +203,84 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	return c.Doer.Do(request)
 }
 
+func GoingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any, version ApiVersion) map[string]any {
+	unsent := make(map[string]bool, len(route.Path))
+	for _, argument := range route.Path {
+		unsent[argument] = true
+	}
+	if version == ApiV2 {
+		for _, row := range entry.Routes {
+			if row.WhenArgument != "" && row.WhenValue != nil {
+				unsent[row.WhenArgument] = true
+			}
+		}
+	}
+	body := map[string]any{}
+	for _, field := range entry.Request {
+		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
+		if _, given := arguments[field.Name]; field.Required && nested && !given {
+			body[parent] = map[string]any{}
+		}
+	}
+	var joining []string
+	for name, value := range arguments {
+		member, mapped := route.Members[name]
+		switch {
+		case mapped && member.Joins:
+			joining = append(joining, name)
+		case mapped && member.To != "":
+			setGoingMember(body, member.To, member.Sent(value))
+		case !mapped && !unsent[name]:
+			body[name] = value
+		}
+	}
+	for _, name := range joining {
+		member := route.Members[name]
+		if !GoingJoinStarted(body, member.To) {
+			continue
+		}
+		parent, rest, _ := strings.Cut(member.To, ".")
+		object := body[parent].(map[string]any)
+		if _, given := arguments[parent]; given {
+			object = maps.Clone(object)
+			body[parent] = object
+		}
+		setGoingMember(object, rest, member.Sent(arguments[name]))
+	}
+	for member, value := range route.Body {
+		body[member] = value
+	}
+	return body
+}
+
+func GoingJoinStarted(body map[string]any, to string) bool {
+	parent, _, _ := strings.Cut(to, ".")
+	_, started := body[parent].(map[string]any)
+	return started
+}
+
+func setGoingMember(body map[string]any, path string, value any) {
+	for {
+		name, rest, nested := strings.Cut(path, ".")
+		if !nested {
+			body[name] = value
+			return
+		}
+		object, held := body[name].(map[string]any)
+		if !held {
+			object = map[string]any{}
+			body[name] = object
+		}
+		body, path = object, rest
+	}
+}
+
 var goingOneOfArguments = map[string][]string{
 	"dispatch_follow":   {"ask", "comment"},
 	"dispatch_unfollow": {"ask", "comment"},
 }
 
-func checkGoingOneOf(action string, arguments map[string]any) string {
+func CheckGoingOneOf(action string, arguments map[string]any) string {
 	set, ruled := goingOneOfArguments[action]
 	if !ruled {
 		return ""
@@ -238,7 +297,7 @@ func checkGoingOneOf(action string, arguments map[string]any) string {
 	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
 }
 
-func chooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
+func ChooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
 		if route.WhenArgument != "" {
 			value, present := arguments[route.WhenArgument]
@@ -271,7 +330,7 @@ func chooseGoingRoute(entry GoingAction, arguments map[string]any, session strin
 	return GoingRoute{}, "", false
 }
 
-func goingNoRouteReason(entry GoingAction) string {
+func GoingNoRouteReason(entry GoingAction) string {
 	wants := make([]string, 0, len(entry.Routes))
 	for _, route := range entry.Routes {
 		named := make([]string, 0, len(route.Path))
@@ -309,7 +368,7 @@ func CheckGoingArguments(fields []toolspec.ToolField, arguments map[string]any) 
 			}
 			continue
 		}
-		if reason := checkGoingValue(field, value); reason != "" {
+		if reason := CheckGoingValue(field, value); reason != "" {
 			return "argument " + strconv.Quote(field.Name) + " " + reason
 		}
 	}
@@ -326,7 +385,7 @@ func CheckGoingArguments(fields []toolspec.ToolField, arguments map[string]any) 
 	return ""
 }
 
-func checkGoingValue(field toolspec.ToolField, value any) string {
+func CheckGoingValue(field toolspec.ToolField, value any) string {
 	if value == nil {
 		if field.Nullable {
 			return ""
@@ -359,7 +418,7 @@ func checkGoingValue(field toolspec.ToolField, value any) string {
 			return "must be an array"
 		}
 		for index, item := range items {
-			if reason := checkGoingValue(*field.Item, item); reason != "" {
+			if reason := CheckGoingValue(*field.Item, item); reason != "" {
 				return fmt.Sprintf("item %d %s", index, reason)
 			}
 		}

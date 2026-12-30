@@ -1125,6 +1125,7 @@ var streamCuts = []string{
 	"early EOF",
 	"unexpected disconnect while reading sideband packet",
 	"the remote end hung up unexpectedly",
+	"protocol error: bad pack header",
 }
 
 func transientCloneFailure(result Result) bool {

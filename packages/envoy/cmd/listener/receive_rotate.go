@@ -55,28 +55,28 @@ func (r *durableReceiver) overdue(take *durableTake, reason string) {
 	}
 }
 
-func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, info *nats.ConsumerInfo) (string, error) {
+func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, info *nats.ConsumerInfo) (name, subject string, err error) {
 	if info.PushBound {
-		return info.Config.DeliverSubject, nil
+		return info.Name, info.Config.DeliverSubject, nil
 	}
 	foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errListenerDurableRefused, err)
+		return "", "", fmt.Errorf("%w: %w", errListenerDurableRefused, err)
 	}
 	if !foreign {
-		return info.Config.DeliverSubject, nil
+		return info.Name, info.Config.DeliverSubject, nil
 	}
 	if !take.refused.IsZero() && time.Since(take.refused) >= r.timing.moveRetry {
 		corrected, err := r.prepare(ctx, durableReceivable, nil)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if corrected.PushBound {
 			take.bound()
-			return "", nil
+			return "", "", nil
 		}
 		r.logger.Warn(durableUnmovedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", corrected.Config.DeliverSubject))
-		return corrected.Config.DeliverSubject, nil
+		return corrected.Name, corrected.Config.DeliverSubject, nil
 	}
 	if info.NumAckPending > 0 {
 		now := time.Now()
@@ -87,18 +87,21 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 		}
 		if left := listenerConsumerAckWait() - now.Sub(take.outstanding); left > 0 {
 			r.overdue(take, "another build's messages are outstanding on the durable")
-			return "", clock.Real().Sleep(ctx, min(r.timing.durablePoll, left))
+			return "", "", clock.Real().Sleep(ctx, min(r.timing.durablePoll, left))
 		}
 	}
-	return r.client.Connection().NewInbox(), nil
+	return info.Name, r.client.Connection().NewInbox(), nil
 }
 
-func (r *durableReceiver) claimDurable(ctx context.Context, subject string) error {
+func (r *durableReceiver) claimDurable(ctx context.Context, name, subject string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	info, err := r.durableNow(ctx)
 	if err != nil {
 		return err
+	}
+	if info.Name != name {
+		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
 	}
 	if info.Config.DeliverSubject != subject {
 		if info, err = r.moveDurable(ctx, info, subject); err != nil {
@@ -109,7 +112,7 @@ func (r *durableReceiver) claimDurable(ctx context.Context, subject string) erro
 	if err != nil {
 		return err
 	}
-	if foreign || info.Config.DeliverSubject != subject {
+	if foreign || info.Name != name || info.Config.DeliverSubject != subject {
 		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
 	}
 	return nil

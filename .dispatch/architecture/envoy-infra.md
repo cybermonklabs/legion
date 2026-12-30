@@ -4,6 +4,7 @@ parent: envoy
 depends_on:
   clock: build
   contracts: build
+  dispatch-agents: build
   dispatch-delivery: build
   dispatch-legion: build
   dispatch-lib: build

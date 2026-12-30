@@ -425,7 +425,8 @@ Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
 To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
 Only Claude Code roles run that helper.
 Use a daemon and worker image from the same release for `model_key_command`.
-Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced. [Contract discipline](contract-discipline.md#contract-discipline)
+Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+[Contract discipline](contract-discipline.md#contract-discipline)
 `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
 Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
 
@@ -723,7 +724,8 @@ Run it while the old daemon is connected: a daemon that has left the hub gives `
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+A project's own wakes have two readers with fixed names, one for each subject: `legion-go-<KEY>-wake-project` for the public one and `legion-go-<KEY>-wake-project%2` for the private one.
+The scoped grant lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.

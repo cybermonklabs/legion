@@ -41,7 +41,6 @@ type gitFactsJob struct {
 	home        string
 	workDir     string
 	backfillPRs map[string][]uint64
-	leanAudit   leanAudit
 	now         func() time.Time
 }
 
@@ -59,9 +58,6 @@ type gitStore interface {
 	storedMerges(ctx context.Context, repository string) ([]storedMerge, error)
 	returnFixReviews(ctx context.Context, repository string) ([]storedReturnFix, error)
 	approvals(ctx context.Context, repository string) ([]storedApproval, error)
-	repositoryID(ctx context.Context, repository string) (uint64, error)
-	mergedCloses(ctx context.Context, repository string) ([]mergedClose, error)
-	storedJoins(ctx context.Context, repository string) ([]storedJoin, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -69,16 +65,16 @@ var (
 	gitReadOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
 		"review_app_list":      {"repo", "login", "kind"},
-		"github_pull_items": {"repository", "repository_id", "number", "kind", "action", "state", "merged", "merged_at", "merge_commit_sha",
+		"github_pull_items": {"repository", "number", "kind", "action", "state", "merged",
 			"review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
 	}
 	gitReadTables = []string{
-		"code_repository_list", "git_approvals", "git_conflicts", "git_merge_proofs", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
+		"code_repository_list", "git_approvals", "git_conflicts", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
 		"github_pull_items", "review_app_list",
 	}
 	gitWrittenRows = map[string]any{
 		"git_approvals": gitApprovalRow{}, "git_base_commits": gitBaseCommitRow{}, "git_conflicts": gitConflictRow{},
-		"git_merge_proofs": gitMergeProofRow{}, "git_merges": gitMergeRow{}, "git_pr_runs": gitPRRunRow{},
+		"git_merges": gitMergeRow{}, "git_pr_runs": gitPRRunRow{},
 		"git_return_fixes": gitReturnFixRow{}, "git_runs": gitRunRow{},
 	}
 )
@@ -195,7 +191,6 @@ func runGitFacts(ctx context.Context) error {
 		home:        home,
 		workDir:     workDir,
 		backfillPRs: backfill,
-		leanAudit:   linuxExperimentAudit(),
 		now:         time.Now,
 	}
 	return job.run(ctx)
@@ -306,9 +301,6 @@ type repoRead struct {
 	chain []codesurvival.Commit
 	index map[string]int
 	heads map[uint64]string
-
-	leanCommits map[string]*leanModules
-	leanSources map[string]*leanModule
 }
 
 func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRepository) error {
@@ -375,10 +367,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return err
 	}
-	proofRows, err := j.mergeProofs(ctx, r, read, baseRows)
-	if err != nil {
-		return err
-	}
 	stored, err := j.store.storedMerges(ctx, repo.name)
 	if err != nil {
 		return fmt.Errorf("read the stored merges: %w", err)
@@ -414,7 +402,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 		body  []byte
 	}{
 		{"git_base_commits", rowsBody(baseRows)},
-		{"git_merge_proofs", rowsBody(proofRows)},
 		{"git_merges", rowsBody(mergeRows)},
 		{"git_conflicts", rowsBody(conflictRows)},
 		{"git_return_fixes", rowsBody(fixRows)},
@@ -431,7 +418,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	}
 	slog.Info("git facts: repository read", "repository", repo.name, "tip", read.tip, "backfill", backfill,
 		"pull_requests", len(list), "base_commits", len(baseRows), "merges", len(mergeRows), "conflicts", len(conflictRows),
-		"return_fixes", len(fixRows), "approvals", len(approvalRows), "merge_proofs", len(proofRows))
+		"return_fixes", len(fixRows), "approvals", len(approvalRows))
 	return nil
 }
 
