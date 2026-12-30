@@ -92,7 +92,7 @@ func checkIssueQueuePlan(t *testing.T, f *fixture, queue string, stored bool, se
 
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(ctx, tx, store.IssueOwner(key)))
-	must(t, upkeep.LockSlots(ctx, tx, upkeep.ItemSlot("issue", key)))
+	storetest.HoldUpkeepSlot(t, tx, "issue", key)
 	states, err := upkeep.ReadIssueTextStates(ctx, tx, []string{key}, upkeep.IssueTextReadOptions{Texts: true})
 	must(t, err)
 	state := states[key]
