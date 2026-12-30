@@ -3,7 +3,7 @@
 use crate::answer::errno;
 use crate::span::Files;
 use libc::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -408,7 +408,7 @@ pub fn program(pid: i32) -> Option<(u64, u64)> {
 }
 
 /// The parent of a process, and what [`program`] says of it, in one look.
-fn look(pid: i32) -> Option<(i32, (u64, u64))> {
+pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     let of = |thread: &str| {
         let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
         let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
@@ -570,8 +570,14 @@ pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
 }
 
-/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of
-/// it. The kernel uses its numbers again, so a caller forgets these at each mark.
+/// Whether this thread is one of this process now, and not of another one that got its number. It is false also where nobody
+/// may know it.
+pub fn is_of(tid: i32, pid: i32) -> bool {
+    unsafe { syscall(SYS_tgkill, pid, tid, 0) == 0 }
+}
+
+/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of it.
+/// [`crate::ends`] keeps the same.
 pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     let me = std::process::id() as i32;
     let mut chain = Vec::new();
@@ -610,6 +616,11 @@ pub fn is_dead(tid: i32) -> bool {
         Ok(text) => matches!(state(text).as_deref(), Some("Z" | "X")),
         Err(_) => true,
     }
+}
+
+/// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
+pub fn is_gone(tid: i32) -> bool {
+    unsafe { syscall(SYS_tkill, tid, 0) == -1 && errno() == ESRCH }
 }
 
 /// For a test here that starts a process, and one that counts who has a socket: until its program starts, the new process
@@ -652,37 +663,88 @@ pub fn disown(pid: i32) {
 
 /// The processes that made a call, by their number and when they began, with the recorder that heard it. The kernel gives the
 /// orphans of all works to this one program, and only this says whose one is.
-static HEARD: std::sync::Mutex<BTreeMap<(i32, u64), usize>> = std::sync::Mutex::new(BTreeMap::new());
+///
+/// A process can live without a call. It has the memory of its maker, whose call for it was heard, and the kernel picks the
+/// place of the stack anew for each program. So `stacks` has these places, each with the recorders that heard it.
+struct AllHeard {
+    /// The recorders that there are now.
+    recorders: BTreeSet<usize>,
+    processes: BTreeMap<(i32, u64), usize>,
+    stacks: BTreeMap<u64, BTreeSet<usize>>,
+}
 
-/// What one recorder of this program heard. It is forgotten with the recorder.
+static HEARD: std::sync::Mutex<AllHeard> =
+    std::sync::Mutex::new(AllHeard { recorders: BTreeSet::new(), processes: BTreeMap::new(), stacks: BTreeMap::new() });
+
+impl AllHeard {
+    fn is_anothers(&self, me: usize, pid: i32, (began, stack): (u64, u64)) -> bool {
+        match self.processes.get(&(pid, began)) {
+            Some(who) => *who != me,
+            None => self.stacks.get(&stack).is_some_and(|all| !all.contains(&me)),
+        }
+    }
+}
+
+/// What one recorder of this program heard.
 pub struct Heard(usize);
 
 impl Default for Heard {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        let me = Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        Self::all().recorders.insert(me.0);
+        me
     }
 }
 
 impl Heard {
-    fn all() -> std::sync::MutexGuard<'static, BTreeMap<(i32, u64), usize>> {
+    fn all() -> std::sync::MutexGuard<'static, AllHeard> {
         HEARD.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// This process made a call here.
-    pub fn hears(&self, pid: i32, began: u64) {
-        Self::all().insert((pid, began), self.0);
+    /// This process made a call here. `now` is when it began, and where the stack of its program begins or 0
+    /// ([`program`]).
+    pub fn hears(&self, pid: i32, (began, stack): (u64, u64)) {
+        let mut all = Self::all();
+        all.processes.insert((pid, began), self.0);
+        if stack != 0 {
+            all.stacks.entry(stack).or_default().insert(self.0);
+        }
     }
 
-    /// Whether another recorder of this program heard this process, so that it is of another work.
-    pub fn is_anothers(&self, pid: i32, began: u64) -> bool {
-        Self::all().get(&(pid, began)).is_some_and(|who| *who != self.0)
+    /// Whether this process is of the work of another recorder of this program.
+    pub fn is_anothers(&self, pid: i32, now: (u64, u64)) -> bool {
+        Self::all().is_anothers(self.0, pid, now)
     }
 }
 
+/// A process can outlive the recorder of its work, and is no other recorder's then either. So those stay that still run.
 impl Drop for Heard {
     fn drop(&mut self) {
-        Self::all().retain(|_, who| *who != self.0);
+        {
+            let mut all = Self::all();
+            all.recorders.remove(&self.0);
+            if all.recorders.is_empty() {
+                all.processes.clear();
+                all.stacks.clear();
+                return;
+            }
+        }
+        // Without the lock, since this reads of each process below this program.
+        let here = below(std::process::id().cast_signed()).into_iter();
+        let here: BTreeMap<i32, (u64, u64)> = here.filter_map(|pid| Some((pid, program(pid)?))).collect();
+        let AllHeard { recorders, processes, stacks } = &mut *Self::all();
+        for (pid, (began, stack)) in &here {
+            if stacks.get(stack).is_some_and(|who| who.iter().eq([&self.0])) {
+                processes.entry((*pid, *began)).or_insert(self.0);
+            }
+        }
+        let runs = |(pid, began): &(i32, u64)| here.get(pid).is_some_and(|now| now.0 == *began);
+        processes.retain(|one, who| recorders.contains(who) || runs(one));
+        stacks.retain(|_, who| {
+            who.remove(&self.0);
+            !who.is_empty()
+        });
     }
 }
 
@@ -771,7 +833,8 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
+    use std::io::Read;
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {
@@ -790,5 +853,46 @@ mod tests {
         ] {
             assert_eq!(String::from_utf8(clean(written.as_bytes())).unwrap(), path, "{written}");
         }
+    }
+    #[test]
+    fn a_process_that_never_made_a_call_is_of_the_recorder_that_heard_its_maker() {
+        use std::process::{Command, Stdio};
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        // Both sides of the pipe are the shell once more, with its memory, and they only wait.
+        let start = || {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "echo ok; read one | read two; :"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut shell = shell.spawn().unwrap();
+            shell.stdout.as_mut().unwrap().read_exact(&mut [0; 3]).unwrap();
+            let pid = shell.id().cast_signed();
+            let made = loop {
+                match below(pid)[..] {
+                    [one, other] => break [one, other],
+                    _ => std::thread::yield_now(),
+                }
+            };
+            (shell, pid, made)
+        };
+        let ((mut shell, pid, made), (mut stranger, _, strangers)) = (start(), start());
+        let now = |pid: i32| program(pid).unwrap();
+        let (own, other, both) = (Heard::default(), Heard::default(), Heard::default());
+        other.hears(pid, now(pid));
+        both.hears(-1, now(pid));
+        let is = |who: &Heard, pids: [i32; 2]| pids.map(|pid| who.is_anothers(pid, now(pid)));
+        assert_eq!(is(&own, made), [true; 2]);
+        assert_eq!(is(&other, made), [false; 2]);
+        assert_eq!(is(&both, made), [false; 2], "a program that both heard is for each its own");
+        assert_eq!(is(&own, strangers), [false; 2], "nobody heard its maker");
+        drop(both);
+        drop(other);
+        assert_eq!(is(&own, made), [true; 2], "they outlive the recorder of their work");
+        assert_eq!(is(&own, strangers), [false; 2]);
+        let was = (made[0], now(made[0]));
+        for shell in [&mut shell, &mut stranger] {
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
+        drop(Heard::default());
+        assert!(!own.is_anothers(was.0, was.1), "nothing is kept of one that has ended");
     }
 }
