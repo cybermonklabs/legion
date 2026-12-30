@@ -15,6 +15,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"iter"
@@ -116,6 +118,20 @@ type CIOKRun struct {
 // carry updated_at instead of observed_at. The retired updated_at becomes
 // observed_at.
 func (check *Check) UnmarshalJSON(data []byte) error {
+	return check.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, which every decode of a
+// record goes through (encoding/json is built on encoding/json/v2, which takes this method before
+// UnmarshalJSON). A check holds its run's link, so a record at its 384 KiB bound is mostly checks;
+// through UnmarshalJSON the decoder scanned each check whole to hand it over as bytes, and the
+// method then parsed those bytes again. Here the check is parsed once, from the decoder, under the
+// options of the decode it is part of.
+func (check *Check) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	return check.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+}
+
+func (check *Check) decodeWire(decode func(wire any) error) error {
 	type checkAlias Check
 	*check = Check{}
 	wire := struct {
@@ -123,7 +139,7 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 		ObservedAt *string `json:"observed_at"`
 		UpdatedAt  string  `json:"updated_at"`
 	}{checkAlias: (*checkAlias)(check)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return err
 	}
 	if wire.ObservedAt != nil {
@@ -298,7 +314,19 @@ func (state *State) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, as Check's is: a
+// json.Unmarshal of a whole record into a State no longer scans the record once to hand it over as
+// bytes before parsing it.
+func (state *State) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	_, err := state.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+	return err
+}
+
 func (state *State) decodeJSON(data []byte) (bool, error) {
+	return state.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+func (state *State) decodeWire(decode func(wire any) error) (bool, error) {
 	type stateAlias State
 	*state = State{}
 	wire := struct {
@@ -306,7 +334,7 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 		Resettled bool            `json:"resettled"`
 		Kind      json.RawMessage `json:"kind"`
 	}{stateAlias: (*stateAlias)(state)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return false, err
 	}
 	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
