@@ -828,6 +828,14 @@ export class HeldSends {
     return held !== undefined && this.#writes.discard(held.id);
   }
 
+  stopRow(id: number): boolean {
+    return this.#writes.stop(id);
+  }
+
+  discardRow(id: number): boolean {
+    return this.#writes.discard(id);
+  }
+
   keep(mutationKey: MutationKey, { seeds, ...draft }: HeldDraft): void {
     if (isComposeSend(mutationKey)) return;
     const held = this.get(mutationKey);

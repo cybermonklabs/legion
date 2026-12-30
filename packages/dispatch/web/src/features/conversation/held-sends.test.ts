@@ -1921,3 +1921,108 @@ for (const stopper of ["composer", "session turn"] as const) {
     });
   });
 }
+
+for (const how of ["Stop", "Discard"] as const) {
+  test(`each session turn under a compose key with two messages not refused acts on its own message: ${how}`, async () => {
+    await onFakeClock(async () => {
+      const bodies: string[] = [];
+      const refusedCalls = how === "Stop" ? 2 : 1;
+      const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+        (sessionID, input, bounds) => {
+          bodies.push(input.body);
+          if (bodies.length <= refusedCalls) return Promise.reject(verdict);
+          bounds.sent?.({
+            body: input,
+            method: "POST",
+            path: `/api/v1/agents/${sessionID}/messages`,
+          });
+          return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+        }
+      );
+      const client = signedIn();
+      const writes = writesOf(client);
+      const name = composeSendKey("draft", "planner-session");
+      const atB = replyElsewhere();
+      let address: Address = atB;
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children);
+      const composer = renderHook(
+        () =>
+          useComposerSend(name, { composeAddress: address, landed: () => {}, refused: () => {} }),
+        { wrapper }
+      );
+      const turns = renderHook(() => useSessionSends("planner-session"), { wrapper });
+      const sendAt = async (body: string, replyTo: SentRequest["replyTo"], later: number) => {
+        act(() =>
+          composer.result.current.send(() => ({
+            ...agentSend,
+            draft: { body, replacement: "" },
+            replyTo,
+            sendKey: keyMinted(Date.now() + later),
+          }))
+        );
+        await act(settle);
+        return composer.result.current.held?.id ?? 0;
+      };
+      const pastDeadline = () =>
+        act(async () => {
+          for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
+            jest.advanceTimersByTime(500);
+            await settle();
+          }
+        });
+      const turnOf = (id: number) => turns.result.current.pending.find((each) => each.id === id);
+      try {
+        const rowB = await sendAt("B text", atB.replyTo, 0);
+        address = { ...atB, replyTo: null };
+        composer.rerender();
+        const rowA = await sendAt("A text", null, 1);
+        if (how === "Stop") {
+          act(() => {
+            writes.retry(rowB);
+          });
+          await pastDeadline();
+          await sendAt("C text", null, 2);
+          await pastDeadline();
+          const turnB = turnOf(rowB);
+          expect(turnB?.status).toBe("late");
+          act(() => {
+            if (turnB !== undefined) turns.result.current.stop(turnB);
+          });
+          await act(settle);
+          const stopped = writes.rows().find((row) => row.id === rowB);
+          expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+        } else {
+          await pastDeadline();
+          act(() => {
+            writes.retry(rowB);
+          });
+          await act(settle);
+          const turnB = turnOf(rowB);
+          expect(turnB?.status).toBe("waiting");
+          act(() => {
+            if (turnB !== undefined) turns.result.current.discard(turnB);
+          });
+          await act(settle);
+          expect(writes.rows().some((row) => row.id === rowB)).toBe(false);
+          const posted = bodies.length;
+          const turnA = turnOf(rowA);
+          act(() => {
+            if (turnA !== undefined) turns.result.current.stop(turnA);
+          });
+          await act(async () => {
+            await settle();
+            jest.advanceTimersByTime(5_000);
+            await settle();
+          });
+          expect(bodies.slice(posted)).not.toContain("B text");
+        }
+      } finally {
+        turns.unmount();
+        composer.unmount();
+        createAgentMessage.mockRestore();
+        writes.clear();
+      }
+    });
+  });
+}

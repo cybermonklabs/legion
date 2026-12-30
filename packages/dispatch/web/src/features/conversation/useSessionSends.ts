@@ -35,7 +35,7 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
   const pending = useHeldSendsTo(sessionId);
   useSessionSendLandings(sessionId, landed);
   return {
-    discard: (held) => void store.discard(held.mutationKey),
+    discard: (held) => void store.discardRow(held.id),
     pending,
     retry: (held) => store.retry(held.mutationKey),
     send: (name, body, delivery, press, options) => {
@@ -61,6 +61,6 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
         if (!(error instanceof EarlierTryKeptError)) throw error;
       }
     },
-    stop: (held) => void store.stop(held.mutationKey, held.request),
+    stop: (held) => void store.stopRow(held.id),
   };
 }
