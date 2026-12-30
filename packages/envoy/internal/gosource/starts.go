@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,9 +14,14 @@ type Start struct {
 	Key, At, Via string
 }
 
+// StartOptions says what Starts reads as a start of background work. Goroutines takes each go
+// statement and each call of a method Go. JobStarters names the package's methods that run their last
+// argument as a job the caller names: Starts reads neither those methods nor what a call of one is
+// given, since the jobs have a list of their own.
 type StartOptions struct {
-	Goroutines bool
-	reaches    func(*ast.File, *ast.CallExpr) (string, error)
+	Goroutines  bool
+	JobStarters []string
+	reaches     func(*ast.File, *ast.CallExpr) (string, error)
 }
 
 func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Start, error) {
@@ -23,7 +29,7 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			if !ok || fn.Body == nil || slices.Contains(options.JobStarters, fn.Name.Name) {
 				continue
 			}
 			var failed error
@@ -51,6 +57,9 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 				case *ast.CallExpr:
 					if taken[node] {
 						break
+					}
+					if selector, ok := node.Fun.(*ast.SelectorExpr); ok && slices.Contains(options.JobStarters, selector.Sel.Name) {
+						return false
 					}
 					if options.Goroutines && methodGo(node) {
 						if len(node.Args) != 1 {

@@ -1833,7 +1833,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 		for rngSeed := uint64(1); rngSeed <= 1000 && slots == nil; rngSeed++ {
 			c := runConfig{sessions: 1, requests: 1, duration: 7 * time.Second, routes: mix, rngSeed: rngSeed}
 			st := newStep(c, sf, lg, 0)
-			st.openWindow(time.Time{})
+			st.openWindow(time.Unix(0, 0))
 			var at []time.Duration
 			openLoopPlan(c.rngSeed, requestStream, st.ratePlan(c.requests), st.winStart, st.winEnd, func(r *rand.Rand, next time.Time, _ bool) bool {
 				rt, _ := st.requestPath(st.pops[0], r, 0)
@@ -2562,7 +2562,7 @@ func TestTheV2FilterCyclesPreserveTheAggregateSchedule(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := newStep(runConfig{sessions: 1, requests: 2, duration: time.Minute, routes: mix, rngSeed: 41}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
-		st.openWindow(time.Time{})
+		st.openWindow(time.Unix(0, 0))
 		openLoopPlan(41, requestStream, st.ratePlan(2), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, _ bool) bool {
 			rt, _ := st.requestPath(st.pops[0], r, 0)
 			_ = st.cfg.requestIdentity(rt, r)

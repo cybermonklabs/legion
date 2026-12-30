@@ -904,9 +904,11 @@ func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
 	if slices.Sort(github.asked); !slices.Equal(github.asked, []string{"1", "2", "3"}) {
 		t.Errorf("Dispatch's reader read %v in its pass, want the due pull requests 1, 2 and 3", github.asked)
 	}
+	reader.ResolveTopics(ctx)
 	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[loop].Owed != 1 {
-		t.Errorf("after the reader's pass %s owes %d, want the one read the due topic's discovery owes (%s)", loop, loops[loop].Owed, loops[loop].How)
+		t.Errorf("after the reader's pass and its look at the topics %s owes %d, want the one read the due topic's discovery owes (%s)", loop, loops[loop].Owed, loops[loop].How)
 	}
+	now = now.Add(mergestate.PassInterval)
 	reader.Pass(ctx)
 	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[loop].Owed != 0 || !slices.Contains(github.asked, "4") {
 		t.Errorf("after the reader's second pass, which read %v, %s owes %d, want 0", github.asked, loop, loops[loop].Owed)

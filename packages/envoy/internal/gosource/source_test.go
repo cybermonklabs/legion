@@ -96,6 +96,42 @@ func main() {
 	}
 }
 
+func TestStartsLeaveOutTheJobsOfAJobStarter(t *testing.T) {
+	t.Parallel()
+	root := writeSources(t, map[string]string{"main.go": `package main
+func (r *runner) startJob(id int, fn func()) { go fn() }
+func main() {
+	runner.startJob(first, func() { go fill() })
+	runner.other(second, func() { go drain() })
+	go serve()
+}
+`})
+	fset := token.NewFileSet()
+	files, err := ParseDir(fset, root, BuildSelected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		starters []string
+		want     []string
+	}{
+		{[]string{"startJob"}, []string{"main: drain", "main: serve"}},
+		{nil, []string{"main: drain", "main: fill", "main: serve", "startJob: fn"}},
+	} {
+		starts, err := Starts(fset, files, StartOptions{Goroutines: true, JobStarters: c.starters})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, start := range starts {
+			keys = append(keys, start.Key)
+		}
+		if slices.Sort(keys); !slices.Equal(keys, c.want) {
+			t.Errorf("with the job starters %q the starts are %q, want %q", c.starters, keys, c.want)
+		}
+	}
+}
+
 func TestUnresolvedStartsAreErrors(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{

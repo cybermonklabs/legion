@@ -275,6 +275,10 @@ func (r *registrar) follower(ofTopic func(topic string) (id string, ok bool)) (i
 	return "", ""
 }
 
+type servedSubscriber struct {
+	SessionID string `json:"session_id"`
+}
+
 func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) error {
 	for _, kind := range []struct {
 		name, route string
@@ -301,14 +305,11 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 		if !res.ok() {
 			return fmt.Errorf("subscriber check: GET %s: %d %s %v, want 200", path, res.status, trunc(res.body), res.err)
 		}
-		type subscriber struct {
-			SessionID string `json:"session_id"`
-		}
-		var subscribers []subscriber
+		var subscribers []servedSubscriber
 		if err := json.Unmarshal(res.body, &subscribers); err != nil {
 			return fmt.Errorf("subscriber check: GET %s: %w", path, err)
 		}
-		if !slices.Contains(subscribers, subscriber{session}) {
+		if !slices.Contains(subscribers, servedSubscriber{session}) {
 			return fmt.Errorf("subscriber check: GET %s names %d subscribers but not %s, which registered that %s's topic: the load would not measure reads that find a subscriber",
 				path, len(subscribers), session, kind.name)
 		}

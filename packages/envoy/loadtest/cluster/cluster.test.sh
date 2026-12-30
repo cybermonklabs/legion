@@ -2365,8 +2365,8 @@ case $verb in
         fi
         ;;
       # Dispatch's migrations give its role a 30 s statement_timeout, which a vacuum of a whole seed passes.
-      psql*"vacuum analyze" | psql*loadtest_event_commits*)
-        if [[ $c != *" -c set statement_timeout = 0 -c "* ]]; then
+      psql*"vacuum analyze" | psql*"-- the commit-time trigger of loadgen trigger-sql")
+        if ! [[ $c =~ " -c set statement_timeout = "(0|\'([0-9]+)s\')" -c " ]] || { [ "${BASH_REMATCH[1]}" != 0 ] && ((BASH_REMATCH[2] <= 30)); }; then
           echo 'ERROR:  canceling statement due to statement timeout' >&2
           exit 1
         fi
@@ -5289,6 +5289,10 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
       read_existence "${name%\'}"
       return
     fi
+    if [ "$db: $sql" = 'dispatch: select exists (select from projects)' ]; then
+      echo f
+      return
+    fi
     [[ " $databases " == *" $db "* ]] || unexpected_sql "$db: $sql" || return 1
     case $sql in
       "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") printf '%s\n' "$seed_ledger" ;;
@@ -5297,7 +5301,20 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
     esac
   }
   stop_copy() { printf 'stop\n' >>"$local_trace"; }
-  psql_write() { [ "$1" != postgres ] || printf 'write %s\n' "$2" >>"$local_trace"; }
+  psql_write() {
+    case "$1: $2" in
+      'postgres: '*) printf 'write %s\n' "$2" >>"$local_trace" ;;
+      'dispatch: the commit trigger') printf 'trigger\n' >>"$local_trace" ;;
+      *) unexpected_sql "$1: $2" ;;
+    esac
+  }
+  loadgen_local() {
+    case $1 in
+      trigger-sql) echo 'the commit trigger' ;;
+      replay-creator-sql) echo 'the fixture preparation' ;;
+      *) fail "unexpected loadgen command: $*" ;;
+    esac
+  }
   start_copy() { printf 'start\n' >>"$local_trace"; }
   find_pod() { :; }
   nats_purge() { :; }
@@ -5308,6 +5325,8 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   image_for_commit() { echo image; }
   ensure_daemons() { printf 'daemons\n' >>"$local_trace"; }
   scale_to() { printf 'scale\n' >>"$local_trace"; }
+  migrate_probe_start() { printf 'probe\n' >>"$local_trace"; }
+  migrate_probe_result() { :; }
   apply_manifest() { printf 'apply\n' >>"$local_trace"; }
   wait_dispatch_healthy() { exit 0; }
   put_loadgen() { printf 'loadgen\n' >>"$local_trace"; }
@@ -5334,7 +5353,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
     grep -qF -- "$want" "$RUN_DIR/error" || fail "the refusal of $what does not say '$want': $(<"$RUN_DIR/error")"
   }
   reset_actions() {
-    printf '%s\n' stop 'write drop database if exists dispatch with (force)' "write create database dispatch template $1" start
+    printf '%s\n' stop 'write drop database if exists dispatch with (force)' "write create database dispatch template $1" trigger start
   }
 
   deploy "$deployed"
@@ -5360,12 +5379,12 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   done
   databases=''
   existence_answers=('0|0' '1|0')
-  accepts 'a redeploy of a copy with no seed' $'daemons\nscale\napply\nstart' redeploy
+  accepts 'a redeploy of a copy with no seed' $'daemons\nscale\nprobe\napply\napply\nstart' redeploy
   [ "$(state .dispatch_commit)" = "$redeployed" ] || fail 'a redeploy of a copy with no seed did not record its commit'
   databases='dispatch_seed dispatch_replay'
   deploy "$deployed"
   existence_answers=('1|0')
-  accepts 'a redeploy of a copy with a compatible seed' $'daemons\nscale\napply\n'"$(reset_actions dispatch_seed)" redeploy
+  accepts 'a redeploy of a copy with a compatible seed' $'daemons\nscale\nprobe\napply\napply\n'"$(reset_actions dispatch_seed)" redeploy
   [ "$(state .dispatch_commit)" = "$redeployed" ] || fail 'a redeploy of a copy with a compatible seed did not record its commit'
   existence_answers=('|1')
   refuses 'a seed whose template lookup fails' 'holds database dispatch_seed' seed_run
@@ -5381,7 +5400,12 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
     rm -f -- "$RUN_DIR/replay-prepared.json"
     replay_get_bundle() { REPLAY_BUNDLE_VERIFIED='{}'; }
     replay_fetch_parts() { REPLAY_PARTS=("$RUN_DIR/manifest.json"); }
-    postgres_exec() { [[ " $* " != *' -i '* ]] || cat >/dev/null; }
+    postgres_exec() {
+      case " $* " in
+        *' -i '*) cat >/dev/null ;;
+        *' -c the fixture preparation ') echo "$prepared_fixture" ;;
+      esac
+    }
     kube_for() { printf 'old  dump\n'; }
     replay_prepare_move_ids() {
       printf 'checked\n' >>"$local_trace"
@@ -5389,7 +5413,8 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
     }
     cached_prepare
   }
-  replay_prepared() { printf '{"seed_dump_sha256":"old"}\n' >"$RUN_DIR/replay-prepared.json"; }
+  prepared_fixture='{"ran":true,"seed_dump_sha256":"old","project":"LINUX","person":"person-seed","events_changed":1}'
+  replay_prepared() { printf '{"seed_dump_sha256":"old","fixture_preparation":%s}\n' "$prepared_fixture" >"$RUN_DIR/replay-prepared.json"; }
   restore_actions=$(printf '%s\n' daemons stop 'write drop database if exists dispatch_replay with (force)' \
     'write drop database if exists dispatch with (force)' 'write create database dispatch')
   replay_actions=$'daemons\nloadgen\n'$(reset_actions dispatch_replay)
@@ -5452,17 +5477,16 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   : >"$local_trace"
   owned=false
   copy_is_ours() { "$owned"; }
-  clock=0
-  now() { echo "$clock"; }
-  sleep() { clock=$((clock + 3)); }
   psql_at() { echo 1; }
   psql_write() { printf 'write %s\n' "$2" >>"$local_trace"; }
   kube() {
-    case $1 in
-      scale) printf 'scale\n' >>"$local_trace" ;;
-      rollout) return 1 ;;
-      *) fail "unexpected rollout action: $*" ;;
-    esac
+    [ "$1" = scale ] || fail "unexpected rollout action: $*"
+    printf 'scale\n' >>"$local_trace"
+  }
+  rollout_status=1
+  kube_for() {
+    [ "$*" = '63 rollout status deployment/dispatch --timeout=3s' ] || fail "unexpected rollout wait: $*"
+    return "$rollout_status"
   }
   if (replay_prepare_start_dispatch 3) 2>"$RUN_DIR/error"; then fail 'rollout ignored the ownership guard'; fi
   [ ! -s "$local_trace" ] || fail 'rollout scaled an unowned deployment'
@@ -5471,13 +5495,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   [[ $(<"$local_trace") == scale ]] || fail 'failed rollout ran a repair or restarted a pod'
   grep -qF 'not ready within 3 s' "$RUN_DIR/error" || fail 'rollout failure omitted its deadline'
   : >"$local_trace"
-  kube() {
-    case $1 in
-      scale) printf 'scale\n' >>"$local_trace" ;;
-      rollout) return 0 ;;
-      *) fail "unexpected rollout action: $*" ;;
-    esac
-  }
+  rollout_status=0
   replay_prepare_start_dispatch 3
   [[ $(<"$local_trace") == scale ]] || fail 'successful rollout did not scale once'
 )
@@ -9706,7 +9724,7 @@ grep '^replay-mix-ts ' "$fake/runner-starts" | grep -qF -- ' -attribution-stage 
   fail "tenfold --seed's replay does not stage the attribution pass as its window opens: $(grep '^replay-mix-ts ' "$fake/runner-starts")"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 created_at=$(awk '/create database dispatch template dispatch_seed/ { print NR; exit }' "$fake/kubectl.log")
-trigger_at=$(awk -v t='psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -At -c -- the commit-time trigger of loadgen trigger-sql' 'index($0, t) { n = NR } END { print n }' "$fake/kubectl.log")
+trigger_at=$(awk -v t='psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -At -c set statement_timeout = 0 -c -- the commit-time trigger of loadgen trigger-sql' 'index($0, t) { n = NR } END { print n }' "$fake/kubectl.log")
 { [ -n "$trigger_at" ] && ((created_at < trigger_at)); } ||
   fail "tenfold --seed did not install loadgen trigger-sql's commit trigger on database dispatch once it made it again (create at kubectl.log line $created_at, trigger at ${trigger_at:-none})"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed did not run down (the lock is still there)"
