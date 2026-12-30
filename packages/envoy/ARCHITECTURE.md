@@ -1479,6 +1479,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
   No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
   Each stored path has a random id, its link, and a move names the link that it read at its start: a request that names another one is late and changes nothing, so the operator, who can give a path a new link, needs no record of a move to end it.
+  A host behind a listener's relay never signs in at the hub, so a listener can tell the broker that it is about to serve such a session, and the broker then stores the old path for one that has none and that the hub would let in on it.
+  It does so too where the hub refuses the session's token only because its entry leaves the hub out: nobody but the listener serves that session.
+  The listener in this repository does not say so yet.
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
