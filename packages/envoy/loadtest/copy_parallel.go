@@ -53,7 +53,7 @@ func copyVectorTriggers() []string {
 
 // copyOwedTriggers owe an issue a settle of its check states for each review of its Verification. A
 // replica's review is its source's, and check_state_serials holds what the source owes.
-var copyOwedTriggers = []string{"check_states_owe_verification_approval"}
+var copyOwedTriggers = []string{}
 
 var copyReviewPinTriggers = []string{"artifact_reviews_content_sha256_insert"}
 
