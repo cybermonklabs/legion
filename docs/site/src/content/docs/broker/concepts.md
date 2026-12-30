@@ -3538,11 +3538,17 @@ and the command it said the release starts, with each secret the broker can name
 of a stored JSON value, and every credential of a well-known shape; any other secret a session
 typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
 answers this row to the accounts that read the grant log),
-`grant.withdrawn` (a release of a Pod on the legacy owner-label route whose `grant.used` row
-committed only after that route had closed for the Pod, at its cutoff plus seven days, as when the
-database's disk or a synchronous standby held the commit up: it names the grant, its request and
-its enrollment, under `names` the secrets that `grant.used` row names, and under `reason` why the
-release was withdrawn; its actor is `broker:release-recheck`, and the release handed over nothing),
+`grant.withdrawn` (a release whose `grant.used` row committed and which a check after that commit
+then refused, as when the database's disk or a synchronous standby held the commit up: its
+recipient Pod was replaced or no longer proved itself, a Pod on the legacy owner-label route
+reached that route's close at its cutoff plus seven days, or the grant, the session or its lease
+ended after the row was inserted. It names the grant, its request and its enrollment, under
+`withdraws` the id of the `grant.used` row it withdraws, under `names` the secrets that row names,
+and under `reason` the refusal; its actor is `broker:release-recheck`, and the release handed over
+nothing. The broker tries the row three times, and where all three fail it logs an ERROR line
+([Operating the broker](/legion/broker/operate/#health-and-logs)) and the `grant.used` row stands
+alone for a release that handed over nothing: the record can over-report a release, never
+under-report one),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the
@@ -3583,14 +3589,18 @@ trigger stands, but the owner can disable or drop the trigger, and so can a supe
 the broker does so. A release writes its `grant.used` row in the same transaction that, holding
 the grant's row, finds the grant still live and still that session's, and the session still live.
 A revoke, an end of the session, a lapsed lease, an adoption or the grant's own expiry that lands
-while the release reads or mints its values releases nothing and writes no `grant.used` row: the
-session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
-given back, as for any release that fails. An end of the session that comes during that last
-check waits for it. A release for a Pod on the legacy owner-label route reads that route's end
-again once the transaction has committed, since a commit can wait for the disk or a synchronous
-standby: a release whose commit ends after the route has closed keeps its `grant.used` row, writes
-a `grant.withdrawn` row beside it, gives back a token it minted and hands over nothing, and the
-session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`.
+while the release reads or mints its values, or before that row is inserted, releases nothing and
+writes no `grant.used` row: the session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and
+a GitHub token minted for it is given back, as for any release that fails. An end of the session
+that comes during that last check waits for it. A commit can wait for the disk or a synchronous
+standby, so once the transaction has committed the release checks again: first the grant, the
+session and its lease, and then, last, its recipient, as it did before the row, with the legacy
+owner-label route's end for a Pod on that route. A release that fails one of these checks, a
+grant that expired or a lease that lapsed after the row was inserted among them, keeps its
+`grant.used` row, writes a `grant.withdrawn` row that names that row's id, gives back a token it
+minted and hands over nothing, and the session, or the airlock's proxy, is answered with that
+check's refusal, as before the row: `GRANT_NOT_LIVE` for a closed legacy route or an ended grant,
+session or lease.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not

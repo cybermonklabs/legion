@@ -82,6 +82,7 @@ func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Sto
 	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
+	config.ShouldPing = shouldPing
 	for _, opt := range opts {
 		opt(config)
 	}
@@ -90,6 +91,20 @@ func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Sto
 		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	return &Store{Pool: pool}, nil
+}
+
+type unpingedKey struct{}
+
+// WithoutPing marks ctx so that an Acquire of a Store's pool under it hands over an idle connection
+// without the ping pgxpool otherwise sends first on one idle for more than a second. That ping's
+// round trip counts against ctx's deadline, which a caller that bounds only its wait for a free
+// connection sets short; such a caller's own first statement finds a connection that has died.
+func WithoutPing(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unpingedKey{}, true)
+}
+
+func shouldPing(ctx context.Context, params pgxpool.ShouldPingParams) bool {
+	return params.IdleDuration > time.Second && ctx.Value(unpingedKey{}) == nil
 }
 
 func IsUniqueViolation(err error) bool {

@@ -826,7 +826,7 @@ var errPolicyHeadBusy = errors.New("a policy writer holds the policy head")
 var errPoolBusy = errors.New("the pool has no free connection")
 
 func (m *Machine) beginUnwaited(ctx context.Context) (pgx.Tx, error) {
-	acquire, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	acquire, cancel := context.WithTimeout(store.WithoutPing(ctx), 10*time.Millisecond)
 	defer cancel()
 	conn, err := m.Store.Pool.Acquire(acquire)
 	if err != nil {
@@ -835,27 +835,44 @@ func (m *Machine) beginUnwaited(ctx context.Context) (pgx.Tx, error) {
 		}
 		return nil, err
 	}
+	pooled := &pooledTx{release: conn.Release}
+	defer func() {
+		if pooled.Tx == nil {
+			pooled.finish()
+		}
+	}()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		conn.Release()
+		if ctx.Err() == nil && conn.Conn().IsClosed() {
+			return nil, errPoolBusy
+		}
 		return nil, err
 	}
-	return pooledTx{Tx: tx, release: conn.Release}, nil
+	pooled.Tx = tx
+	return pooled, nil
 }
 
 type pooledTx struct {
 	pgx.Tx
-	release func()
+	release  func()
+	finished bool
 }
 
-func (t pooledTx) Commit(ctx context.Context) error {
-	defer t.release()
+func (t *pooledTx) Commit(ctx context.Context) error {
+	defer t.finish()
 	return t.Tx.Commit(ctx)
 }
 
-func (t pooledTx) Rollback(ctx context.Context) error {
-	defer t.release()
+func (t *pooledTx) Rollback(ctx context.Context) error {
+	defer t.finish()
 	return t.Tx.Rollback(ctx)
+}
+
+func (t *pooledTx) finish() {
+	if !t.finished {
+		t.finished = true
+		t.release()
+	}
 }
 
 func (m *Machine) awaitPoolConn(ctx context.Context) error {
@@ -872,6 +889,12 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 	if err != nil {
 		return nil, err
 	}
+	fenced := false
+	defer func() {
+		if !fenced {
+			_ = tx.Rollback(ctx)
+		}
+	}()
 	var held int
 	_, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`)
 	if err == nil {
@@ -884,9 +907,9 @@ func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fen
 		err = m.fence(ctx, tx, set, true)
 	}
 	if err != nil {
-		_ = tx.Rollback(ctx)
 		return nil, err
 	}
+	fenced = true
 	return &fencedTx{Tx: tx, m: m}, nil
 }
 
@@ -948,8 +971,9 @@ func pauseAuditRetry(ctx context.Context, tries int) error {
 
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
-// (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded.
+// (grantUse.recorded). The row says the values left the broker unless a grant.withdrawn row names
+// its id (auditWithdrawn), so each caller writes it last, once everything that release hands over
+// is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
 // database transaction, so the grant can end while they run. Its caller (auditRelease) first waits
@@ -968,8 +992,8 @@ func pauseAuditRetry(ctx context.Context, tries int) error {
 // are compared with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
 // claim's pod hands what it held to a live pod of the claim that no other transaction holds
 // (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
-// follows the commit and the last read of the deadline, so a release whose row or commit failed,
-// or that was withdrawn after its commit, logs nothing.
+// follows the commit and the checks after it, so a release whose row or commit failed, or that was
+// withdrawn after its commit, logs nothing.
 //
 // The transaction's first read takes the policy head for share without waiting and compares it
 // with the set the release captured, needing its shared full validation too (fence): a head that
@@ -983,10 +1007,11 @@ func pauseAuditRetry(ctx context.Context, tries int) error {
 // errGoogleTokenBusy, as one that holds the grant's row answers errGrantRowBusy, and the caller
 // waits for that writer outside any transaction and checks the recipient and the legacy owner's
 // deadline again before it comes back here. The transaction waits at most 10 milliseconds for a
-// connection of the pool, and no longer than ctx for its BEGIN and its statements on that
-// connection, so a slow round trip does not end it: a pool with none free by then answers
-// errPoolBusy, and the caller waits for a free connection outside any transaction, which leaves
-// that connection idle for the next try, and checks the recipient and the deadline again.
+// connection of the pool, a checkout that sends no ping (store.WithoutPing), and no longer than
+// ctx for its BEGIN and its statements on that connection, so a slow round trip does not end it:
+// a pool with none free by then, or a connection its BEGIN finds closed, answers errPoolBusy, and
+// the caller waits for a free connection outside any transaction, which leaves that connection
+// idle for the next try, and checks the recipient and the deadline again.
 // Its first statement sets lock_timeout to 10 milliseconds, so no statement of it waits longer
 // than that for any one lock after that check: a lock it cannot take in that time answers SQLSTATE
 // 55P03, and the caller waits outside any transaction for the locks of the transaction's tables
@@ -1001,15 +1026,20 @@ func pauseAuditRetry(ctx context.Context, tries int) error {
 // a deadline that has passed by either read answers ErrGrantNotLive. legacyUntil is zero for a
 // release of no legacy Pod. The grant.used row is inserted only where the grant and its
 // enrollment are live by grantReleaseLive's rule at the insert's own moment (auditLiveUse), once
-// every lock the transaction takes is held, so a grant or a lease that ended during the
-// transaction writes no row and answers ErrGrantNotLive.
+// every lock the transaction takes is held, so a grant or a lease that ended before the insert
+// writes no row and answers ErrGrantNotLive.
 //
-// The commit can itself wait, for the disk or for a synchronous replica, so the deadline is read a
-// third time once the commit has returned: a deadline that has passed by then answers
-// ErrGrantNotLive though the grant.used row is committed, the caller gives back what it minted, and
-// a grant.withdrawn row in a transaction of its own records that the release that row names was
-// not handed over (auditWithdrawn).
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
+// The commit can itself wait, for the disk or for a synchronous replica, so once it has returned
+// the release checks again what it proved before the insert: the grant, its enrollment and the
+// lease (grantReleaseLive), and then, last, recheck, its caller's check of the recipient and the
+// legacy owner's deadline, after which this function only logs its line. A grant or a lease that
+// ended after the insert, a recipient replaced, or a deadline passed leaves the committed
+// grant.used row in place and answers that check's refusal: the caller gives back what it minted
+// and hands nothing over, and a grant.withdrawn row, written in a transaction of its own, names
+// that row's id as the release it withdraws (auditWithdrawn). That row is tried withdrawalTries
+// times under a context the caller's end does not cancel; one never written is logged at ERROR,
+// and the grant.used row then stands alone for a release that handed nothing over.
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time, recheck func() error) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -1051,7 +1081,8 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 			return err
 		}
 	}
-	if err := auditLiveUse(ctx, tx.Tx, grantID, checked, detail); err != nil {
+	used, err := auditLiveUse(ctx, tx.Tx, grantID, checked, detail)
+	if err != nil {
 		return err
 	}
 	if m.legacyOwnerEnded(legacyUntil) {
@@ -1060,24 +1091,39 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
-	if m.legacyOwnerEnded(legacyUntil) {
-		m.auditWithdrawn(ctx, grantID, checked, use)
-		return ErrGrantNotLive
+	err = grantReleaseLive(ctx, m.Store.Pool, grantID, checked.enrollmentID)
+	if err == nil {
+		err = recheck()
+	}
+	if err != nil {
+		m.auditWithdrawn(ctx, used, grantID, checked, use, err)
+		return err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }
 
-func (m *Machine) auditWithdrawn(ctx context.Context, grantID string, checked grantRelease, use grantUse) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return audit(ctx, tx, "grant.withdrawn", checked.enrollmentID, checked.requestID, &grantID, GrantEndedActor,
-			auditDetail{"names": use.names, "reason": "the legacy owner's hard end passed during the commit of its grant.used row"})
-	})
-	if err != nil {
-		m.logger().Warn("broker: could not record a release withdrawn after its grant.used row", "grant", grantID, "error", err)
+const withdrawalTries = 3
+
+func (m *Machine) auditWithdrawn(ctx context.Context, used int64, grantID string, checked grantRelease, use grantUse, reason error) {
+	detached := context.WithoutCancel(ctx)
+	detail := auditDetail{"withdraws": used, "names": use.names, "reason": reason.Error()}
+	var err error
+	for try := 1; try <= withdrawalTries; try++ {
+		if try > 1 {
+			time.Sleep(time.Duration(try) * 50 * time.Millisecond)
+		}
+		attempt, cancel := context.WithTimeout(detached, 2*time.Second)
+		err = pgx.BeginTxFunc(attempt, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			return audit(attempt, tx, "grant.withdrawn", checked.enrollmentID, checked.requestID, &grantID, GrantEndedActor, detail)
+		})
+		cancel()
+		if err == nil {
+			return
+		}
 	}
+	m.logger().Error("broker: could not record a release withdrawn after its grant.used row, which now stands for a release that handed over nothing",
+		"grant", grantID, "audit_id", used, "reason", reason.Error(), "error", err)
 }
 
 var errGrantRowBusy = errors.New("a writer holds the grant's row")
@@ -1195,15 +1241,13 @@ func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID s
 	return err
 }
 
-func auditLiveUse(ctx context.Context, tx pgx.Tx, grantID string, checked grantRelease, detail auditDetail) error {
-	inserted, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
+func auditLiveUse(ctx context.Context, tx pgx.Tx, grantID string, checked grantRelease, detail auditDetail) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
 		select 'grant.used', e.id, $3::uuid, g.id, $4::text, $5::jsonb from grants g, enrollments e
-		where g.id=$1 and e.id=$2 and `+grantAndLeaseLive, grantID, checked.enrollmentID, checked.requestID, sessionActor(checked.enrollmentID), detail)
-	if err != nil {
-		return err
+		where g.id=$1 and e.id=$2 and `+grantAndLeaseLive+` returning id`, grantID, checked.enrollmentID, checked.requestID, sessionActor(checked.enrollmentID), detail).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrGrantNotLive
 	}
-	if inserted.RowsAffected() != 1 {
-		return ErrGrantNotLive
-	}
-	return nil
+	return id, err
 }

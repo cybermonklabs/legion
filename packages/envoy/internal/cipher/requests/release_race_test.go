@@ -1097,8 +1097,8 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 					t.Fatalf("release after the %s answered %v before it waited behind the open writer; want it to wait until the writer ends", tc.name, got.err)
 				}
 				if tc.rollback {
-					if reads.Load() != finalRead.Load()+1 {
-						t.Errorf("the release read the Pod %d times after the writer it waited for rolled back; want one fresh recipient check", reads.Load()-finalRead.Load())
+					if reads.Load() != finalRead.Load()+2 {
+						t.Errorf("the release read the Pod %d times after the writer it waited for rolled back; want two fresh recipient checks, one before its audit and one after its commit", reads.Load()-finalRead.Load())
 					}
 					if tc.route == "cache" {
 						if got.err != nil || len(got.cache) != 1 || got.cache[name].Slots[SlotValue] != token || got.version == "" {
@@ -1162,6 +1162,8 @@ type legacyTokenScene struct {
 	afterRead                atomic.Pointer[func()]
 	hardEndPassed            atomic.Pointer[func() bool]
 	slow                     atomic.Bool
+	panicAt                  atomic.Pointer[string]
+	panicPID                 atomic.Uint32
 	capture                  *logtest.Recorder
 	enrollment, grant        string
 }
@@ -1184,6 +1186,21 @@ func (c delayedWritesConn) Write(b []byte) (int, error) {
 	}
 	return c.Conn.Write(b)
 }
+
+type queryPanics struct {
+	at  *atomic.Pointer[string]
+	pid *atomic.Uint32
+}
+
+func (q queryPanics) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if at := q.at.Load(); at != nil && strings.Contains(data.SQL, *at) && q.at.CompareAndSwap(at, nil) {
+		q.pid.Store(conn.PgConn().PID())
+		panic("the query tracer panics at " + *at)
+	}
+	return ctx
+}
+
+func (queryPanics) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32), params ...string) *legacyTokenScene {
 	t.Helper()
@@ -1243,6 +1260,7 @@ func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32), params ...strin
 			}
 			return delayedWritesConn{Conn: conn, slow: &s.slow}, nil
 		}
+		config.ConnConfig.Tracer = queryPanics{at: &s.panicAt, pid: &s.panicPID}
 	})
 	m := f.broker(t)
 	s.m = m
@@ -1290,9 +1308,13 @@ func (s *legacyTokenScene) now() time.Time {
 }
 
 func (s *legacyTokenScene) release(t *testing.T) <-chan legacyTokenAnswer {
+	return s.releaseWith(t, ReleaseCall{PodToken: legacyTokenPodProof})
+}
+
+func (s *legacyTokenScene) releaseWith(t *testing.T, call ReleaseCall) <-chan legacyTokenAnswer {
 	done := make(chan legacyTokenAnswer, 1)
 	go pprof.Do(t.Context(), pprof.Labels(legacyTokenReleaseLabel, t.Name()), func(ctx context.Context) {
-		release, err := s.m.Values(ctx, s.grant, s.enrollment, ReleaseCall{PodToken: legacyTokenPodProof})
+		release, err := s.m.Values(ctx, s.grant, s.enrollment, call)
 		done <- legacyTokenAnswer{release, err}
 	})
 	return done
@@ -1460,14 +1482,20 @@ func TestATokenConfirmWaitChecksTheLegacyPodAgain(t *testing.T) {
 // last read of the Pod before its audit, and the pool's connections are closed then: the audit
 // finds no connection within 10 milliseconds, the release waits for one outside its audit
 // transaction, and its next audit runs BEGIN and its statements on that connection however long
-// each round trip takes, so the original Pod's release hands the token over after at most three
-// recipient checks. In the unfreed lock row a trigger makes the grant.used insert take an
+// each round trip takes, so the original Pod's release hands the token over after at most four
+// recipient checks, the last one after its commit. In the idle connection row each write takes
+// 15 milliseconds from that read on, and every read of the Pod from it on takes 1.1 seconds, so
+// each connection of the pool has been idle for more than a second when the audit takes one: the
+// audit takes it without a ping, and the original Pod's release hands the token over after at
+// most three recipient checks. In the unfreed lock row a trigger makes the grant.used insert take an
 // advisory lock that another transaction holds, which no wait of the release takes: the release
 // tries its audit at most five times, then refuses with SQLSTATE 55P03, writes no grant.used row,
 // logs no released line, gives the token back and clears the reservation. In the stalled commit
-// row a deferred trigger holds the release's commit until the legacy owner's hard deadline has
-// passed: the release answers ErrGrantNotLive, logs no released line, gives the token back, clears
-// the reservation, and writes a grant.withdrawn row beside the grant.used row its commit wrote.
+// rows a deferred trigger holds the release's commit until the legacy owner's hard deadline has
+// passed, the Pod is replaced by one of the same name, the grant of a session's release, which
+// has no legacy deadline, has expired, or the enrollment's lease has lapsed: the release answers
+// ErrGrantNotLive, logs no released line, gives the token back, clears the reservation, and writes
+// a grant.withdrawn row that names the grant.used row its commit wrote.
 func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1479,7 +1507,7 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 	for _, c := range []struct {
 		name, hold                                          string
 		end, replace, deadline, slow, pool, short, sequence bool
-		lag, unfreed, stall                                 bool
+		lag, aged, unfreed, stall, plain, lease             bool
 	}{
 		{name: "token update, grant end", hold: tokenTable, end: true},
 		{name: "audit insert, original pod", hold: auditTable},
@@ -1491,8 +1519,12 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 		{name: "short audit lock, legacy hard deadline", deadline: true, short: true},
 		{name: "audit id sequence, original pod", hold: auditIDs, sequence: true},
 		{name: "slow database, original pod", lag: true},
+		{name: "idle connection on a slow database, original pod", aged: true},
 		{name: "unfreed lock, original pod", hold: auditGate, unfreed: true},
-		{name: "stalled commit, legacy hard deadline", stall: true},
+		{name: "stalled commit, legacy hard deadline", stall: true, deadline: true},
+		{name: "stalled commit, same name replacement", stall: true, replace: true},
+		{name: "stalled commit, grant end, no legacy deadline", stall: true, end: true, plain: true},
+		{name: "stalled commit, lease lapse", stall: true, lease: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1628,6 +1660,17 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}
 				s.afterRead.Store(&slowDown)
 			}
+			if c.aged {
+				var afterMint atomic.Int32
+				ageTheConnections := func() {
+					if !minted.Load() || afterMint.Add(1) < 2 {
+						return
+					}
+					s.slow.Store(true)
+					testwait.Pause(1100 * time.Millisecond)
+				}
+				s.afterRead.Store(&ageTheConnections)
+			}
 			if c.unfreed {
 				for _, statement := range []string{
 					`create function gate_audit() returns trigger language plpgsql as $$
@@ -1664,7 +1707,25 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 					}
 				}
 			}
-			done := s.release(t)
+			if c.plain {
+				plain, key := newEnrollment(t, s.m.Store, "session", "plain-"+t.Name(), new(fixtureOperator), nil)
+				s.enrollment, s.grant = plain, approvedSingleTokenGrant(t, s.m, "GCP_FIRST", plain, fixtureOperator, key)
+			}
+			var done <-chan legacyTokenAnswer
+			if c.plain {
+				done = s.releaseWith(t, ReleaseCall{})
+			} else {
+				done = s.release(t)
+			}
+			waitForTheGrantEnd := func() {
+				testwait.Until(t, "the grant to end while the release waits", func() (struct{}, bool) {
+					var ended bool
+					if err := s.m.Store.Pool.QueryRow(t.Context(), `select clock_timestamp() > expires_at from grants where id=$1`, s.grant).Scan(&ended); err != nil {
+						t.Fatalf("read the grant's end: %v", err)
+					}
+					return struct{}{}, ended
+				})
+			}
 			if c.lag {
 				answer := testwait.Until(t, "the release to answer over the slow database, or check its recipient more than 6 times after its mint", func() (*legacyTokenAnswer, bool) {
 					select {
@@ -1677,10 +1738,32 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				s.slow.Store(false)
 				checks := s.reads.Load() - readsAtMint.Load()
 				if answer == nil {
-					t.Fatalf("the release checked its recipient %d times after its mint over a database slower than 10 milliseconds a round trip and has not answered; want it to answer after at most 3", checks)
+					t.Fatalf("the release checked its recipient %d times after its mint over a database slower than 10 milliseconds a round trip and has not answered; want it to answer after at most 4", checks)
+				}
+				if checks > 4 {
+					t.Errorf("the release checked its recipient %d times after its mint over a database slower than 10 milliseconds a round trip; want at most 4: before its audit, before the try that found no connection, once it had waited for one, and after its commit", checks)
+				}
+				s.check(t, *answer, false, "the "+c.name)
+				return
+			}
+			if c.aged {
+				var answer *legacyTokenAnswer
+				for until := testwait.Now().Add(20 * time.Second); answer == nil && s.reads.Load()-readsAtMint.Load() <= 4 && testwait.Now().Before(until); {
+					select {
+					case a := <-done:
+						answer = &a
+					default:
+						testwait.Pause(10 * time.Millisecond)
+					}
+				}
+				s.afterRead.Store(nil)
+				s.slow.Store(false)
+				checks := s.reads.Load() - readsAtMint.Load()
+				if answer == nil {
+					t.Fatalf("the release checked its recipient %d times after its mint, each read over a second long, on a database slower than 10 milliseconds a round trip, and has not answered; want it to answer after at most 3", checks)
 				}
 				if checks > 3 {
-					t.Errorf("the release checked its recipient %d times after its mint over a database slower than 10 milliseconds a round trip; want at most 3: before its audit, before the try that found no connection, and once it had waited for one", checks)
+					t.Errorf("the release checked its recipient %d times after its mint, each read over a second long, on a database slower than 10 milliseconds a round trip; want at most 3: before its audit, before its one try, and after its commit", checks)
 				}
 				s.check(t, *answer, false, "the "+c.name)
 				return
@@ -1732,24 +1815,48 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}); !entered {
 					t.Fatalf("the release answered %v before its commit", early.err)
 				}
-				s.fixed.Set(s.hardEnd)
+				lookups := s.reads.Load()
+				switch {
+				case c.replace:
+					s.replaced.Store(true)
+				case c.deadline:
+					s.fixed.Set(s.hardEnd)
+				case c.end:
+					waitForTheGrantEnd()
+				case c.lease:
+					if _, err := s.m.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`, s.enrollment); err != nil {
+						t.Fatalf("lapse the enrollment's lease: %v", err)
+					}
+				}
 				if _, err := s.m.Store.Pool.Exec(t.Context(), `select nextval('commit_go')`); err != nil {
 					t.Fatalf("let the release's commit go on: %v", err)
 				}
-				got := testwait.Receive(t, "the release to answer once its commit has passed the legacy owner's hard deadline", done)
+				got := testwait.Receive(t, "the release to answer once its commit has returned", done)
 				rows, logged, tokens, _ := s.left(t)
 				var withdrawn int
 				if err := s.m.Store.Pool.QueryRow(t.Context(), `select count(*) from audit where kind = 'grant.withdrawn' and grant_id = $1`, s.grant).Scan(&withdrawn); err != nil {
 					t.Fatalf("read the grant's withdrawal rows: %v", err)
 				}
 				if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 {
-					t.Errorf("release whose commit passed the legacy owner's hard deadline = %v, %v; want ErrGrantNotLive and no value", got.release.Values, got.err)
+					t.Errorf("release after the %s = %v, %v; want ErrGrantNotLive and no value", c.name, got.release.Values, got.err)
 				}
 				if rows != 1 || withdrawn != 1 || logged != 0 {
-					t.Errorf("release whose commit passed the legacy owner's hard deadline left %d grant.used rows and %d grant.withdrawn rows and logged %d %q lines; want its committed row, one row that withdraws it and no line", rows, withdrawn, logged, ReleasedMessage)
+					t.Errorf("release after the %s left %d grant.used rows and %d grant.withdrawn rows and logged %d %q lines; want its committed row, one row that withdraws it and no line", c.name, rows, withdrawn, logged, ReleasedMessage)
 				}
 				if s.givenBack.Load() != 1 || s.wrongGiveBack.Load() != 0 || tokens != 0 {
-					t.Errorf("release whose commit passed the legacy owner's hard deadline gave back %d tokens (%d unexpected) and left %d token records; want its one token given back and none left", s.givenBack.Load(), s.wrongGiveBack.Load(), tokens)
+					t.Errorf("release after the %s gave back %d tokens (%d unexpected) and left %d token records; want its one token given back and none left", c.name, s.givenBack.Load(), s.wrongGiveBack.Load(), tokens)
+				}
+				var withdraws, used int64
+				if err := s.m.Store.Pool.QueryRow(t.Context(), `select
+					coalesce((select (detail->>'withdraws')::bigint from audit where kind = 'grant.withdrawn' and grant_id = $1 limit 1), 0),
+					coalesce((select id from audit where kind = 'grant.used' and grant_id = $1 limit 1), 0)`, s.grant).Scan(&withdraws, &used); err != nil {
+					t.Fatalf("read the audit ids of the grant's rows: %v", err)
+				}
+				if withdraws != used || used == 0 {
+					t.Errorf("the grant.withdrawn row after the %s withdraws audit row %d; want the grant.used row %d", c.name, withdraws, used)
+				}
+				if c.replace && s.reads.Load() == lookups {
+					t.Error("the release kept its value for the replacement Pod without reading the Pod after its commit")
 				}
 				return
 			}
@@ -1837,13 +1944,7 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				case c.deadline:
 					s.fixed.Set(s.hardEnd)
 				case c.end:
-					testwait.Until(t, "the grant to end while the release waits", func() (struct{}, bool) {
-						var ended bool
-						if err := s.m.Store.Pool.QueryRow(t.Context(), `select clock_timestamp() > expires_at from grants where id=$1`, s.grant).Scan(&ended); err != nil {
-							t.Fatalf("read the grant's end: %v", err)
-						}
-						return struct{}{}, ended
-					})
+					waitForTheGrantEnd()
 				}
 				if err := tx.Commit(t.Context()); err != nil {
 					t.Fatalf("free %s: %v", what, err)
@@ -1872,6 +1973,40 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				t.Error("the release refused the replacement Pod without reading the Pod after its wait")
 			}
 		})
+	}
+}
+
+// TestAPanicInTheReleaseAuditReturnsItsConnection: the first statement of a release's audit
+// transaction, which sets its lock_timeout, panics. Once the panic has left Values, the
+// transaction is rolled back and its connection is back in the broker's pool.
+func TestAPanicInTheReleaseAuditReturnsItsConnection(t *testing.T) {
+	t.Parallel()
+	s := newLegacyTokenScene(t, nil)
+	at := `select set_config('lock_timeout', '10ms', true)`
+	s.panicAt.Store(&at)
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = s.m.Values(t.Context(), s.grant, s.enrollment, ReleaseCall{PodToken: legacyTokenPodProof})
+	}()
+	if got := testwait.Receive(t, "the release to panic", panicked); got == nil {
+		t.Fatal("the release returned; want the panic of its audit's lock_timeout statement")
+	}
+	held := s.m.Store.Pool.Stat().AcquiredConns()
+	for until := testwait.Now().Add(5 * time.Second); held != 0 && testwait.Now().Before(until); held = s.m.Store.Pool.Stat().AcquiredConns() {
+		testwait.Pause(10 * time.Millisecond)
+	}
+	if held == 0 {
+		return
+	}
+	t.Errorf("the broker's pool lends %d connections after the release's audit panicked; want none, its transaction rolled back and its connection returned", held)
+	fresh, err := pgxpool.NewWithConfig(context.Background(), s.m.Store.Pool.Config())
+	if err != nil {
+		t.Fatalf("open a pool that the store's cleanup can close: %v", err)
+	}
+	s.m.Store.Pool = fresh
+	if _, err := fresh.Exec(t.Context(), `select pg_terminate_backend($1)`, int32(s.panicPID.Load())); err != nil {
+		t.Errorf("end the transaction the panic left open: %v", err)
 	}
 }
 
