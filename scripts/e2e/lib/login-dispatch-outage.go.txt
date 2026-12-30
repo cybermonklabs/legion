@@ -192,7 +192,7 @@ func newOutage(t *testing.T) *outage {
 			},
 		}, config.NATSService{Kind: config.NATSJSRead, Account: platform, AllProjects: true})
 		follower := &people.Follower{Store: people.Store{Pool: s.pool, Schema: s.schema, Cuts: ends.Store{Pool: s.pool, Schema: s.schema}},
-			Keys: keys, Ask: client.AccessList, Clock: s.clock, Log: slog.Default().With("service", s.name)}
+			Keys: keys, Ask: askForAccessList(client), Clock: s.clock, Log: slog.Default().With("service", s.name), Metrics: people.NewMetrics(registry)}
 		whileTheTestRuns(t, "the follower of the service "+s.name+" to end", follower.Run)
 	}
 	testwait.Until(t, "the first signed list to be applied", func() (people.State, bool) {
@@ -219,7 +219,16 @@ func (o *outage) emit(t *testing.T, at, contact time.Time, row map[string]any) {
 func (o *outage) moment(t *testing.T, name string) {
 	t.Helper()
 	at, contact := o.contact(t)
-	o.emit(t, at, contact, map[string]any{"kind": "moment", "name": name, "aged_ns": int64(o.aged), "away_ns": int64(time.Since(o.away))})
+	o.emit(t, at, contact, map[string]any{"kind": "moment", "name": name, "aged_ns": int64(o.aged), "away_ns": int64(time.Since(o.away)), "exported_contact_s": o.exported(t)})
+}
+
+func (o *outage) exported(t *testing.T) map[string]int64 {
+	t.Helper()
+	contacts := map[string]int64{}
+	for _, service := range o.services {
+		contacts[service.name] = int64(scrapeMetric(t, service.metrics, "broker_nats_access_list_contact_timestamp_seconds")[""])
+	}
+	return contacts
 }
 
 func (o *outage) awaitAge(t *testing.T, age, shortFormFrom time.Duration) {
@@ -230,6 +239,15 @@ func (o *outage) awaitAge(t *testing.T, age, shortFormFrom time.Duration) {
 	testwait.UntilPolling(t, 100*time.Millisecond, "the contact to be "+age.String()+" old", func() (time.Duration, bool) {
 		at, contact := o.contact(t)
 		return at.Sub(contact), at.Sub(contact) >= age
+	})
+	testwait.Eventually(t, "both services to export the stored contact", func() bool {
+		_, contact := o.contact(t)
+		for _, exported := range o.exported(t) {
+			if exported != contact.Unix() {
+				return false
+			}
+		}
+		return true
 	})
 }
 

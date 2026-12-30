@@ -216,9 +216,11 @@ class OutageEvidenceTests(unittest.TestCase):
             aged.update({"minute-1": 50, "minute-9": 560, "minute-10": 560, "minute-11": 610})
         for name, age in (("stopped", 3), ("minute-1", 61), ("minute-9", 541), ("minute-10", 600), ("minute-11", 662)):
             rows.append(dict(self.at(age, aged[name]), kind="moment", name=name, aged_ns=aged[name] * SECOND,
-                             away_ns=(age - 1 - aged[name]) * SECOND))
+                             away_ns=(age - 1 - aged[name]) * SECOND,
+                             exported_contact_s=dict.fromkeys(SERVICES, CONTACT // SECOND - aged[name])))
         rows.append(dict(kind="moment", name="back", aged_ns=0, away_ns=665 * SECOND,
-                         contact_at_ns=CONTACT + 664 * SECOND, db_at_ns=CONTACT + 665 * SECOND))
+                         contact_at_ns=CONTACT + 664 * SECOND, db_at_ns=CONTACT + 665 * SECOND,
+                         exported_contact_s=dict.fromkeys(SERVICES, CONTACT // SECOND + 664)))
         for service in SERVICES:
             for who in DEPENDENT + INDEPENDENT:
                 rows.append(self.login(who, service, "wave", 1))
@@ -330,6 +332,21 @@ class OutageEvidenceTests(unittest.TestCase):
             with self.subTest(age=age):
                 self.assertEqual(self.changed(self.at(age), kind="moment", name="minute-1"),
                                  ["the alarm's condition did not hold at minute one"])
+
+    def test_the_alarm_reads_the_newest_contact_that_a_service_exports(self):
+        contact = CONTACT // SECOND
+        self.assertIn("the alarm's condition did not hold at minute one",
+                      self.changed(dict(exported_contact_s=dict(ahead=contact, behind=contact + 1)), kind="moment", name="minute-1"))
+
+    def test_each_service_exports_the_stored_contact_while_the_source_is_away(self):
+        for name in ("minute-1", "minute-9", "minute-10", "minute-11"):
+            for service in SERVICES:
+                for exported in ({}, {service: CONTACT // SECOND - 1}, {service: 0}):
+                    with self.subTest(name, service=service, exported=exported):
+                        row = dict.fromkeys(SERVICES, CONTACT // SECOND)
+                        del row[service]
+                        self.assertEqual(self.changed(dict(exported_contact_s=row | exported), kind="moment", name=name),
+                                         [f"{service} did not export the stored contact at {name}"])
 
     def test_nothing_renews_the_contact_while_the_source_is_away(self):
         for name in ("minute-1", "minute-9", "minute-10", "minute-11"):
