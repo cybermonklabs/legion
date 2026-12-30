@@ -55,7 +55,7 @@ class Rig {
     this.clock = new Timeline(1_800_000_000_000, settleTurns);
     const host: RoleHost = {
       give: (given) => {
-        const name = given.kind === "gap" ? "gap" : given.mail.copy;
+        const name = given.kind === "copy" ? given.mail.copy : given.kind;
         this.seen.push(`give ${name}`);
         this.given.push(given);
         return this.onGive(given);

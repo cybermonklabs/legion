@@ -55,6 +55,24 @@ describe("the end", () => {
     }
   });
 
+  test("E1: a second end with one second comes while the first has twenty, and nothing is answered", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.service.isSilentTo = () => true;
+    const first = bench.program.mail.close(20_000);
+    await bench.run(1);
+    const from = bench.now;
+    const endedAt: number[] = [];
+    const second = bench.program.mail.close(1_000);
+    for (const end of [first, second]) void end.then(() => endedAt.push(bench.now));
+    await bench.run(30);
+    expect(endedAt).toHaveLength(2);
+    expect(Math.max(...endedAt) - from).toBeLessThanOrEqual(1.01);
+    const ends = bench.askedAt("end");
+    expect(ends.length).toBeGreaterThan(0);
+    for (const at of ends) expect(at - from).toBeLessThanOrEqual(1);
+    expect(bench.asked("release")).toEqual([]);
+  });
+
   test("E1: an end that takes longer than the pause between two tries", async () => {
     const bench = await held();
     await bench.run(1);
@@ -438,6 +456,60 @@ describe("the end", () => {
       expect(Math.round(release - receipt)).toBe(goesAfter);
       if (receipts.request !== "lost") expect(bench.service.waiting()).toBe(0);
     }
+  });
+
+  test("E3: a release is told to wait, the host claims again, and a later release waits for the open message", async () => {
+    const bench = await held();
+    bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+    bench.host = () => "open";
+    bench.service.store("m1");
+    await bench.run(60);
+    expect(bench.hears()).toEqual(["m1"]);
+    bench.forgetAsked();
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(5);
+    expect(bench.asked("release")).toEqual([]);
+    bench.answer("m1", "handled");
+    await bench.run(1);
+    const { epoch } = bench.service.role("reviewer");
+    expect(bench.asked("receipt", "release")).toEqual([
+      `receipt reviewer ${epoch} m1`,
+      `release reviewer release ${epoch}`,
+    ]);
+    expect([isFree(bench), bench.service.waiting()]).toEqual([true, 0]);
+  });
+
+  test("E3: the library's own claim has won late, the host has heard lost, and a receipt has no answer when a look names the session", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.service.loseLeases();
+    const raw = encodeRoleCatchupAnswer({ result: "unavailable", retry_after_ms: 60_000 });
+    bench.service.plan("claim", { answer: "lost" }, { answer: { raw } });
+    bench.service.plan("receipt", { request: { lateBy: 1_500 } });
+    bench.forgetAsked();
+    while (bench.asked("read").length === 0) await bench.run(0.001);
+    bench.answer("m1", "handled");
+    while (bench.asked("claim").length === 0) await bench.run(0.001);
+    bench.service.isSilentTo = (text) => text.startsWith("read");
+    await bench.run(8);
+    expect(bench.hears()).toEqual(["reviewer lost to nobody known"]);
+    const won = epochOf(bench);
+    bench.service.isSilentTo = (text) => text.startsWith("receipt");
+    bench.forgetAsked();
+    while (bench.asked("receipt").length === 0) await bench.run(0.01);
+    const learned = bench.now;
+    expect(bench.asked("receipt")).toEqual([`receipt reviewer ${won} m1`]);
+    await bench.run(4);
+    expect(bench.asked("release")).toEqual([]);
+    await bench.run(20);
+    expect(bench.asked("release")).toEqual([`release reviewer release ${won}`]);
+    expect((bench.askedAt("release")[0] ?? Infinity) - learned).toBeLessThanOrEqual(10);
+    expect(isFree(bench)).toBe(true);
+    expect(bench.hears()).toEqual([]);
   });
 
   test("E3: a release that the service named a wait for", async () => {
