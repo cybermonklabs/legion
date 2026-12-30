@@ -254,7 +254,7 @@ func applyEditPastDecodeCap(service *Service, artifactID string, precondition *m
 	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\\\n", 8192) + "z"}}
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		outcome, err = service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)
+		outcome, err = service.ApplyOps(WithReportedLoss(ctx), artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)
 		return err
 	})
 	return outcome, err

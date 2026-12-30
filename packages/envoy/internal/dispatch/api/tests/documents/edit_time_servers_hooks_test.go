@@ -21,10 +21,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,6 +38,7 @@ import (
 const roomQuestionWait = 500 * time.Millisecond
 
 type roomQuestion struct {
+	ID    string `json:"id"`
 	Kind  string `json:"kind"`
 	Room  string `json:"room"`
 	heard time.Time
@@ -63,11 +66,16 @@ func (e timedEdit) phaseAt(when time.Time) editPhase {
 
 func listenInSilence(t *testing.T, database *store.Store) <-chan roomQuestion {
 	t.Helper()
+	return listenToQuestions(t, database, docs.ListenerApplicationPrefix+uuid.NewString())
+}
+
+func listenToQuestions(t *testing.T, database *store.Store, application string) <-chan roomQuestion {
+	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
-	conn, err := database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+uuid.NewString())
+	conn, err := database.Pool.Dedicated(ctx, application)
 	if err != nil {
 		stop()
-		t.Fatalf("connect the silent server: %v", err)
+		t.Fatalf("connect %s: %v", application, err)
 	}
 	questions, ended := make(chan roomQuestion, 16), make(chan struct{})
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
@@ -191,13 +199,24 @@ type heldPage struct {
 	page     *apitest.SyncedPeer
 }
 
+func waitsForEachAnswer(t *testing.T) func(*testserver.TestServerOptions) {
+	t.Helper()
+	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
+	return func(options *testserver.TestServerOptions) {
+		options.DocumentTestHooks, options.RoomQueryDeadline = true, deadline
+	}
+}
+
 func openHeldPage(t *testing.T) *heldPage {
 	t.Helper()
-	rig := newServerEditRig(t, storetest.Open(t), func(options *testserver.TestServerOptions) {
-		options.DocumentTestHooks, options.RoomQueryDeadline = true, clock.DeadlineAt(testwait.GiveUpAt(t))
-	})
+	rig := newServerEditRig(t, storetest.Open(t), waitsForEachAnswer(t))
 	document := rig.upload(t, "held.md", "# Held\n\nThe first place.\n\nThe second place.\n")
 	apitest.RunDocumentRoomSync(t, rig.database, rig.documents)
+	return holdPage(t, rig, document)
+}
+
+func holdPage(t *testing.T, rig *editRig, document editedDocument) *heldPage {
+	t.Helper()
 	apitest.RunDocumentRoomSync(t, rig.database, rig.second.documents)
 	page := apitest.ConnectBrowserPeer(t, rig.second.documents, document.id)
 	testcleanup.Add(t, func() {
@@ -246,6 +265,42 @@ func (h *heldPage) replaces(t *testing.T, find, with string) {
 	}, func(text string) bool { return strings.Contains(text, with) })
 }
 
+func (h *heldPage) deletes(t *testing.T, gone string) {
+	t.Helper()
+	if text, err := h.rig.second.documents.Text(context.Background(), h.document.id); err != nil || !strings.Contains(text, gone) {
+		t.Fatalf("the other server's room reads %q (%v), want it with %q, or its deletion shows nothing", text, err, gone)
+	}
+	h.changes(t, func(tree *pmdoc.Node) error {
+		tree.Children = slices.DeleteFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == gone })
+		return nil
+	}, func(text string) bool { return !strings.Contains(text, gone) })
+}
+
+func answerAfter[A any](t *testing.T, h *heldPage, send func() A, afterTheCopy func()) A {
+	t.Helper()
+	return answerAfterTheWait(t, h, send, func(copied <-chan error) error { return <-copied }, afterTheCopy)
+}
+
+func answerAfterTheWait[A any](t *testing.T, h *heldPage, send func() A, wait func(copied <-chan error) error, afterTheCopy func()) A {
+	t.Helper()
+	documents, document := h.rig.documents, h.document.id
+	if err := documents.ArmLiveWritePause(document, docs.PauseAfterFirstAppend); err != nil {
+		t.Fatalf("pause the write after its copy: %v", err)
+	}
+	testcleanup.Add(t, func() { _, _ = documents.ReleaseLiveWritePause(document, docs.PauseAfterFirstAppend) })
+	answered, copied, ctx := make(chan A, 1), make(chan error, 1), testwait.Context(t)
+	go func() { answered <- send() }()
+	go func() { copied <- documents.AwaitLiveWriteParked(ctx, document, docs.PauseAfterFirstAppend) }()
+	if err := wait(copied); err != nil {
+		t.Fatalf("await the write after its copy: %v", err)
+	}
+	afterTheCopy()
+	if _, err := documents.ReleaseLiveWritePause(document, docs.PauseAfterFirstAppend); err != nil {
+		t.Fatalf("let the write go on: %v", err)
+	}
+	return testwait.Receive(t, "the answer to the write whose text the page deleted", answered)
+}
+
 func (h *heldPage) requireStored(t *testing.T, want, gone string) {
 	t.Helper()
 	text := pmdoc.TextContent(treeOf(t, decodedState(t, h.rig.stored(t, h.document))))
@@ -290,23 +345,11 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 	t.Run("deleted after the edit's copy", func(t *testing.T) {
 		held := openHeldPage(t)
 		rig, document := held.rig, held.document
-		if err := rig.documents.ArmLiveWritePause(document.id, docs.PauseAfterFirstAppend); err != nil {
-			t.Fatalf("pause the edit after its copy: %v", err)
-		}
-		testcleanup.Add(t, func() { _, _ = rig.documents.ReleaseLiveWritePause(document.id, docs.PauseAfterFirstAppend) })
-		answered := rig.sends(t, document, editRequest{ops: replaces("The first place.", "The first place, changed by an agent.")})
-		if err := rig.documents.AwaitLiveWriteParked(testwait.Context(t), document.id, docs.PauseAfterFirstAppend); err != nil {
-			t.Fatalf("await the edit after its copy: %v", err)
-		}
-		held.changes(t, func(tree *pmdoc.Node) error {
-			tree.Children = slices.DeleteFunc(tree.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "The first place." })
-			return nil
-		}, func(text string) bool { return !strings.Contains(text, "The first place.") })
-		if _, err := rig.documents.ReleaseLiveWritePause(document.id, docs.PauseAfterFirstAppend); err != nil {
-			t.Fatalf("let the edit go on: %v", err)
-		}
-		refused := testwait.Receive(t, "the answer to the edit whose text the page deleted", answered)
-		requireEditRefused(t, "the edit of the text that the page deleted", refused.err, apicode.EditLostToConcurrentChange)
+		refused := answerAfter(t, held, func() error {
+			_, err := rig.try(t, document, editRequest{ops: replaces("The first place.", "The first place, changed by an agent.")})
+			return err
+		}, func() { held.deletes(t, "The first place.") })
+		requireEditRefused(t, "the edit of the text that the page deleted", refused, apicode.EditLostToConcurrentChange)
 
 		rig.edit(t, document, editRequest{ops: replaces("The second place.", "The second place, changed by an agent.")})
 
@@ -364,6 +407,232 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 			held.requireStored(t, test.typed, "The agent's replacement.")
 			if after := versions(); after != before {
 				t.Errorf("the refused edit left %d versions, want the %d before it", after, before)
+			}
+		})
+	}
+}
+
+type silentServer struct {
+	id        string
+	database  *store.Store
+	clock     *clocktest.Fake
+	questions <-chan roomQuestion
+}
+
+func startSilentServer(t *testing.T, database *store.Store, asking *clocktest.Fake) silentServer {
+	t.Helper()
+	id := uuid.NewString()
+	return silentServer{id: id, database: database, clock: asking, questions: listenToQuestions(t, database, docs.ListenerApplicationPrefix+id)}
+}
+
+func (s silentServer) staysSilentUntil(t *testing.T, copied <-chan error) error {
+	t.Helper()
+	for {
+		select {
+		case err := <-copied:
+			return err
+		case question := <-s.questions:
+			s.clock.AwaitArmedAt(t, "the wait for the silent server's answer to the question "+question.Kind, s.clock.Now().Add(roomQuestionWait))
+			s.clock.Advance(roomQuestionWait)
+		}
+	}
+}
+
+func (s silentServer) answersEach(t *testing.T) (asked func() []string) {
+	t.Helper()
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	kinds, ended := make(chan []string, 1), make(chan struct{})
+	testcleanup.Add(t, func() {
+		stop()
+		<-ended
+	})
+	go func() {
+		defer close(ended)
+		var heard []string
+		defer func() { kinds <- heard }()
+		for {
+			select {
+			case question := <-s.questions:
+				if question.Kind == "end" {
+					return
+				}
+				heard = append(heard, question.Kind)
+				answer := fmt.Sprintf(`{"id":%q,"p":%q,"holds":false,"part":0,"last":true}`, question.ID, s.id)
+				if _, err := s.database.Pool.Exec(ctx, "select pg_notify('dispatch_doc_answer', $1)", answer); err != nil {
+					t.Errorf("answer the question %s: %v", question.Kind, err)
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() []string {
+		t.Helper()
+		apitest.SeedExec(t, s.database, "the end of the questions", `select pg_notify('dispatch_doc_query', '{"kind":"end"}')`)
+		return testwait.Receive(t, "the questions that the write asked after its copy", kinds)
+	}
+}
+
+type writeAnswer struct {
+	status int
+	body   string
+}
+
+func (s *editServer) requests(t *testing.T, method, path string, body any) writeAnswer {
+	t.Helper()
+	response := apitest.DispatchRequest(t, s.handler, method, path, body, "alice")
+	return writeAnswer{status: response.Code, body: response.Body.String()}
+}
+
+func (s *editServer) suggests(t *testing.T, document editedDocument, anchor map[string]any, with string) model.Comment {
+	t.Helper()
+	anchor["artifact"] = document.id
+	return apitest.CreateThreadComment(t, s.handler, document.issue, map[string]any{
+		"body": "A suggested change.", "anchor": anchor, "suggestion": map[string]string{"replace_with": with},
+	}, "alice")
+}
+
+type lostWrite struct {
+	document editedDocument
+	deleted  string
+	send     func() writeAnswer
+	kept     func(t *testing.T)
+}
+
+func (s *editServer) approvesGoingEdit(t *testing.T) lostWrite {
+	t.Helper()
+	as := func(login string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(identity.UserHeader, login)
+			s.handler.ServeHTTP(w, r)
+		})
+	}
+	fixture := testserver.SeedCommandDocument(t, testserver.CommandWitness{
+		Db: s.database, Alice: as(apitest.CommandWitnessAlice), Bob: as(apitest.CommandWitnessBob), Server: s.served,
+	})
+	arguments := fixture.DirectEdit()
+	arguments["artifact"] = fixture.Artifact
+	path, client := fixture.Propose(t, testserver.CommandDocumentWords, agentwire.PlanChange{
+		Tool: testserver.CommandDocumentEditTool, Arguments: apitest.CommandJSON(t, arguments),
+	})
+	plan := fixture.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the edit", fixture.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	return lostWrite{
+		document: editedDocument{issue: fixture.Issue, id: fixture.Artifact},
+		deleted:  "See the old ferry map.",
+		send: func() writeAnswer {
+			row := run.Rows[0]
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{
+				Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindRoute,
+				Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments,
+			})
+			if err != nil {
+				return writeAnswer{body: err.Error()}
+			}
+			return writeAnswer{status: answer.Status, body: string(answer.Body)}
+		},
+	}
+}
+
+func TestAWriteAsksAgainAfterASilenceUnlessItsAnswerNamesTheLoss(t *testing.T) {
+	t.Parallel()
+	const place = "The first place."
+	comment := func(t *testing.T, server *editServer, id string) model.Comment {
+		t.Helper()
+		response := apitest.DispatchRequest(t, server.handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice")
+		return apitest.DecodeBody[struct{ Comment model.Comment }](t, response).Comment
+	}
+	for _, test := range []struct {
+		name     string
+		prepare  func(t *testing.T, server *editServer) lostWrite
+		answered bool
+	}{
+		{"an edit", func(t *testing.T, server *editServer) lostWrite {
+			document := server.upload(t, "edited.md", place+"\n\nThe second place.\n")
+			return lostWrite{document: document, deleted: place, send: func() writeAnswer {
+				return server.requests(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits",
+					map[string]any{"ops": replaces(place, "The first place, changed by an agent.")})
+			}}
+		}, true},
+		{"an accepted suggestion", func(t *testing.T, server *editServer) lostWrite {
+			document := server.upload(t, "accepted.md", place+"\n\nThe second place.\n")
+			suggestion := server.suggests(t, document, map[string]any{"quote": place}, "The suggested place.")
+			return lostWrite{document: document, deleted: place, send: func() writeAnswer {
+				return server.requests(t, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
+			}, kept: func(t *testing.T) {
+				if after := comment(t, server, suggestion.ID); after.Resolved || after.Suggestion == nil || after.Suggestion.Accepted != nil {
+					t.Errorf("the refused accept left the suggestion %+v, want it open", after)
+				}
+			}}
+		}, false},
+		{"a deleted comment with a pending insertion", func(t *testing.T, server *editServer) lostWrite {
+			document := server.upload(t, "deleted.md", "The introduction.\n\nThe firstQQ\n\nZZ place.\n")
+			for _, inserted := range []string{"QQ", "ZZ"} {
+				apitest.WriteBrowserMark(t, server.database, server.documents, document.id, docs.MarkSpec{
+					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
+				}, inserted)
+			}
+			insertion := server.suggests(t, document, map[string]any{"mark_id": "m-insert"}, "QQ\n\nZZ")
+			return lostWrite{document: document, deleted: "The firstQQ", send: func() writeAnswer {
+				return server.requests(t, http.MethodDelete, "/api/v1/comments/"+insertion.ID, nil)
+			}, kept: func(t *testing.T) {
+				if after := comment(t, server, insertion.ID); after.DeletedAt != nil {
+					t.Errorf("the refused delete left the comment deleted at %v, want it kept", *after.DeletedAt)
+				}
+			}}
+		}, false},
+		{"an approved Going edit", func(t *testing.T, server *editServer) lostWrite { return server.approvesGoingEdit(t) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, database, tracer := clocktest.New(time.Now()), storetest.Open(t), &editTracer{}
+			rig := &editRig{
+				editServer: newEditServer(t, database, tracer, func(options *testserver.TestServerOptions) {
+					options.DocumentTestHooks, options.DocumentClock, options.Settle = true, fake, 0
+				}),
+				second: newEditServer(t, database, nil, waitsForEachAnswer(t)),
+				tracer: tracer,
+			}
+			write := test.prepare(t, rig.editServer)
+			apitest.RunDocumentRoomSync(t, database, rig.documents)
+			held := holdPage(t, rig, write.document)
+			silent := startSilentServer(t, database, fake)
+			versions := func() int64 {
+				return apitest.CountRows(t, database, "select count(*) from artifact_versions where artifact_id = $1", write.document.id)
+			}
+			before := versions()
+			var questions func() []string
+
+			answer := answerAfterTheWait(t, held, write.send, func(copied <-chan error) error { return silent.staysSilentUntil(t, copied) }, func() {
+				questions = silent.answersEach(t)
+				held.deletes(t, write.deleted)
+			})
+
+			asked := questions()
+			if test.answered {
+				var body struct {
+					LostOps []int `json:"lost_ops"`
+				}
+				if err := json.Unmarshal([]byte(answer.body), &body); err != nil || answer.status != http.StatusOK || !slices.Equal(body.LostOps, []int{0}) {
+					t.Errorf("the answer is %+v (%v), want 200 with the lost operation 0", answer, err)
+				}
+				if !slices.Equal(asked, []string{"flush"}) {
+					t.Errorf("after its copy the write asked %q, want one flush after the commit", asked)
+				}
+				return
+			}
+			if !strings.Contains(answer.body, apicode.EditLostToConcurrentChange.V1Name()) || answer.status == http.StatusOK {
+				t.Errorf("the answer is %+v, want the refusal %s", answer, apicode.EditLostToConcurrentChange.V1Name())
+			}
+			if !slices.Equal(asked, []string{"share"}) {
+				t.Errorf("after its copy the write asked %q, want one share before the commit", asked)
+			}
+			if after := versions(); after != before {
+				t.Errorf("the refused write left %d versions, want the %d before it", after, before)
+			}
+			if write.kept != nil {
+				write.kept(t)
 			}
 		})
 	}
