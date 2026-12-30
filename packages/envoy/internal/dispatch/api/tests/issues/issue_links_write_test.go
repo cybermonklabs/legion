@@ -76,10 +76,11 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 	t.Parallel()
 	repo := "acme/cited"
 	for _, save := range []struct {
-		name, order string
-		deadlocks   bool
+		name, order         string
+		replaces, deadlocks bool
 	}{
 		{name: "by request"},
+		{name: "by request, of the first address for the second", replaces: true},
 		{name: "in the order of the addresses, as the release before stores them", order: "url"},
 		{name: "control: against that order", order: "url desc", deadlocks: true},
 	} {
@@ -99,9 +100,15 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				order by earlier.url, later.url limit 1`, repo).Scan(&second, &first); err != nil {
 				t.Fatal(err)
 			}
-			held := second
-			if save.deadlocks {
+			held, links := second, []model.ExternalLink{{URL: second, Kind: "url"}, {URL: first, Kind: "url"}}
+			if save.deadlocks || save.replaces {
 				held = first
+			}
+			if save.replaces {
+				links = links[1:]
+				if _, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, second); err != nil {
+					t.Fatal(err)
+				}
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -140,9 +147,7 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 					saved <- err
 					return
 				}
-				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-					"external_links": []model.ExternalLink{{URL: second, Kind: "url"}, {URL: first, Kind: "url"}},
-				}, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"external_links": links}, "alice")
 				if response.Code != http.StatusOK {
 					saved <- fmt.Errorf("the save answers %d %s", response.Code, response.Body.String())
 					return
