@@ -1,8 +1,15 @@
 // Package architecture is the importer of the architecture notes of a project. For each source of
 // the project, the importer reads the notes (.dispatch/architecture/*.md) from the repository of
-// the source on GitHub. It lists the directory, takes each note whose Git blob id is that of the
-// note of the same name in the source's stored snapshot from there, and reads only the others. It
-// checks the note set as a whole (notes.Parse), and an invalid note set
+// the source on GitHub. It asks for the branch's head with the commit that the newest waiting push
+// named or, where none did, with the one it imported last, and lists .dispatch at that head with the
+// listing it was given last (githubapp.Client.RefExpecting and Dir). GitHub answers 304 where that
+// is still so, which costs none of the rate limit, and the present state where it is not, so an
+// event that names no commit or an old one changes the cost of an import and never its result.
+// A source whose last sync failed may have read a newer head than the one it imported, so its next
+// sync asks for the head with the client's last answer instead. The importer lists the notes'
+// directory, takes each note whose Git blob id is that of the note of the same name in the source's
+// stored snapshot from there, and reads only the others. It checks the note set as a whole
+// (notes.Parse), and an invalid note set
 // gives one error that names each problem. It refuses an invalid note set whole, and the previous
 // model of the source stays in place. It stores a valid note set as a snapshot of its commit,
 // which no later import changes, and in the component tables. A failure of GitHub or of the notes is

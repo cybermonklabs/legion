@@ -16,11 +16,14 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const pushFixture = "../../../scripts/fixtures/github/push.json"
+const (
+	pushFixture  = "../../../scripts/fixtures/github/push.json"
+	pushedCommit = "5555555555555555555555555555555555555555"
+)
 
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
+	repo, branch, commit string
+	holdsConnection      bool
 }
 
 type recordingPushes struct {
@@ -28,10 +31,10 @@ type recordingPushes struct {
 	pushes []recordedPush
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(ctx context.Context, repo, branch, commit string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
+	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, commit: commit, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
 	return nil
 }
 
@@ -46,8 +49,8 @@ type failingPushes struct {
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+func (f *failingPushes) Pushed(ctx context.Context, repo, branch, commit string) error {
+	_ = f.recordingPushes.Pushed(ctx, repo, branch, commit)
 	if f.failures.Add(-1) >= 0 {
 		return errors.New("read the architecture sources: the test refuses it")
 	}
@@ -105,9 +108,9 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("publish %s: %v", branch.Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
+	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2", commit: pushedCommit}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names and the commit it pushed, on a context that holds no connection of the pool",
 			got, want)
 	}
 
@@ -165,7 +168,7 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 		return fmt.Sprintf("the importer was handed %+v, want the push twice: once refused, and again at the redelivery the hand-back asked for", pushes.recorded())
 	})
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	want := slices.Repeat([]recordedPush{{repo: "acme/widgets", branch: "main", commit: pushedCommit}}, 2)
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
 	}

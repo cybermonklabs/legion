@@ -130,8 +130,9 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // PushImports is what the intake hands a push of a branch to: the architecture importer
 // (architecture.Importer.Pushed), which imports every enabled component source on that repository
 // and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
-// that it depends on no architecture package.
+// without `refs/heads/`. commit is the payload's `after`, which need not be the head any more: the
+// importer only asks GitHub whether it is. The delivery package declares it rather than importing
+// the importer, so that it depends on no architecture package.
 //
 // Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
@@ -141,7 +142,7 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
 // the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
-	Pushed(ctx context.Context, repo, branch string) error
+	Pushed(ctx context.Context, repo, branch, commit string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -279,7 +280,7 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if in.pushes == nil {
 		return nil
 	}
-	if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
+	if err := in.pushes.Pushed(ctx, payload["repo"], branch, payload["after"]); err != nil {
 		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}
 	return nil

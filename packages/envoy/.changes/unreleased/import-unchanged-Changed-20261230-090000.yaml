@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A push that changes nothing under `.dispatch` costs no GitHub request for its architecture import. Before, it cost two for each source: the branch's head and the listing of `.dispatch`.
+  Dispatch now asks for the head with the commit that the push named, and for the listing with the last one that it was given. GitHub answers `304`, which it does not count, where they are still right.
+  A scheduled import asks for the head with the commit that it imported last, so an unmoved head costs nothing, also after a restart.
+time: 2026-12-30T09:00:00Z
+custom:
+  Issue: import-unchanged

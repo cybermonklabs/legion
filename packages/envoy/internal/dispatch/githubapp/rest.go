@@ -29,6 +29,7 @@ const (
 
 type restOptions struct {
 	scope, accept, etag    string
+	keptAs                 string
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int

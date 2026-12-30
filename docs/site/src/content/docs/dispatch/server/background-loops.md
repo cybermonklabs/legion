@@ -152,6 +152,16 @@ A live hold on the delivery durable does not prove that pushes arrive, because i
 So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
 While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
 Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
+
+An import asks GitHub for the head of the source's branch, and for the listing of `.dispatch` at that head if the head has moved.
+It asks for both with an `ETag`, and GitHub does not count its answer `304` against the rate limit, so neither costs a request where nothing changed.
+For the head, the `ETag` is the commit that the newest waiting push named or, where none did, the commit that the source imported last.
+For the listing, it is computed from the last listing of the repository, because the listing does not name a commit.
+GitHub compares both at the time of the import, so a push that arrives late or twice, or that a forced push has overtaken, can cost a request but never brings back an older state.
+After a sync that failed, the head can be newer than the commit that was imported last, so the next import asks with the last answer that the client kept.
+The last listing is in the memory of the process, so the first listing after a start costs a request.
+Sources on different branches of one repository share it, so where their `.dispatch` folders differ, imports that take turns pay for each listing.
+
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.

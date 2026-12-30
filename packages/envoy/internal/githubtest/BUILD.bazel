@@ -4,6 +4,7 @@ go_library(
     name = "githubtest",
     srcs = [
         "counter.go",
+        "etags.go",
         "fixtures.go",
         "githubtest.go",
         "rate_limit.go",

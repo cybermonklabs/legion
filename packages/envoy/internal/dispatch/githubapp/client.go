@@ -1779,14 +1779,30 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // against responseLimit. An answer that is not one whole commit id (commitid.Valid) is an error,
 // never a SHA: a Dir read at it would answer an empty model.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
+	return c.RefExpecting(ctx, token, owner, repo, branch, "")
+}
+
+// RefExpecting is Ref for a caller that knows which commit the head probably is. GitHub's ETag for
+// a commit's SHA alone is that SHA, so RefExpecting sends expected as the ETag, and GitHub answers
+// 304, which it does not count against the rate limit, where the head is that commit. Any other
+// head is answered as Ref answers it. expected is one whole commit id, or empty where the caller
+// knows none.
+func (c *Client) RefExpecting(ctx context.Context, token, owner, repo, branch, expected string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/commits/" + url.PathEscape(branch)
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA})
+	options := restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA}
+	if expected != "" {
+		options.etag = `"` + expected + `"`
+	}
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, options)
 	if err != nil {
 		return "", err
+	}
+	if status == http.StatusNotModified && expected != "" {
+		return expected, nil
 	}
 	if status == http.StatusNotFound || status == http.StatusUnprocessableEntity {
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
@@ -1884,14 +1900,19 @@ type gitTreeResponse struct {
 // (120000), submodules, and nested directories. A listing GitHub answers
 // truncated is ErrTreeTruncated — it cannot be trusted, so the sync fails
 // whole. dir is a plain repo-relative path, no leading slash.
+//
+// GitHub's listing does not name the commit, so the client keeps one listing for each installation,
+// repository and dir, and asks with its ETag at every commit: GitHub answers 304 where dir is the
+// same there.
 func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, keep func(name string, kind notes.Kind) bool) (Dir, error) {
 	if c == nil {
 		return Dir{}, ErrNoAppKey
 	}
 	dir = strings.Trim(dir, "/")
-	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
-		"/git/trees/" + url.PathEscape(sha+":"+dir)
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
+	trees := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/git/trees/"
+	target := trees + url.PathEscape(sha+":"+dir)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token,
+		restOptions{scope: c.TokenScope(token), keptAs: trees + url.PathEscape(":"+dir)})
 	if err != nil {
 		return Dir{}, err
 	}

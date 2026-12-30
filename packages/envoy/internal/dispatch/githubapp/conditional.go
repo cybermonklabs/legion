@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -71,13 +72,14 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 		return base.RoundTrip(request)
 	}
 	reads := c.conditional
-	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
+	key := conditionalKey(call.scope, request.Header.Get("Accept"), cmp.Or(call.keptAs, request.URL.String()))
 	sent := request
 	held, conditional := reads.held(key)
 	computed := conditional && held.hashed
 	if computed {
 		held.etag = gitHubETag(request.Header, held.body)
 	}
+	conditional = computed || conditional && call.keptAs == ""
 	if conditional {
 		sent = request.Clone(request.Context())
 		sent.Header.Set("If-None-Match", held.etag)
@@ -101,8 +103,8 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	return reads.keep(key, request, response), nil
 }
 
-func conditionalKey(scope, accept, url string) string {
-	return scope + "\x00" + accept + "\x00" + url
+func conditionalKey(scope, accept, name string) string {
+	return scope + "\x00" + accept + "\x00" + name
 }
 
 func gitHubETag(sent http.Header, body []byte) string {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -26,12 +27,16 @@ const markDueTimeout = 5 * time.Second
 
 type pushedSource struct {
 	branch string
+	commit string
 	at     []time.Time
 }
 
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+func (i *Importer) Pushed(ctx context.Context, repo, branch, commit string) error {
 	if !i.HasApp() {
 		return nil
+	}
+	if !commitid.Valid(commit) || commitid.Zero(commit) {
+		commit = ""
 	}
 	sources, err := i.markDue(ctx, repo, branch)
 	if err != nil {
@@ -42,7 +47,7 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 		return nil
 	}
 	for _, source := range sources {
-		i.recordPush(source, branch)
+		i.recordPush(source, branch, commit)
 	}
 	return nil
 }
@@ -66,7 +71,7 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledS
 	return sources, nil
 }
 
-func (i *Importer) recordPush(source EnabledSource, branch string) {
+func (i *Importer) recordPush(source EnabledSource, branch, commit string) {
 	key := syncKey(source.Project, source.Repo)
 	i.pushMu.Lock()
 	defer i.pushMu.Unlock()
@@ -80,8 +85,20 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 		i.pushes[key] = pending
 		go i.importPushes(source)
 	}
-	pending.branch = branch
+	pending.branch, pending.commit = branch, commit
 	pending.at = append(pending.at, time.Now())
+}
+
+func (i *Importer) expectedHead(source loadedSource) string {
+	i.pushMu.Lock()
+	defer i.pushMu.Unlock()
+	if pending := i.pushes[syncKey(source.Project, source.Repo)]; pending != nil && pending.commit != "" {
+		return pending.commit
+	}
+	if source.LastError == nil && source.LastCommit != nil {
+		return *source.LastCommit
+	}
+	return ""
 }
 
 func (i *Importer) importPushes(source EnabledSource) {

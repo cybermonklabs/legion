@@ -165,7 +165,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		retirement = &ciChecksMapWrite{repo: mapRepo, readSeq: readSeq, retiredFor: defaultBranch}
 	}
 	flight.headAt = time.Now()
-	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
+	commit, importErr := i.github.RefExpecting(ctx, token, owner, name, source.Branch, i.expectedHead(source))
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement)

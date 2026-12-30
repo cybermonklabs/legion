@@ -118,7 +118,7 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		t.Fatalf("seed sources: %v", err)
 	}
 
-	if err := importer.Pushed(ctx, "Legion/ARCH", "main"); err != nil {
+	if err := importer.Pushed(ctx, "Legion/ARCH", "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -162,7 +162,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
+	if err := importer.Pushed(cancelled, archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next pass", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -183,7 +183,7 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	importer.Close()
-	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+	if err := importer.Pushed(ctx, archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil", err)
 	}
 
@@ -211,7 +211,7 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 	installations, heads := fake.lookups()
 
 	closing.Arm(importer.Close)
-	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+	if err := importer.Pushed(ctx, archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	if !closing.Fired() {
@@ -239,7 +239,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	holdPushIntake(t, database, false)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -273,7 +273,7 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", ""); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -371,7 +371,7 @@ func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
 	logged := capturePushLogs(t)
 	importer.Close()
 
-	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main")
+	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main", "")
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
 	}
@@ -398,7 +398,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 			group.Go(func() {
 				for range pushesEach {
 					asked[p] = time.Now()
-					if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+					if err := importer.Pushed(ctx, archRepo, "main", ""); err != nil {
 						t.Errorf("round %d: Pushed answered %v; want nil", round, err)
 						return
 					}

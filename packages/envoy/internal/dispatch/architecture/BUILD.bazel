@@ -17,6 +17,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -44,6 +45,7 @@ go_test(
         "importer_changed_notes_test.go",
         "importer_content_failure_test.go",
         "importer_line_endings_test.go",
+        "importer_paid_requests_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
         "importer_supersede_test.go",
