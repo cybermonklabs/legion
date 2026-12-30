@@ -301,6 +301,9 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
 			t.Fatalf("decode the event of %s as a model.Event: %v", message.Subject, err)
 		}
+		if carried.Payload, err = model.DecodeEventPayload(carried.Type, published.Payload); err != nil {
+			t.Fatalf("decode the payload of %s: %v", message.Subject, err)
+		}
 		rebuilt, subjects, err := Envelope(carried, "")
 		if err != nil || !reflect.DeepEqual(rebuilt, envelope) || !slices.Equal(subjects, []string{message.Subject}) {
 			t.Fatalf("Envelope of the event on %s answers %+v (%v) on %v, want the envelope published, %+v, on %s alone",
@@ -585,17 +588,17 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		changed []any
+		changed []string
 		want    string
 	}{
-		{[]any{workflowstore.AttributeResult, workflowstore.AttributeEndedAt, workflowstore.AttributeReturnedTo}, "tester step 3 failed, back to step 2"},
-		{[]any{workflowstore.AttributeStartedAt}, "tester step 3 started"},
+		{[]string{workflowstore.AttributeResult, workflowstore.AttributeEndedAt, workflowstore.AttributeReturnedTo}, "tester step 3 failed, back to step 2"},
+		{[]string{workflowstore.AttributeStartedAt}, "tester step 3 started"},
 	} {
-		payload := map[string]any{
-			"role": "tester", "step": float64(3), "kind": workflowstore.StepKindStep,
-			"result": workflowstore.ResultFailed, "returned_to": float64(2), "changed": tc.changed,
+		step := model.StepRecordedEventPayload{
+			StepRecord: model.StepRecord{Role: "tester", Step: 3, Kind: workflowstore.StepKindStep, Result: workflowstore.ResultFailed, ReturnedTo: new(2)},
+			Changed:    tc.changed,
 		}
-		if got := stepSummary(payload); got != tc.want {
+		if got := stepSummary(step); got != tc.want {
 			t.Errorf("stepSummary of a write that changed %v = %q, want %q", tc.changed, got, tc.want)
 		}
 	}
@@ -605,10 +608,10 @@ func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
 	record := &recordIssue{key: recordIssueKey, project: "TT"}
 	actor := model.Actor{Kind: "session", ID: "legion-daemon:TT"}
-	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record); err == nil {
+	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: model.CheckResultEventPayload{Issue: recordIssueKey}}, "", record); err == nil {
 		t.Fatalf("a record row of type result.recorded was built for %s, want no envelope", item.Topic)
 	}
-	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record)
+	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: model.StepRecordedEventPayload{StepRecord: model.StepRecord{Issue: recordIssueKey}}}, "", record)
 	if want := contracts.DispatchRecordSubject("TT", recordIssueKey, model.StepRecordedEventType); err != nil || item.Topic != want {
 		t.Fatalf("a step.recorded row was built for %q (%v), want %s", item.Topic, err, want)
 	}

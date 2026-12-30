@@ -275,8 +275,8 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return false
 	}
 	record := steps[index].Record()
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.StepRecordedEventType, func(changed []string) any {
-		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
 	}, record)
 	return true
 }
@@ -320,10 +320,10 @@ func (s *server) putIssueRun(w http.ResponseWriter, r *http.Request, tx pgx.Tx, 
 	return workflowstore.Step{}, nil, false
 }
 
-func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue *string, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any, appended ...model.Event) {
+func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
 	changed := workflowstore.RecordFields(set)
 	if len(changed) > 0 {
-		event, err := s.AppendEvent(r.Context(), tx, model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: payloadOf(changed)})
+		event, err := s.AppendEvent(r.Context(), tx, eventOf(changed))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

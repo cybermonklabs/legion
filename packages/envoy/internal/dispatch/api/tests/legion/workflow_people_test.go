@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -116,8 +119,45 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	if receipt.Acknowledged == nil || repeated.Acknowledged == nil || receipt.Acknowledged.ID != repeated.Acknowledged.ID || receipt.Disposition != "received" {
 		t.Fatalf("acknowledgement and repeat = %+v and %+v", receipt, repeated)
 	}
+	requireWaitPayloads(t, tour, issue.Key, firstWait,
+		map[string]any{"wait_id": firstWait, "ask_id": first, "ask_revision": old.Revision},
+		map[string]any{"wait_id": firstWait, "disposition": "received", "answer_event_id": answered.ID})
 	if got := testserver.ReadPeopleSnapshot(t, tour, issue, asker).People.Notices; got == nil || len(got) != 0 {
 		t.Fatalf("acknowledged wait still appears in notices: %+v", got)
+	}
+}
+
+func TestADeclaredWaitNamesThePersonWhoIsAskedAmongItsRecipients(t *testing.T) {
+	t.Parallel()
+	f := newPeopleReviewFixture(t)
+	api.ServerDepsForTest(f.Tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Tour.Database}, ids)
+	}
+	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open an ask of a person", testserver.PeopleRequest(t, f.Tour, http.MethodPost,
+		f.Path+"/asks", f.Architect, map[string]string{"question": "Which branch should ship?", "asked_of": "alice"}), http.StatusCreated))
+	declared := apitest.WantStatus(t, "declare a wait on the open ask", f.Declaration(t, ask, uuid.NewString(), nil), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}"), declared)
+	answer := apitest.DecodeBody[struct {
+		workflowstore.WorkflowWait
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}](t, declared)
+	if answer.AskID != ask.ID || answer.Recipients == nil || !answer.Recipients.Known || !slices.ContainsFunc(answer.Recipients.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+	}) {
+		t.Fatalf("the declared wait on ask %s = %+v with write_recipients %+v, want a known audience with alice, who holds the ask in the Inbox", ask.ID, answer.WorkflowWait, answer.Recipients)
+	}
+}
+
+func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait string, declared, acknowledged map[string]any) {
+	t.Helper()
+	for kind, want := range map[string]map[string]any{"workflow.wait.declared": declared, "workflow.wait.acknowledged": acknowledged} {
+		var stored string
+		var whole bool
+		if err := tour.Database.Pool.QueryRow(t.Context(), `
+			select payload::text, payload = $4::jsonb from events where issue_key = $1 and type = $2 and payload->>'wait_id' = $3
+		`, issue, kind, wait, want).Scan(&stored, &whole); err != nil || !whole {
+			t.Errorf("%s stored %s (%v), want exactly %v", kind, stored, err, want)
+		}
 	}
 }
 
@@ -480,6 +520,10 @@ func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 	if first.ID != wait || first.Answer != nil || first.Acknowledged == nil || again.Acknowledged == nil || first.Acknowledged.ID != again.Acknowledged.ID {
 		t.Fatalf("deadline acknowledgement = %+v then %+v", first, again)
 	}
+	requireWaitPayloads(t, f.Tour, f.Issue.Key, wait,
+		map[string]any{"wait_id": wait, "ask_id": ask.ID, "deadline": deadline,
+			"ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq},
+		map[string]any{"wait_id": wait, "disposition": "received", "deadline_event_id": saved.Declared.ID})
 }
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {
