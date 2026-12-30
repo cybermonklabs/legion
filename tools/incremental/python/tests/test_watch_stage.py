@@ -2512,6 +2512,44 @@ def test_a_connection_of_the_host_is_not_the_stage_s(
     assert missed == ([] if folder == "host" else named)
 
 
+@pytest.fixture
+def queue(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """That of another process, which the host had before the stage."""
+    monkeypatch.setitem(multiprocessing.current_process()._config, "tempdir", None)
+    with multiprocessing.get_context("spawn").Manager() as manager:
+        monkeypatch.setitem(multiprocessing.current_process()._config, "tempdir", str(tmp_path))
+        yield manager.Queue()
+
+
+def test_a_proxy_that_comes_or_goes_is_no_use_of_the_network(stage: Finish, queue: Any) -> None:
+    """Python throws one of the host's away while a stage runs, wherever that is then."""
+    sent = pickle.dumps(queue)
+    time.sleep(0.05)
+    assert stage(lambda: pickle.loads(sent) and None)["missed"] == []
+
+    def asks() -> None:
+        thread = threading.Thread(target=pickle.loads(sent).qsize)  # each has its own connection
+        thread.start()
+        thread.join()
+
+    assert stage(asks)["missed"] == ["it used the network; what came back is not compared"]
+
+
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_queue_of_the_host_is_not_the_stage_s(
+    folder: str, stage: Finish, root: pathlib.Path, queue: Any
+) -> None:
+    said = dict[str, Any]()
+    source = "def put(queue): queue.put_nowait(1)"
+    exec(compile(source, str(root / folder / "puts.py"), "exec"), said)
+    queue._tls.connection = None
+    del queue._tls.connection
+    time.sleep(0.05)
+    missed = stage(lambda: said["put"](queue))["missed"]
+    named = ["it used the network; what came back is not compared"]
+    assert missed == ([] if folder == "host" else named)
+
+
 @pytest.mark.parametrize("wrong", ["os.stat(None)", "os.environ.get(3)", "os.scandir(1.5)"])
 def test_what_python_refuses_is_no_failure_of_the_watch(wrong: str, stage: Finish) -> None:
     def work() -> None:

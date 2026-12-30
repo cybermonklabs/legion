@@ -250,6 +250,7 @@ def listening() -> Listener | None:
 
 
 _PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
+_MANAGERS = os.path.join("", "multiprocessing", "managers.py")
 
 
 class quiet:
@@ -282,9 +283,28 @@ def caller(depth: int) -> types.FrameType:
 def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library and what stands before it."""
     frame: types.FrameType | None = caller(depth)
-    while frame is not None and frame.f_code.co_filename.startswith(_PASSED_ON):
+    is_proxy = False
+    while frame is not None and (frame.f_code.co_filename.startswith(_PASSED_ON) or is_proxy):
+        # Python makes the methods of a proxy out of a text, and each of them calls only this.
+        is_proxy = _is_of_managers(frame, "_callmethod")
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
+
+
+def _is_of_managers(frame: types.FrameType, *names: str) -> bool:
+    code = frame.f_code
+    return code.co_name in names and code.co_filename.endswith(_MANAGERS)
+
+
+def _is_a_count() -> bool:
+    """A proxy of `multiprocessing` tells its manager that it is there or gone, and gets no answer.
+    Python can throw one away at any moment, also one of the host's while a stage runs."""
+    frame: types.FrameType | None = caller(2)
+    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+        if _is_of_managers(frame, "_incref", "_decref"):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def behind(frame: types.FrameType) -> types.FrameType | None:
@@ -583,7 +603,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event == "sqlite3.connect":
             _hear_database(told, os.fsdecode(given[0]))
         elif event == "socket.connect":
-            if told.hears_all or not _asker().startswith(own):
+            if (told.hears_all or not _asker().startswith(own)) and not _is_a_count():
                 told.network(given[1])
         elif event == "sys._getframe":
             if _is_for_a_line():
