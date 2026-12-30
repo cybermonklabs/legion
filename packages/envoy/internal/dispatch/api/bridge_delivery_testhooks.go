@@ -160,8 +160,6 @@ var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 
 var ServerGetProjectRankOrderForTest = (*server).getProjectRankOrder
 
-var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
-
 var ServerQueueUndeliveredForTest = (*server).queueUndelivered
 
 var ServerReadDeliveryPopulationForTest = (*server).ReadDeliveryPopulation
