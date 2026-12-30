@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  When the issue worker cannot take a Dispatch notification now, because the issue already has two
+  reconciles waiting, the daemon now logs one line that names the issue, the revision and the event
+  before it returns the notification to JetStream. Before, the return wrote no log line, so a stalled
+  issue did not show in the log.
+time: 2026-12-30T15:20:02Z
+custom:
+    Issue: INFRA-3570
