@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -47,7 +48,7 @@ func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
 	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
-		Versions: core.OnlyV2ForTest})[0]
+		Refusals: []apicode.Refusal{core.AskMissingRefusal}, Versions: core.OnlyV2ForTest})[0]
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -93,7 +94,7 @@ func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 	for _, row := range []core.RouteRowForTest{
 		{Method: http.MethodGet, Pattern: "/widgets/{id}", IDs: api.V2AskIDsForTest()},
 		{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget"},
-		{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget"},
+		{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Refusals: []apicode.Refusal{core.AskMissingRefusal}},
 		{Method: http.MethodPost, Pattern: "/issues/{key}/asks/{id}/widget", IDs: api.V2AskIDsForTest()},
 	} {
 		row.Caller, row.Versions, row.TargetsPathIssue = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, core.OnlyV2ForTest, true
