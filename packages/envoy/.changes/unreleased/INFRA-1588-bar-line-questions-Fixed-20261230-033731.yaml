@@ -3,7 +3,7 @@ body: |-
   The command bar's first line now comes from three typed questions of its own, asked in one call with the page the bar is on: what the words ask Dispatch to write (nothing, new issues, or any other write), whether they tell the assistant to do something, and whether they ask a question.
   A write counts only when the decision model gives it a probability of at least 0.7 and the words tell the assistant to act, so a title or a topic that reads like an instruction keeps the first search hit on top.
   Links of pull requests, comment resolutions, messages to agents, approvals and other writes outside the issue fields now put Do on top; before, they gave a search or Ask.
-  On the 130 decision cases the line and action are right on 126 to 128 (96.9% to 98.5%) in three runs, against 101 before.
+  On the 130 decision cases the line on top and the kind of write are right on 126 to 128 (96.9% to 98.5%) in each run, against 101 before.
 time: 2026-12-30T03:37:31Z
 custom:
   Issue: INFRA-1588
