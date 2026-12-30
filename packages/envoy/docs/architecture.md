@@ -1057,6 +1057,9 @@ The relay log records name each reading ("Relay log records", below): `relay_sta
 A reader of the log takes the highest of these that belong to one stream as that stream's H: no record names the stream, and the sequences of a stream made again start low.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
+In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration with no resume point made it again, from a start below messages that the relay had completed and a floor had passed.
+The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
+So each of them comes again and counts `received` and `done` a second time.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
 It classifies copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.
 Neither a boundary nor a prior-delivered position from another stream classifies a new stream's messages.
