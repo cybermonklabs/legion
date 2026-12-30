@@ -35,12 +35,7 @@ export type RelayReply = "received" | "progress" | "done" | "nak";
 
 type FirstHandlingReply = `first:v1:${string}`;
 
-function matchingFirstHandlingReply(
-  reply: string,
-  proof: string | undefined,
-  sessionID: string
-): boolean {
-  if (proof === undefined) return false;
+function matchingFirstHandlingReply(reply: string, proof: string, sessionID: string): boolean {
   const suffix = /\.([A-Z2-7]{26})\.[A-Z2-7]{26}$/.exec(reply);
   if (!suffix) return false;
   const prefix = reply.slice(0, suffix.index);
@@ -194,6 +189,11 @@ interface HeldFrame {
   readonly storedAtMs: number | undefined;
 }
 
+interface FirstHandlingOffer {
+  readonly reply: string;
+  readonly proof: string;
+}
+
 interface Entry {
   readonly frame: RelayFrame;
   readonly receivedAtMonotonicMs: number;
@@ -202,7 +202,7 @@ interface Entry {
   readonly replies: string[];
   readonly key: string;
   readonly persistAfterDone: boolean;
-  firstPending: string | undefined;
+  offer: FirstHandlingOffer | undefined;
   stopProgress: () => void;
   settled: boolean;
   placed: boolean;
@@ -382,9 +382,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const placed = (entry: Entry) => {
     if (entry.settled || entry.placed) return;
     entry.placed = true;
-    if (entry.firstPending !== undefined) {
-      send(entry.firstPending, "received");
-      entry.firstPending = undefined;
+    if (entry.offer !== undefined) {
+      send(entry.offer.reply, "received");
+      entry.offer = undefined;
     }
     endEpisode("taken", entry.replies);
   };
@@ -470,14 +470,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       },
       release: () => release(entry),
     };
-    const proof = entry.frame.firstHandlingReply;
-    if (entry.firstPending !== undefined && proof !== undefined) {
+    if (entry.offer !== undefined) {
       handle.claimFirstHandling = () => {
-        const reply = entry.firstPending;
-        if (entry.settled || reply === undefined) {
+        if (entry.settled || entry.offer === undefined) {
           return undefined;
         }
-        entry.firstPending = undefined;
+        const { proof, reply } = entry.offer;
+        entry.offer = undefined;
         const key = crypto.randomUUID();
         send(proof, `first:v1:${key}`);
         send(reply, "received");
@@ -552,11 +551,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "nak");
       return;
     }
-    const firstHandling =
+    const proof = frame.firstHandlingReply;
+    const offered =
+      proof !== undefined &&
       frame.firstHandlingEpoch?.startsWith(receiver) === true &&
       ownsSubject(frame.subject) &&
-      matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
-    if (!firstHandling) send(frame.reply, "received");
+      matchingFirstHandlingReply(frame.reply, proof, options.sessionID)
+        ? { proof, reply: frame.reply }
+        : undefined;
+    if (offered === undefined) send(frame.reply, "received");
 
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
@@ -576,33 +579,31 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const first = entries.get(key);
     if (first !== undefined) {
       if (
-        first.firstPending !== undefined &&
-        firstHandling &&
+        first.offer !== undefined &&
+        offered !== undefined &&
         first.frame.firstHandlingEpoch === frame.firstHandlingEpoch &&
-        first.frame.firstHandlingReply === frame.firstHandlingReply &&
         first.frame.storedAt === frame.storedAt &&
         first.frame.subject === frame.subject &&
         first.frame.data === frame.data
       ) {
-        if (!first.replies.includes(frame.reply)) {
-          first.firstPending = frame.reply;
-          first.replies.push(frame.reply);
-        }
+        const known = first.replies.includes(frame.reply);
+        if (!known) first.replies.push(frame.reply);
+        if (!known || first.offer.proof !== offered.proof) first.offer = offered;
         return;
       }
-      if (firstHandling) send(frame.reply, "received");
+      if (offered !== undefined) send(frame.reply, "received");
       first.replies.push(frame.reply);
       return;
     }
 
-    const firstPending =
-      firstHandling &&
+    const offer =
+      offered !== undefined &&
       held.get(frame.streamSeq)?.storedAt !== frame.storedAt &&
       !troubled.has(key) &&
       (written === undefined || frame.streamSeq > written)
-        ? frame.reply
+        ? offered
         : undefined;
-    if (firstHandling && firstPending === undefined) send(frame.reply, "received");
+    if (offered !== undefined && offer === undefined) send(frame.reply, "received");
     const unfollowed =
       !isForMainConversation(sessionID, spansOf(follows.keys()), frame, subscribedPatterns) &&
       host.isForSubagent?.(frame) !== true;
@@ -632,14 +633,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       replies: [frame.reply],
       key,
       persistAfterDone: noticesStored === true,
-      firstPending,
+      offer,
       stopProgress: () => undefined,
       settled: false,
       placed: false,
     };
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;
-      if (entry.firstPending !== undefined) return;
+      if (entry.offer !== undefined) return;
       for (const reply of entry.replies) send(reply, "progress");
     });
     entries.set(key, entry);

@@ -366,6 +366,7 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueProjectController",
 	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
+	"record Postgres.EnqueueUnder",
 	"record Postgres.EndRun",
 	"record Postgres.EndRunWait",
 	"record Postgres.FillIssueRepository",

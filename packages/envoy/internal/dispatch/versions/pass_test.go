@@ -875,6 +875,26 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	s.requireRepackedAfterCommit(t)
 }
 
+func TestThePassRepacksWhileALockHoldsItsSweep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "SWP", "SWP-1", 1, "spec")
+	writeVersions(t, db, document, distinctTexts("spec", 3))
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table artifact_version_pass_sweep in exclusive mode`); err != nil {
+		t.Fatalf("hold the sweep's row: %v", err)
+	}
+	report := passOnce(t, db, versions.DefaultPassLimits)
+	if owed, _ := markOf(t, db, document); owed || report.Changed != 2 || report.SweepMarked != 0 {
+		t.Errorf("the pass whose sweep met a held lock reported %+v and owes the document %t, want its two older versions repacked and no mark", report, owed)
+	}
+}
+
 //nolint:paralleltest // it sets the package's hook (SetBeforeWriteForTest), which every pass reads.
 func TestThePassLeavesADocumentSavedAfterItsPlan(t *testing.T) {
 	s := holdSave(t)
