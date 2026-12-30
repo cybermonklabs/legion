@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
@@ -37,7 +38,6 @@ type SessionEntry struct {
 	UpdatedAt      int64      `json:"updated_at"`
 	SelfSubscribed bool       `json:"self_subscribed,omitempty"`
 	AdmissionToken string     `json:"admission_token,omitempty"`
-	WrittenAt      int64      `json:"written_at,omitempty"`
 	Host           string     `json:"host,omitempty"`
 	MachineLabel   string     `json:"machine_label,omitempty"`
 	TmuxPlace      *TmuxPlace `json:"tmux_place,omitempty"`
@@ -439,7 +439,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		return nil, err
 	}
 	ttl := opts.ttl
-	if status, statusErr := kv.Status(); statusErr == nil {
+	status, statusErr := kv.Status()
+	eventline.APIError("OpenSessionRegistry", "STREAM.INFO", statusErr)
+	if statusErr == nil {
 		if bucketTTL := status.TTL(); bucketTTL > 0 {
 			ttl = bucketTTL
 		}
@@ -683,6 +685,7 @@ func (r *SessionRegistry) applyMaxAge(ctx context.Context) error {
 	}
 	kv, _ := r.watcher.Handle()
 	status, err := kv.Status()
+	eventline.APIError("SessionRegistry.applyMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read the %s bucket's maximum age: %w", bus.SessionBucket, err)
 	}
@@ -829,7 +832,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if found {
 			entry.RepositoryGap = cur.RepositoryGap
 		}
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, cur.WrittenAt, revision, sent)
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, cur.UpdatedAt, revision, sent)
 		if err != nil {
 			return 0, 0, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
@@ -893,11 +896,7 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 	return read, err
 }
 
-func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt, priorWrittenAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
-	entry.WrittenAt = priorWrittenAt
-	if entry.UpdatedAt != priorUpdatedAt {
-		entry.WrittenAt = entry.UpdatedAt
-	}
+func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, entry SessionEntry, priorUpdatedAt int64, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
 		return 0, false, err
@@ -908,6 +907,9 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 			return 0, true, nil
 		}
 		return 0, false, err
+	}
+	if priorUpdatedAt == 0 {
+		eventline.NewSessionStart(sessionID).Write()
 	}
 	return written, false, nil
 }
@@ -941,9 +943,7 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // series the caller counts the registration on, nil for none: it is counted once for this call, on
 // the first send of the write that goes out, and never again in it, so a send again of one no
 // stream took is not counted again, while a refused one and one whose answer is lost are still
-// counted once (firstSend, writeEntryAt). The UpdatedAt and WrittenAt entry carries are the stamps
-// writeEntryAt weighs as the prior record's, so a moment that moves UpdatedAt from the one the
-// caller kept stamps written_at beside it. The write stamps that moment as the credential's too
+// counted once (firstSend, writeEntryAt). The write stamps that moment as the credential's too
 // (SessionEntry.CredentialAt), as a registration's write does (stampClaim): entry's Projects and
 // BrokerToken are the registering token's, and the caller writes no other (cmd/listener's
 // registerUnchanged takes the full path for a token whose projects or broker mark differ from the
@@ -953,11 +953,11 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	if entry.MachineID == "" {
 		return 0, 0, false, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
-	priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
+	priorUpdatedAt := entry.UpdatedAt
 	entry.UpdatedAt = r.now().UnixMilli()
 	entry.CredentialAt = entry.UpdatedAt
 	kv, epoch := r.watcher.Handle()
-	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, countedOnce(sent))
+	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, revision, countedOnce(sent))
 	if err != nil {
 		return 0, 0, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 	}
@@ -1029,11 +1029,11 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 		if !found {
 			return false, missing
 		}
-		priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
+		priorUpdatedAt := entry.UpdatedAt
 		if !change(&entry) {
 			return false, nil
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, sent)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, revision, sent)
 		if err != nil {
 			return false, fmt.Errorf("write session %s to %s: %w", sessionID, what, err)
 		}
@@ -1164,7 +1164,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, revision, nil)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 		}
@@ -1382,6 +1382,7 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
+	eventline.APIError("SessionRegistry.Refresh", "DIRECT.GET", err)
 	if !answered {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
@@ -1389,15 +1390,32 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 }
 
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
+	entry, _, err := r.RefreshNewestFromLeader(ctx, sessionID)
+	return entry, err
+}
+
+// RefreshNewestFromLeader is RefreshFromLeader that also reports absent: the key's newest message
+// on the bucket's stream, which its one read takes from the stream's leader
+// (bus.KeyValue.NewestFromLeader), is none at all, neither a record nor a delete or purge marker
+// nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
+// delete or a purge leaves its marker there until that age; that state of the bucket is the one
+// thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
+// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
+func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
 	if !answered {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
-	return r.applyRead(sessionID, epoch, got, err)
+	absent = errors.Is(err, nats.ErrKeyNotFound)
+	if err == nil && got.Operation() != nats.KeyValuePut {
+		got, err = nil, nats.ErrKeyNotFound
+	}
+	entry, err = r.applyRead(sessionID, epoch, got, err)
+	return entry, absent, err
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
