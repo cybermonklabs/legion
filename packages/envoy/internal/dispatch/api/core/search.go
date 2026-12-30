@@ -924,11 +924,14 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() []string {
-	if !p.namesProjects() {
-		return nil
+func (p SearchParameters) countScan() (set []string, reset string) {
+	switch {
+	case p.countsAuthorFirst():
+		return searchAuthorCountScan, searchAuthorCountReset
+	case p.namesProjects():
+		return []string{searchCountWorkMem}, searchCountWorkMemReset
 	}
-	return []string{searchCountWorkMem}
+	return nil, ""
 }
 
 const searchCountWorkMemSize = "16MB"
@@ -1382,7 +1385,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		if read.Missing != 0 {
+		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.Engine == nil {
@@ -1418,7 +1421,13 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
 		}
 	}
-	return s.runSearchPath(ctx, trace, parameters)
+	response, err = s.runSearchPath(ctx, trace, parameters)
+	var shown *searchProjectShown
+	if errors.As(err, &shown) {
+		parameters.Viewer = shown.viewer
+		return s.runSearchPath(ctx, trace, parameters)
+	}
+	return response, err
 }
 
 func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
@@ -1430,7 +1439,8 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 	case parameters.wordsAloneAtACut():
 		run = s.runKeywordsOnly
 	case parameters.namesProjects() && len(parameters.readableProjects()) == 0:
-		run = s.runHiddenProjects
+		parameters.hiddenProjects = true
+		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
@@ -1472,11 +1482,6 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 	}
 	trace.startStatement(searchStepStatement)
 	response, err := run(ctx, parameters)
-	var shown *searchProjectShown
-	if errors.As(err, &shown) {
-		parameters.Viewer = shown.viewer
-		return s.runSearchPath(ctx, trace, parameters)
-	}
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1487,7 +1492,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
 	}
-	if parameters.missingIndexes != 0 && response.Degraded == "" {
+	if parameters.missingIndexes.LeavesOut() && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	return response, nil
@@ -1644,11 +1649,6 @@ type searchProjectShown struct{ viewer model.Viewer }
 
 func (*searchProjectShown) Error() string {
 	return "api: a project the search names became readable while the search ran"
-}
-
-func (s *Server) runHiddenProjects(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.hiddenProjects = true
-	return s.runKeywordsOnly(ctx, parameters)
 }
 
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {

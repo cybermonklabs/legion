@@ -274,7 +274,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 }
 
 type ReportedPlans struct {
-	Sent   sentText
+	Sent   SentText
 	mu     sync.Mutex
 	plans  []json.RawMessage
 	faults []string
@@ -282,13 +282,14 @@ type ReportedPlans struct {
 
 var statementParameter = regexp.MustCompile(`\$[0-9]+`)
 
-// sentText is a statement's text between its parameters: the simple protocol sends each value in
+// SentText is a statement's text between its parameters: the simple protocol sends each value in
 // its parameter's place.
-type sentText []string
+type SentText []string
 
-func SentAs(statement string) sentText { return statementParameter.Split(statement, -1) }
+func SentAs(statement string) SentText { return statementParameter.Split(statement, -1) }
 
-func (s sentText) is(text string) bool {
+// Is reports whether text is the statement, with each parameter's value in its place.
+func (s SentText) Is(text string) bool {
 	rest, found := strings.CutPrefix(text, s[0])
 	if !found || len(s) == 1 {
 		return found && rest == ""
@@ -316,7 +317,7 @@ func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if p.Sent.is(explained.Text) {
+	if p.Sent.Is(explained.Text) {
 		p.plans = append(p.plans, explained.Plan)
 	}
 }

@@ -1161,6 +1161,41 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	}
 }
 
+func TestSettlingAnAsksCopiesTakesItsDocumentsOwnerLockFirst(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	service.settle = time.Hour
+	ctx := testwait.Context(t)
+	original := createProjectDocument(t, service.store, "# Original")
+	seedServiceText(t, service, original, "Context\n\n:::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n")
+	settleCurrentGeneration(t, service, original)
+	source := blockAskOn(t, service, original, "shared")
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the project's copied asks: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := lockProjectCopies(ctx, holder, artifactOwner{Project: "DOC"}); err != nil {
+		t.Fatalf("hold the project's copied asks: %v", err)
+	}
+	settled := make(chan error, 1)
+	go func() {
+		settled <- joinedWrite(service, func(ctx context.Context) error { return service.SettleCopiesOf(ctx, source) })
+	}()
+	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	taken, err := store.TryLockOwners(ctx, holder, store.ArtifactOwner(original))
+	if err != nil {
+		t.Fatalf("try the document's owner lock: %v", err)
+	}
+	if len(taken) != 0 {
+		t.Fatal("the write waits for the project's copied asks without its document's owner lock, which a settlement of that document takes first")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the project's copied asks: %v", err)
+	}
+	awaitDone(t, ctx, "the write that settles the copies", settled)
+}
+
 func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
 	t.Helper()
 	select {

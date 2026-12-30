@@ -81,9 +81,8 @@ token the exchange mints holds
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
 it judges a person's named token for that project; for an entry that names `public`, the token
-reaches every public project and the private projects the entry lists. That list is the broker's
-grant: at this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
+reaches every public project and the private projects the entry lists. It writes there wherever a
+token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
 The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
@@ -324,12 +323,12 @@ records its person as its operator as well.
 
 A person's sign-in on a machine registers one enrollment, which every session of that person on
 the machine signs as, and which names no session. Nothing launches it, so nothing else renews it:
-each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records that
-it used the sign-in, and a request it leaves waiting for a person, in the sign-in's renewal
-directory beside its record (`<hash>.renewal` in the sign-in store), and starts the sign-in's one
-renewer, `agent-secrets renew --sign-in`, where none runs. The renewer runs in a session of its own
-and holds the flock of that directory's `lock` for its whole life, so two commands at once start
-one renewer between them. It renews the enrollment the sign-in's record names when a third of the
+each `agent-secrets` command that signs as the sign-in keeps it renewed. The command records its
+use and any request it leaves waiting for a person in `<hash>.renewal/<scope>` beside the sign-in
+record. The scope identifies the login and broker. If no renewer serves that scope, the command
+starts `agent-secrets renew --sign-in`. The renewer runs in a session of its own and holds the
+scope directory's `lock` for its whole life, so simultaneous commands in the same scope start
+one renewer between them. It renews the enrollment the sign-in record names when a third of the
 lease has passed, as `agent-secrets renew` renews a box, while the machine needs it:
 
 - a command used the sign-in less than one lease ago;
@@ -347,8 +346,9 @@ enrollment for good, as after the person revokes the sign-in or its credential l
 exiting 76; and once for 30 minutes, or two leases where the lease is longer, no renewal got
 through or no answer of the broker said whether anything needs the enrollment, exiting 1, so a
 renewer whose broker went away does not retry forever. A refused enrollment is recorded in the
-`lock` file, and no later renewer sends it again. A new `agent-secrets login` writes a record
-that names a new enrollment, which the running renewer renews from its next renewal on.
+scope's `lock` file. A later renewer for the same login and broker skips that enrollment. A new
+`agent-secrets login` replaces the record, and the renewer for the old login stops when it sees
+the replacement. The next command for the new login starts its renewer.
 
 The broker renews a sign-in's session only while the launcher credential its sign-in holds on
 that machine is live: not revoked, not past its expiry, and the machine's account still listed for
@@ -401,13 +401,12 @@ starts one: the next command of the sign-in, or within a second a use command st
 a person, which looks each second. A grant is lost, and a request cancelled, if neither runs
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
-one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
-it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
-also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
-exits, so the sign-in's renewers are read from that directory rather than from every process on
-the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
-and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+one, as before, and keeps that one renewed. Each renewer writes to `<hash>.renewal/<scope>/renewer.log`
+why it stopped, each renewal or trade that failed, and a record of itself it could not write.
+A renewer stopped by SIGTERM or SIGINT writes no line. While it runs, it also records its process
+ID in that scope's `renewers` directory and removes the file as it exits. A renewer killed outright
+leaves its file, whose process ID the kernel can later give to another process. Read
+`/proc/<pid>/cmdline` before you
 act on a pid from that directory.
 
 ### When no broker is serving
@@ -574,6 +573,23 @@ reports it (`(agent-secrets-helper <release>)`), not the release installed on di
 after an upgrade until the helper restarts. A helper from before that report answers
 `unknown op version`, and the line ends `(a helper from before this release; its binary is
 /proc/<pid>/exe)`, naming the process on the socket.
+
+`agent-secrets identity --source --binding` reports JSON with `broker`, `source` and a signer revision.
+For `sign-in`, the revision is `sign_in.revision` and the report also identifies the login and enrollment.
+For the other sources, use the top-level `revision`.
+Pass those three fields joined by colons as `--identity-binding` to `agent-secrets NAME --identity-binding VALUE -- COMMAND`.
+The command checks the broker, uses the named identity source, and requires the broker to acknowledge a fresh request under that identity.
+An earlier grant or pending request cannot satisfy the bound request.
+A bound request requires a broker release that supports `fresh_grant`.
+Callers that have selected an identity with `--binding` must pass `--identity-binding` on the exec form.
+Callers without a selected identity can continue to use the ordinary exec form.
+The staged developer-box installer will ship an AWS credential program that uses the binding report and the bound exec form.
+Its exec form polls its own request with the selected signer.
+Standalone `request`, standalone `status`, and `github-session` serve other callers.
+A cached machine enrollment and a helper that confirms its own enrollment can be bound.
+A direct sign-in can re-enroll under the same login while the selected record is current.
+The command rechecks a direct sign-in or a bound helper after values arrive and before starting the child.
+A bound helper also confirms its enrollment in each signing reply, including the reply used to release the grant.
 
 ## Machine login
 
@@ -1886,8 +1902,12 @@ The broker evaluates every name
   deployment's own check. Any other
   value of `repository_scope` refuses the value, and a `selected` token with no list and no marker
   is refused. A target of such a
-  profile names its account alone: a target that names a repository is refused
-  `400 TARGET_REPOSITORIES_REFUSED` before anybody is asked. The broker hands a stored token over
+  profile names its account alone, or exactly the repositories the profile names of that account,
+  which are the stored token's own list, so the target asks for no cut: that is how a client that
+  always names a repository, such as `agent-secrets github-session`, uses a profile of one
+  repository. A target that names fewer of those repositories, or any repository of a profile that
+  names none, is refused `400 TARGET_REPOSITORIES_REFUSED`, and one that names a repository outside
+  the profile is refused `400 TARGET_REFUSED`, both before anybody is asked. The broker hands a stored token over
   only while more than 20 minutes of its own life are left, so a caller never gets a token about
   to expire: the Legion daemon serves a cached installation token until 20 minutes before its
   expiry, and a minter that stores new tokens every ten minutes, of the hour GitHub gives a token,
@@ -2993,8 +3013,8 @@ profile's `proxy` block wrote a `judge` before it became the source's tag, so mo
 from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
-under. The proxy keeps the values it read for a grant until
-the policy moves, a minted value nears its expiry, or a reread finds a new value of the stored
+under. The proxy keeps the values it read for a grant until the policy moves, a minted value nears
+its expiry, a stored value has been held ten minutes, or a reread finds a new value of the stored
 secret it is served from: a reread of a source, or of any profile of it, rereads the one stored
 value they are all served from, so the proxy reads each of their grants' values again and a
 source's new value reaches every profile's requests. A stored value has no version the broker
@@ -3004,6 +3024,23 @@ the tokens it minted from it. A pod holds a grant's values only while the grant 
 something uses them: they leave the pod at the grant's end, one hour after a request last used
 them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
 enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
+
+A stored value, such as a person's GitHub CLI or GitLab token, has no expiry of its own. On use
+after ten minutes the proxy reads its grant again and runs the release checks. Those checks see
+some refusals that a connection check does not, such as a person leaving a Google group in the
+secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
+refuses the request. A call the proxy already carries ends when its next watch check reads the
+refusal. The watch interval is 13 seconds.
+
+The proxy checks the grant's expiry and its cached values again after reading the entire body
+of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
+the grant has expired, a refresh refuses the grant, or the refreshed channel list no longer
+allows the Slack post. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
+stream and are checked by the watch.
+
+Minted values without an expiry get the same ten-minute check, except for minted capabilities,
+which expire with their grants. A refresh reads the whole grant, so a grant that holds both
+stored and minted values may mint new tokens every ten minutes during use.
 
 A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
 and the placeholders it hands over, from the name's type and from what the broker reads without a
