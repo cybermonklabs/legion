@@ -103,15 +103,17 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		{"pull_request_items", "cited_addresses"},
 	}
 	columns := map[string]string{
-		"pull_request_heads":     "head_sha, head_ref, base_ref, state) select 'acme/found', n, 'head-' || n, 'work', 'main', 'open'",
-		"delivery_pull_requests": "title, url, author) select 'acme/found', n, 'Work', 'https://github.com/acme/found/pull/' || n, 'octocat'",
-		"pull_request_items":     "own_claims_unread) select 'acme/found', n, false",
+		"pull_request_heads": "head_sha, head_ref, base_ref, state) select 'acme/found', n, 'head-' || n, 'work', 'main', 'open'",
+		"delivery_pull_requests": `title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
+			select 'acme/found', n, 'Work', 'https://github.com/acme/found/pull/' || n, 'octocat', '{}', '{}', '{}', '{}'`,
+		"pull_request_items": "own_claims_unread) select 'acme/found', n, false",
 	}
 	for _, indexed := range []bool{true, false} {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		exec := func(statement string, args ...any) {
 			t.Helper()
 			if _, err := tx.Exec(ctx, statement, args...); err != nil {
