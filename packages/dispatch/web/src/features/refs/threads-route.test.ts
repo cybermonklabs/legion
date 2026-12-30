@@ -100,28 +100,27 @@ test("the Threads route opens the Threads tab", () => {
   }
 });
 
-test("today's page knows the Threads route only behind ?threads=1", () => {
+test("the shell knows a Threads route only where the Threads tab is drawn, and ?threads=1 alone asks for the tab", () => {
   const path = `/issues/ACME-1/threads/${RECORD}`;
-  expect(unknownToShell(path, "")).toBe(true);
-  expect(unknownToShell(path, "?threads=0")).toBe(true);
-  expect(unknownToShell(path, "?threads=1")).toBe(false);
-  expect(unknownToShell(path, "?q=x&threads=1")).toBe(false);
-  expect(unknownToShell(path, "", true)).toBe(false);
-  expect(unknownToShell("/issues/ACME-1/conversation", "")).toBe(false);
+  expect(unknownToShell(path, false)).toBe(true);
+  expect(unknownToShell(path, true)).toBe(false);
+  expect(unknownToShell("/issues/ACME-1/conversation", false)).toBe(false);
   expect(threadsTabOn("?threads=1")).toBe(true);
+  expect(threadsTabOn("?q=x&threads=1")).toBe(true);
+  expect(threadsTabOn("?threads=0")).toBe(false);
   expect(threadsTabOn("?threads=true")).toBe(false);
-  expect(threadsTabRoute(path, "?threads=1")).toBe(true);
-  expect(threadsTabRoute("/issues/ACME-1/conversation", "?threads=1")).toBe(false);
-  expect(threadsTabRoute(path, "")).toBe(false);
+  expect(threadsTabRoute(path, true)).toBe(true);
+  expect(threadsTabRoute("/issues/ACME-1/conversation", true)).toBe(false);
+  expect(threadsTabRoute(path, false)).toBe(false);
 });
 
-test("behind ?threads=1 the Threads route keeps its issue's search scope and project, and like the Inbox draws no margin", () => {
+test("a Threads route the shell knows keeps its issue's search scope and project, one it does not know has neither, and like the Inbox it draws no margin", () => {
   const path = `/issues/ACME-1/threads/${RECORD}`;
   expect(routeHasMargin(path, "?threads=1")).toBe(false);
-  expect(issueOfPage(path, "?threads=1")).toBe("ACME-1");
-  expect(scopeOfPage(path, "?threads=1", undefined, [])).toBe("ACME-1");
-  expect(scopeOfProject(path, "?threads=1")).toBe("the project ACME");
-  expect(issueOfPage(path, "")).toBeUndefined();
-  expect(scopeOfPage(path, "", undefined, [])).toBeUndefined();
-  expect(scopeOfProject(path, "")).toBeUndefined();
+  expect(issueOfPage(path, "", false)).toBe("ACME-1");
+  expect(scopeOfPage(path, "", undefined, [], false)).toBe("ACME-1");
+  expect(scopeOfProject(path, false)).toBe("the project ACME");
+  expect(issueOfPage(path, "?threads=1", true)).toBeUndefined();
+  expect(scopeOfPage(path, "?threads=1", undefined, [], true)).toBeUndefined();
+  expect(scopeOfProject(path, true)).toBeUndefined();
 });

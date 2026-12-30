@@ -292,6 +292,18 @@ changes any held records, `published` if it publishes another envelope, or `igno
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
+An unread error returned while recording a CI observation makes the delivery answer `503`
+and publishes no envelope, but its CI copy is stored.
+Other readable records of the commit still take the observation.
+This read error takes precedence over a record-bound refusal, regardless of their order.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
+size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A new record is not created while its pending attempts are listed but unread.
+Existing records still take updates without that creation-time read.
+The precheck and post-create application of pending attempts are separate.
+If a new fault interrupts the latter, an ERROR names the pending key; that error does not
+retry the delivery or prove later recovery.
+
 Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
 record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
 superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
@@ -902,8 +914,8 @@ A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
-it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
-Legion daemon's own outbox notice, whose row retries by itself.
+it raises none. That exception is only a bus signal: no program of Envoy or Legion acts on it. The
+Legion daemon learns the outcome of its own publish from the answer, and its row retries by itself.
 
 Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
@@ -1155,7 +1167,8 @@ notification topic.
   how to read it.
 - **A repeat after a crash:** a crash can make the session show a message again; it is never lost.
   An Oh My Pi session shows a message again where its transcript did not hold it yet, and adds a line that begins `This may be a repeat`.
-  A task subagent also gets a saved message again if it had not answered it, with the same repeat line.
+  A task subagent that stops before its model has answered a message to its own address gets that message once more, with the same line.
+  If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
   A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
@@ -1448,7 +1461,7 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
-| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
+| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.github.repository_cache` |
 | `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
 | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
@@ -1771,13 +1784,16 @@ answer is `503` with `Retry-After: 1` and the body `envoy: the stream already kn
 id, and no stored copy of it was read: …`, and the same request again gets the copy once it can
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
-presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it. Anyone else repeating the key
-gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
-learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
-the reply it asks for. Any other request gets the envelope the listener built for it, with
-`duplicate: true`, as every repeat got before this answer existed, so a client of an earlier
-release still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
+presents a secrets-broker token, the session the token proves. That sender must be allowed to see
+the session and to read the topic the copy names. If it may not see the session, as when the
+session never registered, a repeat of the same message to the same topic or role gets the
+envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
+that names no session is whole only to its own request, since no caller can prove it owns it.
+Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
+`Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
+dedupe key and the reply it asks for, with the topic of the request. Any other request gets the
+envelope the listener built for it, with `duplicate: true`, so a client of an earlier release
+still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
 `claude-envoy` tools through it) send the header on a send or a publish that names its session,
 and report the shorter answer as not delivered, naming the copy's `event_id`. Dispatch sends it
 and records the answer as a duplicate. The Legion daemon reads only the status.

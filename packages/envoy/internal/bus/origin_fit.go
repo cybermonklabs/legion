@@ -57,11 +57,15 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 }
 
 // OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and
-// show it without: origin names a project or a repository that item's own topic and role do not, or it is on
-// the merge-state form, whose repository the edge rule reads from the payload. The readers are the
+// show it without: origin names a project or a repository that item's own topic and role do not, it is on
+// the merge-state form, whose repository the edge rule reads from the payload, or it is private, which
+// holds the copy to the rule of a private record whatever item names. The readers are the
 // private-project rule and the edge rule of cmd/listener, and an item's role counts only by its claim, and its
 // agent topic not at all, since the private-project rule reads no more than that in a copy on an agent subject.
 func OriginNamesMore(origin string, item contracts.Envelope) bool {
+	if strings.HasPrefix(origin, contracts.PrivatePrefix) {
+		return true
+	}
 	if form, ok := contracts.PerSessionFormOf(origin); ok && form.Kind == contracts.PerSessionFormMergeState {
 		return true
 	}

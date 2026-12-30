@@ -3,6 +3,7 @@ package ciphertoken
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -101,6 +102,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		ListDiffers:     answer.ListDiffers,
 		SessionUse:      sessionUseOf(answer),
 	}
+	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
 	} else if answer.Person != "" {
@@ -175,6 +177,9 @@ var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrok
 
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
 
+// RanOut reports whether err is Exhausted's of an answer that held for some time and is over.
+func RanOut(err error) bool { return errors.Is(err, errRanOut) }
+
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
 // introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
 // even once. An answer that holds for no time at all (ValidFor 0) is one the broker counted none
@@ -224,6 +229,9 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	if v.asksCurrentProjects {
+		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
 	if err != nil {

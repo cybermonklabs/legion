@@ -241,9 +241,11 @@ A caller's **name** decides which of those routes its account reaches, so listin
 not one authority but a choice between them. The broker knows five names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
-and every operation of `POST /v1/github/app-operations`; `listener`, which reaches the two
-introspection routes alone, for a resource server such as the Envoy listener that reads the
-broker's access tokens and relays nobody's decision; `access-review`, which
+and every operation of `POST /v1/github/app-operations`; `listener`, the Envoy listener, which
+reaches the two introspection routes alone and may say there which session it is about to serve
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path));
+`token-reader`, which reaches the same two routes, for any other resource server that reads the
+broker's access tokens; `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
 who asked for what and who said yes, and changes nothing in it; and `legion-daemond`, the Legion
 daemons' service, which reaches the App operations that read the App and its installations alone
@@ -304,6 +306,25 @@ An empty input array returns an empty results array.
 A renewer clamps each position's `valid_for` to six seconds and counts it from its own send of the call, as a scalar holder does, so the call's duration is spent from every answer.
 It drops a token whose position answers not live, and keeps a token whose position answers an `error` only until that token's earlier answer ends.
 
+The configured `listener` account can request current project access with the scalar form field `envoy_projects=current`.
+On `POST /v1/oauth/introspect/batch`, put `envoy_projects=current` in the URL query and keep the JSON body as `{"tokens":[...]}`.
+Both the account and that exact value are required; other readers and older listeners receive the issued-project answer.
+The opted-in answer adds `issued_projects` for verified token identity and `projects_checked_at` for private mail.
+Its `projects` is the effective subset, including an explicit `[]` when Dispatch has refused the last project.
+`issued_projects` grants no access; the listener uses it to keep an agent hidden with the projects its token names.
+`projects_checked_at` is the oldest original Dispatch asking time among all issued projects, including refused ones, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+A live Dispatch answer takes priority.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project in the list without a usable check time.
+Other saved verdicts retain their original time, and an unanswered project with no verdict has no usable check time.
+Stored reads share 250 milliseconds inside the one-second projection budget before live Dispatch reads, with at most four readers in each phase.
+Duplicate batch positions share those lookups.
+A listener stores that time only with projects from a token check, on registration or a landed broker role claim.
+Its private mail waits without acknowledgement when the check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"); its public mail, role claims and topics remain.
+After 1,024 waiting frames fill the acknowledgement window, later public mail waits too until registration recovers or the entry expires.
+Deploy Cipher and all listeners with this contract before enabling private-project switching.
+Rolling Cipher back makes new listeners wait on private mail because the old answer supplies no check time.
+
 One primary statement reads ordinary and narrowed access-token state using an array parameter with ordinality.
 The existing gate then decides once per distinct canonical person, including each machine operator.
 Four concurrent workers bound the gate calls, which inherit the request deadline and the gate's read reserve.
@@ -325,7 +346,7 @@ account written as `BROKER_API_ACCOUNTS` writes one: first the account of a
 for example:
 
 ```sh
-BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener listener=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
+BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener token-reader=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
 BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
 ```
 
@@ -342,12 +363,16 @@ deployment's tokens: nothing else in a token names which Dispatch may take it, a
 the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since a
 Dispatch and the Envoy listener its sessions call each introspect them.
 
-The word `nats` among an entry's accounts names this broker's own NATS auth service, which reads
-a session's token as the reader `nats:auth`. A session whose token's entry leaves `nats` out, or
+The word `nats` among an entry's accounts names the NATS auth service of this broker's hub, whichever
+copy runs it. So every copy takes the word, one without `BROKER_NATS_URLS` too, and each copy that
+gives out tokens needs the same entries. The auth service reads a session's token as the reader
+`nats:auth`. A session whose token's entry leaves `nats` out, or
 whose token's binding claim does not read, is refused at the hub, and the broker logs the same WARN
 line with `nats:auth` as the account; one whose entry names `nats` is admitted as before. So a
 deployment whose sessions connect to this broker's hub lists `nats` in its entries, and one whose
-sessions must not, a test deployment beside production's hub, leaves it out:
+sessions must not, a test deployment beside production's hub, leaves it out. The sessions of such an
+entry keep the old mail path, over the listener that the entry names, until the entry names `nats` and
+someone moves them:
 
 ```sh
 BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:example-ns:example-worker=system:serviceaccount:example-ns:example-dispatch,system:serviceaccount:example-ns:example-listener,nats system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
@@ -360,8 +385,7 @@ once every replica runs this release. The boot logs `introspection bindings` wit
 bound entries, and one `introspection binding` line for each, `nats` spelled as written. It refuses
 to start, naming the entry, on an entry of another form, an account no exchange entry lists, an API
 account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which reads no token back,
-`nats` on a broker that runs no NATS auth service (`BROKER_NATS_URLS` unset), an account bound
-twice, and an API account, or `nats`, named twice for one account.
+an account bound twice, and an API account, or `nats`, named twice for one account.
 
 While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
@@ -2955,8 +2979,11 @@ gets one until the broker is rolled forward again.
   a machine login and revoke grants and machine logins in any person's name, the broker recording
   whichever approver that caller names, so whoever holds that account's token can decide those as
   anyone. It cannot decide a secret request. List Dispatch's own account under that name and
-  nothing else, never one an agent's pod runs as. An account listed as `listener` reads tokens
-  back and decides nothing, which is the whole of what that name carries.
+  nothing else, never one an agent's pod runs as. An account listed as `token-reader` reads tokens
+  back and decides nothing, which is the whole of what that name carries. One listed as `listener`
+  can also store the old mail path for a session that has none, so list the Envoy listeners alone
+  under it. Give another service `token-reader` once every auth pod, and every copy that gives out
+  tokens, runs a release that knows the name: an older one refuses to start with it.
 - On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
   No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
 
