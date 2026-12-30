@@ -287,28 +287,26 @@ func TestAHeadWriteLocksCommitPullRowsInRepositoryOrder(t *testing.T) {
 	}
 }
 
-func TestAHeadWriteEndsItsCommitHoldBeforeLockingARekeyOwner(t *testing.T) {
+func TestAHeadWriteEndsItsCommitHoldBeforeLockingTheIssueOwner(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const number = 543
 	issue := seedGadgetsIssue(t, ctx, pool, number)
 	now := time.Now()
-	surviving, dropped := collidingSpellings(t, ctx, pool, number, now.Add(-time.Minute))
 	sha := fmt.Sprintf("%040x", number)
-	url := fmt.Sprintf("https://github.com/%s/pull/%d", surviving, number)
+	url := fmt.Sprintf("https://github.com/%s/pull/%d", gadgetsRepo, number)
 	if _, err := pool.Exec(ctx, `
-		update pull_request_heads set url = $5,
-			issue_key = case when repo = $1 then $4::text end,
-			attribution_source = case when repo = $1 then 'branch' else 'none' end
-		where repo in ($1, $2) and number = $3
-	`, dropped, surviving, number, issue, url); err != nil {
-		t.Fatalf("credit only the head row that the rekey drops: %v", err)
+		insert into pull_request_heads
+			(repo, number, head_sha, head_ref, base_ref, state, event_at, url, issue_key, attribution_source)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $6, 'branch')
+	`, gadgetsRepo, number, sha, now.Add(-time.Minute), url, issue); err != nil {
+		t.Fatalf("store the credited head row: %v", err)
 	}
 	if err := RecordCommitPullAnswered(ctx, pool, gadgetsRepo, sha, now.Add(CommitPullHeldMost), now, false); err != nil {
 		t.Fatal(err)
 	}
 	head := PullRequestHead{
-		Repo: dropped, Number: number, HeadSHA: sha, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		Repo: gadgetsRepo, Number: number, HeadSHA: sha, HeadRef: "legion/work", BaseRef: "main", State: "open",
 		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work", URL: url, EventAt: &now,
 	}
 
@@ -348,38 +346,35 @@ func TestAHeadWriteEndsItsCommitHoldBeforeLockingARekeyOwner(t *testing.T) {
 	}()
 	defer func() {
 		release()
-		testwait.ReceiveInCleanup(t, "the rekey writer to exit after the commit row was released", exited)
+		testwait.ReceiveInCleanup(t, "the head writer to exit after the commit row was released", exited)
 	}()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, written); early {
-		t.Fatalf("the rekey write answered %v before waiting on the commit pull read row", err)
+		t.Fatalf("the head write answered %v before waiting on the commit pull read row", err)
 	}
 
 	taken, probeErr := store.TryLockOwners(ctx, holder, owner)
 	release()
-	if err := testwait.Receive(t, "the rekey write after the commit row was released", written); err != nil {
+	if err := testwait.Receive(t, "the head write after the commit row was released", written); err != nil {
 		t.Fatalf("write the head after releasing the commit pull read row: %v", err)
 	}
-	requireHolds(t, ctx, pool, "after the rekey")
-	if _, held := readParentRow(t, ctx, pool, dropped, number); held {
-		t.Fatalf("the rekey kept the duplicate %s#%d", dropped, number)
-	}
-	if row, held := readParentRow(t, ctx, pool, surviving, number); !held || row.headSHA != sha || row.issueKey != nil {
-		t.Fatalf("the surviving %s#%d row is present %t at %s, credited to %q, want it present at %s and uncredited",
-			surviving, number, held, row.headSHA, creditedTo(row.issueKey), sha)
+	requireHolds(t, ctx, pool, "after the head write")
+	if row, held := readParentRow(t, ctx, pool, gadgetsRepo, number); !held || row.headSHA != sha || row.issueKey != nil {
+		t.Fatalf("%s#%d after the write is present %t at %s, credited to %q, want it present at %s and uncredited",
+			gadgetsRepo, number, held, row.headSHA, creditedTo(row.issueKey), sha)
 	}
 	history := attributionEvents(t, ctx, pool, issue)
 	if len(history) != 1 {
-		t.Fatalf("%s's timeline has %d attribution events, want one loss of credit from the rekey", issue, len(history))
+		t.Fatalf("%s's timeline has %d attribution events, want one loss of credit from the head write", issue, len(history))
 	}
 	move := history[0].Payload
-	if move.Repo != surviving || move.Number != number || move.URL != url || creditedTo(move.From) != issue || move.To != nil {
-		t.Fatalf("%s's timeline has move %+v, want %s#%d at %s from %s to nobody", issue, move, surviving, number, url, issue)
+	if move.Repo != gadgetsRepo || move.Number != number || move.URL != url || creditedTo(move.From) != issue || move.To != nil {
+		t.Fatalf("%s's timeline has move %+v, want %s#%d at %s from %s to nobody", issue, move, gadgetsRepo, number, url, issue)
 	}
 	if probeErr != nil {
-		t.Fatalf("probe the owner lock for %s while the rekey writer waits on the commit pull read row: %v", issue, probeErr)
+		t.Fatalf("probe the owner lock for %s while the head writer waits on the commit pull read row: %v", issue, probeErr)
 	}
 	if !slices.Equal(taken, []store.Owner{owner}) {
-		t.Fatalf("the owner lock for %s was held while the rekey writer waited on the commit pull read row", issue)
+		t.Fatalf("the owner lock for %s was held while the head writer waited on the commit pull read row", issue)
 	}
 }
 

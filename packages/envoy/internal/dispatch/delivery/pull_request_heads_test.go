@@ -2128,9 +2128,10 @@ func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool
 	t.Helper()
 	for _, repo := range []string{parentRepo, forkRepo} {
 		if _, err := pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
-			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5)
-		`, repo, number, formerH1, at, parentURL(number)); err != nil {
+			insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, event_at, url, pull_request_id, head_repo, head_repo_id)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $2, $6, 4242)
+		`, repo, number, formerH1, at, parentURL(number), forkRepo); err != nil {
 			t.Fatalf("store %s#%d: %v", repo, number, err)
 		}
 	}
@@ -2140,7 +2141,8 @@ func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool
 func moveOntoTheParentsRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
-	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo}); err != nil || !moved {
+	row := parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo}
+	if moved, err := reconcile.moveParentRow(ctx, row, true, pullRequestPayload{}); err != nil || !moved {
 		t.Fatalf("move %s#%d onto %s#%d = %v, %v; want a move", forkRepo, number, parentRepo, number, moved, err)
 	}
 }

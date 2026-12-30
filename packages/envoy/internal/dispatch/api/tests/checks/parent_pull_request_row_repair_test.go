@@ -1,11 +1,5 @@
 //go:build testhooks
 
-// Before the CI serving switch, a writer's results read at an installed parent's pull request,
-// whose row is keyed under the parent with the fork as head_repo and no read_via, asks the CI
-// reconcile for a whole read of the parent's row where the parent's record is incomplete
-// (RunsWhole false), as main asked one of the row each reader's record belongs to (review round 5,
-// finding 3). PR-only: the row shape it writes, a parent's key with head_repo and head_repo_id,
-// exists on this branch alone.
 package checks_test
 
 import (
@@ -42,42 +36,18 @@ func rowRepairNoSuiteFacts(repo string) cistore.State {
 	return state
 }
 
-// TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord: a writer's read at the
-// head of an installed parent's pull request, the fork's commit, where the parent's record needs
-// a repair and the fork's does not, asks a whole read of the parent's row, the row the CI
-// reconcile reads the parent's record under. The read reaches the parent's key through the branch
-// that reads the listener alone: comparedHeads holds the fork at the head, the repository the
-// delivery row's head is in, while ordinaryHeads holds the parent at the head, the record the
-// check reads (results_ci.go:225-232). GitHub lists no check run at the head, so no comparison of
-// the fork's record asks anything: the request comes of the row's own record.
-//
-// A record needs a repair where it holds no whole run list, and where its run list is whole while
-// the facts of a suite it holds are missing: the settler asks for both, and only a read of the
-// parent's own repository brings them.
-//
-// Control: the parent's record whole and holding every suite's facts, where the read asks nothing.
-//
-// A check scoped to the fork reads the fork's key, which is the repository the row's head is in,
-// so that head is compared and the read goes down the branch that lists GitHub. Its row is still
-// the parent's, and the record its repair belongs to is still the parent's.
-//
-// Mutants: the branch that reads the listener alone schedules no repair
-// (M-ListenerBranchSkipsTheRepair), the compared branch schedules none
-// (M-ResultsReadSchedulesNoParentRepair), and a whole list with missing facts is held complete
-// (M-ResultsReadIgnoresMissingSuiteFacts).
-func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *testing.T) {
+func TestAResultsReadWithoutLiveSuiteEvidenceAsksNoParentRepair(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		scope  string
 		parent cistore.State
-		want   string
 	}{
-		{"the parent's run list incomplete", "", partialParentState(matrixParent, false), matrixParent},
-		{"the parent's run list whole and a suite's facts missing", "", rowRepairNoSuiteFacts(matrixParent), matrixParent},
-		{"a check scoped to the fork, the parent's run list incomplete", matrixFork, partialParentState(matrixParent, false), matrixParent},
-		{"control, the parent's record whole", "", partialParentState(matrixParent, true), ""},
-		{"control, a check scoped to the fork, the parent's record whole", matrixFork, partialParentState(matrixParent, true), ""},
+		{"the parent's run list incomplete", "", partialParentState(matrixParent, false)},
+		{"the parent's run list whole and a suite's facts missing", "", rowRepairNoSuiteFacts(matrixParent)},
+		{"a check scoped to the fork, the parent's run list incomplete", matrixFork, partialParentState(matrixParent, false)},
+		{"control, the parent's record whole", "", partialParentState(matrixParent, true)},
+		{"control, a check scoped to the fork, the parent's record whole", matrixFork, partialParentState(matrixParent, true)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -120,10 +90,24 @@ func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *tes
 				}
 				asked = append(asked, repo)
 			}
-			if got := strings.Join(asked, ","); got != row.want {
-				t.Errorf("the read leaves %q asking a whole read of #70, want %q", got, row.want)
+			if len(asked) != 0 {
+				t.Errorf("the read without a live run asking for missing suite facts queued repairs for %v", asked)
 			}
 		})
+	}
+}
+
+func TestAForkScopedCheckDoesNotCreateRepairDebtOnAnInstalledParentRow(t *testing.T) {
+	t.Parallel()
+	check := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `" ci_repo="` + matrixFork + `"`
+	r, standIn, reconciler := newScopedWholeReadRig(t, apitest.CheckStatesBlock("unit", check, "CI runs the fork's unit job."))
+	from := len(standIn.requests)
+
+	r.settle(t)
+	reconciler.Pass(t.Context())
+
+	if got := standIn.requests[from:]; len(got) != 0 {
+		t.Errorf("the fork-scoped check on the parent's row sent requests %v, want none", got)
 	}
 }
 
