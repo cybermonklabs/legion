@@ -17,6 +17,7 @@ import {
   wordsOnceSaved,
 } from "./follows";
 import { newRemovals, stillTold, type ToldRemovals } from "./removals";
+import { isOwnName } from "./session-names";
 import {
   isOfKnownTopic,
   type KnownList,
@@ -69,12 +70,11 @@ function isReached(
   base: SessionListBase | undefined,
   { log_id, list_seq }: SessionList
 ): boolean {
-  if (base !== undefined && base.log_id !== log_id) return true;
-  if (named === null || base === undefined) return false;
-  return named === list_seq || (base.list_seq < named && named < list_seq);
+  if (base?.log_id !== log_id) return true;
+  return (
+    named !== null && (named === list_seq || (base.list_seq < named && named < list_seq))
+  );
 }
-
-const isRestore = (call: ListCall): boolean => call.whole && call.base !== null;
 
 function counted(state: Follows): Follows {
   const { open, ...rest } = state;
@@ -180,7 +180,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
     ...rest,
     ...(isKnown ? { changes: withWhole(state, words) } : {}),
   };
-  if (hostQuestion?.taken !== undefined) return afterList(next, hostQuestion.taken, true);
+  if (hostQuestion?.taken !== undefined) return afterList(next, hostQuestion.taken, isKnown);
   if (next.lostList === undefined) return next;
   const changes = isKnown
     ? [...next.changes.values()].filter((word) => word.kind === "follow")
@@ -205,14 +205,10 @@ function takeStored(
   return queueNews(
     {
       ...adopted,
-      debts: {
-        ...(state.debts.start === undefined || state.debts.start === call.debts.start
+      debts:
+        state.debts.start === undefined || state.debts.start === call.debts.start
           ? {}
-          : { start: state.debts.start }),
-        ...(state.debts.rights === undefined || state.debts.rights === call.debts.rights
-          ? {}
-          : { rights: state.debts.rights }),
-      },
+          : { start: state.debts.start },
       changes,
       saved: new Map(
         [...adopted.saved].filter(
@@ -224,7 +220,7 @@ function takeStored(
     {
       answered: [...new Set([...answered, ...endedBy(state, removals)])],
       ...(made.length === 0 ? {} : { changes: made }),
-      refused: newRefusals(state, call, answer, answered, news.list !== undefined),
+      refused: newRefusals(state, call, answer, answered),
       ...differences(state, list, { told, removals, stored: { call, answer } }),
       ...news,
       ...(answer.path_change_saved === undefined
@@ -272,11 +268,11 @@ function settle(
     );
   }
   const known = listOnceSaved(state)?.topics ?? [];
+  const isOver = (topic: string): boolean => call.add.includes(topic) && !known.includes(topic);
   for (const topic of later.topics) {
     const open = changes.get(topic);
     if (open?.kind === "follow") changes.set(topic, { ...open, until });
-    if (!isRestore(call) || !known.includes(topic) || wordsOnceSaved(state, topic).length > 0)
-      continue;
+    if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
@@ -288,13 +284,11 @@ function newRefusals(
   state: Follows,
   call: ListCall,
   { refused }: Stored,
-  answered: readonly string[],
-  isNewList: boolean
+  answered: readonly string[]
 ): SessionNews["refused"] {
   const own = new Set(
     call.changes.filter(({ id }) => answered.includes(id)).map(({ topic }) => topic)
   );
-  const carried = new Set(call.changes.map(({ topic }) => topic));
   const followed = new Set(listOnceSaved(state)?.topics);
   const isToldAlready = (refusal: SessionNews["refused"][number]): boolean =>
     !followed.has(refusal.topic) &&
@@ -304,11 +298,7 @@ function newRefusals(
           topic === refusal.topic && reason === refusal.reason && instead === refusal.instead
       )
     );
-  return refused.filter(
-    (refusal) =>
-      own.has(refusal.topic) ||
-      ((carried.has(refusal.topic) || (isRestore(call) && isNewList)) && !isToldAlready(refusal))
-  );
+  return refused.filter((refusal) => own.has(refusal.topic) || !isToldAlready(refusal));
 }
 
 function differences(
@@ -342,16 +332,14 @@ function differences(
   const isAdding = (topic: string): boolean =>
     wordsOnceSaved(state, topic).at(-1)?.kind === "follow";
   const again = [...(addsBack ? state.changes.keys() : [])]
-    .filter(
-      (topic) => isAdding(topic) && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
-    )
+    .filter((topic) => isAdding(topic) && !now.has(topic) && !removedNow.has(topic))
     .filter((topic) => before.has(topic) || wordsOnceSaved(state, topic).some(isOfKnownTopic));
   const gone = [...before].filter(
     (topic) =>
       !now.has(topic) &&
       !explained.has(topic) &&
       !asksTo(state, "unfollow", topic) &&
-      !isAdding(topic)
+      !again.includes(topic)
   );
   const moved = new Set(stored?.answer.added);
   const savedMoves = [...state.saved].filter(([, { isMove }]) => isMove).map(([topic]) => topic);
@@ -364,12 +352,15 @@ function differences(
       (moved.has(topic) ||
         ((saved !== undefined || state.told.has(topic)) &&
           !before.has(topic) &&
-          !own.has(topic) &&
           !asksTo(state, "follow", topic)))
   );
+  const isForeign = (topic: string): boolean => !isOwnName(state.session, topic);
   return {
-    takenOff: [...removals, ...gone.map((topic) => ({ topic, reason: "changed_elsewhere" }))],
-    takenOn: [...come, ...again].map((topic) => ({
+    takenOff: [
+      ...removals,
+      ...gone.filter(isForeign).map((topic) => ({ topic, reason: "changed_elsewhere" })),
+    ],
+    takenOn: [...come, ...again].filter(isForeign).map((topic) => ({
       topic,
       reason: moved.has(topic) ? "move" : "changed_elsewhere",
     })),

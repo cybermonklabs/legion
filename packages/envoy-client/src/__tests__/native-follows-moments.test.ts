@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   answer,
+  asStored,
   changed,
   follow,
   forgotten,
@@ -32,9 +33,6 @@ const beat = (state: Follows, seq: number, taken = off(), log_id = "l1"): Follow
   heartbeat(state, state, knownMail({ log_id, list_seq: BigInt(seq), taken_off: taken }));
 const moved = (): Follows =>
   saved(answer(signed([follow("a", "A")]), { ...asStored(11, ["A", "T"]), added: ["T"] }));
-function asStored(seq: number, topics: readonly string[]) {
-  return { status: "stored" as const, list: list(seq, topics), refused: [], added: [] };
-}
 const words = (state: Follows) =>
   state.news.map(({ news }) => [news.takenOff.map(({ topic }) => topic), news.answered]);
 
@@ -115,6 +113,11 @@ test("rule 11: a newer follow of a topic in later waits until the same time, whe
     const again = change(state, [unfollow("e", "T"), follow("h", "T")]);
     expect(nextList(again, 0)).toMatchObject({ add: ["T"], changes: [{ id: "h" }] });
   }
+  const over = change(
+    takeAnswer(sent.state, sent.call, later, 0, () => 0),
+    [unfollow("e", "T")]
+  );
+  expect(nextList(saved(answer(over, stored(list(12)))), Infinity)).toBeUndefined();
   const ended = change(sent.state, [unfollow("e", "T")]);
   expect(
     nextList(
@@ -192,13 +195,13 @@ test("LO16: a live copy of another log begins the sign-in also while the host is
   expect(next).toMatchObject({ start: true, base: { log_id: "l1", list_seq: 8n } });
 });
 
-test("rule 7: a topic in later that the saved list does not have is not followed", () => {
+test("MV2: a topic of the old path in later is followed too, where a whole list was answered", () => {
   const state = forgotten(
     signIn(answer(remembered(hostList(["T"], 11n)), stored(list(12, ["T"]))), "start")
   );
   const later = { topics: ["T", "X"], retry_after_ms: 30_000 };
   const next = answer(state, { ...asStored(13, []), later });
-  expect([...next.changes.keys()]).toEqual(["T"]);
+  expect([...next.changes.keys()]).toEqual(["T", "X"]);
 });
 
 test("rule 10: a saved move is still acknowledged when a later removal of the topic is over", () => {

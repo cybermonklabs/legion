@@ -1,17 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import {
   answer,
+  asStored,
   follow,
+  hostList,
   knownMail,
+  type ListAnswer,
   list,
+  newFollows,
   nextList,
+  remembered,
+  restarted,
   saved,
+  send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, newFollows, signIn } from "../native/follows";
+import { change, endSent, heartbeat, reconnect, signIn } from "../native/follows";
 
 describe("service words and size", () => {
   test("FO7: a too-large call sends its ends, then follows singly in host order", () => {
@@ -85,5 +93,34 @@ describe("service words and size", () => {
       })
     );
     expect(nextList(state, 0)).toBeUndefined();
+  });
+  test("a session that has ended elsewhere leaves the list as it was", () => {
+    const sent = send(signed([follow("a")]));
+    expect(takeAnswer(sent.state, sent.call, { status: "ended" }, 0, () => 0)).toBe(sent.state);
+  });
+});
+
+describe("the first list after a move names what the old path followed", () => {
+  const moved = (word: Partial<ReturnType<typeof asStored>> & { later?: unknown }) =>
+    ({ ...asStored(11, ["T"]), added: ["T"], path_change_saved: "p", ...word }) as ListAnswer;
+  test("a topic that is refused now is told once, also where the answer comes again before the save", () => {
+    const refused = [{ topic: "OLD", reason: "forbidden" }];
+    let state = answer(remembered(hostList([])), moved({ refused }));
+    expect(state.news.map(({ news }) => news.refused)).toEqual([refused]);
+    state = answer(signIn(reconnect(state), "start"), moved({ refused, list: list(12, ["T"]) }));
+    expect(state.news.flatMap(({ news }) => news.refused)).toEqual(refused);
+    expect(nextList(saved(state), 0)).toMatchObject({ add: [], remove: [] });
+  });
+  test("a topic that cannot be judged now is saved as a follow without an answer, and goes out after its time", () => {
+    const later = { topics: ["OLD"], retry_after_ms: 30_000 };
+    let state = answer(remembered(hostList([])), moved({ later }));
+    const made = state.news.flatMap(({ news }) => news.changes ?? []);
+    expect(made).toMatchObject([{ topic: "OLD", kind: "follow" }]);
+    expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+    state = saved(state);
+    expect(nextList(state, 29_999)?.add ?? []).toEqual([]);
+    expect(nextList(state, 30_000)?.add).toEqual(["OLD"]);
+    const next = answer(restarted(state, made), stored(list(12, ["T"])));
+    expect(nextList(saved(next), 0)?.add).toEqual(["OLD"]);
   });
 });

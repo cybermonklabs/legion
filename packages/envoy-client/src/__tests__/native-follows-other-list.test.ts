@@ -9,6 +9,7 @@ import {
   knownMail,
   type ListAnswer,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -19,15 +20,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  retryList,
-  signIn,
-} from "../native/follows";
+import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
 
 test("FO9: a nameless heartbeat cannot abandon the sign-in already under way", () => {
   const first = send(newFollows({ changes: [], isNew: true }));

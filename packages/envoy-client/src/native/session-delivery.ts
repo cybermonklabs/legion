@@ -5,7 +5,7 @@ import type {
   SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
-import { signIn } from "./follows";
+import { underLog } from "./follows";
 import type { HostWord } from "./host";
 import { complete, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
@@ -190,25 +190,18 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
     hasWaiting: hasWaiting(turn.state),
   });
   update(turn, { mailbox: next.state });
+  if (own && "log_id" in copy.copy)
+    update(turn, { follows: underLog(turn.state.follows, copy.copy.log_id) });
   if (before !== undefined && before !== next.state.store) movedStore(turn);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
     ingest(turn, [copy.copy], copy.mailbox_id);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
   } else if (next.kind === "known" && copy.copy.kind !== "gap")
     reapply(turn, copy.copy, copy.mailbox_id);
-  else {
-    if (
-      next.kind === "list" &&
-      turn.state.follows.lostList === undefined &&
-      turn.state.follows.hostQuestion === undefined &&
-      "log_id" in copy.copy &&
-      turn.state.follows.base?.log_id !== copy.copy.log_id
-    )
-      update(turn, { follows: signIn(turn.state.follows, "log") });
+  else
     update(turn, {
       counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
     });
-  }
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {

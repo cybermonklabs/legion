@@ -199,3 +199,29 @@ test("LO3 and rule 13: a live copy of another log restarts no whole list that is
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
 });
+
+test.each([
+  ["the present rights keep it for a page", false, []],
+  ["new rights begin anew with the list that they store", true, ["m1"]],
+])("LO11: a live copy that names a lower list of the program's own: %s", (_name, isNew, given) => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+  const rig = host
+    .start()
+    .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+    .answer("mail", page());
+  host.saveAll(rig);
+  const mail = { ...known(), list_seq: null };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  const own = { ...STORED, list: { ...lower, topics: ["T", "U"] } };
+  rig.answer("list", own).answer("mail", page());
+  host.saveAll(rig);
+  if (isNew) {
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    rig.answer("list", own).answer("mail", page());
+  }
+  const live = { mailbox_id: "m1", copy: { ...copy(1), list_seq: 90180n } };
+  rig.event({ kind: "live", own: true, live }).run();
+  expect(messages(rig)).toEqual(given);
+});

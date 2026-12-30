@@ -6,6 +6,7 @@ import {
   list,
   messages,
   page,
+  type Rig,
   STORED,
   saveAll,
 } from "../../test/native/session-bench";
@@ -151,4 +152,37 @@ test("LO10: a live copy of another log waits for the own stored there, though ch
   expect(messages(rig)).toEqual([]);
   rig.answer("list", { ...STORED, list: { ...other, list_seq: 9n } }).answer("mail", page([first]));
   expect(messages(rig)).toEqual(["m1"]);
+});
+
+test.each([
+  ["signed in", (rig: Rig) => rig.answer("list", STORED), 1, null],
+  ["before the first answer", (rig: Rig) => rig, 0, { log_id: "l1", list_seq: 10n }],
+])("rule 13: live copies of another log begin one sign-in and no more until it is stored, %s", (_when, first, more, base) => {
+  const rig = first(new SessionRecord({ changes: [], isNew: false, savedList }).start());
+  saveAll(rig);
+  const lists = rig.calls("list").length;
+  const live = (seq: number) =>
+    rig
+      .event({
+        kind: "live",
+        own: true,
+        live: { mailbox_id: "m1", copy: copy(seq, { log_id: "l2", list_seq: 3n }) },
+      })
+      .run();
+  live(1);
+  live(2);
+  expect(rig.calls("list")).toHaveLength(lists + more);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, base } });
+  const refusal = { code: "unavailable", retry_after_ms: 30_000 } as const;
+  const { call } = rig.last("list");
+  rig.event({ kind: "answer", call, answer: { request_id: `${call}`, refusal } }).run();
+  live(3);
+  expect(rig.calls("list")).toHaveLength(lists + more);
+  rig.advance(30_000);
+  live(4);
+  expect(rig.calls("list")).toHaveLength(lists + more + 1);
+  rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 4n } });
+  live(5);
+  expect(rig.calls("list")).toHaveLength(lists + more + 1);
+  expect(rig.state.follows.base).toMatchObject({ log_id: "l2", list_seq: 4n });
 });

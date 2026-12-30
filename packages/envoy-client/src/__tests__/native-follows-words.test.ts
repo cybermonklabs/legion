@@ -9,6 +9,7 @@ import {
   knownMail,
   type ListAnswer,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -18,7 +19,7 @@ import {
   takeAnswer,
   unfollow,
 } from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, newFollows, retryList, signIn } from "../native/follows";
+import { change, endSent, heartbeat, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
 
 test("FO12: an unsaved taken-off notice holds back no unrelated change", () => {
@@ -242,12 +243,14 @@ test("rule 10: an unfollow alone cannot explain a topic newly present in another
   expect(state.news[0]?.news.takenOn).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
 });
 
-test("rule 10: a topic that is gone is not told while a wish of the host on it is open, whichever it is", () => {
+test("rule 10: a waiting end explains a topic that is gone, also below a newer follow, and a follow alone does not", () => {
   const unanswered = answer(
     remembered(hostList(["X"]), { changes: [follow("follow-x", "X")] }),
     changed(list(11))
   );
-  expect(unanswered.news[0]?.news.takenOff).toEqual([]);
+  expect(unanswered.news[0]?.news.takenOff).toEqual([
+    { topic: "X", reason: "changed_elsewhere" },
+  ]);
   const explained = answer(
     remembered(hostList(["X"]), { changes: [unfollow("end-x", "X"), follow("follow-x", "X")] }),
     changed(list(11))
@@ -318,10 +321,13 @@ test("FO7: a follow that is too long alone is told and stays away at the next st
   expect(nextList(signed([...kept.changes.values()]), 0)).toBeUndefined();
 });
 
-test("rule 10: a topic that an open change of the host adds is not told as gone", () => {
+test("rule 10: a topic that a list of another log lacks is told as gone, and its waiting follow goes out", () => {
   let state = remembered(hostList(["T", "U"]), { changes: [follow("t", "T")] });
   state = answer(state, changed(list(3, [], "l2")));
-  expect(state.news.at(-1)?.news.takenOff).toEqual([{ topic: "U", reason: "changed_elsewhere" }]);
+  expect(state.news.at(-1)?.news.takenOff).toEqual([
+    { topic: "T", reason: "changed_elsewhere" },
+    { topic: "U", reason: "changed_elsewhere" },
+  ]);
   state = saved(answer(saved(state), stored(list(4, [], "l2"))));
   expect(nextList(state, 0)?.add).toEqual(["T"]);
 });
