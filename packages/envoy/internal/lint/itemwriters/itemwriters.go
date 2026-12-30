@@ -260,6 +260,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"reseedOneDocumentRoomTx": copyScratchException,
 		"scrubTableTextCols":      copyScratchException,
 	},
+	"loadtest/copy_typed_json.go": {
+		"rewritePrivate": copyScratchException,
+	},
 }
 
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
