@@ -864,10 +864,8 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 					t.Errorf("%q is by %+v, want %s, who typed it", asked, author, want.ID)
 				}
 			}
-			for block, author := range recordedAskAuthors(t, service.store, artifactID) {
-				if block != "malformed" {
-					t.Errorf("the settled question %s still has the recorded author %+v", block, author)
-				}
+			if recorded := authorsBesideMalformedAsk(t, service.store, artifactID); len(recorded) != 0 {
+				t.Errorf("the settled questions still have the recorded authors %+v", recorded)
 			}
 		})
 	}

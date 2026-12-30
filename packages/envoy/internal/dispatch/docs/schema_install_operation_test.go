@@ -402,16 +402,17 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 	prose := strings.TrimSpace(strings.Repeat("word ", 6_000))
 	for _, test := range []struct {
 		name, before string
-		write        func(ctx context.Context, service *Service, id string) (text, token string, err error)
+		write        func(ctx context.Context, service *Service, id string) (answer string, err error)
+		answers      func(text, token string) string
 	}{
-		{"an upload", calloutsDocument, func(ctx context.Context, service *Service, id string) (string, string, error) {
+		{"an upload", calloutsDocument, func(ctx context.Context, service *Service, id string) (string, error) {
 			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, nil)
-			return answered.Markdown, "", err
-		}},
-		{"an edit", calloutsDocument + linked, func(ctx context.Context, service *Service, id string) (string, string, error) {
+			return answered.Markdown, err
+		}, func(text, _ string) string { return text }},
+		{"an edit", calloutsDocument + linked, func(ctx context.Context, service *Service, id string) (string, error) {
 			outcome, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, reuseAgent, nil)
-			return "", outcome.Token, err
-		}},
+			return outcome.Token, err
+		}, func(_, token string) string { return token }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
@@ -422,9 +423,9 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 			service.settle = time.Hour
 			seedServiceText(t, service, id, test.before)
 			installAtFirstWriteCheck(t, service)
-			var answered, token string
+			var answer string
 			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) (err error) {
-				if answered, token, err = test.write(ctx, service, id); err != nil {
+				if answer, err = test.write(ctx, service, id); err != nil {
 					return err
 				}
 				_, err = service.SnapshotVersion(ctx, id, reuseAgent)
@@ -437,21 +438,18 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 			if strings.Count(stored, calloutKindDefault) != 2 || strings.Count(stored, "![](i)") != 104 || strings.Contains(stored, address) || !strings.HasSuffix(stored, prose+"\n") {
 				t.Errorf("the version holds %d bytes opening %.120q, want both callouts in the installed schema's spelling, the images with no link and the prose", len(stored), stored)
 			}
-			text, held, err := service.TextWithToken(context.Background(), id)
+			text, token, err := service.TextWithToken(context.Background(), id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if text != stored {
 				t.Errorf("the document reads %d bytes opening %.120q, want the %d of its version", len(text), text, len(stored))
 			}
-			if answered != "" && answered != stored {
-				t.Errorf("the write answers %d bytes opening %.120q, want the %d of its version", len(answered), answered, len(stored))
+			if want := test.answers(stored, token); answer != want {
+				t.Errorf("the write answers %d bytes opening %.120q, want %d opening %.120q", len(answer), answer, len(want), want)
 			}
-			if token != "" && token != held {
-				t.Errorf("the write answers token %s, and the document's is %s", token, held)
-			}
-			if said := strings.Count(logs.String(), "without their links"); said != 1 {
-				t.Errorf("the log names the dropped links %d times, want once: %.600s", said, logs)
+			if said := strings.Count(logs.String(), "without their links"); said != 1 || !strings.Contains(logs.String(), " links=104") {
+				t.Errorf("the log names dropped links %d times, want its 104 once: %.600s", said, logs)
 			}
 		})
 	}
