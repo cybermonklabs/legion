@@ -1148,6 +1148,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
 		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
+	{name: docs.BlockTextCompactionLease, fill: "document_block_text_compaction", fenced: true, doneSQL: pastBlockTextShortened},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
 	{name: embedqueue.ReportLease},
@@ -1537,6 +1538,8 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
 	case "text_tree_rebuild":
 		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
+	case "document_block_text_compaction":
+		return r.sqlBool(`select whole_due_at is null from document_block_text_compaction`)
 	}
 	return r.sqlBool("select not done from " + row.fill)
 }
@@ -1711,6 +1714,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
+	seedPastBlockText(func(query string, args ...any) { r.exec(tx, query, args...) }, "TAKE-1")
 	if err := tx.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the fill seeds: %v", err)
 	}
@@ -2078,6 +2082,7 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
+	{job: jobBlockTextCompaction, seed: func(r *workerAloneRig) { seedPastBlockText(r.exec, "ACME-1") }, check: workerAloneSQL(pastBlockTextShortened)},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
@@ -2515,6 +2520,24 @@ func seedDuePush(exec func(string, ...any), project string, device webpushtest.S
 	exec(`insert into push_waits (ask_id, login, found_at) values ($1, $2, now())`, duePushAsk, duePushRecipient)
 	exec(`insert into push_deliveries (ask_id, login, endpoint, found_at, next_attempt_at) values ($1, $2, $3, now(), now())`,
 		duePushAsk, duePushRecipient, device.Endpoint)
+}
+
+const pastBlockTextShortened = `select exists (select from document_block_texts t join artifacts a on a.id = t.artifact_id
+	where a.slug = 'past-block-text' and t.version = 1 and t.kept_text is null and t.shortened_version = 1)`
+
+func seedPastBlockText(exec func(string, ...any), issue string) {
+	exec(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, 'past-block-text', 'past-block-text.md', 'doc', '{"kind":"user","id":"alice"}' from issues where key = $1`, issue)
+	for i, text := range []string{strings.Repeat("A long past paragraph. ", 250), "The newest text."} {
+		exec(`with version as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			select id, $1::int, $2::text, '[]', now() - interval '13 hours' from artifacts where slug = 'past-block-text'
+			returning artifact_id, number
+		)
+		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select artifact_id, 'past', number, $2::text from version`, i+1, text)
+	}
+	exec(`update document_block_text_compaction set paused = false`)
 }
 
 func requireOneDuePush(t *testing.T, service *webpushtest.Service, device webpushtest.Subscription) {
