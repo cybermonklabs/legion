@@ -54,7 +54,7 @@ export function redactSentTokens(text: string, tokens: Tokens): string {
 
 function redactServerUrls(text: string): string {
   return text.replace(
-    /(?:(?<![\w+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![\w/:])\/\/)[^\s"`<>]+|(?<![\w/:])\/[A-Za-z0-9_.~/%'-]*[?#][^\s"`<>]+|(?<![\w/@.-])(?:[^\s"`<>/@]+@)?(?:[a-z0-9-]+\.)+[a-z]{2,63}(?::[0-9]{1,5})?\/[^\s"`<>]*[?#][^\s"`<>]+/gi,
+    /(?:(?<![\w+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![\w/:])\/\/)[^\s"`<>]+|(?<![\w/:])\/[^\s"`<>?#]*[?#][^\s"`<>]+|(?<![\w/@.-])(?:[^\s"`<>/@]+@)?(?:[a-z0-9-]+\.)+[a-z]{2,63}(?::[0-9]{1,5})?\/[^\s"`<>]*[?#][^\s"`<>]+/gi,
     (found) => {
       const address = found.replace(/[),.;']+$/, "");
       const bareHost = !address.startsWith("/") && !/^[a-z][a-z0-9+.-]*:\/\//i.test(address);

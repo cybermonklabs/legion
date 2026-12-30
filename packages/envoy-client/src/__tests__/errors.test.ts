@@ -492,6 +492,40 @@ test.each([
 );
 
 test.each([
+  ["/accounts;mode=member/sign-in", ""],
+  ["/accounts!private/team's/sign-in", "'"],
+])("the raw CLI hides query values in a relative sign-in path %s", async (path, quote) => {
+  const token = fixtureSecret("sent");
+  const query = fixtureSecret("query");
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      return Response.json(
+        {
+          code: "ISSUE_INPUT",
+          error: `Sign in at ${quote}${path}?code=${query}${quote}. Contact support for help.`,
+        },
+        { status: 400 }
+      );
+    },
+  });
+  try {
+    const shown = await runRawPost(server.url.origin, "/api/v1/issues", rawCreationBody, token);
+    expect(requests).toBe(1);
+    expect(shown.exit).toBe(1);
+    const diagnostic = shown.stdout + shown.stderr;
+    expect(diagnostic).not.toContain(query.slice(-10));
+    expect(diagnostic).toContain(`${quote}${path}?code=`);
+    expect(diagnostic).toContain(`${quote}. Contact support for help.`);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.each([
   [404, "NOT_FOUND"],
   [429, "OVERLOADED"],
 ] as const)(

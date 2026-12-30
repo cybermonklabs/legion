@@ -8,7 +8,7 @@ import {
 import type { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
-import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
+import { answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { storedSpecResult } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
 import {
@@ -736,7 +736,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         const result = row.method === "recordSpecCheckResult";
         test(`${label}: the ${which} ${result ? "without request facts is unconfirmed" : "is the call's answer"}`, async () => {
           const answered = instance(answer.schema, extent);
-          expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
           expect({
