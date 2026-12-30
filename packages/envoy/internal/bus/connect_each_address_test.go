@@ -355,10 +355,13 @@ func (c pipeWhoseEmptyWritesReturn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBackground(t *testing.T) {
+// The server ends each connection once it has read the client's CONNECT. A connection that comes up in this bubble
+// would leave a timer of the bubble in nats.go's timer pool, which the process's other connections share.
+func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndTheBackgroundHearsASlowServerOut(t *testing.T) {
 	t.Parallel()
 	const slow = 4 * time.Second
 	synctest.Test(t, func(t *testing.T) {
+		var heardOut atomic.Int64
 		slowly := dialContextFunc(func(context.Context, string, string) (net.Conn, error) {
 			time.Sleep(slow)
 			client, server := net.Pipe()
@@ -366,11 +369,8 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBac
 				defer server.Close()
 				time.Sleep(slow)
 				_, _ = io.WriteString(server, `INFO {"server_id":"slow","version":"2.15.4","proto":1,"max_payload":1048576}`+"\r\n")
-				said := bufio.NewScanner(server)
-				for said.Scan() {
-					if said.Text() == "PING" {
-						_, _ = io.WriteString(server, "PONG\r\n")
-					}
+				if said := bufio.NewScanner(server); said.Scan() && strings.HasPrefix(said.Text(), "CONNECT ") {
+					heardOut.Add(1)
 				}
 			}()
 			return pipeWhoseEmptyWritesReturn{client}, nil
@@ -382,8 +382,9 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBac
 		require.NoError(t, err)
 		defer conn.Close()
 		require.Equal(t, connectTimeout, time.Since(began), "how long the first round held its caller")
+		require.Zero(t, heardOut.Load(), "the first round's try heard the server out")
 		time.Sleep(time.Minute)
-		require.True(t, conn.IsConnected(), "the background did not connect to a server that takes %v for its connection and %v for its answer", slow, slow)
+		require.Positive(t, heardOut.Load(), "the background did not hear out a server that takes %v for its connection and %v for its answer", slow, slow)
 	})
 }
 

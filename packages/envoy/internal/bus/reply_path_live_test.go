@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -318,6 +319,16 @@ func dialReplyPathAs(t *testing.T, url, seed string, options ...ConnectOption) *
 	return rp
 }
 
+type clockWhoseTimersWait struct {
+	clock.Clock
+	until <-chan struct{}
+}
+
+func (c clockWhoseTimersWait) NewTimer(d time.Duration) clock.Timer {
+	<-c.until
+	return c.Clock.NewTimer(d)
+}
+
 func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
 	t.Parallel()
 	var tries atomic.Int64
@@ -331,11 +342,10 @@ func TestDialReplyPathWaitsForNoTryOfTheBackground(t *testing.T) {
 		}
 	}, "ends", "ends")
 	rp, err := DialReplyPath(urls, liveInbox, nil, WithEnvironment(noEnvironment), WithName(t.Name()), WithLogger(slog.New(slog.DiscardHandler)),
-		WithCredential(nats.UserInfo("service", "service"), nil), WithClock(clocktest.New(time.Now())), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
+		WithCredential(nats.UserInfo("service", "service"), nil), WithClock(clockWhoseTimersWait{Clock: clocktest.New(time.Now()), until: silent}), WithConnectInBackground(), WithRedialWait(func(int, time.Duration) time.Duration { <-held; return 0 }))
 	require.NoError(t, err)
 	t.Cleanup(rp.Close)
 	t.Cleanup(release)
-	testwait.Receive(t, "the first try of the background", silent)
 	testnats.RequireLockHeld(t, rp.client.Conn)
 }
 
