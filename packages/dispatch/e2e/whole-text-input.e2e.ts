@@ -8,14 +8,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import type {} from "../web/src/features/doc/editor";
 import { createIssue, createProject, getArtifactText } from "./api";
-import {
-  documentEditor,
-  documentTexts,
-  openSpec,
-  paste,
-  placeCaret,
-  selectTextIn,
-} from "./editor";
+import { documentEditor, documentTexts, openSpec, paste, placeCaret, selectTextIn } from "./editor";
 import { settledValue } from "./settled";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 

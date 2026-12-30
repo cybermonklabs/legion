@@ -47,7 +47,19 @@ func restartPrebuiltStore(t testing.TB, service string, server helper.Server) {
 	t.Helper()
 	serviceControllerRequest(t, service, "kill", "SIGTERM")
 	serviceControllerRequest(t, service, "start", "")
-	awaitServiceReplica(t, server)
+	params := url.Values{"service": {service}}
+	endpoint := "http://127.0.0.1:" + os.Getenv("SVCCTL_PORT") + "/v0/healthcheck?" + params.Encode()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	err := testwait.Until(t, service+" to pass its health check after restart", func() (error, bool) {
+		probe, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		err := serviceRequest(probe, endpoint)
+		return err, err == nil || ctx.Err() != nil
+	})
+	if err != nil {
+		t.Fatalf("restart %s: %v", server.Name, err)
+	}
 }
 
 func serviceControllerRequest(t testing.TB, service, action, signal string) {

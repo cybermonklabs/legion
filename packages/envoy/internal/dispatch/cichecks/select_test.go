@@ -1234,7 +1234,7 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			ran(12, "go / unit", 100, "success", 0), ran(13, "go / race", 100, "failure", 0))
 		passing := openHead(t, checks, suites, rollup, ran(12, "unit", 100, "success", 0))
 		unread := missing
-		unread.Unread = func(name string, _ int64) (string, bool) { return "no answer", name == "unit" }
+		unread.Unread = func(name string, _ int64) (string, []FailedRead, bool) { return "no answer", nil, name == "unit" }
 		for _, row := range []struct {
 			name string
 			head Head

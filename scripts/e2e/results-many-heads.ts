@@ -4715,7 +4715,9 @@ function report(): number {
   const chosenIds = new Set(chosen.map((cell) => cell.id));
   const cases = new Set(chosen.map((cell) => caseOf(cell.id)));
   const unrun = new Set(
-    cellsOf().filter((cell) => !chosenIds.has(cell.id)).map((cell) => caseOf(cell.id))
+    cellsOf()
+      .filter((cell) => !chosenIds.has(cell.id))
+      .map((cell) => caseOf(cell.id))
   );
   for (const cell of chosen) {
     const stored = loadCell(cell.id);

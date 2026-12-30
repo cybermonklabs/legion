@@ -1,18 +1,31 @@
 import type { Stats } from "node:fs";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
-if (import.meta.main) {
+export async function removeTrees(directories: readonly string[], cwd?: string): Promise<void> {
   const failures: string[] = [];
-  for (const directory of process.argv.slice(2).reverse()) {
+  for (let index = directories.length - 1; index >= 0; index -= 1) {
+    const directory = directories[index] as string;
     try {
-      await removeTree(directory);
+      const target =
+        cwd === undefined || directory === "" || isAbsolute(directory)
+          ? directory
+          : `${cwd}/${directory}`;
+      await removeTree(target);
     } catch (error) {
       failures.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   if (failures.length > 0) {
-    process.stderr.write(`temporary directories left behind:\n  ${failures.join("\n  ")}\n`);
+    throw new Error(`temporary directories left behind:\n  ${failures.join("\n  ")}`);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    await removeTrees(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
   }
 }

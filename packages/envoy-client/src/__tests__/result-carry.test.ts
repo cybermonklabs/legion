@@ -113,6 +113,9 @@ async function run(args: readonly string[]) {
     },
     {
       cwd: stateDir,
+      sleep: async (_ms, signal) => {
+        signal?.throwIfAborted();
+      },
       stdout: (text) => {
         stdout += text;
       },
@@ -215,6 +218,7 @@ for (const dryRun of [false, true]) {
     expect(stdout + stderr).toContain("does not offer");
     expect(stdout).not.toContain("Result line:");
     expect(requests.length).toBeGreaterThan(0);
+    expect(requests).toHaveLength(4);
     expect(new Set(requests.map(({ method, path }) => `${method} ${path}`))).toEqual(
       new Set([`POST ${dryRun ? `${route}/dry-run` : route}`])
     );

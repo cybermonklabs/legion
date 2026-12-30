@@ -123,7 +123,6 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
             className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >

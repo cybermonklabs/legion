@@ -839,7 +839,12 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	f := newFleet(t, waitBound(t), "tester", "reviewer")
+	configured := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configured, "hosts.yml"), []byte("configured-first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configuredBefore := filesUnder(t, configured)
+	f := newFleetOf(t, Config{StopGrace: waitBound(t), GHDir: configured}, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleGHDir, "hosts.yml"), []byte(role+"-first"), 0o400); err != nil {
 			t.Fatal(err)
@@ -927,6 +932,9 @@ snapshot /tmp/after "$@"
 	}
 	if siblingAfter := filesUnder(t, siblingKeys); !maps.Equal(siblingBefore, siblingAfter) {
 		t.Fatal("the sibling's broker key or enrollment changed after the tester refreshed")
+	}
+	if after := filesUnder(t, configured); !maps.Equal(after, configuredBefore) {
+		t.Fatal("the namespaced slot's refresh changed the configured-directory decoy")
 	}
 }
 

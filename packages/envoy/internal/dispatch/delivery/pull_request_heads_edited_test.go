@@ -3,42 +3,19 @@ package delivery
 import (
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestTheHeadCommitMemoHoldsItsBound(t *testing.T) {
-	t.Parallel()
-	var memo headCommitMessages
-	message := strings.Repeat("m", headCommitMemoReadBytes)
-	for number := 1; number <= 16; number++ {
-		memo.keep("acme/widgets", number, "head", "main", []string{message})
-	}
-	if _, held := memo.at("acme/widgets", 1, "head", "main"); held {
-		t.Fatal("the memo still holds #1's read after fifteen later reads of 1 MiB; want it dropped first")
-	}
-	for number := 2; number <= 16; number++ {
-		if _, held := memo.at("ACME/Widgets", number, "head", "main"); !held {
-			t.Fatalf("the memo dropped #%d's read; want the fifteen newest held", number)
-		}
-	}
-	if memo.size > headCommitMemoBytes {
-		t.Fatalf("the memo counts %d bytes; want at most %d", memo.size, headCommitMemoBytes)
-	}
-	memo.keep("acme/widgets", 16, "head", "main", []string{message + "m"})
-	if _, held := memo.at("acme/widgets", 16, "head", "main"); held {
-		t.Fatal("the memo holds #16's earlier read after a read of it past 1 MiB; want neither held")
-	}
-	if _, held := memo.at("acme/widgets", 15, "head", "other"); held {
-		t.Fatal("the memo answered #15 at another base; want no answer")
-	}
-}
-
-func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
+// TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse: #N's issue comes from its
+// commit's `Dispatch:` trailer, so each of its events reads the commit list: an intake's read
+// takes its base from the envelope, which no list names, so the write files no keys and stores no
+// digest (readCommitKeys, readInputsOf), and the next event has nothing to keep. The edit at the
+// unchanged head and base reads that list and nothing else, no pull request and no repository, and
+// the row keeps the issue its commit names; edits at another base or head each read it again.
+func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 70)
@@ -49,10 +26,11 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	)
 	fake := newFakeGitHub(t)
 	var calls, commitReads atomic.Int32
-	var listed atomic.Pointer[string]
+	var standsAt atomic.Value
 	fake.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(number)+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
-		mustEncode(t, w, []any{map[string]any{"sha": *listed.Load(), "commit": map[string]any{"message": "fix: the typo\n\nDispatch: " + key}}})
+		head, _ := standsAt.Load().(string)
+		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "fix: the typo\n\nDispatch: " + key}}})
 	})
 	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -61,8 +39,8 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, NewAttributor())
 	deliver := func(action, head, base, title string) int32 {
 		t.Helper()
+		standsAt.Store(head)
 		before := calls.Load()
-		listed.Store(&head)
 		payload := map[string]string{
 			"kind": "pr", "action": action, "repo": "acme/widgets", "number": strconv.Itoa(number),
 			"title": title, "body": "", "head_ref": "fix/typo", "head_repo": "acme/widgets",
@@ -88,16 +66,19 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadCallsGitHubNoMore(t *testing.T) {
 	}
 	requireCreditedByTheCommit("after the opened envelope")
 
-	if made := deliver("edited", headA, "main", "fix: the typo in the README"); made != 0 {
-		t.Fatalf("the edited envelope at an unchanged head and base made %d calls to GitHub; want none", made)
+	if made := deliver("edited", headA, "main", "fix: the typo in the README"); made != 1 {
+		t.Fatalf("the edited envelope at an unchanged head and base made %d calls to GitHub; want 1, its commit list: an intake's read is of a base no list names, so it files no keys and stores no digest (readCommitKeys, readInputsOf)", made)
+	}
+	if reads := commitReads.Load(); reads != 2 {
+		t.Fatalf("the edited envelope read the commits %d times in all; want 2", reads)
 	}
 	requireCreditedByTheCommit("after the edited envelope")
 
-	if deliver("edited", headA, "release", "fix: the typo in the README"); commitReads.Load() != 2 {
-		t.Fatalf("the edit that moved the base read the commits %d times in all; want 2", commitReads.Load())
+	if deliver("edited", headA, "release", "fix: the typo in the README"); commitReads.Load() != 3 {
+		t.Fatalf("the edit that moved the base read the commits %d times in all; want 3", commitReads.Load())
 	}
-	if deliver("edited", headB, "release", "fix: the typo in the README"); commitReads.Load() != 3 {
-		t.Fatalf("the edit at a head no read saw read the commits %d times in all; want 3", commitReads.Load())
+	if deliver("edited", headB, "release", "fix: the typo in the README"); commitReads.Load() != 4 {
+		t.Fatalf("the edit at a head no read saw read the commits %d times in all; want 4", commitReads.Load())
 	}
 	requireCreditedByTheCommit("after the controls")
 }

@@ -3,6 +3,9 @@ body: |-
   The Codex no-proc test target no longer creates empty selector targets for hook cases that
   already run from separate test files. The remaining no-proc cases run together without the
   obsolete name filters.
+  Artifact tests use the declared immutable dependency store instead of extracting another
+  complete dependency archive into each test workspace. Fresh plugin builds and packed-install
+  checks still run against private output directories.
 time: 2026-12-26T03:30:00Z
 custom:
   Issue: pr11645

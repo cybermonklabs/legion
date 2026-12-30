@@ -143,6 +143,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_timeline",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_volume_timeline",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
         },
@@ -162,6 +163,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_github_use",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_volume_github_use",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
         },

@@ -375,6 +375,12 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				runs = append(runs, h.runJSON(run, false))
 			}
 		}
+		for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+			if (r.URL.Query().Get("head_sha") == "" || p.Head == r.URL.Query().Get("head_sha")) && (r.URL.Query().Get("event") == "" || r.URL.Query().Get("event") == "pull_request") {
+				run := runtimeRun{ID: int64(p.Number), SHA: p.Head, Branch: h.headRef(p.Number), Event: "pull_request", Title: h.pullTitle(p.Number), Status: "completed", Conclusion: "success", Attempt: 1}
+				runs = append(runs, h.runJSON(run, false))
+			}
+		}
 		return encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 		return 302, nil
@@ -390,6 +396,14 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/runs/"):
 		parts := strings.Split(strings.TrimPrefix(path, runtimeRepoPath+"/actions/runs/"), "/")
 		id, _ := strconv.ParseInt(parts[0], 10, 64)
+		if method == http.MethodGet && len(parts) == 4 && parts[1] == "attempts" && parts[2] == "1" && parts[3] == "jobs" {
+			for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+				if id == int64(p.Number) {
+					job := map[string]any{"id": id * 100, "run_id": id, "run_attempt": 1, "name": mergebot.CICheck, "head_sha": p.Head, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id*100), "status": "completed", "conclusion": "success", "started_at": h.day.Add(2 * time.Hour), "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": runner.BazelBuildStep, "status": "completed", "conclusion": "success"}}}
+					return encode(map[string]any{"total_count": 1, "jobs": []any{job}})
+				}
+			}
+		}
 		run, ok := h.runs[id]
 		if !ok {
 			return 404, []byte(`{}`)

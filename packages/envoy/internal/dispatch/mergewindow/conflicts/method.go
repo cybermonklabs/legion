@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const StackNotUpToDatePrefix = "the stack is not up to date:"
@@ -27,10 +28,17 @@ type landingKey struct {
 
 type landing struct {
 	parent     string
-	change     string
+	tree       string
+	commit     *landingCommit
 	conflicts  []string
 	conflicted bool
 	stale      bool
+}
+
+type landingCommit struct {
+	mu       sync.Mutex
+	change   string
+	inflight *memoFlight[string]
 }
 
 type beforeKey struct {
@@ -47,7 +55,7 @@ type renameKey struct {
 }
 
 type changeDiffKey struct {
-	parent, change string
+	parent, tree string
 }
 
 type diffSummary struct {
@@ -76,6 +84,8 @@ type pendingStep struct {
 	index  int
 	parent string
 	change string
+	tree   string
+	commit *landingCommit
 }
 
 type judgeResult struct {
@@ -187,6 +197,53 @@ func (g *gitRunner) squashMessage(ctx context.Context, parent, tree, message str
 	return strings.TrimSpace(string(out)), err
 }
 
+func (c *landingCommit) materialize(ctx context.Context, g *gitRunner, parent, tree string) (string, error) {
+	var call *memoFlight[string]
+	for {
+		c.mu.Lock()
+		if c.change != "" {
+			change := c.change
+			c.mu.Unlock()
+			return change, nil
+		}
+		existing := c.inflight
+		if existing == nil {
+			call = &memoFlight[string]{done: make(chan struct{})}
+			c.inflight = call
+			c.mu.Unlock()
+			break
+		}
+		c.mu.Unlock()
+		change, err, retry := waitFlight(ctx, existing)
+		if !retry {
+			return change, err
+		}
+	}
+
+	completed := false
+	defer func() {
+		if !completed {
+			c.mu.Lock()
+			c.inflight = nil
+			call.err = errors.New("landing materialization panicked")
+			close(call.done)
+			c.mu.Unlock()
+		}
+	}()
+	change, err := g.squash(ctx, parent, tree)
+	completed = true
+	c.mu.Lock()
+	c.inflight = nil
+	if err == nil {
+		c.change = change
+	}
+	call.val = change
+	call.err = err
+	close(call.done)
+	c.mu.Unlock()
+	return change, err
+}
+
 func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
 	parent, change, conflicts, err := g.land(ctx, base, q)
 	if err != nil {
@@ -255,7 +312,10 @@ func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head s
 			if lower.conflicted {
 				return landing{conflicts: lower.conflicts, conflicted: true}, nil
 			}
-			parent = lower.change
+			parent, err = lower.commit.materialize(ctx, g, lower.parent, lower.tree)
+			if err != nil {
+				return landing{}, err
+			}
 			options = []string{"--merge-base=" + below}
 		}
 		merged, err := g.merge(ctx, options, "change", parent, "priority", head)
@@ -265,11 +325,7 @@ func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head s
 		if merged.conflicted {
 			return landing{conflicts: normalNames(merged.paths), conflicted: true}, nil
 		}
-		change, err := g.squash(ctx, parent, merged.tree)
-		if err != nil {
-			return landing{}, err
-		}
-		return landing{parent: parent, change: change}, nil
+		return landing{parent: parent, tree: merged.tree, commit: &landingCommit{}}, nil
 	})
 }
 
@@ -586,26 +642,34 @@ func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
 		if len(meta) == 0 || meta[0] != ':' {
 			return nil, fmt.Errorf("git diff-tree returned an unread header")
 		}
-		parts := bytes.Fields(meta[1:])
-		if len(parts) != 5 || !shaRule.Match(parts[2]) || !shaRule.Match(parts[3]) || len(parts[4]) == 0 {
-			return nil, fmt.Errorf("git diff-tree returned an unread header")
+		entry, err := parseDiffTreeEntry(meta[1:], fields[i+1])
+		if err != nil {
+			return nil, err
 		}
-		if parts[4][0] == 'R' || parts[4][0] == 'C' {
-			return nil, fmt.Errorf("git diff-tree returned an unexpected rename/copy status")
-		}
-		if len(fields[i+1]) == 0 {
-			return nil, fmt.Errorf("git diff-tree returned an empty path")
-		}
-		entries = append(entries, diffTreeEntry{
-			oldMode: string(parts[0]),
-			newMode: string(parts[1]),
-			oldOID:  string(parts[2]),
-			newOID:  string(parts[3]),
-			status:  parts[4][0],
-			path:    string(fields[i+1]),
-		})
+		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+func parseDiffTreeEntry(meta, name []byte) (diffTreeEntry, error) {
+	parts := bytes.Fields(meta)
+	if len(parts) != 5 || !shaRule.Match(parts[2]) || !shaRule.Match(parts[3]) || len(parts[4]) == 0 {
+		return diffTreeEntry{}, fmt.Errorf("git diff-tree returned an unread header")
+	}
+	if parts[4][0] == 'R' || parts[4][0] == 'C' {
+		return diffTreeEntry{}, fmt.Errorf("git diff-tree returned an unexpected rename/copy status")
+	}
+	if len(name) == 0 {
+		return diffTreeEntry{}, fmt.Errorf("git diff-tree returned an empty path")
+	}
+	return diffTreeEntry{
+		oldMode: string(parts[0]),
+		newMode: string(parts[1]),
+		oldOID:  string(parts[2]),
+		newOID:  string(parts[3]),
+		status:  parts[4][0],
+		path:    string(name),
+	}, nil
 }
 
 func (g *gitRunner) diffTreeRaw(ctx context.Context, oldTree, newTree string) ([]diffTreeEntry, error) {
@@ -628,34 +692,38 @@ func hasDisallowedStatus(entries []diffTreeEntry) bool {
 	return false
 }
 
-func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, change string) (*diffSummary, error) {
-	key := changeDiffKey{parent: parent, change: change}
+func (r *repository) changeDiff(ctx context.Context, g *gitRunner, parent, tree string) (*diffSummary, error) {
+	key := changeDiffKey{parent: parent, tree: tree}
 	return r.changeDiffs.get(ctx, key, func() (*diffSummary, error) {
-		entries, err := g.diffTreeRaw(ctx, parent, change)
+		entries, err := g.diffTreeRaw(ctx, parent, tree)
 		if err != nil {
 			return nil, err
 		}
-		summary := &diffSummary{eligible: true, entries: entries, dirs: make(map[string]bool)}
-		for _, e := range entries {
-			addAncestorDirs(summary.dirs, e.path)
-			if base := path.Base(e.path); base == ".gitattributes" || base == ".gitmodules" {
-				summary.eligible = false
-			}
-			switch e.status {
-			case 'M':
-				if e.oldMode != e.newMode || !isPlainFileMode(e.oldMode) {
-					summary.eligible = false
-				}
-			case 'A':
-				if !isPlainFileMode(e.newMode) {
-					summary.eligible = false
-				}
-			default:
-				summary.eligible = false
-			}
-		}
-		return summary, nil
+		return summarizeDiff(entries), nil
 	})
+}
+
+func summarizeDiff(entries []diffTreeEntry) *diffSummary {
+	summary := &diffSummary{eligible: true, entries: entries, dirs: make(map[string]bool)}
+	for _, e := range entries {
+		addAncestorDirs(summary.dirs, e.path)
+		if base := path.Base(e.path); base == ".gitattributes" || base == ".gitmodules" {
+			summary.eligible = false
+		}
+		switch e.status {
+		case 'M':
+			if e.oldMode != e.newMode || !isPlainFileMode(e.oldMode) {
+				summary.eligible = false
+			}
+		case 'A':
+			if !isPlainFileMode(e.newMode) {
+				summary.eligible = false
+			}
+		default:
+			summary.eligible = false
+		}
+	}
+	return summary
 }
 
 func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, protected string) (*protSummary, error) {
@@ -682,12 +750,14 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 			return &protSummary{eligible: false}, nil
 		}
 
-		dp, err := g.diffTreeRaw(ctx, mb, parent)
-		if err != nil {
-			return nil, err
-		}
-		if hasDisallowedStatus(dp) {
-			return &protSummary{eligible: false}, nil
+		if mb != parent {
+			dp, err := r.changeDiff(ctx, g, mb, parent)
+			if err != nil {
+				return nil, err
+			}
+			if hasDisallowedStatus(dp.entries) {
+				return &protSummary{eligible: false}, nil
+			}
 		}
 
 		b, err := r.beforeStep(ctx, g, parent, protected)

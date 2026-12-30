@@ -209,10 +209,14 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 				select {
 				case errWait = <-waited:
 				case <-time.After(pastBound):
-					_ = holder.Commit(ctx)
-					errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
-					t.Fatalf("the wait did not end within %s after queuing under the transaction's own %s bound (answered %v after the holder let go): %s lifted the transaction's bound",
-						pastBound, ownBound, errWait, wait.name)
+					select {
+					case errWait = <-waited:
+					default:
+						_ = holder.Commit(ctx)
+						errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
+						t.Fatalf("the wait did not end within %s after queuing under the transaction's own %s bound (answered %v after the holder let go): %s lifted the transaction's bound",
+							pastBound, ownBound, errWait, wait.name)
+					}
 				}
 			}
 			elapsed := time.Since(began)
@@ -570,9 +574,13 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 		select {
 		case errWait = <-waited:
 		case <-time.After(pastBound):
-			_ = holder.Commit(ctx)
-			errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
-			t.Fatalf("the wait did not end within %s under the transaction's own %s bound (answered %v after release)", pastBound, ownBound, errWait)
+			select {
+			case errWait = <-waited:
+			default:
+				_ = holder.Commit(ctx)
+				errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
+				t.Fatalf("the wait did not end within %s under the transaction's own %s bound (answered %v after release)", pastBound, ownBound, errWait)
+			}
 		}
 	}
 	elapsed := time.Since(began)

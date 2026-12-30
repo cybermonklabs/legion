@@ -115,7 +115,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34WorkflowTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	recordOutboxWrites(t, pool)
 
 	stepsOf := func(tasks ...string) []string {
@@ -295,10 +295,6 @@ func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer,
 	}
 }
 
-// A task that began under legion-v34.1.0, waiting for a join nobody prepares, is preserved by the
-// upgrade: it keeps its saved start, runs its own step across every boot, and the architect is told
-// nothing. The upgrade preserves a running agent's attempt (R20), so no reading of the records makes
-// it stop.
 func TestABegunTaskWaitingForAJoinIsPreservedAcrossTheUpgrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []joinedCase{
@@ -381,8 +377,6 @@ type joinedRow struct {
 	generation int64
 }
 
-// openRow is the shape where the store already holds one open row of the task, with a head, at the
-// issue's generation: those cases make no lookup, and every other shape makes one.
 func (p joinedPull) openRow() bool {
 	switch p {
 	case pullRow, pullRowAndSaved40, pullSeveralRows:
@@ -391,9 +385,6 @@ func (p joinedPull) openRow() bool {
 	return false
 }
 
-// rowsOf gives the pull request rows the store holds for d before the first boot.
-// byNumber gives the fake the state and head of each row the store holds, so that a read of one by
-// number answers what the store says, and a number no case seeded answers as open.
 func (rows joinedRows) byNumber() map[int]joinedRow {
 	named := map[int]joinedRow{}
 	for _, row := range rows {
@@ -417,15 +408,11 @@ func (p joinedPull) rowsOf() joinedRows {
 	case pullHeadless:
 		return joinedRows{{47, record.PullRequestOpen, "", 1}}
 	case pullMergedHidesOpen:
-		// The store holds d's merged pull request as its own and no open one, so the lookup discovers
-		// #47 on GitHub. The task-wide selector prefers the merged-as-own row over the one just
-		// recorded, which is why the daemon reads the recorded row back by its number.
 		return joinedRows{{39, record.PullRequestMerged, mergedPullHead, 1}}
 	}
 	return nil
 }
 
-// startsOn gives the number the case's task must start on, or zero where it must stop.
 func (p joinedPull) startsOn() int {
 	switch p {
 	case pullSeveralRows, pullEarlierGeneration:
@@ -491,9 +478,6 @@ func (g *joinedGitHub) fault(format string, args ...any) {
 	}
 }
 
-// joinedPaths holds every path shape the daemon legitimately reads while a case runs: the ones its
-// prepared check makes, and the ones the reviewer's own run makes once it starts. A path outside it
-// is a fault, so a check that reaches GitHub by a way the case does not describe fails the case.
 var joinedPaths = []*regexp.Regexp{
 	regexp.MustCompile(`^$`),
 	regexp.MustCompile(`^compare/[^/]+$`),
@@ -595,15 +579,11 @@ func (g *joinedGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		owner, branch, _ := strings.Cut(query.Get("head"), ":")
 		if owner != strings.Split(g.repo, "/")[0] || query.Get("state") != "open" {
-			// The filter's owner is the one the serving repository has. A listing under the old owner of
-			// a transferred repository lists nothing on GitHub, which is the fault item 5 names.
 			g.fault("pull requests on %s: %s", repo, r.URL.RawQuery)
 			notFound()
 			return
 		}
 		if branch != g.branchOf() {
-			// another branch of the same issue: the daemon reads those while a case runs, and the
-			// case describes none of them, so the answer is empty and nothing is counted.
 			_, _ = io.WriteString(w, "[]")
 			return
 		}
@@ -661,9 +641,6 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 	get("/repos/" + startedAgainRepo + "/compare/" + inputRHead + "..." + joinedPullHead + "?per_page=1")
 	send(http.MethodPost, "/repos/"+startedAgainRepo+"/git/refs")
-	// Another branch of the same repository is read while a case runs, by the architect's own task and
-	// by the reviewer once it starts, so the fake answers it empty and counts neither a fault nor a
-	// lookup of d's branch.
 	get("/repos/" + startedAgainRepo + "/pulls?head=acme:task-other&state=open")
 	if looked, _, faults := github.read(); len(faults) != 0 || len(looked) != 0 {
 		t.Fatalf("a listing of another branch recorded faults %q and lookups %q, want neither", faults, looked)
@@ -693,12 +670,7 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// joinedWayBack runs the ways back of the two migrations whose rows this fixture holds, on the store
-// the boot just upgraded, and then migrates it forward again. It is the rollback of these two
-// migrations, not a return to legion-v34.1.0: the store also carries 20261224034600, 20261224053600
-// and 20261224055525, whose ways back it does not run, and none of the three touches the tables it
-// reads.
-func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
+func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot, writeMarksBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
 	simple := pgx.QueryExecModeSimpleProtocol
@@ -710,6 +682,12 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	}
 	if got := kept(); !slices.Equal(got, []string{"1 1 0"}) {
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
+	}
+	for id, mark := range writeMarksBeforeBoot {
+		if got := textRows(t, pool, `select write_mark::text from task_branch_rows_removed where issue = $1 and id = $2::bigint
+			union all select write_mark::text from daemon_task_writes_removed where issue = $1 and id = $2::bigint`, key, id); !slices.Equal(got, []string{mark}) {
+			t.Fatalf("the archived write mark of queued row %s = %q, want the mark the fixture queued, %q", id, got, mark)
+		}
 	}
 	all, err := migrations.All()
 	if err != nil {
@@ -733,7 +711,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		}
 	}
 	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+		if got := textRows(t, pool, `select (to_jsonb(o) - 'write_mark')::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued, %q", id, got, whole)
 		}
 	}
@@ -752,6 +730,24 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		join pull_requests p on p.issue = t.issue and p.number = 47
 		where t.issue = $1 and t.generation = 1 and t.task = 'd'`, key); !slices.Equal(got, []string{"running " + startedAgainRepo + " 47"}) {
 		t.Fatalf("after the way back and the second forward run task d and its pull request = %q, want it running on %s#47 as the boot left it", got, startedAgainRepo)
+	}
+}
+
+func seedV34WorkflowTree(t *testing.T, st *store.Store, project string, root record.Issue) {
+	t.Helper()
+	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		batch := &pgx.Batch{}
+		batch.Queue(`insert into issues (key, tree, project, title, phase, generation, status, rank,
+			last_dispatch_seq, handed_over, dispatch_status, repo, default_branch, github_repo)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			root.Key, root.Tree, root.Project, root.Title, string(root.Phase), int64(root.Generation), root.Status, root.Rank,
+			root.LastDispatchSeq, root.HandedOver, root.DispatchStatus, root.Repo, root.DefaultBranch, root.GitHubRepo)
+		batch.Queue(`insert into slots (issue, index, admitted_at) values ($1, 0, now())`, root.Key)
+		batch.Queue(`insert into tree_lifecycles (project, tree, epoch, authority)
+			values ($1, $2, 1, 'workflow')`, project, root.Tree)
+		return tx.SendBatch(ctx, batch).Close()
+	}); err != nil {
+		t.Fatalf("record the tree of %s in legion-v34.1.0's columns: %v", root.Key, err)
 	}
 }
 
@@ -881,15 +877,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		if !c.rollback {
 			return nil
 		}
-		// A second queued writer row, of the kind 20261224031636 archives: d's task_branch row above is
-		// archived by 20261224031758 instead, since d has no implementation step.
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('issue_branch', $1, '{"generation":1,"attempt":1}'::jsonb, 0, now(), '')`, key)
 		return err
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34WorkflowTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
@@ -906,13 +900,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
+			if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
+				values ($1, 1, $2, false)`, key, taskBranch); err != nil {
 				return err
 			}
-			d, _ := stored.TaskOf("d")
-			branch, err := records.AssignTaskBranch(ctx, tx, d.ID)
-			if err != nil {
+			var branch string
+			if err := tx.QueryRow(ctx, `update plan_tasks set branch = $2
+				where issue = $1 and generation = 1 and task = 'd' returning branch`, key, taskBranch).Scan(&branch); err != nil {
 				return err
 			}
 			if branch != taskBranch {
@@ -938,18 +932,19 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
+	queuedWriteMarks := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o::text) from outbox o where issue = $1 order by id`, key) {
-			id, whole, _ := strings.Cut(row, " ")
-			queuedBeforeBoot[id] = whole
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, o.write_mark::text, (to_jsonb(o) - 'write_mark')::text)
+			from outbox o where issue = $1 order by id`, key) {
+			id, rest, _ := strings.Cut(row, " ")
+			mark, whole, _ := strings.Cut(rest, " ")
+			queuedBeforeBoot[id], queuedWriteMarks[id] = whole, mark
 		}
 		if len(queuedBeforeBoot) != 2 {
 			t.Fatalf("the fixture queued %d writer rows, want two: d's task_branch row and the issue_branch row", len(queuedBeforeBoot))
 		}
 	}
 
-	// Every task-stopped notice the architect receives counts, whatever its words: a check keyed on a
-	// sentence nothing writes could not fail.
 	received := func() int {
 		t.Helper()
 		n := 0
@@ -1033,9 +1028,6 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			where issue = $1 and task = 'd' order by starts desc limit 1`, key); !slices.Equal(got, []string{fmt.Sprintf("true %s %d", startedAgainRepo, c.pull.startsOn())}) {
 			t.Fatalf("d's reviewer run was given the pull request %q, want %s#%d, the one whose head the daemon checked", got, startedAgainRepo, c.pull.startsOn())
 		}
-		// The task-wide selector prefers a merged-as-own row (store_pull_request_readers.go:70-75), so
-		// where the case seeds one the row the boot recorded is read by its own number instead, which is
-		// the read the daemon itself now makes.
 		var own *record.PullRequest
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if c.pull == pullMergedHidesOpen {
@@ -1057,7 +1049,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			t.Fatalf("d's own pull request after the first boot = %+v, want #%d open at %s on %s", own, c.pull.startsOn(), joinedPullHead, dBranch())
 		}
 		if c.rollback {
-			joinedWayBack(t, ctx, st, key, queuedBeforeBoot)
+			joinedWayBack(t, ctx, st, key, queuedBeforeBoot, queuedWriteMarks)
 		}
 		if c.first {
 			text := textRows(t, pool, `select entry_task from step_starts where issue = $1 and task = 'd' order by starts desc limit 1`, key)
@@ -1106,11 +1098,6 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running"}) {
 			t.Fatalf("task d stands %q after boot %d, want running: every boot preserves it", got, boot)
 		}
-		// The records keep the task and its start; the launch itself is not asserted here. In this
-		// fixture the launcher never attempts a reviewer whose task has no prepared pull request (its
-		// log holds no launch line at all), while the same fixture launches it once where a prepared
-		// pull request is found, which the prepared test asserts. Nothing in this change touches the
-		// launcher.
 		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
 			t.Fatalf("d's reviewer was launched %d times through boot %d, want none here: its task has no prepared pull request", len(launched), boot)
 		}

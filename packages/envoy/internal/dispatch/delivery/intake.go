@@ -52,8 +52,6 @@ import (
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-
 // IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
@@ -89,7 +87,6 @@ type Intake struct {
 	pushes            PushImports
 	settings          *SettingsCache
 	attributor        *Attributor
-	headCommits       headCommitMessages
 	ciResults         *CIResults
 	records           heldRecordWatch
 	mergedHeadRecords CIRecords
@@ -616,16 +613,23 @@ type pullRequestWriter struct {
 	events            *events.Broker
 	attributor        *Attributor
 	clock             pageClock
+	deadlines         deadlineClock
 	log               *slog.Logger
-	headCommits       *headCommitMessages
 	mergedHeadRecords CIRecords
 	historyBound      func(context.Context) (context.Context, context.CancelFunc)
+}
+
+// deadlineClock is the clock a writer's contexts end by, which bounds its commit read
+// (pullRequestWriter.boundCommitRead).
+type deadlineClock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (in *Intake) pullRequestWriter() pullRequestWriter {
 	return pullRequestWriter{
 		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
-		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+		clock: in.clock, deadlines: in.clock, log: in.tuning.log, mergedHeadRecords: in.mergedHeadRecords,
 		historyBound: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
 		},
@@ -818,6 +822,24 @@ const comparePageSize = 250
 const maxHistoryCommits = 10_000
 
 const commitPageLimit = 16 << 20
+
+// commitHead is the head a commit read is filed under: its commit, its base branch, whether the
+// pull request is merged, and where the base came from. A commit list names no base, so a head
+// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
+// carries it (baseEvent) files no keys at all.
+type commitHead struct {
+	sha, base string
+	merged    bool
+	baseRead  bool
+	baseEvent bool
+}
+
+var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
+
+func (at commitHead) proves(list githubapp.CommitList) bool {
+	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
+		list.Pages == 1 && list.Last == at.sha
+}
 
 func sessionTrailers(messages []string) []string {
 	sessions := distinct.New()

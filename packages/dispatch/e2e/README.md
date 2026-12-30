@@ -164,6 +164,9 @@ A later recorded version does not prove that an earlier one ran, since migration
 An existing listed table is always included, even when its creating version is not recorded.
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
+`navigateInApp` (`e2e/sends.ts`) keeps the loaded document and gives each history entry its own React Router key and index.
+Navigation-aware dialogs therefore observe the same distinct locations as they do through the app's links.
+
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
@@ -387,13 +390,13 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 `DISPATCH_E2E_PG_IMAGE` names the image digest to run. `DISPATCH_E2E_PG_BIN` names a directory containing
 `initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
 stack refuses to start when neither variable is set.
-Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
-stack starts from a copy of one template cluster. When the run names its server
-in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
-server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
-migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
+Each stack's data lives in its own `worker-<i>` directory under the run's own temporary directory and goes with the run.
+With `DISPATCH_E2E_PG_BIN`, each stack starts from a copy of one template cluster.
+When the run names its server in `DISPATCH_E2E_SERVER_BIN`, the template takes that server's `migrate` (`e2e/migrate-database.sh`) with A's web dist before it is copied, unless the run supplies the matching declared build fixture described below.
+That `migrate` publishes A's web assets into the template.
+In two-process mode the template is migrated only while B runs that same server binary; B may serve another web build, whose assets B publishes at its own boot.
+A run with a separate B server binary (`DISPATCH_E2E_BINARY_B`), or an IAP pair, migrates at each server's boot.
+Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -409,14 +412,12 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   bun run e2e -- --workers 4
 ```
 
-`DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
-and start the server with that library preloaded: while `stalled` exists in the
-directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
-has stopped answering. The harness makes the directory readable by every user
-and mounts all of it into a container, so it refuses one that holds anything
-but an earlier build's files, and one whose path holds any whitespace or a
-colon: the loader's `LD_PRELOAD` splits on a space and a colon.
+`DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not exist yet, makes either provider prepare `fsync-stall.so` there and start the server with that library preloaded.
+Bazel's dashboard actions supply the library through `DISPATCH_E2E_PG_STALL_LIBRARY`; the provider copies those immutable bytes into its private directory.
+Without a supplied library, the provider builds `e2e/fsync-stall.c` there with `cc`.
+A supplied library that cannot be read fails setup rather than falling back to compilation.
+While `stalled` exists in the directory, every `fsync` and `fdatasync` of the server waits, as on a disk that has stopped answering.
+The harness makes the directory readable by every user and mounts all of it into a container, so it refuses one that holds anything but an earlier build's files, and one whose path holds any whitespace or a colon: the loader's `LD_PRELOAD` splits on a space and a colon.
 `e2e/read-marker-disk-stall.multiprocess.e2e.ts` stalls it so. Without the
 variable it is skipped, in an agent's shell too, which sets `CI`; on GitHub
 Actions (`GITHUB_ACTIONS=true`) it fails naming the variable
@@ -509,7 +510,33 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 ```
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
+Each phase stages its specs and their real-stack import closure through `:e2e_multiprocess_<phase>_closure`, using the same overlay rule as the numbered browser groups.
+The closure starts at the unchanged `e2e/playwright.config.ts`, its global hooks and reporters, the harness listener modules and the phase's specs; the two-builds phases also walk `e2e/tools/retention-pair.ts`, which their shell command executes by path.
+Shell listeners, their account-token files, migration sources and other by-path reads are declared in `e2e/browser-reads.bzl`.
+The dashboard phases keep `e2e/multiprocess-shard-weights.json`, and the two-builds phases keep `e2e/shard-weights.json` for the reporter's default table.
+The frozen install, workspace-package sources and contracts' built `dist/` remain declared inputs.
+The generated contracts API modules are type-only exports, so these runtime targets use the source-closure overlay rather than the API-generation overlay.
+The web build, server binaries, native preload libraries, PostgreSQL archive and previous release keep their existing runfile-only paths; writable workspaces and database copies remain private to each action.
+
 The dashboard tests set up the disk stall that the read-mark test needs.
+The dashboard, `define-recovery`, `define-repeated-recovery` and `two_builds_*` actions declare `:layout_postgres_template`, the stopped-cluster fixture that the layout shards use.
+Its build action takes the exact `:web_dist`, `//packages/envoy:dispatch_e2e_binaries` (including the server and its connection-budget program), PostgreSQL distribution and extensions, pinned locale data, builder, migration script and harness settings source as inputs.
+The builder creates a fresh UTF-8 database with `C.UTF-8`, the harness's PostgreSQL settings and connection budget, creates `vector`, and runs that server's real `migrate` before a successful fast stop and archive.
+The migration uses the same `e2e/migrate-database.sh` settings as cold preparation, with `DISPATCH_PARENT_STATUS_RULE_PROJECTS` empty.
+No scenario seed or test-run output supplies the fixture.
+
+Normal global setup passes an eligible declared archive through the existing `startStacks` database-template option.
+The Define actions enable neither dashboard nor layout-shard mode, and do not defer setup until sharding.
+The selector requires the declared native PostgreSQL binaries, the exact declared server and A web paths, no separate B server binary or IAP identity, an empty parent-status rule setting and `C.UTF-8` in each of the six locale categories.
+The fixture and its consumers declare the same Bazel server and A web outputs, whose compiled bytes are tracked inputs, not arbitrary directories with matching names.
+Using the same server binary does not require both processes to serve the same web build.
+Other locales, changed server or A web paths, a nonempty `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, a historical B server binary, IAP, a developer run with no archive and the container provider keep cold preparation.
+The layout route keeps its declared `C.UTF-8` archive regardless of the caller's locale, as its builder defines the cluster locale.
+Only a restored cluster's PostgreSQL receives the fixture's pinned locale directory.
+Each worker extracts the archive directly into its own fresh `worker-<i>/pgdata` before new PostgreSQL and Dispatch processes and all original fakes and proxies start.
+Only the dashboard actions declare the disk-stall library and prepare its private marker directory.
+Their existing disk-stall preparation runs before either archive restoration or cold initialization, so PostgreSQL preloads the private library on either route.
+Every scenario keeps its existing reset and browser-state rules.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -597,8 +624,14 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+The `e2e_multiprocess_two_builds_*` targets run the same current server binary for A and B, with A's current web build and the declared previous release's distinct web build for B.
+The PostgreSQL fixture prepublishes A's assets through the real server's `migrate`.
+A calls `Publish` at its actual boot, finds every file already linked, renews `last_started_at` and writes no asset bytes.
+B publishes its actual previous-release web bundle at its actual boot, not in the fixture build.
+These browser rows test serving and retention, not first publication.
+The Go regression `TestDashboardRestartOnTheSameBuildWritesNoAssetBytes` in `//packages/envoy/cmd/dispatch:dispatch_multiprocess_test` starts on a cold database and checks that the first boot writes every asset before a restart writes none.
+Each browser action starts real servers over its own private PostgreSQL copy.
+To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -875,9 +908,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 ### Lists of options
 
-`e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.
+`e2e/table-controls-interactions.e2e.ts` generates five independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, and Issue properties and Settings.
 Each test keeps `@webkit` and the file's Chromium selection; its narrow viewport is part of the test, not an `iphone` project row.
-The 24 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 50 case-viewport combinations per browser.
+The 22 single-pick descriptors and the Edit priorities multi-pick body run at both widths, giving 46 case-viewport combinations per browser.
 Each test seeds once through `seedPickLists(group)`, which writes only what that group's lists read, then reads its group at 1440x900 and 390x664, with `step` 0 and 1.
 Each viewport starts with `page.goto("/")`, because an in-app route change keeps the shell's open dialogs, including Search.
 Reaches within a viewport retain in-app route changes to avoid extra page loads.
@@ -1065,7 +1098,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 
 `e2e/playwright.config.ts` declares the projects.
 In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
-Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
+Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
 `push.e2e.ts` checks that a signed-in page has no service worker before opt-in, then checks opt-in, delivery and taps.
@@ -1159,8 +1192,7 @@ for a download address it holds. WebKit writes each space of the name it reads f
 as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
-phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
-and `e2e/delivery-live.e2e.ts`, the rows of
+phone-layout rows of `e2e/agent-view.e2e.ts` and `e2e/agent-view-settings.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
 the phone
@@ -1387,16 +1419,6 @@ named a row that was never going to run; the tag lets the project that owns the 
 Playwright reads an array of patterns as OR, so a phone project names both tags and takes a row
 carrying either.
 
-`webkitPhoneDeliveryRow`:
-`delivery-live.e2e.ts`'s one phone row, which `webkit-iphone` owns by itself: it carries no
-`@phone`, since the Chromium phone project never ran it, and no `@phone-only` would say that
-either - that tag would hand it to `iphone`. `chromium` is the only other project the file
-reaches. Both projects name this constant: `webkit-iphone`'s `grep` selects the row by it,
-and `chromium`'s `grepInvert` drops the row by it. The fragment is written here once, so a
-title edit changes both projects together. A second copy of it could miss such an edit and
-leave the row in `chromium`, where its phone assertions fail at the desktop width rather
-than passing unseen.
-
 `signInSpecs`:
 The one sign-in spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign
 people in through the dev OIDC issuer alone: it runs only then, and every other multiprocess
@@ -1550,9 +1572,8 @@ spec in this directory, so the ignore is what keeps this file to its own two pro
 Every project that runs as wide as the run's own workers.
 
 `chromium`:
-The desktop half of the pair: every row of the suite except the three kinds this project is
-not the one for. A `@phone-only` row has no desktop case to make, the one row of
-`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
+The desktop half of the pair: every row of the suite except the two kinds this project is
+not the one for. A `@phone-only` row has no desktop case to make, and a row whose claim is a
 delivery the outbox makes over a bus is in a file of its own that this project's
 `testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
 
@@ -1656,20 +1677,18 @@ Unpin holds the focus hands the focus into no other card, whose card the Pinned 
 away, its row that a date the reader gives the search bar's Updated since is their press,
 whose box the date takes away, its row that a Snooze pick in the reading column's head
 takes none of the reader's next keys as text, whose Snooze the snoozed row takes away, its
-row that clear brush window pressed with the Window control scrolled out of sight scrolls
-the Delivery page nothing, whose button the cleared brush takes away and whose landing each
-engine scrolls into view its own way, its row that a bulk Dismiss deep in the Inbox's list
-hands the focus to the row now at the marked row's place in sight, whose bar and rows the
+row that a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked
+row's place in sight, whose bar and rows the
 Dismiss takes away, its row that a bulk action that takes the marked rows out of the project
 List's view hands the focus to the row now at their place, whose bar and rows the action
 takes away, its row that Unpin on a pinned agent keeps the keyboard focus on a control in
 sight, whose row the unpin moves to its new place, its row that a thread's Dismiss in the
 Inbox's list scrolls nothing, and its row that the same Dismiss at 1440 leaves a reading
-column that can scroll where it stood, whose row the Dismiss takes away, its five rows that a control
+column that can scroll where it stood, whose row the Dismiss takes away, its four rows that a control
 held under the reader's press keeps the keyboard focus - the Inbox's Decline dialog, a
-references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unfollow and
-Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
-dialog - which a native `disabled` takes the focus from, its row that offline, Take out
+references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, and Unfollow and
+Unsubscribe on an Inbox card's recipients - which a native `disabled` takes the focus from, its
+row that offline, Take out
 of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
 and rows the action takes away and whose frames each engine paces its own way, its row
 that an epic group's Merge hands the focus to the Epic actions of the heading line now at
@@ -1797,8 +1816,8 @@ after the Inbox bar's Snooze lands with the pointer travelling the list's box sc
 nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
 Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
 The same rounds pinned rows whose claim is a count or a notice drawn from what a read has
-answered - the Delivery page's Filter panel and session-groups editor, the Inbox's Type list
-and a card's Reaches, and the project List's Claimed by and header filters with the agent list
+answered - the Inbox's Type list and a card's Reaches, and the project List's Claimed by and
+header filters with the agent list
 held, refused, polled or refilling: each failed in Chromium as in this engine, and no engine
 decides when a read has answered, so they run in Chromium alone.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
@@ -1869,9 +1888,6 @@ This project keeps its file `testMatch` and its title `grep` rather than an engi
 titles select only those rows. Playwright reads an array of regexes as OR
 (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
 in `webkit-iphone`'s `grep` (`e2e/playwright.config.ts`) would widen the project rather than narrow it.
-One of those rows, `delivery-live.e2e.ts`'s phone row, is this project's alone, and
-`chromium` inverts it. Both name `webkitPhoneDeliveryRow`, the one place that title
-fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the row is this project's.
 
 `firefox`:
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
@@ -1992,9 +2008,8 @@ unnamed Tab stop"),
 call's arguments that stream in past their box are a Tab stop with a name"),
 `issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
 `inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
-name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
-"the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
-makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+name"), `issue-page-j.e2e.ts` ("the Outline sheet list makes no unnamed Tab stop"),
+`margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
 box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
 list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
 unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
@@ -2315,13 +2330,11 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
-`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+Bazel supplies the library every Chromium preloads (`projects` below) as a declared shared-library input, built with the pinned C toolchain.
+The browser wrappers pass its runfiles path through `DISPATCH_E2E_CHROMIUM_NETLINK`, so global setup checks readability without compiling it in each test action.
+The teardown does not remove a supplied library.
+Without a supplied library, native runs build it with `cc` in a private temporary directory and remove it at teardown; a machine without `cc` fails there.
+`e2e/visual-run.sh` builds the library on the host for its Docker route, since the pinned Playwright image has no `cc`, and mounts it read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

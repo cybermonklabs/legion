@@ -9,6 +9,14 @@ body: |-
   ends at the head; a history GitHub counts at its cap of 10,000 is never whole. A pull request's
   head written after a history read that failed is stored with its credit incomplete, unless the
   commit keys of an earlier whole read at the same head and base branch stand in for that history.
+  A short commit list that cannot prove a pinned head falls back to that head's complete
+  comparison, without treating commits from a moved head as evidence. Transient failures
+  of an open head remain eligible for a later read.
+  Request-local history reads now share refresh and discovery work when the captured pull-request
+  payload proves they name the same history, including when discovery omits the base commit and the
+  history is still being read. Different explicit bases, attribution proofs and repository-token
+  routes stay separate. A head write stores its input digest in its existing upsert, without a
+  second update.
 
   A results read that names no commit no longer trusts a credit a commit history could change
   unless a whole read proved it: it can read such a pull request again, and where it does not
@@ -82,16 +90,17 @@ body: |-
   complete, and a not-known line can name the earlier read its cause rests on
   (`docs/site/src/content/docs/dispatch/server/access-log.md`).
 
-  Migration `20261224055602` adds the mark a complete write of a pull request's head now stores
+  Migration `20261226211205` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, any write of an older build that
   carries a pull request's facts takes the mark away, an edit of the body alone included, since the
   row stores no body; that release's stamps, and this build's stamps and unread marks, keep it. An
   older build's write that stores such a row complete with no mark is stored incomplete. A credit
   from a branch, an external link or a GitHub issue citation proves the pull request only where the
-  write that stored it completed, and the one-time update raises no incomplete row of such a source
-  to rule 20. The delivery reconcile retries these rows after transient failures,
-  including merged parent pull requests through their forks. Migration `20261224055605` stores on
+  write that stored it completed. Migration `20261226211209` caps unmarked incomplete open and
+  merged rows at rule 18 and adds the title-aware facts trigger.
+  The delivery reconcile retries these rows after transient failures,
+  including merged parent pull requests through their forks. Migration `20261226211208` stores on
   each head row when the reconcile's last read of it failed, or left it unread because GitHub did
   not answer its history, written only on the row as the pass listed it or as that read left it,
   and the parent pull requests step and both terms of the head pass list such rows after every row
@@ -105,16 +114,66 @@ body: |-
   so a results read can retry it before the parent's hourly background read without treating it
   as a refusal. A refusal of the history, pull request or repository can end that retry without
   proving the credit. A previous-release write at rule 18 is not selected again solely by
-  that release's rule arm. Neither the up files of the migrations `20261224055601` to
-  `20261224055605` nor a
+  that release's rule arm. Neither the up files of migrations `20261226211204` through
+  `20261226211209` nor a
   trigger their writes fire sets a row's `checked_at` or `read_via`, so a build's recovery of
   unread rows and its hourly read of open parent pull requests still find their rows during a
   rolling deploy or an image rollback. On a lasting rollback the down files offer incomplete rows
   of at-risk sources to the earlier release's reconcile and clear the read time of incomplete merged
   parent rows. Applying the migrations again offers open or merged rows of history-dependent
   sources that this build had proved to its reconcile by making them incomplete below its rule.
-  Migration `20261224055604` records the read that left an incomplete row or last stamped it, with
+  Migration `20261226211207` records the read that left an incomplete row or last stamped it, with
   that read's error and time. An older build's write can clear that record.
+  Merge-window snapshots evaluate the repository's served CI projection once per statement,
+  keeping the same freshness checks and current-head match without repeatedly rebuilding that
+  projection for each open pull request when PostgreSQL underestimates the head count.
+  The mixed telemetry view/migration owner restores its declared schema for view cases and
+  starts empty for migration proofs, keeping all four cold chains, the nonzero per-version
+  insert oracle and the existing owner deadline.
+  Archive-backed browser workers extract their stopped PostgreSQL cluster directly into each
+  private data directory instead of extracting a template and copying the whole cluster again.
+  The conflict worker retains each actual landing's parent and tree and creates its deterministic
+  squash commit only when a stacked parent or ancestry-dependent comparison needs it.
+  Required commit creation still propagates errors and can retry after failure or cancellation.
+  A request's independent unstacked landing and exact-diff preparation now shares Git processes
+  in cohorts no larger than worker capacity, releasing its slot and generation lease between
+  cohorts without changing its answer sub-batches.
+  Ready sub-batches can answer before later diffs finish; concurrent readers join the same memo
+  flights, and generation changes force ordinary recomputation rather than reuse released objects.
+  Old-base requests share successful ancestry reads for the same directed commit pair within
+  the repository generation; negative reads, errors and cancellations remain retryable.
+  Exact-diff cohorts share successful immutable parent-tree resolutions within that generation,
+  and protected comparisons share directed merge-base-to-parent diffs rather than reading the
+  same pair for each protected head. Missing objects, malformed responses, failures and
+  cancellation remain retryable.
+  Concurrent missing-commit fetches can share a capacity-bounded snapshot only with identical
+  credentials, proxy route and object format. Cancellation releases queued credentials, and a
+  failed combined fetch leaves each live caller one independent exact attempt.
+  The Inbox-reader seed leaves already-empty approval options untouched, preserving settled block
+  indexes and avoiding a new search-index queue entry for an unchanged field.
+  Browser proof navigation gives each in-app history entry a distinct router key and index, so an
+  open dialog observes navigation as it does through the application's links.
+  The down-file schema check runs ordinary rollbacks in one transaction, preserves file-owned
+  transactions, and runs concurrent index drops outside a transaction.
+  Delivery shards prepare their shared Git origin beside the database template rather than
+  making the first origin consumer wait for both builds in sequence.
+  The rollback schema walk parses each down file once and overlaps predecessor-template
+  preparation with earlier ranges, preserving each range's database and rollback checks.
+  Concurrent broker-migration fixtures give every opened store the test's migration deadline.
+  Benchmark and process fixtures set that deadline without importing environment-reading test
+  setup into their non-test helpers.
+  Merge-bot runtime fixtures provide each visible pull request's own successful CI independently
+  of staging CI and recorded Dispatch results.
+  Reference-convergence fixtures complete their real initial seed and drains before planting
+  old-rule edges, and rolling-schema controls receive both processes' writes before editing.
+  Conflict fixtures batch independent Git commits through fast-import while preserving each
+  graph, and large dependency fixtures refresh embedding statistics during bulk insertion.
+  Known-session read-window fixtures create their records through registration admission instead
+  of relying on an update to recreate an absent record.
+  Main-base migration witnesses reuse their already-loaded immutable migration metadata while
+  retaining the real base migration, upgrades, stored-record checks and fresh-schema comparison.
+  The issue-page frame check keeps its navigation behavior without requiring the removed Delivery
+  link in a fixed list of rail labels.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645

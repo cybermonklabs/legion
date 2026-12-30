@@ -60,21 +60,64 @@ Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child 
 
 The timeline history part (`telemetry_containers_8_test`) puts its own ClickHouse data in a private directory in `/dev/shm` when that memory filesystem has at least 256 MiB free and the launcher can write there.
 On other hosts it logs why it uses the test's disk directory instead.
-Both routes keep the replicated tables and file sync settings; other ClickHouse parts keep their existing storage.
+Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
+The health check follows the test directory's restore marker to the memory-backed data directory.
+An earlier marker cannot authorize a new restore.
+On fallback, the launcher replaces the old marker link with one for the fresh disk-backed runtime directory.
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
 
-`clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:state_migrated`, the directories of a server to which a build action, `telemetrytest/cmd/storestate`, applied the store's migrations, once for each set of migrations.
-`clickhouse_before_starting_state` does the same with the migrations older than one version.
-Each sets `TELEMETRY_CLICKHOUSE_STATE` and the concrete `TELEMETRY_CLICKHOUSE_SERVICE` it owns.
-Independent leases of a prebuilt service keep its declared snapshot's schema and migration history, but no table, user or other change from a preceding lease.
-The fixture holds one lease until its test cleanup ends; an overlapping direct or shared-store lease is refused before it can reset either server or streams.
-Later independent leases stop and start the owned single-server service through its controller, on the same endpoints and a fresh private copy of the snapshot.
-Each lease recreates the notification streams; `WithoutCI` leaves the CI stream absent.
-For a prebuilt service, `KeepStore` explicitly keeps the preceding ClickHouse state instead of restoring the snapshot, without keeping its NATS streams.
-`EmptyStore` instead resets ClickHouse to an empty schema with no migration history; a proof of applying every version uses it rather than inheriting already-recorded versions.
-The built state turns off `fsync_after_insert` and `fsync_part_directory`, which the migrations set on each of the store's tables so that production acknowledges only rows a crash keeps: no test of the state crashes its server, and on a build node whose disk other pods keep busy each of those syncs waits behind their writes.
-`clickhouse` starts an empty server, on which each test applies the migrations itself.
-Empty-server and two-replica fault restarts retain their data and never restore a snapshot.
+The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
+The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+`clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
+`TELEMETRY_CLICKHOUSE_STATE` marks the restored store, so `Migrate` skips migrations already applied.
+`TELEMETRY_CLICKHOUSE_SERVICE` names the concrete single-server service to restart for later independent leases.
+Independent leases of a prebuilt service keep its declared backup's schema and migration history, but no table, user or other change from a preceding lease.
+The fixture holds one lease until its test cleanup ends.
+It refuses an overlapping direct or shared-store lease before resetting either the server or its streams.
+Later independent leases stop and start the owned single-server service through its controller, on the same endpoints.
+Each launch restores the shared native backup into a fresh private runtime directory, using the timeline launcher's directory when supplied.
+The launcher links the health check's fixed restore-marker path to that runtime directory and publishes the marker only after restoration succeeds.
+The restarted lease waits for its owned service's restore-aware health check before changing the store or its streams.
+Each lease recreates the notification streams.
+`WithoutCI` leaves the CI stream absent.
+For a prebuilt service, `KeepStore` explicitly keeps the preceding ClickHouse state instead of restoring the backup, without keeping its NATS streams.
+`EmptyStore` instead resets ClickHouse to an empty schema with no migration history.
+A proof of applying every version uses `EmptyStore` rather than inheriting already-recorded versions.
+The four-case `telemetry_containers_2_test` uses the expanded migrated service for its view cases and explicit empty stores for its no-CI migration case and both runner leases.
+Its migration cases still apply four complete cold chains, and the two-runner control requires a nonzero version count before comparing one versus two completed INSERTs per version.
+The `clickhouse` service starts empty and each test applies its migrations.
+Empty-server and two-replica fault restarts retain their data and never restore a fixture backup.
+After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
+Production migrations keep the syncs that make acknowledged rows survive a crash.
+`state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
+The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
+The seeded write times come from their fixed read times.
+On Linux the fixture builder reserves its TCP ports until it exits, using the shared non-listening reservation.
+It keeps four endpoint ports and one interserver port for each of migration, restore and restart.
+ClickHouse can bind beside the reservations; an unrelated listener cannot take a port by binding normally or requesting port zero.
+Test services still receive their ports from the test runner.
+These outputs do not contain a server's data directory, stored password hashes or Keeper log.
+Each service restores its own replicated store and Keeper state before answering its health check.
+It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
+Merges can compact physical rows without losing logical data.
+The restorer resumes merges before publishing readiness.
+The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off.
+Tests that reset the database can then create enabled refresh views.
+A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
+The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
+After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
+It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
+For the GitHub aggregate states, the builder checks the winning timestamp in `last_report`.
+It compares the stored `last_leaving` state with two states weighted at the fence, using distinct flags: a winning stored weight at or after the fence prevents at least one of those flags from winning.
+Only `github_rate_stream_hours.first_previous_read_at` treats its exact `2105-12-31` representation of a missing previous read as non-time; the original nullable input is still scanned like any stored clock.
+It refuses stored types with declared timestamp fields it cannot inspect.
+It ignores views, aliases, and values synthesized for columns absent from a part.
+It cannot detect timestamps stored as text, numbers, or dynamically typed values, or values older than the cutoff.
+Before export, the builder checks the `events` database engine, UUID and Keeper path in the running server's system catalogues.
+It also checks the table UUID prefix.
+The database check does not certify which spellings the SQL rewriter recognizes or validate other Keeper state.
+Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.

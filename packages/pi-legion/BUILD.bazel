@@ -252,6 +252,7 @@ bun_output(
         "packages/pi-legion/test/prewarm-omp.ts",
     ],
     tools = ["//bazel/tools:omp"],
+    visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
 bun_test(

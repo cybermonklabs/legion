@@ -926,6 +926,10 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with window_checks as materialized (
+			select number, head_sha, settlement, unread
+			from pull_request_serving_window_checks where repo = $1
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
@@ -958,7 +962,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
-		left join pull_request_serving_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
+		left join window_checks c on c.number = h.number and c.head_sha = h.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 

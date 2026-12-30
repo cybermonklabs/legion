@@ -2,6 +2,11 @@ kind: Fixed
 body: |-
   The branch-reread test keeps the root's exact future goal timer while requiring every other
   outbox row to finish, instead of waiting for an open root's outbox to become empty.
+  Launcher credential refresh uses the running slot's namespaced GitHub directory or its explicit
+  configured directory, matching the child-start credential gate. A nonempty refresh with neither
+  root is refused instead of writing a relative role directory.
+  Project-release update-round tests use the existing settlement clock after observing the durable
+  stop refusal, so they exercise the configured stop grace without waiting it out in real time.
 time: 2026-12-26T05:50:00Z
 custom:
   Issue: pr11645

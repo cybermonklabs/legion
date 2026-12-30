@@ -377,24 +377,24 @@ function binariesProvider(
       );
     }
   }
-  const server: NodeJS.ProcessEnv =
-    stall === undefined ? process.env : { ...process.env, ...stall.environment };
+  const templateLocale =
+    templateArchive === undefined ? undefined : env.DISPATCH_E2E_PG_TEMPLATE_LOCALE_PATH;
+  const server: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...(templateLocale ? { LOCPATH: templateLocale } : {}),
+    ...stall?.environment,
+  };
   let template: Promise<string> | undefined;
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    if (templateArchive !== undefined) {
-      mkdirSync(data);
-      await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
-      return data;
-    }
+    await stall?.built();
     await execFileAsync(
       join(bin, "initdb"),
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
       { env: { ...process.env, TZ: "UTC" } }
     );
-    await stall?.built();
     await startCluster(
       bin,
       data,
@@ -432,11 +432,17 @@ function binariesProvider(
     name: `the Postgres binaries in ${bin}`,
     start: (index, signal) =>
       stackOf(signal, async (): Promise<StackDatabase> => {
-        template ??= makeTemplate(signal);
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        await execFileAsync("cp", ["-a", await template, data]);
+        if (templateArchive !== undefined) {
+          await stall?.built();
+          mkdirSync(data);
+          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+        } else {
+          template ??= makeTemplate(signal);
+          await execFileAsync("cp", ["-a", await template, data]);
+        }
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {

@@ -358,11 +358,7 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-          ],
+          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },

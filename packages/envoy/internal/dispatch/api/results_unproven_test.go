@@ -25,11 +25,12 @@ import (
 )
 
 var wholeCommitListDowns = []string{
-	"migrations/20261224055605_pull_request_heads_read_failed.down.sql",
-	"migrations/20261224055604_pull_request_incomplete_stamp.down.sql",
-	"migrations/20261224055603_delivery_pull_requests_whole_read.down.sql",
-	"migrations/20261224055602_pull_request_heads_whole_read.down.sql",
-	"migrations/20261224055601_commit_pull_reads_whole_answer.down.sql",
+	"migrations/20261226211209_pull_request_heads_whole_read_facts.down.sql",
+	"migrations/20261226211208_pull_request_heads_read_failed.down.sql",
+	"migrations/20261226211207_pull_request_incomplete_stamp.down.sql",
+	"migrations/20261226211206_delivery_pull_requests_whole_read.down.sql",
+	"migrations/20261226211205_pull_request_heads_whole_read.down.sql",
+	"migrations/20261226211204_commit_pull_reads_whole_answer.down.sql",
 }
 
 func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
@@ -41,7 +42,7 @@ func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 		}
 		for _, step := range pgmigrate.Statements(string(down)) {
 			if _, err := database.Pool.Exec(context.Background(), step); err != nil {
-				t.Fatalf("roll the schema back before 20261224055601: %s: %s: %v", name, step, err)
+				t.Fatalf("roll the schema back before 20261226211204: %s: %s: %v", name, step, err)
 			}
 		}
 	}

@@ -70,20 +70,15 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 	})
 }
 
-// drainBlockIndexes runs the block-index reconciliation until it owes nothing: no `scope` row of
-// the whole grammar's queue, which owes a re-index of the sources around a document and owes the
-// document its own index where its text writes a `#id` (docs' reindexScope), and no document and
-// no item owed a block index. That is what the server does on its own tick: a test that marked
-// them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
-// rather than for a clock.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
+	wake := make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
 	}()
 	defer func() {
 		stop()
@@ -99,6 +94,12 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 			       + (select count(*) from message_block_state where owed_at is not null)
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
+		}
+		if scopes != 0 || documents != 0 || items != 0 {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
 		}
 		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
 			scopes == 0 && documents == 0 && items == 0

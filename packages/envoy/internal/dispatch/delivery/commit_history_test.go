@@ -298,6 +298,225 @@ func TestCommitMessageReadsKeysByHead(t *testing.T) {
 	}
 }
 
+func TestADiscoveryHistoryReadAnswersALaterRefresh(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed comparison %t", failed), func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			history := longHistory(deliveryRepo, 7, "")
+			history.merged = true
+			if failed {
+				history.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+					if what != "compare" {
+						return false
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					return true
+				}
+			}
+			calls := serveHistory(t, fake, history)
+			client := fake.newTestClient()
+			token := tokenFor(client, deliveryRepo)
+			payload := history.pullJSON(true)
+			payload["base"].(map[string]any)["sha"] = ""
+			var discovered pullRequestPayload
+			if err := json.Unmarshal(mustMarshal(t, payload), &discovered); err != nil {
+				t.Fatal(err)
+			}
+			options := payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, discovered, nil, false, false, silentLog).history
+			var reads CommitMessageReads
+			first, firstErr := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, options)
+			if failed {
+				if firstErr == nil || first != nil {
+					t.Fatalf("the failed discovery answered %q and %v, want no messages and its source error", first, firstErr)
+				}
+			} else if firstErr != nil || !slices.Equal(first, messagesOfCommits(history.history)) {
+				t.Fatalf("the discovery answered %q and %v, want the whole history", first, firstErr)
+			}
+			before := calls.total()
+			refreshed, _, err := reads.pullRequest(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			options = payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, refreshed, nil, false, false, silentLog).history
+			again, againErr := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, options)
+			if !slices.Equal(again, first) || againErr != firstErr {
+				t.Errorf("the refresh answered %q and %v, want the discovery's messages %q and source error %v", again, againErr, first, firstErr)
+			}
+			if made := calls.total() - before; made != 0 {
+				t.Errorf("the refresh made %d requests after discovery, want none", made)
+			}
+		})
+	}
+}
+
+func TestAnExplicitBaseReadJoinsAnOmittedBaseHistoryUnderWay(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	history := longHistory(deliveryRepo, 7, "")
+	history.merged = true
+	entered, release := make(chan struct{}), make(chan struct{})
+	var released atomic.Bool
+	unblock := func() {
+		if released.CompareAndSwap(false, true) {
+			close(release)
+		}
+	}
+	defer unblock()
+	var compares atomic.Int32
+	history.fail = func(_ http.ResponseWriter, r *http.Request, what string, page int) bool {
+		if what == "compare" && page == 1 && compares.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+		return false
+	}
+	calls := serveHistory(t, fake, history)
+	client := fake.newTestClient()
+	token := tokenFor(client, deliveryRepo)
+	listed := history.pullJSON(true)
+	listed["base"].(map[string]any)["sha"] = ""
+	var discovered pullRequestPayload
+	if err := json.Unmarshal(mustMarshal(t, listed), &discovered); err != nil {
+		t.Fatal(err)
+	}
+	omitted := payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, discovered, nil, false, false, silentLog).history
+	var reads CommitMessageReads
+	type answer struct {
+		messages []string
+		err      error
+	}
+	first := make(chan answer, 1)
+	go func() {
+		messages, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, omitted)
+		first <- answer{messages, err}
+	}()
+	testwait.Receive(t, "the omitted-base read's first comparison page", entered)
+	refreshed, made, err := reads.pullRequest(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, "")
+	if err != nil || made != 0 {
+		t.Fatalf("the refresh's pull request answered %v in %d requests, want the in-flight history's completed payload", err, made)
+	}
+	explicit := payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, refreshed, nil, false, false, silentLog).history
+	omittedKey := historyKey{repo: deliveryRepo, number: history.number, head: omitted.head, base: omitted.at.base, at: omitted.at}
+	explicitKey := historyKey{repo: deliveryRepo, number: history.number, head: explicit.head, base: explicit.base, at: explicit.at}
+	reads.mu.Lock()
+	underWay, joined := reads.reads[omittedKey], reads.reads[explicitKey]
+	reads.mu.Unlock()
+	if underWay == nil || joined != underWay {
+		t.Fatalf("the explicit base read's key holds %p while the omitted-base read under way is %p, want the same read", joined, underWay)
+	}
+	second := make(chan answer, 1)
+	go func() {
+		messages, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, explicit)
+		second <- answer{messages, err}
+	}()
+	unblock()
+	want := messagesOfCommits(history.history)
+	for name, ch := range map[string]chan answer{"the omitted-base read": first, "the explicit base read": second} {
+		got := testwait.Receive(t, name, ch)
+		if got.err != nil || !slices.Equal(got.messages, want) {
+			t.Errorf("%s answered %d messages and %v, want the whole history", name, len(got.messages), got.err)
+		}
+	}
+	if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{1, 3, 2} {
+		t.Errorf("the two reads made pull/list/compare requests %v, want one history's [1 3 2]", got)
+	}
+}
+
+func TestARequestHistoryMemoKeepsItsCapturedIdentity(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*servedHistory, *pullRequestPayload, *historyOptions)
+		pages  int32
+	}{
+		{name: "discovery omits the base SHA of the refreshed pull request", change: func(_ *servedHistory, _ *pullRequestPayload, options *historyOptions) {
+			options.base, options.pull = "", nil
+		}},
+		{name: "the base SHA moves under the same branch", pages: 5, change: func(h *servedHistory, payload *pullRequestPayload, options *historyOptions) {
+			h.base = fmt.Sprintf("%040x", 99)
+			h.history = h.history[20:]
+			payload.Base.SHA = h.base
+			count := h.count()
+			payload.Commits = &count
+			options.base = h.base
+			pull := historyOf(*payload)
+			options.pull = &pull
+		}},
+		{name: "the same comparison has another base branch proof", pages: 5, change: func(_ *servedHistory, _ *pullRequestPayload, options *historyOptions) {
+			options.at.base = "release"
+		}},
+		{name: "discovery omits the base SHA under another base branch proof", pages: 5, change: func(_ *servedHistory, _ *pullRequestPayload, options *historyOptions) {
+			options.at.base, options.base, options.pull = "release", "", nil
+		}},
+		{name: "the same comparison has an open rather than merged proof", pages: 5, change: func(_ *servedHistory, _ *pullRequestPayload, options *historyOptions) {
+			options.at.merged = false
+		}},
+		{name: "the same comparison is read through another repository token", pages: 5, change: func(_ *servedHistory, _ *pullRequestPayload, options *historyOptions) {
+			options.via = "acme-fork/widgets"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			history := longHistory(deliveryRepo, 7, "")
+			history.merged = true
+			calls := serveHistory(t, fake, history)
+			client := fake.newTestClient()
+			token := tokenFor(client, deliveryRepo)
+			var reads CommitMessageReads
+			payload, _, err := reads.pullRequest(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, payload, nil, false, false, silentLog).history
+			if got, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, options); err != nil ||
+				!slices.Equal(got, messagesOfCommits(history.history)) {
+				t.Fatalf("the first history read answered %q and %v", got, err)
+			}
+			before := calls.total()
+			row.change(history, &payload, &options)
+			if got, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, options); err != nil ||
+				!slices.Equal(got, messagesOfCommits(history.history)) {
+				t.Fatalf("the second history read answered %q and %v, want its captured history", got, err)
+			}
+			if made := calls.total() - before; made != int(row.pages) {
+				t.Errorf("the second history read made %d requests, want %d", made, row.pages)
+			}
+		})
+	}
+	t.Run("another token route cannot reuse a successful pull request or history", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeGitHub(t)
+		history := longHistory(deliveryRepo, 7, "")
+		serveHistory(t, fake, history)
+		client := fake.newTestClient()
+		token := tokenFor(client, deliveryRepo)
+		var reads CommitMessageReads
+		payload, _, err := reads.pullRequest(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		options := payloadRead(deliveryRepo, deliveryRepo, deliveryRepo, token, payload, nil, false, false, silentLog).history
+		if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "acme", "widgets", history.number, options); err != nil {
+			t.Fatal(err)
+		}
+		refused := errors.New("the other repository token was refused")
+		otherToken := func(context.Context) (string, error) { return "", refused }
+		if _, _, err := reads.pullRequest(t.Context(), noPageWaits{}, client, otherToken, "acme", "widgets", history.number, "acme-fork/widgets"); !errors.Is(err, refused) {
+			t.Errorf("the other token's pull request read answered %v, want its refusal", err)
+		}
+		options.via, options.base, options.pull = "acme-fork/widgets", "", nil
+		if got, err := reads.read(t.Context(), noPageWaits{}, client, otherToken, "acme", "widgets", history.number, options); !errors.Is(err, refused) || got != nil {
+			t.Errorf("the other token's history read answered %q and %v, want no messages and its refusal", got, err)
+		}
+	})
+}
+
 func TestCommitMessageReadsHistoryReadErrorSeparatesHeadsAndAbandonedReads(t *testing.T) {
 	t.Parallel()
 	const (
@@ -376,15 +595,8 @@ func TestCommitMessageReadsHistoryReadErrorSeparatesHeadsAndAbandonedReads(t *te
 	}
 }
 
-// TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete: a commit list under the 250 commits
-// GitHub lists is whole only where it ends at the head its caller holds the pull request at
-// (historyOptions.head). Here the caller holds the head before the pull request's last push, and
-// GitHub lists the commits up to the pushed head. The read is a *commitListIncompleteError that is
-// not final, which the request's memo holds as the answer at that head (CommitMessageReads): a
-// second read there takes it with no call, and a read at the list's own head asks for the list
-// again and is whole on its one page. An intake's head write at the caller's head is incomplete,
-// crediting nobody, with no whole-read marker and no history keys stored as its proof. An empty
-// list ends at no head, and is incomplete too.
+// TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete covers an unpinned read and an intake
+// whose pinned comparison fails. Neither takes another head's list as a whole answer.
 func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
 	t.Parallel()
 	t.Run("the history read", func(t *testing.T) {
@@ -462,14 +674,32 @@ func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
 			})}
 		fake := newFakeGitHub(t)
 		serveHistory(t, fake, h)
+		fake.handle("GET /repos/acme/gadgets/compare/main..."+h.history[1].SHA, func(w http.ResponseWriter, r *http.Request) {
+			if want := "/repos/acme/gadgets/compare/main..." + h.history[1].SHA; r.URL.Path != want {
+				t.Errorf("the pinned comparison asked %s, want %s", r.URL.Path, want)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			mustEncode(t, w, map[string]any{"message": "the pinned history is temporarily unavailable"})
+		})
 		tuning := tuningFor(t)
-		tuning.clock = fakeIntakeClock()
+		clock := fakeIntakeClock()
+		tuning.clock = clock
 		intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 		before := h.history[1].SHA
 		pull := h.pullJSON(false)
 		pull["head"].(map[string]any)["sha"] = before
 		envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": pull})
-		if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
+		handled := make(chan error, 1)
+		go func() {
+			_, err := intake.handlePullRequestEnvelope(ctx, nil, envelope)
+			handled <- err
+		}()
+		for attempt := 1; attempt < githubPageAttempts; attempt++ {
+			at := clock.Now().Add(time.Duration(attempt) * githubPageRetryWait)
+			clock.AwaitArmedAt(t, "the pinned comparison's retry", at)
+			clock.Set(at)
+		}
+		if err := testwait.Receive(t, "the envelope at the head before the push to finish after its comparison retries", handled); err != nil {
 			t.Fatalf("handle the envelope at the head before the push: %v", err)
 		}
 		var complete, wholeRead, keysKept bool
@@ -739,5 +969,53 @@ func TestAnIntakesLateHistoryTokenMintEndsAtTheHistoryDeadline(t *testing.T) {
 	}
 	if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{0, 1, 0} {
 		t.Errorf("the read made pull/list/compare calls %v, want [0 1 0]: the failed token mint counts no page", got)
+	}
+}
+
+func TestAPinnedShortListComparisonMustBeWholeAndRetryableWhileOpen(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	const moved = "2222222222222222222222222222222222222222"
+	for _, row := range []struct {
+		name    string
+		status  int
+		total   int
+		last    string
+		refused bool
+		whole   bool
+	}{
+		{name: "the pinned head answers whole", total: 1, last: head, whole: true},
+		{name: "a transient failure stays retryable", status: http.StatusBadGateway},
+		{name: "another last head stays retryable", total: 1, last: moved},
+		{name: "GitHub's count cap is no whole history", total: 10_000, last: head, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: moved, Message: "another head"}}))
+			})
+			fake.handle("GET /repos/acme/widgets/compare/main..."+head, func(w http.ResponseWriter, _ *http.Request) {
+				if row.status != 0 {
+					w.WriteHeader(row.status)
+					mustEncode(t, w, map[string]any{"message": "temporarily unavailable"})
+					return
+				}
+				mustEncode(t, w, map[string]any{"total_commits": row.total,
+					"commits": commitsJSON([]githubapp.Commit{{SHA: row.last, Message: "the pinned work"}})})
+			})
+			client := fake.newTestClient()
+			token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
+			messages, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", 7,
+				historyOptions{head: head, at: commitHead{sha: head, base: "main", baseRead: true}})
+			if row.whole {
+				if err != nil || !slices.Equal(messages, []string{"the pinned work"}) {
+					t.Fatalf("the pinned comparison answered %q and %v, want its whole history", messages, err)
+				}
+			} else if err == nil || messages != nil || commitReadRefusedForGood(err) != row.refused {
+				t.Fatalf("the pinned comparison answered %q and %v, refused for good %t; want no messages and refusal %t",
+					messages, err, commitReadRefusedForGood(err), row.refused)
+			}
+		})
 	}
 }

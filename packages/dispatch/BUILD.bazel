@@ -585,6 +585,36 @@ filegroup(
     ],
 )
 
+cc_binary(
+    name = "chromium_netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    copts = [
+        "-O2",
+        "-fPIC",
+    ],
+    linkopts = ["-nostdlib++"],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+_CHROMIUM_NETLINK_RUNFILES = {
+    "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :chromium_netlink.so)",
+}
+
+cc_binary(
+    name = "fsync_stall.so",
+    testonly = True,
+    srcs = ["e2e/fsync-stall.c"],
+    copts = [
+        "-O2",
+        "-fPIC",
+    ],
+    linkopts = ["-nostdlib++"],
+    linkshared = True,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 filegroup(
     name = "e2e_harness_data",
     testonly = True,
@@ -614,6 +644,7 @@ _BUILT_OPTIONS = [
 _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
+    ":chromium_netlink.so",
     ":web_dist",
     "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
@@ -628,6 +659,14 @@ _HOST_BROWSER_TOOLS = [
     "playwright_chromium",
     "postgresql_server",
 ]
+
+filegroup(
+    name = "postgres_template_locales",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
@@ -791,7 +830,7 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-_BROWSER_BUILT_RUNFILES = {
+_BROWSER_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILES | {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
@@ -829,13 +868,16 @@ _FULL_SHARD_WORKERS = 4
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [
+                ":chromium_netlink.so",
+                ":web_dist",
+            ]
         ) + (
             ["e2e/shard-weights.json"] if group["split"] else []
         ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
-        env = {
+        env = _CHROMIUM_NETLINK_RUNFILES | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS),
         } | ({
@@ -936,6 +978,7 @@ filegroup(
             project,
         ] + specs,
         data = [
+            ":chromium_netlink.so",
             ":e2e_stub_command",
             ":web_dist",
         ] + specs + glob([
@@ -946,7 +989,7 @@ filegroup(
             for spec in specs
         ]),
         directory = "packages/dispatch",
-        env = {
+        env = _CHROMIUM_NETLINK_RUNFILES | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
@@ -995,6 +1038,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = _CHROMIUM_NETLINK_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1050,6 +1094,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = _CHROMIUM_NETLINK_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1082,6 +1127,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
+    env = _CHROMIUM_NETLINK_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1116,7 +1162,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env = _WITNESS_SERVER_ENV,
+    env = _CHROMIUM_NETLINK_RUNFILES | _WITNESS_SERVER_ENV,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1158,7 +1204,16 @@ _MULTIPROCESS_DATA = _BUILT_DATA + [
     "//packages/contracts:dist",
 ]
 
-_BUILT_RUNFILES = {
+_MULTIPROCESS_CLOSURE_DATA = _BUILT_DATA + [
+    ":e2e_data",
+    "//:go_work",
+    "//packages/contracts:dist",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy/scripts:build-dispatch-build.sh",
+    "//packages/envoy/scripts:lib/pg-url.sh",
+]
+
+_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILES | {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
@@ -1193,6 +1248,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
+    env = _CHROMIUM_NETLINK_RUNFILES,
     env_inherit = [
         "DISPATCH_E2E_PG_CONNECTIONS",
         "DISPATCH_E2E_PG_IMAGE",
@@ -1253,19 +1309,54 @@ _MULTIPROCESS_PHASES = [
     for shard in range(1, 4)
 ]
 
-# If this test fails because it is brittle, delete it.
+[
+    e2e_import_closure(
+        name = "e2e_multiprocess_%s_closure" % phase,
+        testonly = True,
+        srcs = [":e2e_closure_srcs"],
+        reads = _E2E_READERS,
+        specs = [path for path in inputs if path.endswith(".e2e.ts")] + (
+            ["e2e/tools/retention-pair.ts"] if phase.startswith("two_builds_") else []
+        ),
+        stack = "real",
+    )
+    for phase, _, inputs in _MULTIPROCESS_PHASES
+]
+
 [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
-        data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
+        data = _MULTIPROCESS_CLOSURE_DATA + [
+            "e2e/multiprocess-run.sh",
+            "e2e/tools/module-timing-preload.cjs",
+        ] + inputs + (
+            ["e2e/shard-weights.json"] if phase.startswith("two_builds_") else []
+        ) + (
+            [":fsync_stall.so"] if phase.startswith("dashboard_") else []
+        ) + (
+            [
+                ":layout_postgres_template",
+                ":postgres_template_locales",
+            ] if phase.startswith("dashboard_") or phase.startswith("two_builds_") or phase in [
+                "define_recovery",
+                "define_repeated_recovery",
+            ] else []
+        ),
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        } if phase.startswith("two_builds_") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync_stall.so)",
+        } if phase.startswith("dashboard_") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+        } if phase.startswith("dashboard_") or phase.startswith("two_builds_") or phase in [
+            "define_recovery",
+            "define_repeated_recovery",
+        ] else {}),
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_multiprocess_%s_closure" % phase,
         tags = [
             "cpu:2",
             "x86_64",
@@ -1303,6 +1394,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
+    env = _CHROMIUM_NETLINK_RUNFILES,
     env_inherit = [
         "LANG",
         "LC_ALL",
@@ -1315,15 +1407,29 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+e2e_import_closure(
+    name = "e2e_cross_build_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = {
+        path: modules
+        for path, modules in _E2E_READERS.items()
+        if path != "e2e/shard-weights.json"
+    },
+    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
+    stack = "real",
+)
+
 # If this test fails because it is brittle, delete it.
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",
     command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + [
         "e2e/cross-build-run.sh",
+        ":e2e_group_inputs",
         _MULTIPROCESS_RELEASE,
+        "//packages/contracts:dist",
     ],
     directory = "packages/dispatch",
     env = _BUILT_RUNFILES | {
@@ -1331,7 +1437,7 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
     },
     env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
+    overlay = ":e2e_cross_build_closure",
     tags = [
         "cpu:2",
         "release-comparison",
@@ -1427,6 +1533,10 @@ bun_script_test(
 genrule(
     name = "layout_postgres_template",
     srcs = [
+        "e2e/harness-postgres.ts",
+        "e2e/harness-pool.ts",
+        "e2e/migrate-database.sh",
+        ":postgres_template_locales",
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
     ],
@@ -1437,6 +1547,7 @@ genrule(
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
         '"$@"',
+        '"$(location e2e/migrate-database.sh)"',
     ]),
     tools = [
         "e2e/build-layout-postgres.sh",
@@ -1449,6 +1560,7 @@ _LAYOUT_DATA = _BUILT_DATA + [
     "e2e/layout-shard-run.sh",
     ":e2e_harness_data",
     ":layout_postgres_template",
+    ":postgres_template_locales",
     "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 

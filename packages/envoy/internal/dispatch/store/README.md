@@ -120,8 +120,10 @@ A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` com
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
-Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
-`TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
+Each `<version>_<name>.down.sql` is a script an operator runs by hand; the server's migration runner does not apply it.
+`TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) gives each migration range its own database, applies each down file right after its up file, and requires the schema that stood before the up file.
+After a successful rollback it reapplies that up file before continuing, so a down file that leaves data its up file cannot accept also fails.
+The walk holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
 **A rollback run by hand is one transaction.**
 Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.

@@ -1,8 +1,10 @@
 package conflicts
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
@@ -440,6 +443,12 @@ type argvOrigin struct {
 	env        []string
 }
 
+type argvCommit struct {
+	message string
+	files   map[string]string
+	parents []string
+}
+
 func newArgvOrigin(t *testing.T, real string) *argvOrigin {
 	t.Helper()
 	o := &argvOrigin{root: t.TempDir(), real: real, env: []string{
@@ -462,17 +471,96 @@ func (o *argvOrigin) url() string { return "file://" + o.root }
 
 func (o *argvOrigin) commit(t *testing.T, message string, files map[string]string, parents []string) string {
 	t.Helper()
-	var tree strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		fmt.Fprintf(&tree, "100644 blob %s\t%s\n", o.git(t, files[name], "hash-object", "-w", "--stdin"), name)
+	return o.commits(t, argvCommit{message: message, files: files, parents: parents})[0]
+}
+
+func (o *argvOrigin) commits(t *testing.T, commits ...argvCommit) []string {
+	t.Helper()
+	author, committer := o.ident(t, "AUTHOR"), o.ident(t, "COMMITTER")
+	var stream bytes.Buffer
+	data := func(s string) { fmt.Fprintf(&stream, "data %d\n%s\n", len(s), s) }
+	for i, c := range commits {
+		fmt.Fprintf(&stream, "reset refs/pending\n\ncommit refs/pending\nmark :%d\nauthor %s\ncommitter %s\n", i+1, author, committer)
+		message := c.message
+		if !strings.HasSuffix(message, "\n") {
+			message += "\n"
+		}
+		data(message)
+		for j, parent := range c.parents {
+			verb := "merge"
+			if j == 0 {
+				verb = "from"
+			}
+			fmt.Fprintf(&stream, "%s %s\n", verb, parent)
+		}
+		stream.WriteString("deleteall\n")
+		for _, name := range slices.Sorted(maps.Keys(c.files)) {
+			fmt.Fprintf(&stream, "M 100644 inline %s\n", name)
+			data(c.files[name])
+		}
 	}
-	args := []string{"commit-tree", "-m", message}
-	for _, parent := range parents {
-		args = append(args, "-p", parent)
+	for i := range commits {
+		fmt.Fprintf(&stream, "get-mark :%d\n", i+1)
 	}
-	commit := o.git(t, "", append(args, o.git(t, tree.String(), "mktree"))...)
-	o.git(t, "", "update-ref", "refs/fixture/"+commit, commit)
-	return commit
+	cmd := exec.CommandContext(t.Context(), o.real, "fast-import", "--quiet")
+	cmd.Dir = o.dir()
+	cmd.Env = o.env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	shas := make([]string, len(commits))
+	err = func() error {
+		if _, err := stream.WriteTo(stdin); err != nil {
+			return err
+		}
+		marks := bufio.NewReader(stdout)
+		var refs bytes.Buffer
+		for i := range shas {
+			line, err := marks.ReadString('\n')
+			if err != nil {
+				return err
+			}
+			shas[i] = strings.TrimSuffix(line, "\n")
+			fmt.Fprintf(&refs, "reset refs/fixture/%s\nfrom :%d\n\n", shas[i], i+1)
+		}
+		refs.WriteString("reset refs/pending\n\n")
+		_, err := refs.WriteTo(stdin)
+		return err
+	}()
+	closed := stdin.Close()
+	if err = errors.Join(err, closed, cmd.Wait()); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, stderr.Bytes())
+	}
+	return shas
+}
+
+func (o *argvOrigin) ident(t *testing.T, role string) string {
+	t.Helper()
+	value := func(name string) string {
+		key := "GIT_" + role + "_" + name
+		for _, kv := range o.env {
+			if v, ok := strings.CutPrefix(kv, key+"="); ok {
+				return v
+			}
+		}
+		t.Fatalf("the origin's environment sets no %s", key)
+		return ""
+	}
+	at, err := time.Parse(time.RFC3339, value("DATE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%s <%s> %d %s", value("NAME"), value("EMAIL"), at.Unix(), at.Format("-0700"))
 }
 
 func (o *argvOrigin) git(t *testing.T, stdin string, args ...string) string {

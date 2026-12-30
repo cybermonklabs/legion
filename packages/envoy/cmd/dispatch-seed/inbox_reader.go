@@ -157,7 +157,7 @@ func (r *seedRun) writeInboxReader(ctx context.Context) error {
 		}
 		approvals := r.askIDs(reader.approvals)
 		if tag, err := tx.Exec(ctx, `
-			update asks a set kind = 'approval', options = '[]'::jsonb, approval = jsonb_build_object(
+			update asks a set kind = 'approval', approval = jsonb_build_object(
 				'artifact_id', d.id::text, 'name', d.name, 'version', v.number, 'requested_version', v.number,
 				'documents', jsonb_build_array(jsonb_build_object(
 					'artifact_id', d.id::text, 'name', d.name, 'version', v.number, 'requested_version', v.number)))

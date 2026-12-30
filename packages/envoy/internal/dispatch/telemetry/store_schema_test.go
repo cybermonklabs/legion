@@ -157,6 +157,7 @@ func ciConnectFailures(log string) int {
 // system.errors, so the read of it sees errors.
 func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	options := telemetrytest.EnvOptions()
+	options.EmptyStore = true
 	options.WithoutCI = true
 	store := sharedStore.Start(t, options)
 	const throwCount = "SELECT sum(value) FROM system.errors WHERE name = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'"
@@ -238,6 +239,7 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	var versions int
 	options := telemetrytest.EnvOptions()
+	options.EmptyStore = true
 	t.Run("under-key", func(t *testing.T) {
 		store := sharedStore.Start(t, options)
 		var key sync.Mutex
@@ -292,7 +294,11 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 			t.Fatalf("runner %d: %v", runner, err)
 		}
 	}
-	return max(len(results[0]), len(results[1]))
+	versions := max(len(results[0]), len(results[1]))
+	if versions == 0 {
+		t.Fatal("the runners applied no version, so their migration inserts cannot prove locking")
+	}
+	return versions
 }
 
 // newReadBarrier is a proxy in front of the ClickHouse at target that holds every statement after

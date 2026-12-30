@@ -82,6 +82,18 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy` has no Go git or jj fixture runner, so this one is the daemon module's alone.
   `fixturegit` exports no helper that lists a directory, so each site that lists one keeps its own loop and its own answer to an error from `os.ReadDir`.
 
+- The merge window's real-Git graph is `packages/envoy/internal/dispatch/mergewindow/mergewindowtest`'s template, copied into each test's own origin.
+  A package that also prepares database templates can name the needed object formats in `mergewindowtest.Run` and put it outside the database harness, so the independent builds overlap.
+  Delivery prepares SHA-1 only for shards whose selected tests use the graph, and keeps lazy template preparation for isolated migration parts.
+
+- Reference-convergence fixtures finish the real initial seed and cross-queue drains before planting old-rule edges and resetting the seed cursor.
+  A document's block index can owe its ask again after a forms pass has captured that ask's earlier enqueue time, so one initial forms pass need not leave every queue empty.
+  The production tick's budget belongs to the convergence exercised afterward, not to establishing the already-indexed starting state.
+
+- A rolling-schema control waits for its page to receive the writes already accepted by both processes before making its own edit.
+  A stored head advancing does not mean that another process's live room has received that write.
+  Its immediate post-edit room-answer assertion still compares the complete documents.
+
 - A fake GitHub server is the module's `internal/githubtest`: `Server` for a fake its caller reaches by URL, `Serve` where the caller needs the server itself, and `Unexpected` as the default arm of a fake for which an unplanned request is a failure.
   `Spec` carries the opt-in bearer gate and the opt-in request recorder.
   `Webhook` serves the GitHub App delivery log and redelivery endpoint.
@@ -203,6 +215,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that needs `ENVOY_NOTIFICATIONS` takes it from `packages/envoy/testnatsstream.Provision`, or from `internal/bus/bustest.ProvisionStream` when it wants the wrapper that fails the test on error.
   Both use the same provisioning body outside Dispatch's trees and read back the deployed configuration.
   The fixture does not start the NATS server or leave a client or keeper running.
+
+- A known-session fixture creates a record through registration admission, not an interest update.
+  Updating an absent record deliberately leaves it absent, so a read-window fixture must register through the other listener before it can judge what its watch copied.
 
 - A test that needs `packages/envoy`'s notification stream full fills it with `internal/testnats`'s `FillStream`:
   `internal/bus/bustest`'s `FillStream` outside package bus, which passes it the bus's stream and subjects that stream captures, and `testnats.FillStream` itself in package bus, which cannot import `bustest`.

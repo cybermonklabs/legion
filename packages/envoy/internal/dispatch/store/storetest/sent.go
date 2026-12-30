@@ -172,9 +172,22 @@ func (s SentStatement) format(index int) int16 {
 }
 
 func (r *SentStatements) Statements() []SentStatement {
+	return r.StatementsSince(0)
+}
+
+// StatementCount returns the number of recorded statements, including those in an open round trip.
+func (r *SentStatements) StatementCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]SentStatement(nil), r.sent...)
+	return len(r.sent)
+}
+
+// StatementsSince returns a snapshot of statements recorded after a count from StatementCount,
+// including statements whose round trip has not ended.
+func (r *SentStatements) StatementsSince(from int) []SentStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]SentStatement(nil), r.sent[from:]...)
 }
 
 func (r *SentStatements) RoundTrips() []RoundTrip {

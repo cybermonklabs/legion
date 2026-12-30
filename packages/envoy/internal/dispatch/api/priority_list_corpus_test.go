@@ -461,12 +461,12 @@ func writeListCorpus(t testing.TB, database *store.Store) error {
 					(9960,  9990, 4738,  2),
 					(9990, 10000, 8114,  2)
 			), vectors as materialized (
-				select b.lo, b.hi, (
+				select b.lo, b.hi, setweight((
 					select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
 						(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
 						 from generate_series(1, b.positions) j), ' ')
 					from generate_series(1, b.lexemes) n
-				)::tsvector as spec
+				)::tsvector, 'C') as spec
 				from buckets b
 			), assigned as (
 				select i.key,
@@ -474,7 +474,7 @@ func writeListCorpus(t testing.TB, database *store.Store) error {
 				from issues i
 			)
 			update issues i set
-				search = i.search || setweight(v.spec, 'C')
+				search = i.search || v.spec
 			from assigned a
 			join vectors v on a.slot >= v.lo and a.slot < v.hi
 			where i.key = a.key`,
@@ -508,27 +508,38 @@ func writeListCorpus(t testing.TB, database *store.Store) error {
 		return fmt.Errorf("the corpus holds %d live priorities, want %d", live, listCorpusPriorities)
 	}
 	if err := database.Pool.QueryRow(ctx, `
+		with census as (
+			select
+				count(*)::int as issues,
+				avg(pg_column_size(i.*))::float8 as row_avg,
+				(percentile_disc(0.5) within group (order by pg_column_size(i.*)))::int as row_p50,
+				(percentile_disc(0.9) within group (order by pg_column_size(i.*)))::int as row_p90,
+				(percentile_disc(0.99) within group (order by pg_column_size(i.*)))::int as row_p99,
+				avg(pg_column_size(search))::float8 as search_avg,
+				(percentile_disc(0.5) within group (order by pg_column_size(search)))::int as search_p50,
+				(percentile_disc(0.9) within group (order by pg_column_size(search)))::int as search_p90,
+				(percentile_disc(0.99) within group (order by pg_column_size(search)))::int as search_p99,
+				max(pg_column_size(search))::int as search_max,
+				(count(*) filter (where pg_column_size(search) > 2000))::int as search_over_2000,
+				avg(pg_column_size(title_lexemes))::float8 as title_lexemes_avg,
+				avg(pg_column_size(title))::float8 as title_avg,
+				avg(pg_column_size(labels))::float8 as labels_avg,
+				avg(pg_column_size(created_by))::float8 as created_by_avg,
+				avg(coalesce(pg_column_size(claimed_by), 0))::float8 as claimed_by_avg
+			from issues i
+		)
 		select
 			c.relpages::bigint,
 			coalesce(s.relpages, 0)::bigint,
-			(select count(*) from issues)::int,
+			census.issues,
 			(select count(*) from artifacts where is_primary)::int,
-			(select avg(pg_column_size(i.*))::float8 from issues i),
-			(select percentile_disc(0.5) within group (order by pg_column_size(i.*)) from issues i)::int,
-			(select percentile_disc(0.9) within group (order by pg_column_size(i.*)) from issues i)::int,
-			(select percentile_disc(0.99) within group (order by pg_column_size(i.*)) from issues i)::int,
-			(select avg(pg_column_size(search))::float8 from issues),
-			(select percentile_disc(0.5) within group (order by pg_column_size(search)) from issues)::int,
-			(select percentile_disc(0.9) within group (order by pg_column_size(search)) from issues)::int,
-			(select percentile_disc(0.99) within group (order by pg_column_size(search)) from issues)::int,
-			(select max(pg_column_size(search)) from issues)::int,
-			(select count(*) filter (where pg_column_size(search) > 2000) from issues)::int,
-			(select avg(pg_column_size(title_lexemes))::float8 from issues),
-			(select avg(pg_column_size(title))::float8 from issues),
-			(select avg(pg_column_size(labels))::float8 from issues),
-			(select avg(pg_column_size(created_by))::float8 from issues),
-			(select avg(coalesce(pg_column_size(claimed_by), 0))::float8 from issues)
+			census.row_avg, census.row_p50, census.row_p90, census.row_p99,
+			census.search_avg, census.search_p50, census.search_p90, census.search_p99,
+			census.search_max, census.search_over_2000,
+			census.title_lexemes_avg, census.title_avg, census.labels_avg,
+			census.created_by_avg, census.claimed_by_avg
 		from pg_class c left join pg_class s on s.oid = c.reltoastrelid
+		cross join census
 		where c.oid = 'issues'::regclass`).Scan(
 		&corpus.census.heapPages, &corpus.census.toastPages,
 		&corpus.census.issues, &corpus.census.primaryArtifacts,

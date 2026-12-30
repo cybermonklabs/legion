@@ -1,8 +1,9 @@
 // Package mergewindowtest holds the merge window's real-git fixtures.
 //
 // A package whose tests make origins (NewOrigin, NewHarness) runs them through Main (or Run).
-// The first test to need a Git object format builds a template that other tests of
-// that format copy. The fixture helpers fail if TestMain runs neither:
+// The first test to need a Git object format, or Run before the tests where its TestMain names the
+// format, builds a template that other tests of that format copy. The fixture helpers fail if
+// TestMain runs neither:
 //
 //	func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 package mergewindowtest

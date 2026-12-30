@@ -456,7 +456,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		for deadline.Err() == nil {
 			select {
 			case err := <-eventDone:
-				control <- fmt.Errorf("checks event completed before waiting for the sweep's facts row: %v", err)
+				control <- fmt.Errorf("the checks event answered before queuing behind the sweep: %v", err)
 				return
 			default:
 			}
@@ -470,7 +470,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
-		control <- fmt.Errorf("event never waited for the sweep's facts row: %w", deadline.Err())
+		control <- fmt.Errorf("the checks event never queued behind the sweep backend: %w", deadline.Err())
 	})
 	writerPool, _ := windowChecksConnection(t, pool, gate)
 	writer := WindowReconcile{pool: writerPool}

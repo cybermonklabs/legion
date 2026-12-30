@@ -7,7 +7,7 @@ import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
-import { type Stack, startStacks } from "./harness-pool";
+import { type Stack, sameBuildDatabaseTemplate, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
   type DispatchProcess,
@@ -139,7 +139,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   await refuseMissingBrowsers(config.filteredProjects);
   const databaseTemplate = prepareLayoutAfterSharding
     ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
-    : undefined;
+    : sameBuildDatabaseTemplate(process.env);
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }

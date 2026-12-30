@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset GITHUB_WORKSPACE
+if [[ -n "${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:-}" ]]; then
+  export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK"
+  unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+fi
+if [[ -n "${BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY:-}" ]]; then
+  export DISPATCH_E2E_PG_STALL_LIBRARY="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY"
+fi
 scratch=${TMPDIR:?the Bun runner must supply a short private temporary directory}/browser
 mkdir -p "${TEST_TMPDIR:?Bazel must supply a private test directory}/browser"
 # Keep PostgreSQL's Unix socket paths short without putting the shard's files outside TEST_TMPDIR.

@@ -33,6 +33,8 @@ The three share one module, which pins their dependency versions, and one image;
   The memo of whole pull request histories (`delivery.CommitHistories`) is a cache filled from GitHub, not Postgres, which every request and pass of its process shares, held to a share of its memory limit, dropping the history it kept longest ago first and keeping none past its bound on one history.
   It keeps a history only once a comparison validated it whole, never a read under way, failed or cut, under the repository and the base and head commits that fix it; every history read uses a repository token of Dispatch's own, whatever the caller's credential: the App's installation token, or, where Dispatch reads results through the secrets broker, the broker's repository-scoped token; and since it holds no read under way, no request waits on another's read through it.
   Its floor and its bound on one history are sized from a measured 451 bytes a commit of a decoded history: the floor holds 14 histories of the longest a read takes whole, and the bound on one history keeps any such history whose messages average under about 1.6 KB a commit.
+  Within one attribution request, `delivery.CommitMessageReads` shares history answers and work under way only at the same repository, pull request, captured head and base, attribution proof and repository-token route.
+  Its matching pull-request payload can resolve an omitted base commit to join that same history, but a different explicit base, proof or token route stays separate.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
@@ -66,11 +68,15 @@ The three share one module, which pins their dependency versions, and one image;
   The base branch is matched by name, not by commit, so keys read before the branch took in some of the head's commits, or was reset or rebased, still stand in.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.
 
-- A commit list or comparison is a pull request's whole history only where it ends at the head, and a comparison only where it also holds every commit the list named; a list whose next-page links pass the history read's page bound is not the list GitHub documents, so the read never takes one whole by its count.
+- A commit list or comparison is a pull request's whole history only where it ends at the head.
+  A comparison also holds every commit a list at that same head named; a short list at another head supplies no evidence for the caller's pinned head, whose comparison must independently prove the whole history.
+  A list whose next-page links pass the history read's page bound is not the list GitHub documents, so the read never takes one whole by its count.
   The history read asks for more commits a comparison page than the 100 GitHub documents, because GitHub answers more, and sizes its pages from what page 1 holds, so a GitHub that serves 100 costs more pages, never a cut history.
-  A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed; a short list that ends at another head than the caller's is no final answer, since a later read names the new head.
+  A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed.
+  An open head's failed pinned comparison stays eligible for a later read unless GitHub permanently refuses it or its history reaches the hard cap.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read; each installation-token mint of that read is bounded by the same deadline.
+  The intake's own history read ends at the earlier of two thirds of the handler's message timeout from the read's start and 20 seconds before the handler's deadline, preserving time for the head write even when handling began before the history read.
+  Each installation-token mint uses that same bounded history context.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - A Dispatch process keeps at most 88 GitHub calls of four components in flight, under GitHub's documented 100 concurrent requests: 64 of its results reads, 8 of the job intake, 8 of the delivery reconcile and 8 of the pull-request intake.
@@ -108,6 +114,24 @@ The three share one module, which pins their dependency versions, and one image;
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
+  The conflict worker keeps each real landing's parent and merged tree; its conservative clean proof needs no synthetic commit.
+  A stacked parent or a comparison that needs ancestry materializes the deterministic squash commit within the comparison store's existing object-generation lock.
+  Only a successful materialization is retained, so cancellation or a Git failure cannot poison later consumers.
+  Independent unstacked landing keys already present in one request can share finite preparation cohorts no larger than worker capacity.
+  Each cohort releases its worker slot and object-generation lease before the next cohort starts.
+  The cohort claims the ordinary memo flights atomically, publishes completed keys separately, and releases every unfinished flight on failure or cancellation.
+  Original answer sub-batches wait for their own keys without holding answer slots, then reread the caches under their own generation lease.
+  Stacked ancestry and conflicted landings retain their named exact comparisons.
+  Repeated old-base requests share only successful directed ancestry proofs, bounded within their repository and cleared with its object generation.
+  A failed or negative ancestry read is not retained, since a later fetch can make an incomplete graph answer differently.
+  Exact-diff preparation shares successful immutable parent-to-tree resolutions within that generation, without keeping a Git child alive between requests.
+  Protected comparisons share successful directed merge-base-to-parent diffs within the same bounded memo.
+  Missing, malformed, failed and cancelled reads are not retained.
+  Fetch preparation may combine already-queued demands from one repository only when their token, proxy presence, proxy URL, proxy CA and object format match exactly.
+  One synchronous caller snapshots at most worker capacity, runs Git under its own context, and releases the fetch lock before another selection.
+  No timer collects more work and no caller joins a snapshot after it starts.
+  A failed combined fetch publishes no missing-commit fact; after its child is reaped, each live caller makes one independent exact attempt with its own credentials.
+  Single-demand failures and disk-pressure refusals get no extra attempt.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -252,6 +276,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.

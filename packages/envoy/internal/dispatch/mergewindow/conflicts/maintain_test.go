@@ -3,23 +3,30 @@ package conflicts_test
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
@@ -367,6 +374,262 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // t.Setenv changes Git lookup; maintenance settings are package variables.
+func TestBaseAncestorProofsShareGitAndClearWithTheGeneration(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	conflicts.SetStoreCheckEvery(t, 1<<62)
+	h, client, clone, bases := baseAncestorWorker(t)
+	git := newBaseAncestorGit(t)
+	if err := os.WriteFile(git.hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 8
+	var entered sync.WaitGroup
+	entered.Go(func() { conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0]) })
+	git.wait(t)
+	for range callers - 1 {
+		waiting := &baseAncestorWaitContext{Context: t.Context(), reached: make(chan struct{})}
+		entered.Go(func() { conflicts.EnterBase(waiting, t, h, "o/r", bases[0]) })
+		testwait.Receive(t, "an old-base caller to join the ancestry proof", waiting.reached)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := &baseAncestorWaitContext{Context: ctx, reached: make(chan struct{})}
+	canceled := make(chan struct{})
+	go func() {
+		defer close(canceled)
+		conflicts.EnterBase(waiting, t, h, "o/r", bases[0])
+	}()
+	testwait.Receive(t, "a cancelable caller to join the ancestry proof", waiting.reached)
+	cancel()
+	testwait.Receive(t, "the canceled ancestry waiter", canceled)
+	if err := os.Remove(git.hold); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.gate.WriteString(strings.Repeat("\n", callers)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "concurrent old-base callers", entered.Wait)
+	for range 3 {
+		conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	}
+	git.check(t, h, bases[0], bases[1], 1)
+
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[2])
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[1])
+	git.check(t, h, bases[0], bases[2], 1)
+	git.check(t, h, bases[1], bases[2], 1)
+
+	conflicts.SetStoreBudget(t, 1)
+	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	baseAncestorFetch(t, client, bases[2], bases[2])
+	testwait.Returns(t, "the comparison store's maintenance", func() { conflicts.WaitMaintenance(h) })
+	st, ok := conflicts.Stats(h, "o/r")
+	if !ok || len(st.Maintenance) != 1 || !st.Maintenance[0].DroppedStore || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance = %+v, present %v; want one successful store drop", st.Maintenance, ok)
+	}
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	git.check(t, h, bases[0], bases[2], 2)
+
+	if err := os.Rename(clone, clone+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	baseAncestorFetch(t, client, bases[0], bases[2])
+	if got := conflicts.RecordedBase(t, h, "o/r"); got != "" {
+		t.Fatalf("recreated clone's recorded base = %q, want none", got)
+	}
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[2])
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	git.check(t, h, bases[0], bases[2], 3)
+}
+
+//nolint:paralleltest // t.Setenv changes Git lookup; maintenance and base-move settings are package variables.
+func TestBaseAncestorFailuresAndCancellationCanRetry(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	conflicts.SetStoreCheckEvery(t, 1<<62)
+	h, _, _, bases := baseAncestorWorker(t)
+	git := newBaseAncestorGit(t)
+	if err := os.WriteFile(git.fail, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	}
+	git.check(t, h, bases[0], bases[1], 2)
+	if err := os.Remove(git.fail); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(git.hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conflicts.EnterBase(ctx, t, h, "o/r", bases[0])
+	}()
+	git.wait(t)
+	waiting := &baseAncestorWaitContext{Context: t.Context(), reached: make(chan struct{})}
+	retried := make(chan struct{})
+	go func() {
+		defer close(retried)
+		conflicts.EnterBase(waiting, t, h, "o/r", bases[0])
+	}()
+	testwait.Receive(t, "a healthy caller to join the cancelable ancestry proof", waiting.reached)
+	if err := os.Remove(git.hold); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	testwait.Receive(t, "the canceled ancestry proof", done)
+	testwait.Receive(t, "the healthy ancestry caller to retry", retried)
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	conflicts.EnterBase(t.Context(), t, h, "o/r", bases[0])
+	git.check(t, h, bases[0], bases[1], 4)
+
+	reached, release := conflicts.PauseBaseMove(t, bases[2])
+	var entered sync.WaitGroup
+	for range 2 {
+		entered.Go(func() { conflicts.EnterBase(t.Context(), t, h, "o/r", bases[2]) })
+		testwait.Receive(t, "a negative ancestry proof before either base move", reached)
+	}
+	git.check(t, h, bases[2], bases[1], 2)
+	release()
+	testwait.Returns(t, "both requests for the newer base", entered.Wait)
+	if got := conflicts.RecordedBase(t, h, "o/r"); got != bases[2] {
+		t.Fatalf("recorded base = %s, want the newer base %s", got, bases[2])
+	}
+}
+
+func baseAncestorWorker(t *testing.T) (http.Handler, *conflicts.Client, string, []string) {
+	t.Helper()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	first := o.SHA("main")
+	later := o.Import(t, work,
+		mergewindowtest.ImportedCommit{Parent: first, Message: "next base"},
+		mergewindowtest.ImportedCommit{Parent: "#0", Message: "last base"},
+	)
+	o.Push(t, work, later...)
+	gitDir := t.TempDir()
+	h := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	baseAncestorFetch(t, client, first, later[1])
+	conflicts.EnterBase(t.Context(), t, h, "o/r", later[0])
+	return h, client, filepath.Join(gitDir, "o", "r"), append([]string{first}, later...)
+}
+
+func baseAncestorFetch(t *testing.T, client *conflicts.Client, base, tip string) {
+	t.Helper()
+	pair := conflicts.ForwardMergePair{From: tip, To: tip}
+	res, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{pair},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Answers) != 1 || res.Answers[0].Pair != pair || res.Answers[0].Error != "" || !res.Answers[0].ForwardMergeOnly || !res.Answers[0].BaseMergesOnly {
+		t.Fatalf("forward answer = %+v, want an unchanged pair with no error", res.Answers)
+	}
+}
+
+type baseAncestorGit struct {
+	log, fail, hold string
+	events, gate    *os.File
+}
+
+func newBaseAncestorGit(t *testing.T) *baseAncestorGit {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	g := &baseAncestorGit{
+		log: filepath.Join(dir, "calls"), fail: filepath.Join(dir, "fail"), hold: filepath.Join(dir, "hold"),
+	}
+	signal, gate := filepath.Join(dir, "signal"), filepath.Join(dir, "gate")
+	for _, path := range []string{signal, gate} {
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.events, err = os.OpenFile(signal, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.events.Close() })
+	if deadline, ok := testwait.GiveUpAt(t); ok {
+		if err := g.events.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.gate, err = os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.gate.Close() })
+	script := fmt.Sprintf(`#!/bin/sh
+line=$(printf '%%s\037' "$@")
+case "$line" in
+ *%s*)
+  printf '%%s\n' "$line" >> %s
+  [ ! -f %s ] || exit 2
+  if [ -f %s ]; then
+   printf S > %s
+   read -r line < %s || exit 2
+  fi
+ ;;
+esac
+exec %s "$@"
+`, shellword.Word("merge-base\x1f--is-ancestor\x1f--\x1f"), shellword.Word(g.log), shellword.Word(g.fail), shellword.Word(g.hold), shellword.Word(signal), shellword.Word(gate), shellword.Word(real))
+	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return g
+}
+
+func (g *baseAncestorGit) wait(t *testing.T) {
+	t.Helper()
+	var signal [1]byte
+	if _, err := io.ReadFull(g.events, signal[:]); err != nil || signal[0] != 'S' {
+		t.Fatalf("ancestry command did not start: %q, %v", signal, err)
+	}
+}
+
+func (g *baseAncestorGit) check(t *testing.T, h http.Handler, base, recorded string, want int) {
+	t.Helper()
+	data, err := os.ReadFile(g.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := "merge-base\x1f--is-ancestor\x1f--\x1f" + base + "\x1f" + recorded + "\x1f\n"
+	if got := strings.Count(string(data), pair); got != want {
+		t.Errorf("ancestry command starts for (%s, %s) = %d, want %d", base, recorded, got, want)
+	}
+	if got := conflicts.RecordedBase(t, h, "o/r"); got != recorded {
+		t.Errorf("recorded base = %s, want %s", got, recorded)
+	}
+}
+
+type baseAncestorWaitContext struct {
+	context.Context
+	reached chan struct{}
+	once    sync.Once
+}
+
+func (c *baseAncestorWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.reached) })
+	return c.Context.Done()
 }
 
 func diskUse(t *testing.T, dir string) int64 {

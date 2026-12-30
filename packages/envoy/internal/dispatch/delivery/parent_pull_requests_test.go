@@ -760,7 +760,7 @@ func TestSharedPullRequestHeadRepoUsesTheParentsFormerHeadsInRepositoryOrder(t *
 		{"a current and a former head", formerH3, formerH1, forkRepo},
 		{"a former head of the fork's own pull request", formerH0, formerH2, ""},
 	} {
-		got, err := SharedPullRequestHeadRepo(ctx, pool, issue, row.from, row.to)
+		got, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, issue, row.from, row.to)
 		if err != nil || got != row.want {
 			t.Errorf("%s: SharedPullRequestHeadRepo = %q, %v; want %q and no error", row.name, got, err, row.want)
 		}
@@ -785,16 +785,16 @@ func TestSharedPullRequestHeadRepoDoesNotCombineHeadsFromDifferentSnapshots(t *t
 			t.Fatalf("store the push after the first read: %v", err)
 		}
 	})
-	if repo, err := SharedPullRequestHeadRepo(ctx, traced, issue, formerH0, formerH1); err != nil || repo != "" {
+	if repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, issue, formerH0, formerH1); err != nil || repo != "" {
 		t.Errorf("the old current head and the new former head share repository %q, %v; want none and no error", repo, err)
 	}
 	if !between.Fired() {
 		t.Fatal("the head write did not run after the first read")
 	}
-	if repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, formerH0, formerH1); err != nil || repo != "" {
+	if repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, issue, formerH0, formerH1); err != nil || repo != "" {
 		t.Errorf("the stored heads after the push share repository %q, %v; want none and no error", repo, err)
 	}
-	if repo, err := SharedPullRequestHeadRepo(ctx, pool, issue, formerH1, formerH2); err != nil || repo != forkRepo {
+	if repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, pool, issue, formerH1, formerH2); err != nil || repo != forkRepo {
 		t.Errorf("the push's actual before and head share repository %q, %v; want %q and no error", repo, err, forkRepo)
 	}
 }

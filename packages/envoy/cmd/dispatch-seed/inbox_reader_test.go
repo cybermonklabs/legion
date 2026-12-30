@@ -75,16 +75,32 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	if page.Counts.AsksWaiting != 150 || page.Counts.ThreadsUnread != 90 {
 		t.Errorf("counts %+v, want 150 asks waiting and 90 unread threads (80 comment threads, 10 conversations)", page.Counts)
 	}
+	approvalIDs := make([]string, 50)
+	for k := range approvalIDs {
+		approvalIDs[k] = uuidFor("inbox-reader-ask", 100+k)
+	}
+	var emptyOptions, indexedApprovals, queuedApprovals int
 	var dismissed, answered, mentions int
 	if err := database.Pool.QueryRow(ctx, `
+		with approvals as materialized (
+			select id, kind, options from asks where id = any($2::uuid[])
+		)
 		select count(*) filter (where kind = 'comment' and dismissed_at is not null),
 		       count(*) filter (where kind = 'ask' and dismissed_at is not null),
-		       (select count(*) from comments where body like '%dispatch://person/' || $1 || '%')
-		from user_threads where login = $1`, reader).Scan(&dismissed, &answered, &mentions); err != nil {
+		       (select count(*) from comments where body like '%dispatch://person/' || $1 || '%'),
+		       (select count(*) from approvals where kind = 'approval' and options = '[]'::jsonb),
+		       (select count(*) from approvals a join ask_block_state b on b.ask_id = a.id where b.owed_at is null),
+		       (select count(*) from approvals a join search_items_queue q on q.kind = 'ask' and q.item_id = a.id::text)
+		from user_threads where login = $1`, reader, approvalIDs).Scan(
+		&dismissed, &answered, &mentions, &emptyOptions, &indexedApprovals, &queuedApprovals); err != nil {
 		t.Fatal(err)
 	}
 	if dismissed != 1000 || answered != 300 || mentions != 30 {
 		t.Errorf("%d dismissed threads, %d answered asks' threads, %d comments mentioning the reader; want 1000, 300, 30", dismissed, answered, mentions)
+	}
+	if emptyOptions != 50 || indexedApprovals != 50 || queuedApprovals != 0 {
+		t.Errorf("converted approvals: %d with empty options, %d with settled block indexes, %d search item queue rows; want 50, 50, 0",
+			emptyOptions, indexedApprovals, queuedApprovals)
 	}
 	if !bytes.Contains(stdout.Bytes(), []byte("inbox reader "+reader+": 150 open asks waiting, 600 Inbox threads (80 unread), 1300 dismissed threads, 40 conversations")) {
 		t.Errorf("the report names no inbox reader line:\n%s", stdout.String())

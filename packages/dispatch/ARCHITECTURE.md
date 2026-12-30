@@ -30,7 +30,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
-- The address in Agents, Architecture, Artifacts, Delivery, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
+- The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
@@ -63,6 +63,16 @@ Each concern goes through one module (paths under `web/src/`):
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.
+Their Chromium network-change preload and dashboard PostgreSQL disk-stall preload are declared shared-library inputs built with the pinned C toolchain, not compiled during each test's setup.
+Each dashboard action copies its disk-stall library into its own preload directory, keeping its marker and container mount private.
+The same-build dashboard actions, the two-web-build actions, both Define-recovery actions and layout actions take a stopped PostgreSQL cluster built from their declared server, this tree's web assets, PostgreSQL distribution and migration settings.
+Each worker extracts the declared archive directly into its fresh private data directory; no running database or scenario state is shared.
+The two-web-build actions run this tree's server binary in both processes, with this tree's web build on A and the previous release's on B.
+The cluster's migration prepublishes A's assets, and A's boot-time publish renews `last_started_at` and writes no asset bytes.
+B publishes its distinct assets at its own boot, so these rows test serving and retention, not first publication.
+First publication on a cold database is the Go regression `TestDashboardRestartOnTheSameBuildWritesNoAssetBytes` (`packages/envoy/cmd/dispatch/multiprocess_test.go`).
+Non-layout configuration that does not match the declared fixture keeps cold preparation; layout actions keep their fixed-locale archive independently of the caller's locale.
+Only dashboard actions prepare the private disk-stall library, before either archive restoration or cold initialization.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.

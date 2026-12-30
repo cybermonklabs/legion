@@ -268,7 +268,7 @@ func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 }
 
 // TestStoredCommitKeysReachEveryReader: where no messages were read, the keys a stored whole read
-// holds (attributionFacts.historyKeys) reach every reader of commit-derived input: the inputs
+// holds (attributionFacts.commits) reach every reader of commit-derived input: the inputs
 // (attributionInputsFrom), the deciding input of a commit trailer and of a commit mention, which
 // is the keys-only text the walk of the stored rows gives, and the write-time recheck
 // (headAttributionCheck), which judges with them and does not read a credit they decided as
@@ -280,7 +280,7 @@ func TestStoredCommitKeysReachEveryReader(t *testing.T) {
 	mentioned := seedHeadIssue(t, ctx, pool, 812)
 	url := "https://github.com/" + deliveryRepo + "/pull/81"
 	facts := func(keys *commitKeys) attributionFacts {
-		return attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", historyKeys: keys}
+		return attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", commits: keys}
 	}
 	trailers := &commitKeys{trailers: []string{trailed}, mentions: []string{trailed, mentioned}}
 	inputs := attributionInputsFrom(facts(trailers))

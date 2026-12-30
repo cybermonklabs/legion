@@ -232,7 +232,10 @@ export function AnchoredPanel({
         }
         if (height <= above) return { short: 0, spot: { left, top: aboveBottom - height } };
         const maxHeight = Math.max(above, floor);
-        return { short: above - maxHeight, spot: { left, maxHeight, top: aboveBottom - maxHeight } };
+        return {
+          short: above - maxHeight,
+          spot: { left, maxHeight, top: aboveBottom - maxHeight },
+        };
       };
       let next = placed(box, Number.NEGATIVE_INFINITY).spot;
       if (panel && next.maxHeight !== undefined && !scrolled.current) {

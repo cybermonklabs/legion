@@ -19,12 +19,7 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import {
-  harnessProcessCount,
-  isDispatchProcess,
-  servesThisTree,
-  webDistOf,
-} from "./harness-processes";
+import { binaryB, harnessProcessCount, isDispatchProcess, webDistOf } from "./harness-processes";
 import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
@@ -45,7 +40,7 @@ const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.me
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
   if (server === "" || env.DISPATCH_E2E_IDENTITY === "iap") return undefined;
-  if (harnessProcessCount === 2 && !servesThisTree("b")) return undefined;
+  if (harnessProcessCount === 2 && binaryB !== undefined) return undefined;
   const settings = Object.fromEntries(
     Object.entries(env).filter(([name]) => !/^(DISPATCH|ENVOY|NATS)_/.test(name))
   );
@@ -65,6 +60,35 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
       );
     }
   };
+}
+
+export function sameBuildDatabaseTemplate(env: NodeJS.ProcessEnv): string | undefined {
+  const archive = env.DISPATCH_E2E_PG_TEMPLATE;
+  if (archive === undefined || templateMigration(env) === undefined) return undefined;
+  const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
+  if (resolve(dispatchPackage, server) !== env.DISPATCH_E2E_PG_TEMPLATE_SERVER_BIN)
+    return undefined;
+  if (webDistOf("a") !== env.DISPATCH_E2E_PG_TEMPLATE_WEB_DIST) return undefined;
+  const serverDist = env.DISPATCH_E2E_SERVER_WEB_DIST;
+  if (serverDist && resolve(envoyDirectory, serverDist) !== env.DISPATCH_E2E_PG_TEMPLATE_WEB_DIST) {
+    return undefined;
+  }
+  const bin = (env[pgBinVariable] ?? "").trim();
+  if (bin === "" || bin !== env.DISPATCH_E2E_PG_TEMPLATE_BIN) return undefined;
+  if ((env.DISPATCH_PARENT_STATUS_RULE_PROJECTS ?? "") !== "") return undefined;
+  const categories = [
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+  ];
+  return categories.every(
+    (category) => (env.LC_ALL || env[category] || env.LANG || "C") === "C.UTF-8"
+  )
+    ? archive
+    : undefined;
 }
 
 export interface Stack {
@@ -425,13 +449,14 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     await reaperStarted();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     reapRunDir(runDir, count);
+    const prepare = templateMigration(env);
     const postgres =
       count === 1 && given !== ""
         ? undefined
         : stackPostgres({
             dir: runDir,
             env,
-            prepare: templateMigration(env),
+            prepare,
             templateArchive: options.databaseTemplate,
             run: String(process.pid),
           });

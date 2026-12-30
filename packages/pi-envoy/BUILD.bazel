@@ -90,6 +90,11 @@ _OMP_PARTS = {
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
 
+_PREWARMED_OMP_PARTS = {
+    "extensions/card-subagent-replies-omp.test.ts": "",
+    "extensions/session-surface-omp.test.ts": "_replay",
+}
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -158,7 +163,11 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA,
+    data = _TEST_DATA + (["//packages/pi-legion:omp_test_cache"] if _PREWARMED_OMP_PARTS.get(src) == part else []),
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath //packages/pi-legion:omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath //packages/pi-legion:omp_test_cache)",
+    } if _PREWARMED_OMP_PARTS.get(src) == part else {},
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],

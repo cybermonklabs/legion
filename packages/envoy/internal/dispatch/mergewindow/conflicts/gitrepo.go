@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -44,6 +45,8 @@ const blobHashCacheSize = 65536
 
 const conflictMergeCacheSize = 8192
 
+const baseAncestorCacheSize = 8192
+
 const maxHaveCommits = 100_000
 
 const maintainTimeout = 30 * time.Minute
@@ -66,6 +69,11 @@ var keepFetchedRefs = 1024
 type repository struct {
 	gitSpace         func() error
 	fetch            sync.Mutex
+	parallel         int
+	fetchQueueMu     sync.Mutex
+	fetchOwner       *fetchDemand
+	fetchHead        *fetchDemand
+	fetchTail        *fetchDemand
 	objects          sync.RWMutex
 	work             atomic.Int64
 	maintainAt       atomic.Int64
@@ -88,6 +96,8 @@ type repository struct {
 	conflictMerges   *memoCache[string, bool]
 	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
 	protMeta         *memoCache[beforeKey, *protSummary]
+	baseAncestors    *memoCache[[2]string, bool]
+	parentTrees      *memoCache[string, string]
 	shortCircuits    atomic.Int64
 	base             atomic.Pointer[string]
 	statsMu          sync.Mutex
@@ -278,6 +288,44 @@ func (c *memoCache[K, V]) putBatch(entries map[K]V) {
 	}
 }
 
+func (c *memoCache[K, V]) claimBatch(keys []K) (ready map[K]V, other map[K]*memoFlight[V], owned map[K]*memoFlight[V]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ready = make(map[K]V)
+	other = make(map[K]*memoFlight[V])
+	owned = make(map[K]*memoFlight[V])
+	for _, key := range keys {
+		if entry := c.items[key]; entry != nil {
+			c.lru.MoveToFront(entry)
+			ready[key] = entry.Value.(memoEntry[K, V]).val
+			continue
+		}
+		if _, ok := owned[key]; ok {
+			continue
+		}
+		if flight := c.inflight[key]; flight != nil {
+			other[key] = flight
+			continue
+		}
+		flight := &memoFlight[V]{done: make(chan struct{})}
+		c.inflight[key] = flight
+		owned[key] = flight
+		c.misses.Add(1)
+	}
+	return ready, other, owned
+}
+
+func (c *memoCache[K, V]) finishFlight(key K, flight *memoFlight[V], val V, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.inflight, key)
+	if err == nil {
+		c.putLocked(key, val)
+	}
+	flight.val, flight.err = val, err
+	close(flight.done)
+}
+
 func (c *memoCache[K, V]) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -303,6 +351,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
 		gitSpace:         h.gitSpace,
+		parallel:         max(1, h.parallel),
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
 		home:             filepath.Join(h.gitDir, ".home"),
@@ -318,6 +367,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 		conflictMerges:   newMemoCache[string, bool](conflictMergeCacheSize),
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
+		baseAncestors:    newMemoCache[[2]string, bool](baseAncestorCacheSize),
+		parentTrees:      newMemoCache[string, string](landingCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
 	}
 	h.repos[repo] = r
@@ -360,9 +411,245 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
+type fetchCompatKey struct {
+	token    string
+	proxyURL string
+	proxyCA  string
+	hasProxy bool
+	format   string
+}
+
+type fetchDemand struct {
+	key      fetchCompatKey
+	ctx      context.Context
+	shas     []string
+	prev     *fetchDemand
+	next     *fetchDemand
+	queued   bool
+	claimed  bool
+	turn     chan struct{}
+	done     chan struct{}
+	fetched  bool
+	err      error
+	fallback bool
+}
+
+type fetchSelection struct {
+	demand *fetchDemand
+	shas   []string
+}
+
+func (d *fetchDemand) clear() {
+	d.key = fetchCompatKey{}
+	d.ctx = nil
+	d.shas = nil
+}
+
+func fetchKey(via remote, shas []string) (fetchCompatKey, []string) {
+	key := fetchCompatKey{token: via.token}
+	if via.proxy != nil {
+		key.hasProxy = true
+		key.proxyURL, key.proxyCA = via.proxy.URL, via.proxy.CA
+	}
+	var unique []string
+	seen := make(map[string]bool, len(shas))
+	for _, sha := range shas {
+		if sha == "" {
+			continue
+		}
+		format := objectFormatOf(sha)
+		if format == "" || (key.format != "" && key.format != format) {
+			return fetchCompatKey{}, nil
+		}
+		key.format = format
+		if !seen[sha] {
+			seen[sha] = true
+			unique = append(unique, sha)
+		}
+	}
+	return key, unique
+}
+
+func (r *repository) unlinkFetchLocked(d *fetchDemand) {
+	if d.prev != nil {
+		d.prev.next = d.next
+	} else {
+		r.fetchHead = d.next
+	}
+	if d.next != nil {
+		d.next.prev = d.prev
+	} else {
+		r.fetchTail = d.prev
+	}
+	d.prev, d.next, d.queued = nil, nil, false
+}
+
+func (r *repository) handoffFetchLocked() {
+	r.fetchOwner = nil
+	for r.fetchHead != nil {
+		d := r.fetchHead
+		r.unlinkFetchLocked(d)
+		if d.ctx.Err() != nil {
+			d.clear()
+			continue
+		}
+		r.fetchOwner = d
+		close(d.turn)
+		return
+	}
+}
+
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
+	if r.parallel <= 1 || len(shas) == 0 {
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	key, unique := fetchKey(via, shas)
+	if len(unique) == 0 {
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	d := &fetchDemand{key: key, ctx: ctx, shas: unique, turn: make(chan struct{}), done: make(chan struct{})}
+	r.fetchQueueMu.Lock()
+	owner := r.fetchOwner == nil
+	if owner {
+		r.fetchOwner = d
+	} else {
+		d.queued, d.prev = true, r.fetchTail
+		if r.fetchTail != nil {
+			r.fetchTail.next = d
+		} else {
+			r.fetchHead = d
+		}
+		r.fetchTail = d
+	}
+	r.fetchQueueMu.Unlock()
+	if !owner {
+		select {
+		case <-d.turn:
+			owner = true
+		case <-d.done:
+		case <-ctx.Done():
+			r.fetchQueueMu.Lock()
+			if d.queued {
+				r.unlinkFetchLocked(d)
+			} else if r.fetchOwner == d && !d.claimed {
+				r.handoffFetchLocked()
+			}
+			d.clear()
+			r.fetchQueueMu.Unlock()
+			return false, ctx.Err()
+		}
+	}
+	if owner {
+		r.runFetchOwner(ctx, via, key, d)
+	}
+	if err := ctx.Err(); err != nil {
+		if !owner {
+			return false, err
+		}
+		return d.fetched, err
+	}
+	if d.fallback {
+		if d.fetched {
+			r.worked(ctx)
+		}
+		return r.fetchMissingSingle(ctx, via, shas)
+	}
+	return d.fetched, d.err
+}
+
+func (r *repository) runFetchOwner(ctx context.Context, via remote, key fetchCompatKey, owner *fetchDemand) {
+	var selected []fetchSelection
+	var err error
+	finished := false
+	defer func() {
+		r.fetchQueueMu.Lock()
+		owner.clear()
+		r.handoffFetchLocked()
+		r.fetchQueueMu.Unlock()
+		fallback := !finished || (err != nil && len(selected) > 1 && !errors.Is(err, errGitDiskPressure))
+		if len(selected) == 0 {
+			owner.err = err
+			return
+		}
+		for _, selection := range selected {
+			d := selection.demand
+			d.fallback = fallback
+			if !fallback {
+				d.err = err
+			}
+			close(d.done)
+		}
+	}()
+	func() {
+		r.fetch.Lock()
+		defer r.fetch.Unlock()
+		if err = ctx.Err(); err != nil {
+			return
+		}
+		r.fetchQueueMu.Lock()
+		selected = append(selected, fetchSelection{demand: owner, shas: owner.shas})
+		owner.claimed = true
+		owner.clear()
+		for d := r.fetchHead; d != nil && len(selected) < r.parallel; {
+			next := d.next
+			if d.ctx.Err() != nil {
+				r.unlinkFetchLocked(d)
+				d.clear()
+			} else if d.key == key {
+				r.unlinkFetchLocked(d)
+				selected = append(selected, fetchSelection{demand: d, shas: d.shas})
+				d.claimed = true
+				d.clear()
+			}
+			d = next
+		}
+		r.fetchQueueMu.Unlock()
+		union := selected[0].shas
+		if len(selected) > 1 {
+			total := 0
+			for _, selection := range selected {
+				total += len(selection.shas)
+			}
+			union = make([]string, 0, total)
+			for _, selection := range selected {
+				union = append(union, selection.shas...)
+			}
+		}
+		_, err = r.fetchMissingLocked(ctx, via, union, func(toFetch []string) {
+			if len(selected) == 1 {
+				selected[0].demand.fetched = true
+				return
+			}
+			missing := make(map[string]bool, len(toFetch))
+			for _, sha := range toFetch {
+				missing[sha] = true
+			}
+			for _, selection := range selected {
+				for _, sha := range selection.shas {
+					if missing[sha] {
+						selection.demand.fetched = true
+						break
+					}
+				}
+			}
+		})
+	}()
+	finished = true
+}
+
+func (r *repository) fetchMissingSingle(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
+	return r.fetchMissingLocked(ctx, via, shas, nil)
+}
+
+func (r *repository) fetchMissingLocked(ctx context.Context, via remote, shas []string, beforeFetch func([]string)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if r.gitSpace != nil {
 		if err := r.gitSpace(); err != nil {
 			if !r.maintaining.Load() && r.storeOver() {
@@ -395,7 +682,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	if len(unknown) == 0 {
 		return false, nil
 	}
-
 	g := gitRunner{repo: r, dir: r.dir, via: via}
 	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var stdin bytes.Buffer
@@ -404,8 +690,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString(sha)
 		stdin.WriteString("^{commit}\n")
 	}
-
-	var refspecs []string
 	var toFetch []string
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
@@ -419,7 +703,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
 					toFetch = append(toFetch, sha)
 				}
 			}
@@ -436,17 +719,19 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
 		}
 	}
-	if len(refspecs) == 0 {
+	if len(toFetch) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	if beforeFetch != nil {
+		beforeFetch(toFetch)
+	}
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--refmap=*:" + stamp + "*", "--", "origin"}, toFetch...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
@@ -502,6 +787,8 @@ func (r *repository) create(ctx context.Context, named string) error {
 	r.conflictMerges.clear()
 	r.changeDiffs.clear()
 	r.protMeta.clear()
+	r.baseAncestors.clear()
+	r.parentTrees.clear()
 	r.base.Store(nil)
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
@@ -712,18 +999,26 @@ func (r *repository) recordedBase() string {
 	return ""
 }
 
+var errBaseNotAncestor = errors.New("the request's base does not precede the recorded base")
+
 func (r *repository) precedes(ctx context.Context, base, recorded string) (bool, error) {
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir}
-	_, err := g.local(ctx, "merge-base", "--is-ancestor", "--", base, recorded)
-	if err == nil {
-		return true, nil
-	}
-	if exitOne(err) {
+	older, err := r.baseAncestors.get(ctx, [2]string{base, recorded}, func() (bool, error) {
+		g := gitRunner{repo: r, dir: r.dir}
+		_, err := g.local(ctx, "merge-base", "--is-ancestor", "--", base, recorded)
+		if err == nil {
+			return true, nil
+		}
+		if exitOne(err) {
+			return false, errBaseNotAncestor
+		}
+		return false, err
+	})
+	if errors.Is(err, errBaseNotAncestor) {
 		return false, nil
 	}
-	return false, err
+	return older, err
 }
 
 func (r *repository) moveBase(recorded, base string) (held time.Duration, moved bool, err error) {
@@ -781,6 +1076,8 @@ func (r *repository) clearKept() {
 	r.renames.clear()
 	r.changeDiffs.clear()
 	r.protMeta.clear()
+	r.baseAncestors.clear()
+	r.parentTrees.clear()
 }
 
 func (r *repository) dropStore(trash string) error {
@@ -874,7 +1171,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
-		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, tree: l.tree, commit: l.commit})
 	}
 	if len(toCheck) == 0 {
 		return
@@ -886,7 +1183,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
-		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
+		if cd, err := r.changeDiff(ctx, g, item.parent, item.tree); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
 				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
@@ -897,6 +1194,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
+		change, err := item.commit.materialize(ctx, g, item.parent, item.tree)
+		if err != nil {
+			finish(item.index, judgeResult{err: err})
+			continue
+		}
+		item.change = change
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {
@@ -1303,6 +1606,16 @@ func discardPackFile(path, trash string) error {
 }
 
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	var input io.Reader
+	if stdin != nil {
+		input = bytes.NewReader(stdin)
+	}
+	var stdout bytes.Buffer
+	err := g.executeIO(ctx, input, &stdout, withRemote, args...)
+	return stdout.Bytes(), err
+}
+
+func (g *gitRunner) executeIO(ctx context.Context, stdin io.Reader, stdout io.Writer, withRemote bool, args ...string) error {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
@@ -1332,24 +1645,22 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	if withRemote && g.via.proxy != nil {
 		authority, err := g.repo.proxyAuthority(g.via.proxy.CA)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
 		proxyPassword = g.via.proxy.password()
 	}
 	cmd.Env = env
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	cmd.Stdin = stdin
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 	started := time.Now()
 	err := cmd.Run()
 	g.repo.recordGit(gitSubcommand(args), time.Since(started))
 	if err != nil {
 		if ctx.Err() != nil {
-			return stdout.Bytes(), ctx.Err()
+			return ctx.Err()
 		}
 		message := strings.TrimSpace(stderr.String())
 		for _, secret := range []string{g.via.token, auth, proxyPassword} {
@@ -1360,9 +1671,9 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		if len(message) > 2048 {
 			message = message[:2048]
 		}
-		return stdout.Bytes(), &gitError{cause: err, message: message}
+		return &gitError{cause: err, message: message}
 	}
-	return stdout.Bytes(), nil
+	return nil
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {

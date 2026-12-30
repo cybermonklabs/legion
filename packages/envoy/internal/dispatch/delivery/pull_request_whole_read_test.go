@@ -248,6 +248,7 @@ func historyWrite(number int, issue *string, source attributionSource, head, bas
 	write.HeadSHA, write.BaseRef = head, base
 	write.EventAt, write.CheckedAt = &at, &at
 	write.historyKeys, write.historyDecided = keys, decided
+	write.readInputs = &standsForNoInputs
 	return write
 }
 
@@ -1096,7 +1097,7 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 	}
 }
 
-// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261224055602 leaves unproven,
+// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261226211205 leaves unproven,
 // an at-risk source and no marker, complete before it or not, a merged parent row read and stamped
 // before it among them, is listed by ListStalePullRequestHeads, by its unread arm or its rule arm,
 // over as many passes as RejudgedHeadsPerPass takes, and each pass's head refresh reads each listed
@@ -1183,6 +1184,9 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set read_inputs_digest = '' where attribution_source = 'branch' and attribution_rule = $1`, AttributionRuleVersion); err != nil {
+		t.Fatalf("retain the safe branch rows without a read-input backfill: %v", err)
 	}
 
 	fake := newFakeGitHub(t)
@@ -1810,9 +1814,9 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 	return before
 }
 
-var wholeCommitListMigrations = []int{20261224055601, 20261224055602, 20261224055603}
+var wholeCommitListMigrations = []int{20261226211204, 20261226211205, 20261226211206}
 
-var wholeReadMigrations = []int{20261224055601, 20261224055602, 20261224055603, 20261224055604, 20261224055605}
+var wholeReadMigrations = []int{20261226211204, 20261226211205, 20261226211206, 20261226211207, 20261226211208, 20261226211209}
 
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
@@ -2102,9 +2106,9 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 // window's park (parkLinkReads, run here, its code the same in both releases) hold ACCESS SHARE
 // on pull_request_heads, read in their first statements, and wait for that advisory lock. The
 // schema change waits for commit_pull_reads behind a read the test holds until the writers stand
-// so. 20261224055601, and its down file, change commit_pull_reads alone in a transaction of their
+// so. 20261226211204, and its down file, change commit_pull_reads alone in a transaction of their
 // own, so once the test's read ends the change commits before it waits for pull_request_heads,
-// and the head write reads on. Its read of pull_request_heads can queue behind 20261224055602's
+// and the head write reads on. Its read of pull_request_heads can queue behind 20261226211205's
 // wait for the walk's and the park's ACCESS SHARE: it conflicts with no granted lock, so
 // Postgres's deadlock check moves it ahead, and the head write commits, then the walk and the
 // park, then the change.
@@ -2227,12 +2231,12 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 // TestTheWholeCommitListMigrationsRunBesideTheWalk: the three migrations, and their down files,
 // finish beside the release before's walk of the stored pull requests, whose judgement reads
 // delivery_pull_requests and then pull_request_heads in one statement, and so does the walk. The
-// change holds pull_request_heads when the judgement starts. The runner's 20261224055602 then
+// change holds pull_request_heads when the judgement starts. The runner's 20261226211205 then
 // waits in its one-time update, whose flip of #2 owes ACME-1's check states, for check_states_owed,
 // which the test holds in SHARE mode until the judgement waits; the down files stop before their
 // first statement that locks delivery_pull_requests until the walk waits or ends, as an operator's
 // psql can stop between two statements. Neither change holds pull_request_heads while it waits for
-// delivery_pull_requests: 20261224055602 commits before 20261224055603 waits for the judgement's
+// delivery_pull_requests: 20261226211205 commits before 20261226211206 waits for the judgement's
 // ACCESS SHARE, and the down files reach delivery_pull_requests first, holding nothing.
 //
 // Negative control: the three as one, in both directions, which changes delivery_pull_requests

@@ -135,7 +135,7 @@ func drain(t *testing.T, frontend *pgproto3.Frontend, refused bool) bool {
 }
 
 func counted(sent *SentStatements, before int, query string) (ran, refused int) {
-	for _, statement := range sent.Statements()[before:] {
+	for _, statement := range sent.StatementsSince(before) {
 		switch {
 		case statement.Failed:
 			refused++
@@ -163,7 +163,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	}
 	const run, bound = "select nextval('sent_runs')", "select nextval('sent_bound')"
 	frontend := conn.Conn().PgConn().Frontend()
-	before := len(sent.Statements())
+	before := sent.StatementCount()
 	frontend.Send(&pgproto3.Parse{Name: "runs", Query: run})
 	frontend.Send(&pgproto3.Bind{DestinationPortal: "later", PreparedStatement: "runs"})
 	frontend.Send(&pgproto3.Parse{Name: "bound", Query: bound})
@@ -175,7 +175,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 	drain(t, frontend, false)
 	ranAtBind, _ := counted(sent, before, run)
 	boundAtBind, _ := counted(sent, before, bound)
-	before = len(sent.Statements())
+	before = sent.StatementCount()
 	frontend.Send(&pgproto3.Execute{Portal: "later"})
 	frontend.Send(&pgproto3.Sync{})
 	if err := frontend.Flush(); err != nil {
@@ -196,7 +196,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 			runs, boundCalled, ranAtBind+boundAtBind, ranLater)
 	}
 
-	before = len(sent.Statements())
+	before = sent.StatementCount()
 	frontend.Send(&pgproto3.Execute{Portal: "later"})
 	frontend.Send(&pgproto3.Sync{})
 	if err := frontend.Flush(); err != nil {
@@ -413,14 +413,14 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 			case "an Execute after a refused Parse":
 				messages = append(messages, &pgproto3.Parse{Name: "refused", Query: "select ("})
 			}
-			before := len(sent.Statements())
+			before := sent.StatementCount()
 			round(true, append(messages, &pgproto3.Execute{Portal: "portal"}, &pgproto3.Sync{})...)
 			ran, refused := counted(sent, before, read)
 			if ran != scenario.ran || refused != scenario.refused || len(sent.Blind()) != 0 {
 				t.Fatalf("recorded %d run and %d refused, blind %v; want %d run, %d refused and nothing it could not read",
 					ran, refused, sent.Blind(), scenario.ran, scenario.refused)
 			}
-			for _, statement := range sent.Statements()[before:] {
+			for _, statement := range sent.StatementsSince(before) {
 				if value, readValue := statement.Int8(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
 					t.Errorf("the run was recorded with the value %d (read %v), want 55, the portal's value before the refused Bind", value, readValue)
 				}
@@ -539,7 +539,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
 			other := acquire(t, pool).Conn()
-			trip, statement := len(sent.RoundTrips()), len(sent.Statements())
+			trip, statement := len(sent.RoundTrips()), sent.StatementCount()
 			frontend := conn.Conn().PgConn().Frontend()
 			frontend.Send(&pgproto3.Parse{Query: batchFirst})
 			frontend.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte("1")}})
@@ -562,8 +562,15 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				}
 				break
 			}
-			if len(sent.RoundTrips()) != trip || len(sent.Statements()) != statement+1 {
+			if len(sent.RoundTrips()) != trip || sent.StatementCount() != statement+1 {
 				t.Fatal("the first statement completed before Sync, but its exchange must still be open")
+			}
+			completed := sent.StatementsSince(statement)
+			if len(completed) != 1 || completed[0].SQL != batchFirst || completed[0].Failed {
+				t.Fatalf("statements before Sync: got %+v, want only the completed %q", completed, batchFirst)
+			}
+			if value, ok := completed[0].Int8(0); !ok || value != 1 {
+				t.Fatalf("statement before Sync: got bound value %d (read %v), want 1", value, ok)
 			}
 			selectOne(t, other)
 			frontend.Send(&pgproto3.Sync{})
@@ -607,7 +614,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, conn, pool, sent)
 			}
-			before, beforeStatement := len(sent.RoundTrips()), len(sent.Statements())
+			before, beforeStatement := len(sent.RoundTrips()), sent.StatementCount()
 			ping = tc.ping
 			tc.run(t, conn, pool, sent)
 			trips := sent.RoundTrips()
@@ -621,7 +628,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				t.Fatalf("the recorder could not read %v", blind)
 			}
 			if tc.name == "refused Bind" || tc.name == "close after failed batch" {
-				if got := sent.Statements()[beforeStatement:]; len(got) != 1 || got[0].SQL != batchFirst || got[0].Failed {
+				if got := sent.StatementsSince(beforeStatement); len(got) != 1 || got[0].SQL != batchFirst || got[0].Failed {
 					t.Fatalf("Statements after Bind refusal: got %+v, want only %q", got, batchFirst)
 				}
 			}
@@ -679,11 +686,11 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 	}
 	defer conn.Release()
 	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeCacheStatement, pgx.QueryExecModeSimpleProtocol} {
-		before := len(sent.Statements())
+		before := sent.StatementCount()
 		if _, err := conn.Exec(ctx, query, mode, 3); err != nil {
 			t.Fatalf("%v: %v", mode, err)
 		}
-		got := sent.Statements()[before:]
+		got := sent.StatementsSince(before)
 		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 {
 			t.Fatalf("%v: got %+v, want one statement with 3 rows and a 1,265-byte column", mode, got)
 		}

@@ -1584,8 +1584,15 @@ const fake = {
       }
       const commits = repo.branch_commits?.[base] ?? [];
       const held = commits.indexOf(head);
+      const compared =
+        held === -1
+          ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
+          : undefined;
+      const ahead = compared === undefined ? [] : commitsOf(Number(compared[0]), compared[1]);
       return Response.json({
+        commits: pageOf(ahead, url),
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
       });
     }
 

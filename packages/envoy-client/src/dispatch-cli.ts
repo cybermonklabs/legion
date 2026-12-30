@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Sleep } from "@legion/contracts";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { RequestCredential } from "./bearer";
@@ -90,7 +91,7 @@ export interface DispatchCliIo {
   readonly resultBound?: ResultBound;
   readonly dryRunDeadlineMs?: number;
   readonly nearestAncestorNamed?: (names: readonly string[]) => string | undefined;
-  readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+  readonly sleep?: Sleep | undefined;
   readonly now?: () => number;
 }
 
@@ -563,7 +564,15 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
+    | "sleep"
   > => ({
     cwd: io.cwd,
     host,
@@ -574,6 +583,7 @@ export async function runDispatchCli(
     env,
     fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
+    ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
   });
 
   if (parsed.dryRun) {

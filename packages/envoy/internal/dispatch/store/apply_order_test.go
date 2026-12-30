@@ -170,6 +170,7 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 		}
 	}
 	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
+		t.Logf("apply order: both complete orders applied; their difference before secondary pair replay (a replay failure is diagnostic only):\n%s", difference)
 		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
 	}
 	result.difference = strings.Join(differences, "\n")

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
@@ -197,6 +198,7 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
+	testwait.Returns(t, "the rewrite's detached work to end", rig.served.detached.Wait)
 	records := runRecords(t, logged, "rewrite")
 	if len(records) != 1 {
 		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)

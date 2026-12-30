@@ -559,17 +559,20 @@ export default function (pi) {
       taken = turns.length;
     },
     async contextTiming() {
-      return await session.until("the context publisher's trailing callback to finish", async () => {
-        if (!(await Bun.file(contextTimerRecord).exists())) return undefined;
-        const record = await readFile(contextTimerRecord, "utf8");
-        if (!record.endsWith("\n")) return undefined;
-        const last = record.trimEnd().split("\n").at(-1);
-        if (last === undefined || last === "") return undefined;
-        const timing = z
-          .object({ pending: z.boolean(), at: z.number().optional() })
-          .parse(JSON.parse(last));
-        return !timing.pending && timing.at !== undefined ? { at: timing.at } : undefined;
-      });
+      return await session.until(
+        "the context publisher's trailing callback to finish",
+        async () => {
+          if (!(await Bun.file(contextTimerRecord).exists())) return undefined;
+          const record = await readFile(contextTimerRecord, "utf8");
+          if (!record.endsWith("\n")) return undefined;
+          const last = record.trimEnd().split("\n").at(-1);
+          if (last === undefined || last === "") return undefined;
+          const timing = z
+            .object({ pending: z.boolean(), at: z.number().optional() })
+            .parse(JSON.parse(last));
+          return !timing.pending && timing.at !== undefined ? { at: timing.at } : undefined;
+        }
+      );
     },
     async entries() {
       const response = await session.command({ type: "get_state" });

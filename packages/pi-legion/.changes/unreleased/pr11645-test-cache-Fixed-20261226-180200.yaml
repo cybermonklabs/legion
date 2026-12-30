@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The built Oh My Pi test cache is available to Pi Envoy's direct-reply and replay process tests,
+  so they can reuse the declared native modules and parsed plugins with private writable homes.
+time: 2026-12-26T18:02:00Z
+custom:
+  Issue: pr11645

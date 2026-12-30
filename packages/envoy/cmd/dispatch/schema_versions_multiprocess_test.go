@@ -670,6 +670,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	}
 	defer control.Close()
 	testwait.Receive(t, "the initial document answer on the writable control's socket", control.Answers)
+	awaitCheckedPageDoc(t, control.Doc, built.Doc, "the writable control after both installed metadata writes")
 	beforeControl := storedHead(t, pair, document)
 	if _, err := control.Send(legacyTaskEdit(control.Doc, "legacycontrol")); err != nil {
 		t.Fatalf("send writable legacy task: %v", err)

@@ -1,6 +1,8 @@
 kind: Changed
 body: |-
   Dispatch's API integration test runs the declared CLI bundle instead of copying the source tree and installing its dependencies inside the test's deadline.
+  Carry-refusal CLI tests exercise all retry attempts through the injected wait instead of spending their deadline on real backoff timers.
+  Unbounded temporary-directory hooks await cleanup in process instead of starting a Bun child for each batch; file-clock hooks keep their killable child and deadline.
 time: 2026-12-25T21:25:00Z
 custom:
   Issue: pr11645

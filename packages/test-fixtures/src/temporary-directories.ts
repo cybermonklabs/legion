@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeTrees } from "./remove-trees";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
@@ -161,20 +162,24 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
-  const removal = await onHookClock(() =>
-    spawnWithinAsync(
+  await onHookClock(async (bounded) => {
+    if (!bounded) {
+      await removeTrees(directories, import.meta.dir);
+      return;
+    }
+    const removal = await spawnWithinAsync(
       {
         part: `the removal of ${directories.join(", ")}`,
         boundMs: Number.POSITIVE_INFINITY,
       },
       [process.execPath, REMOVAL_SCRIPT, ...directories],
       { cwd: import.meta.dir }
-    )
-  );
-  if (removal.exitCode !== 0) {
-    const said = removal.stderr.trim();
-    throw new Error(
-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
     );
-  }
+    if (removal.exitCode !== 0) {
+      const said = removal.stderr.trim();
+      throw new Error(
+        said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
+      );
+    }
+  });
 }

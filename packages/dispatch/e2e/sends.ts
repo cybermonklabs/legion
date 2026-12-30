@@ -5,8 +5,13 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export async function navigateInApp(page: Page, path: string): Promise<void> {
   await page.evaluate((to) => {
-    window.history.pushState(null, "", to);
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    const state = {
+      usr: null,
+      key: crypto.randomUUID(),
+      idx: (window.history.state?.idx ?? 0) + 1,
+    };
+    window.history.pushState(state, "", to);
+    window.dispatchEvent(new PopStateEvent("popstate", { state }));
   }, path);
 }
 
