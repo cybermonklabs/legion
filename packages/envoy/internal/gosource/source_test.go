@@ -246,6 +246,8 @@ func (s *state) open(ctx context.Context) {
 	database.Retitle(ctx)
 	database.Recount(ctx)
 	database.FillFromBuilder(ctx)
+	database.FillHeld(ctx)
+	database.CountHeld(ctx)
 }
 `,
 		"internal/store/store.go": `package store
@@ -264,7 +266,21 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) error {
 	return p.pgx.QueryRow(ctx, bound, args...)
 }
 
+type held struct {
+	pgx conn
+	sql string
+}
+
+func (h held) query(ctx context.Context) error { return h.pgx.QueryRow(ctx, h.sql) }
+
+func (p *Pool) hold(sql string) held { return held{pgx: p.pgx, sql: sql} }
+
+func (p *Pool) QueryHeld(ctx context.Context, sql string) error { return p.hold(sql).query(ctx) }
+
 type Store struct{ Pool *Pool }
+
+func (s *Store) FillHeld(ctx context.Context)  { s.Pool.QueryHeld(ctx, "insert into titles values (4)") }
+func (s *Store) CountHeld(ctx context.Context) { s.Pool.QueryHeld(ctx, "select count(*) from titles") }
 
 func (s *Store) Migrate(ctx context.Context)    { s.Pool.pgx.Exec(ctx, "create table titles (id int)") }
 func (s *Store) FillTitles(ctx context.Context) { s.Pool.QueryRow(ctx, "insert into titles values (1) returning id") }
@@ -352,6 +368,7 @@ func Loop(ctx context.Context, pass func(context.Context)) {
 		"boot: s.reader.Read (in line)",
 		"boot: s.store.FillTitles (started)",
 		"open: database.FillFromBuilder (in line)",
+		"open: database.FillHeld (in line)",
 		"open: database.Migrate (in line)",
 		"open: database.Retitle (in line)",
 		"passes[titles].run: s.FillTitles (in line)",
