@@ -416,7 +416,6 @@ interface EarlierReview {
   readonly state: string;
 }
 
-// Match the complete reason forms recognized by the artifact_reviews_carries_version migration.
 const legacyCarryReason = new RegExp(
   "^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:" +
     [
@@ -431,7 +430,6 @@ const legacyCarryReason = new RegExp(
   "s"
 );
 
-// The caller supplies the document's earlier reviews newest first.
 function corroboratedLegacyCarry(
   version: number,
   reason: string | null | undefined,
@@ -461,7 +459,6 @@ async function recordedVersionReview(
     const index = reviews.findIndex((review) => review.version === version);
     const review = reviews[index];
     if (review?.state !== "approved" || review.carries_version !== undefined) return review;
-    // The server lists reviews newest first in docs.ReviewOrder.
     const earlierReviews = reviews
       .slice(index + 1)
       .filter((earlier) => earlier.artifact_id === artifact.id);
