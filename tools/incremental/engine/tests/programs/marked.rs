@@ -27,6 +27,8 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
+//! A unit `fails:<line>` gives the line to a shell, and fails where that does.
+//!
 //! A word `edits:<file>:<text>` writes that file when the plug-in hears its second request to run, and `edits-soon:` before it says
 //! that the unit of the first one ended.
 //!
@@ -48,6 +50,10 @@ fn names(dir: &str) -> std::io::Result<String> {
     names.sort();
     Ok(names.join(" "))
 }
+
+/// What a unit `fails:` gives.
+const WELL: &str = "well";
+const FAILED: &str = "failed";
 
 fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
@@ -86,6 +92,11 @@ fn work(name: &str, how: &str, what: &str) -> Value {
                 if how != "shell" { what.split_once(':').expect("programs or a file, and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
+        }
+        // Fails where the line does.
+        "fails" => {
+            let ended = std::process::Command::new("/bin/sh").args(["-c", what]).status().expect("a shell");
+            if ended.success() { WELL } else { FAILED }.to_owned()
         }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
@@ -357,6 +368,9 @@ fn main() {
                 outputs
             };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
+            if how == "fails" && ran["outputs"]["found"]["text"] == FAILED {
+                ran["ended"] = json!("failed");
+            }
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);

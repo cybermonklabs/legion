@@ -13,7 +13,7 @@ use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host, profile};
+use incremental::{Error, Result, host, profile, recording};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--then-record] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -51,6 +51,9 @@ version   prints the commit from which this program was built, with +dirty where
 
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
           One that fails though nothing changed takes its earlier results with it: the next run starts it
+--then-record  without --watch: gives the results without the recorder, and then starts the same run once more behind you,
+          with it. That one makes the records. The next command in this project ends it. Your program gets only the
+          variables that --give names, as with --watch
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
@@ -85,6 +88,9 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    /// The results first and the record afterwards ([`recording`]), and that this is the second of the two runs.
+    then_records: bool,
+    is_recording: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
@@ -111,6 +117,8 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
             Some("--watch") => options.is_watched = true,
+            Some(recording::THEN_RECORD) => options.then_records = true,
+            Some(recording::RECORDING) => (options.is_watched, options.is_recording) = (true, true),
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
@@ -165,10 +173,22 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
+    if !options.is_recording {
+        stop_recording(options)?;
+    }
     let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
+}
+
+/// Ends the recording that an earlier run left behind it in this project: nobody waits for that one.
+fn stop_recording(options: &Options) -> Result<()> {
+    match (&options.store, options.root.canonicalize()) {
+        (Some(store), Ok(root)) => recording::stop(store, &root),
+        // Each of the two is told where it is needed.
+        _ => Ok(()),
+    }
 }
 
 /// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
@@ -188,7 +208,7 @@ fn put_back(world: &World, store: &Store) -> Result<()> {
 impl Options {
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     fn given(&self) -> Option<Vec<String>> {
-        (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
+        (self.is_watched || self.then_records || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
     }
 }
 
@@ -228,6 +248,12 @@ fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf
 }
 
 fn run(options: &Options) -> Result<bool> {
+    if options.then_records && options.is_watched {
+        return Err(Error::new("--then-record is for a run without --watch, which records itself"));
+    }
+    if options.is_recording {
+        recording::step_back();
+    }
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let named = &options.maker;
@@ -241,8 +267,12 @@ fn run(options: &Options) -> Result<bool> {
     if options.is_forced {
         engine.force_all();
     }
+    let dir = options.store.clone().unwrap_or_default();
+    if !options.is_recording {
+        recording::tell(&mut engine, &dir, &root)?;
+    }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root)?;
+        start_load(options, &mut engine, load, root.clone())?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
@@ -256,6 +286,10 @@ fn run(options: &Options) -> Result<bool> {
         Kept::Path(..) => None,
     };
     let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
+    let ran = ends.iter().filter(|(unit, end)| {
+        options.then_records && matches!(end, End::Ran(..) | End::Failed(..)) && !engine.is_recorded(unit)
+    });
+    let unrecorded: BTreeMap<String, bool> = ran.map(|(unit, end)| (unit.clone(), end.is_good())).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
@@ -264,6 +298,15 @@ fn run(options: &Options) -> Result<bool> {
     report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     tell_unfit();
+    if !unrecorded.is_empty() {
+        let count = unrecorded.len();
+        let log = recording::begin(&dir, &root, unrecorded)?;
+        eprintln!(
+            "{count} results are not recorded yet, so each of these units runs again. They are being recorded now, until the next \
+             command here: {}",
+            log.display()
+        );
+    }
     Ok(ends.values().all(End::is_good))
 }
 

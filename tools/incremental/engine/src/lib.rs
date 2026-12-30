@@ -30,6 +30,7 @@ pub mod profile;
 pub mod races;
 pub mod reads;
 pub mod reason;
+pub mod recording;
 pub mod say;
 pub mod start;
 pub mod stays;

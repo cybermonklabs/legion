@@ -263,7 +263,7 @@ fn kill_below(pid: u32) {
 }
 
 /// The processes below this one now, as `/proc` has them.
-fn below(pid: u32) -> Vec<u32> {
+pub(crate) fn below(pid: u32) -> Vec<u32> {
     let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
         let child = entry.file_name().to_str()?.parse().ok()?;
         // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes, in

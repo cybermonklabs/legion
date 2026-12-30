@@ -591,6 +591,21 @@ A unit whose own output is still open for writing when it ends runs again, as no
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
 
+## The result first, the record afterwards
+
+The recorder makes a run slower.
+With `run --then-record` you do not wait for it.
+The run gives its results without the recorder, and then starts itself once more with it, behind you: in a session of its own, and after all else that wants the processor or the disk.
+Only that second run makes records that are used, so nothing is kept on the word of the first one.
+The run says at its end how many results are not recorded yet, and where the second run writes what it says.
+
+- The next command in the same project ends the recording at once, with all that it started, and then does its own work.
+  What was recorded by then stays, and every other of these units runs again.
+- Where a unit ended in one way without the recorder and in another way with it, the next run says so.
+  One that failed first is not kept as good, though its record says so, and it runs again.
+  An edit between the two runs can be the reason too: the engine does not tell the two apart, and one more run is the price.
+- Your program gets `PATH` and what `--give` names in both runs, or the two would differ for that.
+
 ## Running all again
 
 `incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.

@@ -3993,6 +3993,12 @@ impl<'a> Engine<'a> {
         self.note_later(later)
     }
 
+    /// Whether the newest run of this unit has a record that says all that it rests on, so that nobody has to record it.
+    pub fn is_recorded(&self, unit: &str) -> bool {
+        let newest = self.store.records(unit).first();
+        newest.is_some_and(|record| record.complete == Complete::Yes && record.observed_by.is_some())
+    }
+
     /// Withdraws each record that still holds of these units, whose run in this run failed though nothing had changed: the same
     /// answers gave a result once and none now, and nothing says which of the two is right. So the next run starts the unit, and
     /// a result of that one is kept as any other. Where something changed since the unit was decided, its run can have failed for
