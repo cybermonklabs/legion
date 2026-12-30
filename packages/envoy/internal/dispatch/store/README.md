@@ -527,7 +527,8 @@ A batch that meets one of these rolls back and runs again from the last commit, 
 A post still held after the last attempt stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
-Once every step has ended, the pass records the block texts the copy queued (below), deletes the messages' rows of `search_items` in batches (`store.DeleteMessageSearchItems`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
+Once every step has ended, the pass records the block texts the copy queued (below), writes the comments' rows of `search_items` that the copy queued (`store.DrainSearchItemsQueue`), deletes the messages' rows of it in batches (`store.DeleteMessageSearchItems`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
+It drains the queue itself, since a search finds a post by its words only through a row of `search_items`, and a worker may not run while the pass does.
 Readiness holds a process of this build until then, whatever its roles (`readiness.PassMovedPostsCopy`), so the copy is no role's job.
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 

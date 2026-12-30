@@ -10,10 +10,10 @@ import (
 // CopyMovedPosts runs release 1's copy of the moved posts on database to its end
 // (store.CopyMovedPosts), deletes the messages' rows of search_items
 // (store.DeleteMessageSearchItems) and marks it done (store.MarkMovedPostsCopyDone), as the release
-// pass moved-posts-copy does after the migrations, failing t on an error. It drains none of the block
-// texts the copy queued, which the pass drains before it marks the copy done: they stay queued
-// (docs.DrainCopiedBlockTexts). A test that writes the base's rows and then migrates calls it where
-// it reads what the copy carried.
+// pass moved-posts-copy does after the migrations, failing t on an error. It drains neither the block
+// texts nor the search items that the copy queued, which the pass drains before the delete
+// (docs.DrainCopiedBlockTexts, store.DrainSearchItemsQueue): they stay queued. A test that writes the
+// base's rows and then migrates calls it where it reads what the copy carried.
 func CopyMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

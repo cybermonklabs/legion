@@ -254,9 +254,10 @@ const deleteMessageSearchItemsQuery = `
 // A message on an issue is a comment too, whose row stands for the post, so its own row counts the
 // post's words twice wherever a reader weighs a word by its count (search_word_counts, the bm25
 // indexes' statistics). No build writes such a row again: the trigger search_items_no_message drops
-// the write. Each batch commits alone under the search items lock, which every writer of search_items
-// takes, and the time it holds the lock sizes the next one (NextTimedBatch,
-// SearchItemsQueueBatchTarget).
+// the write. A search finds the post by its comment's row once the message's is gone, so the caller
+// first drains the queue that the copy filled (DrainSearchItemsQueue). Each batch commits alone under
+// the search items lock, which every writer of search_items takes, and the time it holds the lock
+// sizes the next one (NextTimedBatch, SearchItemsQueueBatchTarget).
 func (s *Store) DeleteMessageSearchItems(ctx context.Context) (int, error) {
 	deleted, size, after := 0, 1, ""
 	for {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -159,6 +160,9 @@ func copyMovedPosts(ctx context.Context, database *store.Store) error {
 	}
 	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
 		return err
+	}
+	if _, err := database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm); err != nil {
+		return fmt.Errorf("write the search items of the moved posts: %w", err)
 	}
 	if _, err := database.DeleteMessageSearchItems(ctx); err != nil {
 		return err
