@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,6 +193,16 @@ func requireInitializerZeroWatermarks(t *testing.T, f *maintenanceReceiptRecover
 
 func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing.T) {
 	t.Parallel()
+	t.Run("unissued entry", func(t *testing.T) {
+		checkInitializerEntryBetweenIndexReads(t, false)
+	})
+	t.Run("authenticated seed", func(t *testing.T) {
+		checkInitializerEntryBetweenIndexReads(t, true)
+	})
+}
+
+func checkInitializerEntryBetweenIndexReads(t *testing.T, seeded bool) {
+	t.Helper()
 	f := newMaintenanceReceiptRecovery(t, codegraphsched.KindInitializeIndex)
 	ctx := t.Context()
 	backend := *f.ports.codegraphBackend
@@ -209,7 +220,12 @@ func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing
 	f.buckets[receiptCenter].receipt.Store(nil)
 
 	const unreceiptedGeneration = "ab2cf050-db4a-42f1-84a3-bcb0241b6609"
-	const unissuedRun = "97d76ba6-3532-4e5b-a717-01efcab7fe7b"
+	run := "97d76ba6-3532-4e5b-a717-01efcab7fe7b"
+	if seeded {
+		run = "fixture-" + unreceiptedGeneration
+	}
+	seedPrefix := receiptIndexRoot + "seed-receipts/"
+	seedObject := seedPrefix + unreceiptedGeneration + ".json"
 	prefix := receiptIndexRoot + "generations/" + unreceiptedGeneration + "/"
 	manifest := codegraphbases.ObjectRef{Object: prefix + "manifest.json", ObjectGeneration: 33, Size: 51, SHA256: receiptEngine}
 	database := codegraphbases.ObjectRef{Object: prefix + "codegraph.db.zst", ObjectGeneration: 34, Size: 51, SHA256: receiptEngine}
@@ -217,7 +233,7 @@ func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing
 		Engine: storedCodegraphEngine(f.request.Engine),
 		Entries: []codegraphbases.Entry{{
 			RepositoryID: receiptRepoID, Generation: unreceiptedGeneration, Commit: receiptCommit, Tree: receiptCommit,
-			Created: f.clock(), PublishedAt: f.clock(), Run: unissuedRun, RunSequence: 7, Kind: "full",
+			Created: f.clock(), PublishedAt: f.clock(), Run: run, RunSequence: 7, Kind: "full",
 			Manifest: manifest, Database: database, Raw: codegraphbases.Digest{Size: 51, SHA256: receiptEngine},
 		}},
 		Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
@@ -228,19 +244,35 @@ func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing
 	for bucket, fake := range f.buckets {
 		basePath := "/storage/v1/b/" + bucket + "/o"
 		original := fake.handler(t, basePath)
-		routes.Handle(basePath, original)
 		if bucket != receiptWest {
+			routes.Handle(basePath, original)
 			routes.Handle(basePath+"/", original)
 			continue
 		}
-		routes.HandleFunc(basePath+"/", func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == basePath+"/"+receiptIndexRoot+"index.json" && r.URL.Query().Get("alt") == "media" &&
-				armed.Load() && indexReads.Add(1) > 1 {
+		readWest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			write := func(value any) {
 				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Goog-Generation", "32")
-				if err := json.NewEncoder(w).Encode(changed); err != nil {
+				if err := json.NewEncoder(w).Encode(value); err != nil {
 					t.Error(err)
 				}
+			}
+			if seeded && armed.Load() && indexReads.Load() != 0 {
+				const seedVersion = "35"
+				switch {
+				case r.URL.Path == basePath && query.Get("prefix") == seedPrefix:
+					write(map[string]any{"items": []map[string]string{{"name": seedObject, "generation": seedVersion}}})
+					return
+				case r.URL.Path == basePath+"/"+seedObject && query.Get("alt") == "media" && query.Get("generation") == seedVersion:
+					w.Header().Set("X-Goog-Generation", seedVersion)
+					write(map[string]any{"repo": receiptRepo, "repositoryId": receiptRepoID, "engine": receiptEngine, "generation": unreceiptedGeneration})
+					return
+				}
+			}
+			if r.URL.Path == basePath+"/"+receiptIndexRoot+"index.json" && query.Get("alt") == "media" &&
+				armed.Load() && indexReads.Add(1) > 1 {
+				w.Header().Set("X-Goog-Generation", "32")
+				write(changed)
 				return
 			}
 			for _, ref := range []codegraphbases.ObjectRef{manifest, database} {
@@ -262,6 +294,8 @@ func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing
 			}
 			original(w, r)
 		})
+		routes.Handle(basePath, readWest)
+		routes.Handle(basePath+"/", readWest)
 	}
 	server := httptest.NewServer(routes)
 	t.Cleanup(server.Close)
@@ -285,24 +319,50 @@ func TestCodegraphInitializerRefusesUnreceiptedEntryBetweenIndexReads(t *testing
 	if reads := indexReads.Load(); reads < 2 {
 		t.Fatalf("scheduler did not read the sealed West index before and after its change: reads=%d error=%v", reads, err)
 	}
-	a := f.readAttempt(t)
-	var sequence int64
-	var marks int
-	if err := f.db.QueryRow(ctx, `select c.last_run_sequence, (
-		select count(*) from codegraph_index_watermarks w where w.test = c.test and w.chain_id = c.chain_id
-		) from codegraph_chains c where c.test and c.chain_id = $1`, f.request.ChainID).Scan(&sequence, &marks); err != nil {
-		t.Fatal(err)
+	requireOpen := func(tickErr error) (string, string) {
+		t.Helper()
+		a := f.readAttempt(t)
+		var state, reason string
+		var sequence int64
+		var marks, builds int
+		if err := f.db.QueryRow(ctx, `select c.state, c.last_error, c.last_run_sequence, (
+			select count(*) from codegraph_index_watermarks w where w.test = c.test and w.chain_id = c.chain_id
+			), (
+			select count(*) from codegraph_runs r where r.test = c.test and r.chain_id = c.chain_id and r.kind in ('full', 'update')
+			) from codegraph_chains c where c.test and c.chain_id = $1`, f.request.ChainID).Scan(&state, &reason, &sequence, &marks, &builds); err != nil {
+			t.Fatal(err)
+		}
+		if a.state != "open" || a.finished || a.initialized || !a.terminal || sequence != 0 || marks != 0 || a.attempts != 1 || builds != 0 {
+			t.Fatalf("index change must leave the original initializer open without a floor, watermarks or build: attempt=%+v sequence=%d marks=%d builds=%d error=%v",
+				a, sequence, marks, builds, tickErr)
+		}
+		return state, reason
 	}
-	if err == nil || a.state != "open" || a.finished || a.initialized || !a.terminal || sequence != 0 || marks != 0 || a.attempts != 1 {
-		t.Fatalf("unreceipted West entry must leave the original initializer open without a floor or watermarks: attempt=%+v sequence=%d marks=%d error=%v",
-			a, sequence, marks, err)
+	if err == nil {
+		t.Fatal("initializer accepted a West index that changed after receipt verification")
+	}
+	state, reason := requireOpen(err)
+	if !seeded {
+		if state != "failing" || reason != "sequence-history-lost" {
+			t.Fatalf("unissued West entry must halt the chain: state=%q reason=%q error=%v", state, reason, err)
+		}
+		armed.Store(false)
+		restarted := codegraphsched.NewTestOnly(f.db, newMaintenanceReceiptPorts(&backend, f.ports.jobs), f.clock)
+		state, reason = requireOpen(restarted.Tick(ctx))
+		if state != "failing" || reason != "sequence-history-lost" {
+			t.Fatalf("restoring the index cleared the halt after restart: state=%q reason=%q", state, reason)
+		}
+		return
+	}
+	if !strings.Contains(err.Error(), "initializer index changed after receipt verification") || state != "ready" || reason != "" {
+		t.Fatalf("authenticated seed must block settlement without halting the chain: state=%q reason=%q error=%v", state, reason, err)
 	}
 
 	armed.Store(false)
 	if err := scheduler.Tick(ctx); err != nil {
 		t.Fatalf("restoring only the sealed West index did not settle the original attempt: %v", err)
 	}
-	a = f.readAttempt(t)
+	a := f.readAttempt(t)
 	if a.state != "done" || a.outcome != "ok" || a.runOutcome != "ok" || !a.finished || !a.terminal ||
 		!a.initialized || a.attempts != 1 || a.result == nil || len(a.result.Receipts) != 1 ||
 		a.result.Receipts[f.proofs[0]] != 17 || len(a.result.Pods) != 1 || a.result.Pods[0] != receiptPodWest {
