@@ -29,8 +29,7 @@ type TurnSighting struct {
 }
 
 type turnOpening struct {
-	opener string
-	test   bool
+	callers []uintptr
 }
 
 var watchedTurns atomic.Pointer[turnWatch]
@@ -51,8 +50,7 @@ func (t *watchedTx) Rollback(ctx context.Context) error {
 }
 
 func (w *turnWatch) opened(tx pgx.Tx) pgx.Tx {
-	opening, conn := new(turnOpening), tx.Conn().PgConn()
-	opening.opener, opening.test = turnOpener()
+	opening, conn := &turnOpening{callers: turnCallers()}, tx.Conn().PgConn()
 	w.openers.Store(conn, opening)
 	return &watchedTx{Tx: tx, forget: func() { w.openers.CompareAndDelete(conn, opening) }}
 }
@@ -75,7 +73,7 @@ func (w *turnWatch) waits(q any, sql string) {
 }
 
 func (w *turnWatch) inTurn(database string) {
-	if opener, test := turnOpener(); !test {
+	if opener, test := turnOpener(turnCallers()); !test {
 		w.report(TurnSighting{Database: database, Opener: opener, InTurn: true})
 	}
 }
@@ -86,10 +84,12 @@ func (w *turnWatch) fault(q any, what string) {
 		return
 	}
 	known, ok := w.openers.Load(on.Conn().PgConn())
-	if !ok || known.(*turnOpening).test {
+	if !ok {
 		return
 	}
-	w.report(TurnSighting{Database: on.Conn().Config().Database, Opener: known.(*turnOpening).opener, What: what})
+	if opener, test := turnOpener(known.(*turnOpening).callers); !test {
+		w.report(TurnSighting{Database: on.Conn().Config().Database, Opener: opener, What: what})
+	}
 }
 
 func (q *turnQueue) holds(t *turn, lock turnLock) bool {
@@ -105,15 +105,40 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
-func turnOpener() (opener string, test bool) {
+type turnFrame struct {
+	function, file string
+}
+
+type judgedTurnFrame struct {
+	name        string
+	opens, test bool
+}
+
+var judgedTurnFrames sync.Map
+
+func judgeTurnFrame(frame turnFrame) judgedTurnFrame {
+	if known, ok := judgedTurnFrames.Load(frame); ok {
+		return known.(judgedTurnFrame)
+	}
+	name, ours := strings.CutPrefix(frame.function, "github.com/sjawhar/envoy/")
+	name = turnClosure.ReplaceAllString(name, "")
+	test := turnTestCode.MatchString(frame.file)
+	judged := judgedTurnFrame{name: name, opens: test || ours && !turnFrames.MatchString(name), test: test}
+	judgedTurnFrames.Store(frame, judged)
+	return judged
+}
+
+func turnCallers() []uintptr {
 	callers := make([]uintptr, 64)
-	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	return callers[:runtime.Callers(2, callers)]
+}
+
+func turnOpener(callers []uintptr) (opener string, test bool) {
+	frames := runtime.CallersFrames(callers)
 	for {
 		frame, more := frames.Next()
-		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
-		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
-			return name, test
+		if judged := judgeTurnFrame(turnFrame{function: frame.Function, file: frame.File}); judged.opens {
+			return judged.name, judged.test
 		}
 		if !more {
 			return fmt.Sprintf("a function outside the module (%s)", frame.Function), false
