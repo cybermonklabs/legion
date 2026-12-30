@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1011,6 +1013,86 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	h.pass()
 	if lines := h.lines(warning); len(lines) != 2 {
 		t.Fatalf("the pass an hour on logged %d warnings in all, want two", len(lines))
+	}
+}
+
+func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"delivery", "legacy CI"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.github.inventoryAccounts = map[int64]string{2: "Other"}
+			var acmeLists, otherLists atomic.Int32
+			h.github.beforeAnswer = func(req *http.Request) {
+				if req.URL.Path != "/installation/repositories" {
+					return
+				}
+				switch auth := req.Header.Get("Authorization"); {
+				case strings.HasPrefix(auth, "Bearer ghs_fake_1_"):
+					acmeLists.Add(1)
+				case strings.HasPrefix(auth, "Bearer ghs_fake_2_"):
+					otherLists.Add(1)
+				default:
+					t.Error("a repository list used a token for an unexpected installation")
+				}
+			}
+			h.projectDefault("acme/widgets")
+			h.projectDefault("acme/gone")
+			h.reconciler.now = time.Now
+			runDelivery := func() {
+				t.Helper()
+				ctx, stop := context.WithCancel(h.ctx)
+				done := make(chan struct{})
+				client := h.github.client(h.reconciler.Limits)
+				repair := delivery.NewCIResultsRepair(h.pool, client)
+				repair.CIResults = nil
+				loop := delivery.NewReconcile(h.pool, client, events.NewBroker(), delivery.NewAttributor()).
+					WithCIResults(repair).FirstPassAtStart().TickEvery(time.Hour)
+				go func() {
+					defer close(done)
+					loop.Run(ctx, h.pool)
+				}()
+				defer func() {
+					stop()
+					testwait.Receive(t, "delivery reconcile to stop", done)
+				}()
+				key := duty.PassKey("delivery-reconcile", duty.LeasePeriod(time.Hour))
+				testwait.Eventually(t, "delivery reconcile to finish its first pass", func() bool {
+					var served bool
+					if err := h.pool.QueryRow(h.giveUp, `select exists (select 1 from duty_passes where lease = $1)`, key).Scan(&served); err != nil {
+						t.Fatal(err)
+					}
+					return served
+				})
+			}
+			type counts struct{ apps, acmeMints, otherMints, acmeLists, otherLists int }
+			read := func() counts {
+				return counts{
+					h.github.countPath("/app/installations"),
+					h.github.countPath("/app/installations/1/access_tokens"),
+					h.github.countPath("/app/installations/2/access_tokens"),
+					int(acmeLists.Load()), int(otherLists.Load()),
+				}
+			}
+			firstPass, secondPass := runDelivery, h.pass
+			if first == "legacy CI" {
+				firstPass, secondPass = h.pass, runDelivery
+			}
+			firstPass()
+			start := read()
+			t.Logf("after the first pass: %+v", start)
+			if start != (counts{apps: 1, acmeMints: 1, acmeLists: 1}) {
+				t.Errorf("the first caller should send one App list, one Acme mint and repository list, and no request for Other")
+			}
+			secondPass()
+			end := read()
+			t.Logf("after both passes: %+v", end)
+			if end != start {
+				t.Error("the second caller should send no further inventory request")
+			}
+		})
 	}
 }
 

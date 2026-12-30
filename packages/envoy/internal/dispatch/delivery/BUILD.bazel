@@ -9,6 +9,7 @@ go_library(
     name = "delivery",
     srcs = [
         "agents.go",
+        "app_coverage.go",
         "applied_deliveries.go",
         "attribution.go",
         "attribution_reason.go",
@@ -162,6 +163,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "agents_test.go",
+        "app_coverage_test.go",
         "apply_rows_since_test.go",
         "attribution_after_merge_test.go",
         "attribution_binding_identity_test.go",

@@ -28,35 +28,36 @@ type fakeGitHub struct {
 	t   *testing.T
 	mux *http.ServeMux
 
-	mu              sync.Mutex
-	installID       int64
-	mints           int
-	repos           map[string]fakeRepository
-	pulls           map[string]string
-	runs            map[string][]object
-	suites          map[string][]object
-	statuses        map[string][]object
-	workflowRuns    map[string][]object
-	runJobs         map[string][]object
-	granted         map[string]string
-	minted          map[string]map[string]string
-	refusedStatuses map[string]struct{}
-	refusedRollups  map[string]struct{}
-	graphQLAnswer   map[string]any
-	etags           map[string]string
-	requests        []fakeRequest
-	limitEverything bool
-	limitOnce       map[string]int
-	failOnce        map[string]int
-	stalls          map[string]struct{}
-	stalled         func()
-	beforeAnswer    func(*http.Request)
-	queried         func()
-	clock           *clocktest.Fake
-	answerCodes     map[string]int
-	countable       bool
-	unmintable      map[string]unmintableInstallation
-	arrived         map[string]func()
+	mu                sync.Mutex
+	installID         int64
+	mints             int
+	repos             map[string]fakeRepository
+	pulls             map[string]string
+	runs              map[string][]object
+	suites            map[string][]object
+	statuses          map[string][]object
+	workflowRuns      map[string][]object
+	runJobs           map[string][]object
+	granted           map[string]string
+	minted            map[string]map[string]string
+	refusedStatuses   map[string]struct{}
+	refusedRollups    map[string]struct{}
+	graphQLAnswer     map[string]any
+	etags             map[string]string
+	requests          []fakeRequest
+	limitEverything   bool
+	limitOnce         map[string]int
+	failOnce          map[string]int
+	stalls            map[string]struct{}
+	stalled           func()
+	beforeAnswer      func(*http.Request)
+	queried           func()
+	clock             *clocktest.Fake
+	answerCodes       map[string]int
+	countable         bool
+	inventoryAccounts map[int64]string
+	unmintable        map[string]unmintableInstallation
+	arrived           map[string]func()
 }
 
 type unmintableInstallation struct {
@@ -225,6 +226,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		installID := f.installID
 		granted := maps.Clone(f.granted)
+		inventoryAccounts := maps.Clone(f.inventoryAccounts)
 		unmintable := maps.Clone(f.unmintable)
 		f.mu.Unlock()
 		if r.URL.Query().Get("page") != "1" {
@@ -235,6 +237,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"id": installID, "app_id": 1, "app_slug": "cireconcile-test",
 			"account": map[string]any{"login": gitHubOwner}, "permissions": granted,
 		}}
+		for _, id := range slices.Sorted(maps.Keys(inventoryAccounts)) {
+			installations = append(installations, map[string]any{
+				"id": id, "app_id": 1, "app_slug": "cireconcile-test",
+				"account": map[string]any{"login": inventoryAccounts[id]}, "permissions": granted,
+			})
+		}
 		for _, id := range slices.Sorted(maps.Keys(unmintable)) {
 			number, err := strconv.ParseInt(id, 10, 64)
 			if err != nil {

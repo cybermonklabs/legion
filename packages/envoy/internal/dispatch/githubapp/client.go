@@ -236,8 +236,24 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 	c.mu.Unlock()
 }
 
+type sharedReadsKey struct{}
+
+type sharedReads struct {
+	deadline time.Time
+	pending  sync.WaitGroup
+}
+
+// TrackSharedReads caps shared cache fills started through ctx at deadline. After
+// issuing its last read, the caller can wait for all fills it started or joined,
+// including fills that continued after its context was canceled.
+func TrackSharedReads(ctx context.Context, deadline time.Time) (context.Context, func()) {
+	reads := &sharedReads{deadline: deadline}
+	return context.WithValue(ctx, sharedReadsKey{}, reads), reads.pending.Wait
+}
+
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
+	reads, _ := ctx.Value(sharedReadsKey{}).(*sharedReads)
 	for {
 		if value, ok := c.fresh(key); ok {
 			return value, nil
@@ -254,6 +270,11 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			}
 			shared, cancel := c.bound(context.WithoutCancel(source), calls)
 			defer cancel()
+			if reads != nil {
+				bounded, stop := context.WithDeadline(shared, reads.deadline)
+				defer stop()
+				shared = bounded
+			}
 			fetched, err := fetch(shared)
 			if err != nil {
 				if shared.Err() != nil {
@@ -266,6 +287,9 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		})
 		select {
 		case <-ctx.Done():
+			if reads != nil {
+				reads.pending.Go(func() { <-results })
+			}
 			return zero, ctx.Err()
 		case result := <-results:
 			var refused *restPermitRefusal
@@ -1614,6 +1638,14 @@ func (c *Client) AppID() int64 {
 		return 0
 	}
 	return c.app.ID
+}
+
+// AppClientID identifies the configured App without a GitHub request.
+func (c *Client) AppClientID() string {
+	if c == nil {
+		return ""
+	}
+	return c.app.ClientID
 }
 
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when

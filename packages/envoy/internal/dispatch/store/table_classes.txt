@@ -167,6 +167,7 @@ event_recipients_written server content
 event_write_ids project content
 events link content
 file_text owned content
+github_app_coverage server repositories
 github_connections none repositories
 github_pending_links none repositories
 github_rate_limits none repositories
