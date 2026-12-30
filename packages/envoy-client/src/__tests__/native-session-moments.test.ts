@@ -308,9 +308,11 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     const reads = rig.calls("mail").length;
     rig.word("m1", "not-now");
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({
-      request: expect.objectContaining({ after: new Map() }),
-    });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map() }),
+      })
+    );
     rig.answer("mail", page([again(4)], 4n, second)).advance(5_999);
     expect(messages(rig)).toEqual(["m1"]);
     rig.advance(6_000);
@@ -330,9 +332,11 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     expect(rig.calls("mail")).toHaveLength(reads);
     moved(rig, 2n);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({
-      request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
-    });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+      })
+    );
     rig.answer("mail", page([copy(2, { message_id: "y" })], 2n, second));
     expect(messages(rig)).toEqual(["m1", "x", "y"]);
   });
@@ -429,9 +433,11 @@ describe("rule 3 and RD13: the read of a recovery beside an older read", () => {
     rig.answer("mail", page([copy(1)], 1n));
     expect(messages(rig)).toEqual([]);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({
-      request: expect.objectContaining({ after: new Map([[session, 0n]]) }),
-    });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 0n]]) }),
+      })
+    );
   });
 });
 

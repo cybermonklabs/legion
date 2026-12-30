@@ -139,10 +139,12 @@ test("FO23 v34: late project mail follows rights storage while the pending follo
   expect(rig.calls("mail")).toHaveLength(reads);
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 3n } });
   expect(rig.calls("mail")).toHaveLength(reads + 1);
-  expect(rig.last("mail").request).toMatchObject({
-    verb: "mail",
-    request: expect.objectContaining({ after: new Map() }),
-  });
+  expect(rig.last("mail").request).toEqual(
+    expect.objectContaining({
+      verb: "mail",
+      request: expect.objectContaining({ after: new Map() }),
+    })
+  );
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
   expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
@@ -150,9 +152,11 @@ test("FO23 v34: late project mail follows rights storage while the pending follo
   saveAll(rig);
   expect(rig.state.follows.changes.size).toBe(0);
   rig.word("m1", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    request: expect.objectContaining({
-      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      request: expect.objectContaining({
+        places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+      }),
+    })
+  );
 });
