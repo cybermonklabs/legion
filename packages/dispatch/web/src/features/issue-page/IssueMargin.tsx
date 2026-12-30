@@ -49,6 +49,7 @@ import {
   HOUSE,
   LINED_SQUARE,
   RIGHT_OVER_LEFT_ARROWS,
+  SLASHED_CIRCLE,
   SMILING_FACE,
   SQUARE_IN_SQUARE,
   TICKED_BOX,
@@ -59,7 +60,6 @@ import {
   LIST_MORE_WORDS,
   PropertySection,
   Row,
-  SMALL_GLYPH,
   STATUS_ROW_GLYPH,
   useListPages,
 } from "./details-leaves";
@@ -446,7 +446,7 @@ export function IssueMarginPanel({
             sayFailure={sayDueDateFailure}
           />
         </Row>
-        <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
+        <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}

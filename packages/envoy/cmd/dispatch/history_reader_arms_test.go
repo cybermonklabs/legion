@@ -46,9 +46,10 @@ func startCostArms(t *testing.T, envoyURL string) (*costArm, *costArm) {
 		Env:        map[string]string{"ENVOY_URL": envoyURL},
 	})
 	base := startCostArm(t, "the base build", false, dispatchOptions{
-		Binary:     older,
-		SigningKey: costSigningKey,
-		Env:        map[string]string{"ENVOY_URL": envoyURL},
+		Binary:       older,
+		EarlierBuild: true,
+		SigningKey:   costSigningKey,
+		Env:          map[string]string{"ENVOY_URL": envoyURL},
 	})
 	t.Logf("arm %q is this working copy's build, serving %s", head.name, costDatabaseName(head.databaseURL))
 	t.Logf("arm %q is %s, serving %s", base.name, older, costDatabaseName(base.databaseURL))

@@ -46,7 +46,12 @@ type SightLaunch struct {
 
 func NewSightFixture(t *testing.T) *SightFixture {
 	t.Helper()
-	return SightFixtureOn(t, NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true}), nil)
+	return NewSightFixtureServing(t, nil)
+}
+
+func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture {
+	t.Helper()
+	return SightFixtureOn(t, NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register}), nil)
 }
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {

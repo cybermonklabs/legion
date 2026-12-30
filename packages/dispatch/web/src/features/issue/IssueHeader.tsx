@@ -22,7 +22,8 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -32,14 +33,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  badgePrimary,
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  pageWaitingChip,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
   calloutWarningBg,
@@ -505,34 +499,34 @@ export function IssueHeader({
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (
-              <input
-                aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-                aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
-                disabled={isClosed}
-                maxLength={ISSUE_TITLE_MAX}
-                onBlur={saveTitle}
-                onChange={(event) => drafts.writeTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (inputMethodKey(event)) return;
-                  if (event.key === "Escape") {
-                    drafts.discardTitle();
-                    setEditingTitle(false);
-                    return;
-                  }
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    returningTitleFocus.current = true;
-                    saveTitle();
-                  }
-                }}
-                ref={focusOnMount}
-                value={drafts.title}
-              />
+              <div className="min-w-0 flex-1">
+                <HeadingEditor
+                  aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+                  disabled={isClosed}
+                  label="Issue title"
+                  maxLength={ISSUE_TITLE_MAX}
+                  onBlur={saveTitle}
+                  onKeyDown={(event) => {
+                    if (inputMethodKey(event)) return;
+                    if (event.key === "Escape") {
+                      drafts.discardTitle();
+                      setEditingTitle(false);
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      returningTitleFocus.current = true;
+                      saveTitle();
+                    }
+                  }}
+                  onWrite={drafts.writeTitle}
+                  value={drafts.title}
+                />
+              </div>
             ) : (
               <div className="relative min-w-0 flex-1">
                 <h1
-                  className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}
+                  className={headingBox}
                   id={titleId}
                   {...{ elementtiming: "issue-page-content" }}
                 >
