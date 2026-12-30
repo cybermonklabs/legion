@@ -1,11 +1,13 @@
 import { test as base } from "@playwright/test";
 
 import { launchFirefoxInMemory } from "./browser-profiles";
+import type { ConversationChoice } from "./conversation-option";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 type DispatchOptions = {
   signedIn: string | false;
+  conversation: ConversationChoice;
 };
 
 type DispatchFixtures = {
@@ -14,6 +16,7 @@ type DispatchFixtures = {
 
 export const test = base.extend<DispatchOptions & DispatchFixtures>({
   signedIn: ["alice", { option: true }],
+  conversation: ["today", { option: true }],
   freshDatabase: [
     // biome-ignore lint/correctness/noEmptyPattern: the reset takes no other fixture.
     async ({}, use) => {
@@ -22,9 +25,9 @@ export const test = base.extend<DispatchOptions & DispatchFixtures>({
     },
     { auto: true },
   ],
-  context: async ({ context, signedIn, freshDatabase: _resetFirst }, use) => {
+  context: async ({ context, conversation, signedIn, freshDatabase: _resetFirst }, use) => {
     if (signedIn !== false) {
-      await signIn(context, signedIn);
+      await signIn(context, signedIn, { conversation });
     }
     await use(context);
   },
