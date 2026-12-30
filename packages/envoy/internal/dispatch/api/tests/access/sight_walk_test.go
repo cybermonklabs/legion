@@ -178,7 +178,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 // order the server lists them, and holds them to the deal: the server lists every row it mounts,
 // the deal deals each row to exactly one part and leaves no part empty (dealProblems), the last
 // part holds the search and related rows in the server's order and the parts before it the rest
-// in the server's order, within one row of each other (sightDealShape), each report row is a
+// in the server's order, both versions of a row in one part (sightDealShape), each report row is a
 // listed row, the server lists the three run report GET rows and the workflow row, and the part
 // walks or leaves out as a test hook every row dealt to it, walks each report row dealt to it,
 // witnesses each run report GET row dealt to it and reads HIDDEN's workflow where that row is

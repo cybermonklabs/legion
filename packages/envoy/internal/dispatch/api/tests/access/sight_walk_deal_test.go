@@ -33,28 +33,25 @@ func sightPartName(part int) string {
 	return fmt.Sprintf("part %d of %d", part+1, sightWalkParts)
 }
 
-// sightWalkDeal deals the rows the server lists (names, in the server's order, of routes) to the
-// parts. No walked write is admitted, but some reads store what later reads answer: a search
-// stores a search record, which the search-records rows list, and a related read refreshes the
-// term statistics that later search and related reads rank by. So every row whose pattern names
-// search or related goes to the last part, which walks them in the server's order, as one walk of
-// every row does. Every other row goes to the part of its place among those rows, round by round,
-// so each part before the last is dealt every (sightWalkParts-1)th row of the list: the parts
-// hold the same number of rows within one, neighbours in the server's order, such as a row's v1
-// and v2 forms, walk in different parts, and each part walks its rows in the server's order.
 func sightWalkDeal(names []string, routes []core.ApiRouteForTest) [][]string {
 	dealt := make([][]string, sightWalkParts)
-	rest := 0
+	partOf := map[string]int{}
 	for at, route := range routes {
 		if sightSearchesOrRelates(route) {
 			dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], names[at])
 			continue
 		}
-		part := rest % (sightWalkParts - 1)
-		dealt[part] = append(dealt[part], names[at])
-		rest++
+		form := sightVersionless(names[at])
+		if _, held := partOf[form]; !held {
+			partOf[form] = len(partOf) % (sightWalkParts - 1)
+		}
+		dealt[partOf[form]] = append(dealt[partOf[form]], names[at])
 	}
 	return dealt
+}
+
+func sightVersionless(name string) string {
+	return strings.Replace(name, " /api/v2/", " /api/v1/", 1)
 }
 
 // sightSearchesOrRelates reports whether route's pattern names search or related, the rows
@@ -63,11 +60,6 @@ func sightSearchesOrRelates(route core.ApiRouteForTest) bool {
 	return strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related")
 }
 
-// sightDealShape is what is wrong with the shape of a deal of the rows the server lists (names,
-// in the server's order, of routes), each found from the route list and not from sightWalkDeal:
-// the last part must hold every search and related row, in the server's order, and no other row;
-// every other part must hold rows of the rest in the server's order; and, since the rest are
-// dealt round by round, no part may hold more than one row more than another.
 func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForTest) []string {
 	if len(dealt) != sightWalkParts {
 		return []string{fmt.Sprintf("the deal has %d parts, want %d", len(dealt), sightWalkParts)}
@@ -86,11 +78,22 @@ func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForT
 			sightPartName(sightWalkParts-1), len(last), last[:min(len(last), 3)], len(searches), searches[:min(len(searches), 3)]))
 	}
 	fewest, most := 0, 0
+	partOf, forms := map[string]int{}, make([]int, sightWalkParts-1)
 	for part, held := range dealt[:sightWalkParts-1] {
-		if len(held) < len(dealt[fewest]) {
+		for _, row := range held {
+			form := sightVersionless(row)
+			if other, found := partOf[form]; !found {
+				partOf[form] = part
+				forms[part]++
+			} else if other != part {
+				problems = append(problems, fmt.Sprintf("%s holds %s and %s holds its other version, want both in one part: a server can answer the one from what it kept for the other",
+					sightPartName(part), row, sightPartName(other)))
+			}
+		}
+		if forms[part] < forms[fewest] {
 			fewest = part
 		}
-		if len(held) > len(dealt[most]) {
+		if forms[part] > forms[most] {
 			most = part
 		}
 		if !inOrderOf(held, rest) {
@@ -98,9 +101,9 @@ func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForT
 				sightPartName(part), len(held), held[:min(len(held), 3)]))
 		}
 	}
-	if len(dealt[most])-len(dealt[fewest]) > 1 {
-		problems = append(problems, fmt.Sprintf("%s holds %d rows and %s holds %d, want the parts before the last dealt the %d rows that are no search or related row round by round, within one row of each other",
-			sightPartName(most), len(dealt[most]), sightPartName(fewest), len(dealt[fewest]), len(rest)))
+	if forms[most]-forms[fewest] > 1 {
+		problems = append(problems, fmt.Sprintf("%s holds %d versionless rows and %s holds %d, want the parts before the last within one of each other",
+			sightPartName(most), forms[most], sightPartName(fewest), forms[fewest]))
 	}
 	return problems
 }
@@ -211,8 +214,8 @@ func sightDealRows() ([]string, []core.ApiRouteForTest) {
 // TestTheSightWalkDealNamesWhatPartsMissOrRepeat plants each fault dealProblems and sightDealShape
 // name, on a route list of the sight walk's shape: a row no part walks, a row two parts walk, a
 // part dealt a row the server does not list, an empty part, a deal of the wrong number of parts, a
-// search row away from the last part, a part dealt a pile of another's rows, and a part whose rows
-// are out of the server's order.
+// search row away from the last part, a part dealt a pile of another's rows, a row's two versions
+// in two parts, and a part whose rows are out of the server's order.
 func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 	t.Parallel()
 	names, routes := sightDealRows()
@@ -271,15 +274,15 @@ func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 		}), sightWalkParts, sightPartName), fmt.Sprintf("the deal has %d parts, want %d", sightWalkParts+1, sightWalkParts))
 	})
 	t.Run("a search row away from the last part", func(t *testing.T) {
-		search, other := dealt[sightWalkParts-1][0], dealt[0][0]
+		search, other := dealt[sightWalkParts-1][0], dealt[sightWalkParts-2][0]
 		problems := sightDealShape(spoil(func(d [][]string) [][]string {
 			d[sightWalkParts-1] = append([]string{other}, d[sightWalkParts-1][1:]...)
-			d[0] = append([]string{search}, d[0][1:]...)
+			d[sightWalkParts-2] = append([]string{search}, d[sightWalkParts-2][1:]...)
 			return d
 		}), names, routes)
 		if len(problems) != 2 || !strings.HasPrefix(problems[0], sightPartName(sightWalkParts-1)+" holds") ||
 			!strings.Contains(problems[1], "not rows of the rest in the server's order") {
-			t.Errorf("the shape of a deal that walks %s outside the last part says %q, want the last part and %s named", search, problems, sightPartName(0))
+			t.Errorf("the shape of a deal that walks %s outside the last part says %q, want the last part and %s named", search, problems, sightPartName(sightWalkParts-2))
 		}
 	})
 	t.Run("a part dealt a pile of another's rows", func(t *testing.T) {
@@ -289,17 +292,25 @@ func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 				rest = append(rest, names[at])
 			}
 		}
-		tail := len(rest) - (sightWalkParts - 2)
+		tail := len(rest) - 2*(sightWalkParts-2)
 		piled := make([][]string, sightWalkParts)
 		piled[0] = slices.Clone(rest[:tail])
 		for part := 1; part < sightWalkParts-1; part++ {
-			piled[part] = []string{rest[tail+part-1]}
+			piled[part] = slices.Clone(rest[tail+2*(part-1) : tail+2*part])
 		}
 		piled[sightWalkParts-1] = slices.Clone(dealt[sightWalkParts-1])
 		if problems := dealProblems(names, piled, sightWalkParts, sightPartName); len(problems) != 0 {
 			t.Errorf("a piled deal that still walks every row once says %q, want nothing: the pile is the shape's to name", problems)
 		}
 		expect(t, sightDealShape(piled, names, routes), sightPartName(0)+" holds")
+	})
+	t.Run("a row's two versions dealt to two parts", func(t *testing.T) {
+		expect(t, sightDealShape(spoil(func(d [][]string) [][]string {
+			last := len(d[1]) - 1
+			d[sightWalkParts-2] = append(d[sightWalkParts-2], d[1][last])
+			d[1] = d[1][:last]
+			return d
+		}), names, routes), sightPartName(sightWalkParts-2)+" holds GET /api/v2/row-29")
 	})
 	t.Run("a part whose rows are out of the server's order", func(t *testing.T) {
 		expect(t, sightDealShape(spoil(func(d [][]string) [][]string {
