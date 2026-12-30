@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -23,11 +24,12 @@ const (
 	// filterWriteSettled is a pass that left the fence nothing to judge: it sent nothing
 	// because the consumer already filters on what its row asks, because the stream holds no
 	// consumer to filter at all (bus.ErrSessionConsumerNotFound), which the session's next
-	// registration creates, or because the record asks for no consumer of this session, a
-	// record an earlier build left, which nothing delivers to and which leaves no delivery a
-	// filter is a window in (registeredNoConsumerDelivery). The fence ends on it with no line
-	// of its own, whichever pass it is: nothing standing on a consumer this session reads is
-	// an older row's filter.
+	// registration creates, because a failed restart left the session's next consumer for the
+	// restart after it to make (consumernames.ErrOpen), or because the record asks for no
+	// consumer of this session, a record an earlier build left, which nothing delivers to and
+	// which leaves no delivery a filter is a window in (registeredNoConsumerDelivery). The
+	// fence ends on it with no line of its own, whichever pass it is: nothing standing on a
+	// consumer this session reads is an older row's filter.
 	filterWriteSettled
 	// filterWriteSessionGone is a pass that found the session gone: the bucket holds no record
 	// of it, so nothing of this listener's sets a filter this loop leaves, and the session
@@ -63,7 +65,9 @@ const (
 // lock and no other session's. The count is what the caller's budget can really spend, since the
 // whole loop runs inside the caller's five-second call timeout (sessionConsumerCallTimeout), a
 // relay restart's own calls included: five passes are ten round trips to the server, and that
-// budget covers them at a quarter of a second each with the restart's beside them. A loop a
+// budget covers them at a quarter of a second each with the restart's beside them. Where those
+// calls leave less than relaySettleLeast of it, a restart that left a new filter on a consumer
+// gives the loop that long instead (sessionRelays.settleTime). A loop a
 // route's client waits for - the repair after a registration, and an unsubscribe's refollow -
 // runs inside that route's shorter budget (sendRequestBudget), which the repair shares with the
 // registration's store work and its other consumer calls. One writer racing a repair settles in
@@ -361,6 +365,10 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader) (uint64, filterWriteOutcome, error) {
+	return m.storedFilterStepBy(ctx, registry, sessionID, after, row, m.consumers.UpdateFilter)
+}
+
+func (m *sessionDelivery) storedFilterStepBy(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader, update func(context.Context, string, []string) error) (uint64, filterWriteOutcome, error) {
 	if m.configuredNoGrant() {
 		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
 	}
@@ -386,7 +394,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	err = update(ctx, sessionID, filter)
 	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
@@ -396,6 +404,8 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		case errors.Is(err, bus.ErrSessionConsumerNotFound):
 			m.registrations.mark(sessionID)
 			m.rewrites.ask(sessionID)
+			return 0, filterWriteSettled, nil
+		case errors.Is(err, consumernames.ErrOpen):
 			return 0, filterWriteSettled, nil
 		case bus.RequestUnsent(err):
 			return 0, filterWriteNotMade, err
@@ -427,7 +437,7 @@ func lostWaitEnded(ctx context.Context, err error) error {
 
 func consumerCallAnswered(err error) bool {
 	var created *bus.UnconfirmedCreateError
-	if errors.As(err, &created) || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) || errors.Is(err, bus.ErrRestartUpdated) {
+	if errors.As(err, &created) || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
 		return false
 	}
 	var api *jetstream.APIError

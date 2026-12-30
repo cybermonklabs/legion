@@ -22,24 +22,34 @@ import (
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
+	return owner, consumers, selectionStore(t, conn)
+}
+
+func selectionStore(t *testing.T, conn *natsgo.Conn) *consumernames.KVStore {
+	t.Helper()
 	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
-	return owner, consumers, store
+	return store
 }
 
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
+	return sessionConsumersThrough(t, uri, uri, consumernames.ModeFresh)
+}
+
+func sessionConsumersThrough(t *testing.T, uri, relayed string, mode consumernames.Mode) (*Client, *SessionConsumers, *natsgo.Conn) {
+	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers([]string{relayed}, 0, nil, answered(t, WithConsumerNames(mode))...)
 	if err != nil {
-		t.Fatalf("connect session consumers in the fresh mode: %v", err)
+		t.Fatalf("connect session consumers with %s names: %v", mode, err)
 	}
 	t.Cleanup(consumers.Close)
 	conn := testnats.Connect(t, uri)
