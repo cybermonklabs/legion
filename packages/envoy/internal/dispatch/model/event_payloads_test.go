@@ -101,7 +101,8 @@ var readOnlyPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[AskEventPayload](): {
 		"anchor_block", "anchor_block_error", "rewrite", "waiting_on", "waiting_on_person",
 	},
-	reflect.TypeFor[CommentEventPayload](): {"anchor_block", "anchor_block_error"},
+	reflect.TypeFor[CommentEventPayload]():         {"anchor_block", "anchor_block_error"},
+	reflect.TypeFor[RoleUndeliveredEventPayload](): {"event_projects"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
