@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "ask_opened.go",
         "bodies.go",
+        "ends.go",
         "entries.go",
         "fill.go",
         "loadsignal.go",
@@ -46,6 +47,7 @@ go_test(
         "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",
+        "ends_test.go",
         "entries_test.go",
         "entry_count_lexemes_test.go",
         "fill_test.go",
