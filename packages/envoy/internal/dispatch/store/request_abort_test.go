@@ -1960,6 +1960,7 @@ var abortInventory = map[string]struct {
 	"relay":                   {noRequestStatement, "the delivery relay, on the outbox intent pass's context (api.Background.RelayIntent)"},
 	"compaction":              {noRequestStatement, "document compaction: its sweep, its queue and the rooms' close, on contexts of their own"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
+	"index-builds":            {noRequestStatement, "the background builds of owed indexes and of the search indexes, on contexts of their own (store.BuildSearchIndexes)"},
 	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
 	"github-graphql-targeted": {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI repairs' and the merge window's reads, background passes"},
 }
