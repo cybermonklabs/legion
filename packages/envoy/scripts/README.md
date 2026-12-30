@@ -1882,9 +1882,9 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
   8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
-  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
-  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it. Where that ConfigMap is
-  not `<name>-config`, its name must be that and the hash of the file. The file is in the shape
+  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`,
+  which the volume `config` of the `--hub-statefulset`'s pod template takes from one ConfigMap. Where
+  that is not `<name>-config`, its name must be that and the hash of the file. The file is in the shape
   `infra/core`'s `Authorization.Render` writes, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
@@ -2186,7 +2186,7 @@ needs `kubectl` signed in to the cluster as an account that may list pods in eve
 the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
 create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
 through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
+read in `dispatch`), plus `jq`, `curl`, `base64` and `sha256sum`; at a second reading, `gh` (read access to
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 

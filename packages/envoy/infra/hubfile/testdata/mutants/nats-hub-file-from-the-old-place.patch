@@ -6,12 +6,12 @@
 # must fail: TestTheReadsJudgeTheFileThatTheHubsTemplateNames/step-read
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -182,7 +182,7 @@
- 	mounted.objects = append(mounted.objects, object)
- 	data, read := r.read[projection.Name]
+@@ -193,7 +193,7 @@
+ 	held, read := r.read[projection.Name]
  	if !read {
--		held, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, projection.Name, metav1.GetOptions{})
-+		held, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, sharedName(r.statefulSet), metav1.GetOptions{})
+ 		var err error
+-		held, err = r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, projection.Name, metav1.GetOptions{})
++		held, err = r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, sharedName(r.statefulSet), metav1.GetOptions{})
  		if err != nil {
  			return fmt.Errorf("%s: %w", object, kubeclient.WithoutAddress(err))
  		}

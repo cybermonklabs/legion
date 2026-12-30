@@ -1,8 +1,9 @@
 // Package hubfile finds the file that the servers of a clustered hub run: the auth.conf and the
 // nats.conf that the hub's StatefulSet mounts, and those of each of its pods. It reads them as the
-// kubelet writes them into the volume, so it needs no ConfigMap's name from its caller, and one
-// function answers for a hub whose file is in <StatefulSet>-config, for one whose files are each in a
-// ConfigMap of their own, and for one in the middle of a roll between them.
+// kubelet writes them into the volume, where "./auth.conf" is auth.conf and a later source takes the
+// place of an earlier one. So it needs no ConfigMap's name from its caller, and one function answers
+// for a hub whose file is in <StatefulSet>-config, for one whose files are each in a ConfigMap of
+// their own, and for one in the middle of a roll between them.
 //
 // It needs get on the StatefulSet, its pods and its ConfigMaps, and no list.
 package hubfile
@@ -13,7 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -23,7 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 )
 
@@ -62,7 +62,7 @@ func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSe
 
 // Of is Now for a caller that has read the StatefulSet.
 func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSet) (File, error) {
-	r := reader{client: client, namespace: hub.Namespace, statefulSet: hub.Name, read: map[string]map[string]string{}}
+	r := reader{client: client, namespace: hub.Namespace, statefulSet: hub.Name, read: map[string]*corev1.ConfigMap{}}
 	file, err := r.file(ctx, hub.Spec.Template.Spec, hub.Spec.Template.Annotations)
 	if err != nil {
 		return File{}, fmt.Errorf("the file of the StatefulSet %s/%s: %w", hub.Namespace, hub.Name, err)
@@ -71,11 +71,16 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 }
 
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
-// StatefulSet declares and that has no pod is left out.
+// StatefulSet declares and that has no pod is left out. A server that a change took out of the declared
+// range keeps its pod until its clients are gone, so it is an error where the StatefulSet's status is
+// from before its last change or counts more pods than OfPods found.
 func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return nil, err
+	}
+	if hub.Status.ObservedGeneration != hub.Generation {
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
 	}
 	first, count := 0, 1
 	if hub.Spec.Ordinals != nil {
@@ -84,9 +89,9 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 	if hub.Spec.Replicas != nil {
 		count = int(*hub.Spec.Replicas)
 	}
-	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]map[string]string{}}
+	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]*corev1.ConfigMap{}}
 	files := map[string]File{}
-	for _, name := range census.DeclaredServers(statefulSet, first, count) {
+	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			continue
@@ -97,6 +102,9 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 		if err != nil {
 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
 		}
+	}
+	if found := len(files); int(hub.Status.Replicas) > found {
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, hub.Status.Replicas, found)
 	}
 	return files, nil
 }
@@ -112,7 +120,7 @@ func statefulSetOf(ctx context.Context, client kubernetes.Interface, namespace, 
 type reader struct {
 	client                 kubernetes.Interface
 	namespace, statefulSet string
-	read                   map[string]map[string]string
+	read                   map[string]*corev1.ConfigMap
 }
 
 type source struct{ object, configMap, text string }
@@ -122,7 +130,7 @@ type mount struct {
 	given   map[string][]source
 }
 
-func (m *mount) give(path string, from source) { m.given[path] = append(m.given[path], from) }
+func (m *mount) give(file string, from source) { m.given[file] = append(m.given[file], from) }
 
 func (r reader) file(ctx context.Context, pod corev1.PodSpec, annotations map[string]string) (File, error) {
 	projections, err := configSources(pod)
@@ -143,20 +151,17 @@ func (r reader) file(ctx context.Context, pod corev1.PodSpec, annotations map[st
 			return File{}, err
 		}
 	}
-	for _, path := range []string{authConf, natsConf} {
-		switch sources := mounted.given[path]; {
+	for _, file := range []string{authConf, natsConf} {
+		switch sources := mounted.given[file]; {
 		case len(sources) == 0:
-			return File{}, fmt.Errorf("its volume %q gives no %s: it holds %s", configVolume, path, cmp.Or(strings.Join(mounted.objects, " and "), "nothing"))
+			return File{}, fmt.Errorf("its volume %q gives no %s: it holds %s", configVolume, file, cmp.Or(strings.Join(mounted.objects, " and "), "nothing"))
 		case len(sources) > 1:
-			return File{}, fmt.Errorf("its volume %q names two sources of %s: %s and %s", configVolume, path, sources[0].object, sources[1].object)
+			return File{}, fmt.Errorf("its volume %q names two sources of %s: %s and %s", configVolume, file, sources[0].object, sources[1].object)
 		case sources[0].text == "":
-			return File{}, fmt.Errorf("%s holds an empty %s", sources[0].object, path)
+			return File{}, fmt.Errorf("%s holds an empty %s", sources[0].object, file)
 		}
 	}
 	auth := mounted.given[authConf][0]
-	if auth.configMap == "" {
-		return File{}, fmt.Errorf("%s holds %s, which belongs in a ConfigMap", auth.object, authConf)
-	}
 	if shared := sharedName(r.statefulSet); auth.configMap != shared && auth.configMap != ConfigMapName(r.statefulSet, []byte(auth.text)) {
 		return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)
 	}
@@ -177,40 +182,54 @@ func configSources(pod corev1.PodSpec) ([]corev1.VolumeProjection, error) {
 	return nil, fmt.Errorf("its volume %q takes no file from a ConfigMap", configVolume)
 }
 
+func hubsFile(at string) (string, bool) {
+	file := path.Clean(at)
+	return file, file == authConf || file == natsConf
+}
+
 func (r reader) fromConfigMap(ctx context.Context, projection corev1.ConfigMapProjection, mounted *mount) error {
 	object := fmt.Sprintf("the ConfigMap %s/%s", r.namespace, projection.Name)
 	mounted.objects = append(mounted.objects, object)
-	data, read := r.read[projection.Name]
+	held, read := r.read[projection.Name]
 	if !read {
-		held, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, projection.Name, metav1.GetOptions{})
+		var err error
+		held, err = r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, projection.Name, metav1.GetOptions{})
 		if err != nil {
 			return fmt.Errorf("%s: %w", object, kubeclient.WithoutAddress(err))
 		}
-		data = held.Data
-		r.read[projection.Name] = data
+		r.read[projection.Name] = held
 	}
 	items := projection.Items
 	if len(items) == 0 {
-		for _, key := range slices.Sorted(maps.Keys(data)) {
-			items = append(items, corev1.KeyToPath{Key: key, Path: key})
+		for _, file := range []string{authConf, natsConf} {
+			_, text := held.Data[file]
+			_, binary := held.BinaryData[file]
+			if text || binary {
+				items = append(items, corev1.KeyToPath{Key: file, Path: file})
+			}
 		}
 	}
 	for _, item := range items {
-		if item.Path != authConf && item.Path != natsConf {
+		file, ok := hubsFile(item.Path)
+		if !ok {
 			continue
 		}
-		text, ok := data[item.Key]
+		if _, binary := held.BinaryData[item.Key]; binary {
+			return fmt.Errorf("%s holds its %s as binary data, which no render of a hub does", object, item.Key)
+		}
+		text, ok := held.Data[item.Key]
 		if !ok {
 			return fmt.Errorf("%s holds no %s, which its volume %q names", object, item.Key, configVolume)
 		}
-		mounted.give(item.Path, source{object: object, configMap: projection.Name, text: text})
+		mounted.give(file, source{object: object, configMap: projection.Name, text: text})
 	}
 	return nil
 }
 
 func fromAnnotations(projection corev1.DownwardAPIProjection, annotations map[string]string, mounted *mount) error {
 	for _, item := range projection.Items {
-		if item.Path != authConf && item.Path != natsConf {
+		file, ok := hubsFile(item.Path)
+		if !ok {
 			continue
 		}
 		field := ""
@@ -220,11 +239,11 @@ func fromAnnotations(projection corev1.DownwardAPIProjection, annotations map[st
 		key, ok := strings.CutPrefix(field, "metadata.annotations['")
 		key, closed := strings.CutSuffix(key, "']")
 		if !ok || !closed {
-			return fmt.Errorf("its volume %q takes %s from the field %q, which is no annotation", configVolume, item.Path, field)
+			return fmt.Errorf("its volume %q takes %s from the field %q, which is no annotation", configVolume, file, field)
 		}
 		object := fmt.Sprintf("its annotation %q", key)
 		mounted.objects = append(mounted.objects, object)
-		mounted.give(item.Path, source{object: object, text: annotations[key]})
+		mounted.give(file, source{object: object, text: annotations[key]})
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,10 +36,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -306,12 +307,18 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
-// The read finds the hub's file only by the volume that the chart mounts, so a chart that mounts it in
-// another form would make the read refuse every hub. The test's server names each object's namespace,
-// as the API server does and the chart does not.
-func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
+// hubfile finds the hub's file only by the name of the volume, so the servers must run what that
+// volume holds, and a chart that mounts it in another form would make each read refuse every hub. The
+// test's server names each object's namespace, as the API server does and the chart does not.
+func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
+	server := r.container(t, "nats")
+	args := stringList(t, server["args"])
+	at := slices.Index(args, "--config")
+	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
+	require.Contains(t, server["volumeMounts"], map[string]any{"name": "config", "mountPath": path.Dir(args[at+1])},
+		"the server's file is in the volume that hubfile reads")
 	configMap := r.release + "-config"
 	served := func(kind, name string) map[string]any {
 		object := maps.Clone(r.one(t, kind, name))
@@ -324,7 +331,7 @@ func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
 		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
 		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + configMap:         served("ConfigMap", configMap),
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		object, held := objects[request.URL.Path]
 		if !held {
 			http.NotFound(w, request)
@@ -333,13 +340,13 @@ func TestTheBarrierReadFindsTheFileThatTheChartMounts(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(object)
 	}))
-	t.Cleanup(server.Close)
-	source, err := barrierread.OpenKubernetes(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
-		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, server.URL))
+	t.Cleanup(api.Close)
+	client, err := kubeclient.Open(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL))
 	require.NoError(t, err)
-	statefulSet, err := source.StatefulSet(testwait.Context(t), r.namespace, r.release)
+	file, err := hubfile.Now(testwait.Context(t), client, r.namespace, r.release)
 	require.NoError(t, err)
-	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, statefulSet.File)
+	require.Equal(t, hubfile.File{ConfigMap: configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
 }
 
 // If this test fails because it is brittle, delete it.

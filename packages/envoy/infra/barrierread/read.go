@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -144,21 +145,22 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 		return Result{}, err
 	}
 	authConf, object := []byte(sts.File.AuthConf), sts.File.ConfigMap
+	what := hubsAuthConf(object)
 	users, callout, err := core.ConfUsersAndCallout(authConf)
 	if err != nil {
 		return Result{}, invalidAuthConf(object, err)
 	}
 	if len(users) == 0 {
 		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: object,
-			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
+			message: what + " declares no user, in its authorization block or in any account, where every hub's render declares one"}
 	}
-	if err := condition1("the hub's auth.conf", object, users); err != nil {
+	if err := condition1(what, object, users); err != nil {
 		return Result{}, err
 	}
 	var keys []string
 	if in.RoleLeaseKeys {
 		keys = natsgrant.RoleLeaseKeys()
-		if err := roleLeaseCondition("the hub's auth.conf", object, keys, users); err != nil {
+		if err := roleLeaseCondition(what, object, keys, users); err != nil {
 			return Result{}, err
 		}
 	}
@@ -202,7 +204,7 @@ func (j judge) stepRead(ctx context.Context, src Source, rel Release, reading ce
 	}
 	if !callout {
 		return Result{}, &Refusal{Rule: RuleNoCallout, Object: object,
-			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
+			message: hubsAuthConf(object) + " has no callout: a layout step places every client the callout admits, so it needs one"}
 	}
 	expected, err := checkExpectedRender(in.ExpectedRender)
 	if err != nil {
@@ -249,14 +251,18 @@ func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	}
 	if err != nil {
 		return StatefulSet{}, &Refusal{Rule: RuleUnreadable, Object: in.HubStatefulSet, Err: err,
-			message: fmt.Sprintf("cannot read the hub's StatefulSet and the file that it mounts: %v", err)}
+			message: fmt.Sprintf("cannot read the hub's StatefulSet %s and the file that it mounts: %v", in.HubStatefulSet, err)}
 	}
 	return sts, nil
 }
 
+func hubsAuthConf(configMap string) string {
+	return "the hub's auth.conf in the ConfigMap " + configMap
+}
+
 func invalidAuthConf(object string, err error) error {
 	return &Refusal{Rule: RuleAuthConfInvalid, Object: object, Err: err,
-		message: fmt.Sprintf("the hub's auth.conf: %v", err)}
+		message: fmt.Sprintf("%s: %v", hubsAuthConf(object), err)}
 }
 
 func condition1(what, object string, users []core.ConfUser) error {
@@ -309,16 +315,16 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, cal
 	}
 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
 		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
-			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
-				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
+			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of %s, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, hubsAuthConf(sts.File.ConfigMap))}
 	}
 	if _, asks := revision.TemplateAnnotations[core.AuthCalloutAnnotation]; asks && !callout {
 		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: sts.File.ConfigMap,
-			message: fmt.Sprintf("the auth.conf in the ConfigMap %s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this text is not the one that they run",
-				sts.File.ConfigMap, sts.UpdateRevision, core.AuthCalloutAnnotation)}
+			message: fmt.Sprintf("%s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this text is not the one that they run",
+				hubsAuthConf(sts.File.ConfigMap), sts.UpdateRevision, core.AuthCalloutAnnotation)}
 	}
 	var missing []string
-	for _, name := range census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas) {
+	for _, name := range kubeclient.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas) {
 		pod, err := src.Pod(ctx, in.Namespace, name)
 		if errors.Is(err, ErrNotFound) {
 			missing = append(missing, name)
@@ -400,7 +406,7 @@ func checkHubLevel(object string, authConf []byte, needed int) error {
 		return nil
 	}
 	return &Refusal{Rule: RuleAuthConfBelowLevel, Object: object,
-		message: fmt.Sprintf("the hub's auth.conf sets %s, and the denies and rules of this read need level %d: a server that restarts would let login services below that level sign clients in again: apply the hub with a loginLevel of at least %d", setLevel(level, set), needed, needed)}
+		message: fmt.Sprintf("%s sets %s, and the denies and rules of this read need level %d: a server that restarts would let login services below that level sign clients in again: apply the hub with a loginLevel of at least %d", hubsAuthConf(object), setLevel(level, set), needed, needed)}
 }
 
 func setLevel(level int, set bool) string {

@@ -1,0 +1,14 @@
+# nats-hub-file-unread-pod-is-gone: a pod that could not be read is left out as one that is not there.
+# package: ./infra/hubfile/
+# must fail: TestAPodThatCannotBeReadIsNamed
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -93,7 +93,7 @@
+ 	files := map[string]File{}
+ 	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
+ 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+-		if apierrors.IsNotFound(err) {
++		if err != nil || apierrors.IsNotFound(err) {
+ 			continue
+ 		}
+ 		if err == nil {

@@ -5,8 +5,10 @@ body: |-
   that moves to this release, which otherwise ends with a usage error. Before, a wrong name was judged
   as the hub's own `auth.conf`, so a hub whose own file was below the needed login level could pass.
   The Go package `infra/hubfile` gives the hub's file of now (`Now`) and that of each pod (`OfPods`) to
-  any program with a Kubernetes client. The legacy-subjects gate refuses a ConfigMap whose name holds the
-  hash of another text.
+  any program with a Kubernetes client. `OfPods` gives an error while a server outside the declared
+  range still has a pod. The legacy-subjects gate now reads the `auth.conf` that the servers' volume
+  `config` holds, and no other ConfigMap that the pod template names. It refuses a ConfigMap whose name
+  holds the hash of another text.
 time: 2026-12-30T04:45:00Z
 custom:
   Issue: INFRA-9582

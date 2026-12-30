@@ -394,18 +394,8 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
-// the ordinal first on.
-func DeclaredServers(statefulSet string, first, count int) []string {
-	names := make([]string, count)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
-	}
-	return names
-}
-
 func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
-	declared := DeclaredServers(statefulSet, int(hub.first), int(hub.count))
+	declared := kubeclient.DeclaredServers(statefulSet, int(hub.first), int(hub.count))
 	for _, server := range reading.Servers {
 		at := slices.Index(declared, server.Name)
 		if at < 0 {

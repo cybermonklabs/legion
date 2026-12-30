@@ -341,6 +341,7 @@ func requireRefusal(t *testing.T, err error, want Refusal) {
 	t.Helper()
 	var refusal *Refusal
 	require.ErrorAs(t, err, &refusal)
+	require.ErrorContains(t, err, want.Object, "the sentence names the object, since the commands print it alone")
 	got := *refusal
 	if want.Err != nil {
 		require.ErrorIs(t, got.Err, want.Err)

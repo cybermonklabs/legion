@@ -337,7 +337,7 @@ with_tools_test(
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
     data = [
-        "lib/hub-file-name.sh",
+        "lib/hub-file.sh",
         "lib/legacy-subjects-gate-publishers.jq",
     ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",

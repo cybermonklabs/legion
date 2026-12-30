@@ -4,10 +4,10 @@
 # must fail: TestAFileThatIsNotOneWholeFileIsRefused/a_name_of_another_StatefulSet
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -157,7 +157,7 @@
- 	if auth.configMap == "" {
- 		return File{}, fmt.Errorf("%s holds %s, which belongs in a ConfigMap", auth.object, authConf)
+@@ -162,7 +162,7 @@
+ 		}
  	}
+ 	auth := mounted.given[authConf][0]
 -	if shared := sharedName(r.statefulSet); auth.configMap != shared && auth.configMap != ConfigMapName(r.statefulSet, []byte(auth.text)) {
 +	if shared := sharedName(r.statefulSet); auth.configMap == "" {
  		return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)

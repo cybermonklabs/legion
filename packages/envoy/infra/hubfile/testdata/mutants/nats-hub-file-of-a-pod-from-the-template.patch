@@ -3,10 +3,10 @@
 # must fail: TestTheHubsFileFollowsTheRoll
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -87,12 +87,12 @@
- 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]map[string]string{}}
+@@ -92,12 +92,12 @@
+ 	r := reader{client: client, namespace: namespace, statefulSet: statefulSet, read: map[string]*corev1.ConfigMap{}}
  	files := map[string]File{}
- 	for _, name := range census.DeclaredServers(statefulSet, first, count) {
+ 	for _, name := range kubeclient.DeclaredServers(statefulSet, first, count) {
 -		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 +		_, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
  		if apierrors.IsNotFound(err) {

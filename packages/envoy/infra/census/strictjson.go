@@ -21,9 +21,6 @@ var loginClientsFields = []string{"kind", "open", "lastEnded"}
 var utcTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
 func withPresent(raw []byte, required []string, optional ...string) []string {
-	if len(optional) == 0 {
-		return required
-	}
 	var object map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &object)
 	fields := slices.Clone(required)

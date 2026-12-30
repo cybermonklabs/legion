@@ -92,7 +92,7 @@ for tool in kubectl jq curl base64 date sha256sum; do
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-. "$here/lib/hub-file-name.sh"
+. "$here/lib/hub-file.sh"
 readonly here context record since insecure token_file inbox_prefix deployment new_form_commit dotfiles
 readonly hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
@@ -135,6 +135,11 @@ kc() {
 
 first_line() {
   awk 'NF {print; exit}' "$1"
+}
+
+read_configmap() {
+  kc -n "$job_namespace" get configmap "$1" -o json 2>"$work/configmap.err" ||
+    { first_line "$work/configmap.err"; return 1; }
 }
 
 delete_job() {
@@ -357,37 +362,8 @@ if [ -n "$since" ]; then
     if [ -n "$hub_error" ]; then
       auth_error=$hub_error
     else
-      : >"$work/auth-holders"
-      while IFS= read -r configmap; do
-        if kc -n "$job_namespace" get configmap "$configmap" -o json >"$work/configmap.json" 2>"$work/configmap.err"; then
-          if jq -js 'if length != 1 then halt_error(11)
-            elif (.[0].data | type == "object" and has("auth.conf")) then .[0].data["auth.conf"]
-            else halt_error(10) end' "$work/configmap.json" >"$work/auth.tmp" 2>/dev/null; then
-            echo "$configmap" >>"$work/auth-holders"
-            mv "$work/auth.tmp" "$work/auth.conf"
-          elif [ "$?" != 10 ] && jq -e '.data | type == "object" and has("auth.conf")' "$work/configmap.json" >/dev/null 2>&1; then
-            echo "$configmap" >>"$work/auth-holders"
-            jq -j '.data["auth.conf"]' "$work/configmap.json" >"$work/auth.conf"
-          fi
-        else
-          auth_error="the ConfigMap $job_namespace/$configmap the StatefulSet mounts could not be read: $(first_line "$work/configmap.err")"
-          break
-        fi
-      done < <(jq -r '[.spec.template.spec.volumes[]? | (.configMap.name // empty), (.projected.sources[]? | .configMap.name // empty)] | unique[]' "$work/hub.json" 2>/dev/null)
-      if [ -z "$auth_error" ]; then
-        holders=$(wc -l <"$work/auth-holders")
-        case "$((holders))" in
-          1)
-            auth_configmap=$(cat "$work/auth-holders")
-            if [ "$auth_configmap" != "$hub_statefulset-config" ] &&
-              [ "$auth_configmap" != "$(hub_file_name "$hub_statefulset" "$work/auth.conf")" ]; then
-              auth_error="the ConfigMap $job_namespace/$auth_configmap is not named $hub_statefulset-config, and its name does not hold the hash of its auth.conf"
-            fi
-            ;;
-          0) auth_error="no ConfigMap the StatefulSet $job_namespace/$hub_statefulset mounts holds auth.conf" ;;
-          *) auth_error="$((holders)) ConfigMaps the StatefulSet $job_namespace/$hub_statefulset mounts hold auth.conf: $(paste -sd' ' "$work/auth-holders")" ;;
-        esac
-      fi
+      auth_configmap=$(hub_auth_conf "$job_namespace" "$hub_statefulset" "$work/hub.json" "$work/auth.conf" read_configmap) ||
+        { auth_error=$auth_configmap; auth_configmap=""; }
     fi
   fi
   broker_read='{"given": false}'

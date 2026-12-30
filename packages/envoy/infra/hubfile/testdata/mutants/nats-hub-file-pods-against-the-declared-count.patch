@@ -1,0 +1,14 @@
+# nats-hub-file-pods-against-the-declared-count: the status's pods are compared with the declared count, so a server outside the range is passed over where a declared one has no pod yet.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -103,7 +103,7 @@
+ 			return nil, fmt.Errorf("the file of the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
+ 		}
+ 	}
+-	if found := len(files); int(hub.Status.Replicas) > found {
++	if found := len(files); int(hub.Status.Replicas) > count {
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, hub.Status.Replicas, found)
+ 	}
+ 	return files, nil

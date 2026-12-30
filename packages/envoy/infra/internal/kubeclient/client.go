@@ -2,6 +2,7 @@ package kubeclient
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 
 	"k8s.io/client-go/kubernetes"
@@ -30,6 +31,16 @@ func WithoutAddress(err error) error {
 		return request.Err
 	}
 	return err
+}
+
+// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
+// the ordinal first on.
+func DeclaredServers(statefulSet string, first, count int) []string {
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
+	}
+	return names
 }
 
 func Open(kubeconfig string) (kubernetes.Interface, error) {

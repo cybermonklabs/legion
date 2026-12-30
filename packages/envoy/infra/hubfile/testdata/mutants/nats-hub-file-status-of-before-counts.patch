@@ -1,0 +1,14 @@
+# nats-hub-file-status-of-before-counts: a status from before the StatefulSet's last change counts, so a server that the change took out of the range is passed over.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -79,7 +79,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if hub.Status.ObservedGeneration != hub.Generation {
++	if false {
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
+ 	}
+ 	first, count := 0, 1
