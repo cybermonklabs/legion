@@ -179,7 +179,7 @@ In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
 ## Conversation tree
 
-These work while the focus is in an issue's conversation tree: the Conversation tab with `?conversation=tree` in its address.
+These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
 
 | Keys | Action |

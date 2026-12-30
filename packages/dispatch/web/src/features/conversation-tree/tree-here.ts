@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails } from "../../api/types";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
@@ -61,8 +61,12 @@ export function treeViewsDrawn(
 
 export type ConversationAsked = "today" | "tree" | undefined;
 
-export function conversationAsked(search: string, stored: "today" | undefined): ConversationAsked {
-  return conversationAskedOf(search) ?? stored;
+export function conversationAsked(
+  search: string,
+  stored: "today" | undefined,
+  treeOff = false
+): ConversationAsked {
+  return conversationAskedOf(search) ?? (treeOff ? "today" : stored);
 }
 
 function readStoredConversation(stored: string | null): "today" | undefined {
@@ -73,12 +77,22 @@ function writeStoredConversation(choice: "today" | undefined): string {
   return choice ?? "";
 }
 
-export function useStoredConversation(): "today" | undefined {
+function useStoredConversation(): "today" | undefined {
   return useUserPreference<"today" | undefined>(
     "conversation.page",
     readStoredConversation,
     writeStoredConversation
   )[0];
+}
+
+function treeTurnedOff(user: AuthenticatedUser): boolean {
+  return user.conversation_tree_off === true;
+}
+
+export function useConversationAsked(search: string): ConversationAsked {
+  const stored = useStoredConversation();
+  const treeOff = useQuery({ ...whoAmIQuery(), enabled: false, select: treeTurnedOff }).data;
+  return conversationAsked(search, stored, treeOff === true);
 }
 
 export type TreeIssue = Pick<IssueDetails, "closed_at" | "conversation_nodes" | "parent">;
@@ -146,7 +160,7 @@ export function useConversationHere(pathname: string, search: string): Conversat
   const [pageChoice] = useIssuePageChoice();
   const route = pageChoice === "outline" ? undefined : parseIssuePath(pathname, search);
   const key = route?.key;
-  const asked = conversationAsked(search, useStoredConversation());
+  const asked = useConversationAsked(search);
   const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
   const tree = useQuery<ConversationPages, Error, TreeHere>({
     enabled: false,

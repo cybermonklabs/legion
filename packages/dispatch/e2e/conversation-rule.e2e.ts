@@ -3,6 +3,9 @@
  *  done issue whose tree holds no requirement or check keeps today's page; `?conversation=today`
  *  keeps today's page and no Threads tab anywhere; `?conversation=tree` draws a child's tree once
  *  it holds nodes, and a child's Spec view draws its own requirements and none of its parent's.
+ *  With the tree turned off, which the row answers in whoami through the page's route since the
+ *  harness's one server takes no setting of its own, an issue with no parent keeps today's page
+ *  unless the address asks for the tree.
  *  No tab and no panel changes after the page's first paint. */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
@@ -253,6 +256,39 @@ test("conversation-rule-views: on an issue with no parent whose tree holds no re
     }
   );
   await expect(page.locator("[data-tree-view]")).toHaveCount(0);
+});
+
+// SLOW(>=2s): one page load, settled, and two loads.
+test("conversation-rule-off: with the tree turned off, an issue with no parent whose tree holds a requirement keeps today's page and no Threads tab from the first paint; ?conversation=tree still draws its tree", async ({
+  page,
+}) => {
+  await page.route("**/auth/whoami", async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    return route.fulfill({
+      json: { ...(await response.json()), conversation_tree_off: true },
+      response,
+    });
+  });
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("An issue whose tree holds a requirement");
+  const written = await post(key, "A thought written in the tree.");
+  await propose(key, `dispatch://${key}/comment/${written}`, "The page keeps its words.");
+  await expectNothingSwapped(
+    page,
+    `/issues/${key}/conversation`,
+    "issue-conversation-panel",
+    { panel: "today", tabs: TODAYS_TABS },
+    () => expect(todaysComposer(page)).toBeVisible()
+  );
+  await expect(page.getByTestId("tree-tab")).toHaveCount(0);
+  await page.goto(`/issues/${key}/threads`);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(page.getByTestId("tree-tab")).toContainText("The page keeps its words.");
+  const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+  await expect(tabs).toHaveText(TREE_TABS.map((name) => new RegExp(`^${name}(\\s*\\d+)?$`)));
 });
 
 // SLOW(>=2s): a parent and two children; one settled load and three loads.
