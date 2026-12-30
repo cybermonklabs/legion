@@ -431,7 +431,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       row: (row) => {
         if (!current()) return
         work.row(row)
-        const record = isSubagentRow(row) ? undefined : claudeToolRecord(row)
+        const record = isSubagentRow(row)
+          ? undefined
+          : claudeToolRecord(row, (id) => work.planUpdate(id))
         if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },
