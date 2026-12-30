@@ -198,7 +198,8 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	return encoded
 }
 
-// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form.
+// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form. The argument
+// does not carry Viewer.HeldTo, which HeldTo reads from the caller.
 func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	var argument visibilityArgument
 	if err := json.Unmarshal(encoded, &argument); err != nil {
@@ -715,6 +716,8 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Vie
 	return held, err
 }
 
+// HeldTo is the single project of actor's credential: the project its token is fixed to, or the only
+// project that a restricted member's credential lists. It is empty for every other caller.
 func HeldTo(actor model.Actor, restricted bool) string {
 	if actor.Project != nil {
 		return *actor.Project
