@@ -654,7 +654,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		s.failRoom(room, errUnmeasuredDeletion)
 		return false, false, false
 	}
-	_, landing := logged.Origin.(*crdt.GuardedLanding)
+	landing := isGuardedLanding(logged.Origin)
 	repair, identityRepair := logged.Origin.(*identityClosureOrigin)
 	var waiting, deletes []guardedRange
 	var err error
@@ -717,7 +717,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			message.marks = &state.mu
 		}
 		state.parked = append(state.parked, entries...)
-		s.countTakenBytes(instance.resident, int64(len(logged.Parked)+len(guarded)))
+		for _, entry := range entries {
+			state.parkedUnstored += len(entry.update)
+			s.countTakenBytes(instance.resident, int64(len(entry.update)))
+		}
 		s.unlockState(room, state)
 	}
 	if !changes && !sharesRow && (held || note != nil && note.staged) {
@@ -737,8 +740,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			class.owed = message.facts.Load().owedCost().charge()
 		}
 	}
-	// A catch-up counts the rows it reads. The one update that applies them all is smaller.
-	if !remote {
+	// A catch-up counts the rows it reads, and the one update that applies them all is smaller. A
+	// landing places updates that were counted when they came to wait.
+	if !remote && !landing {
 		class.resident = instance.resident
 	}
 	if note != nil {

@@ -1123,22 +1123,13 @@ Each label is first checked with an exact-label Bazel query.
 A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
 Run that target in its own request so the other targets can still pass.
 
-With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
-The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
-At most 64 actions are in flight at a time: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
-Tests execute on the hosted runner, not a remote executor.
+The hosted runner builds the requested inputs and runs each test locally.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
-The `trust` job decides whether the run also uses the shared remote build cache.
-It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
-The job fails, and nothing is tested, unless GitHub answers with a list of branches that each have the tested commit as their head, and, where the list is empty, with a known standing of the commit against `main`.
-The tests then run on another runner, in `test-target-run.yaml`, which one of two jobs calls:
-
-- `with-cache`, for this repository's own commit, passes the four `LEGION_CACHE_R2_*` secrets that `ci.yaml` uses, so the run can take an artifact that `ci.yaml` built.
-  A run whose workflow ref is a `scratch/*` branch keeps its entries under a prefix of their own and takes none of `ci.yaml`'s.
-
-- `without-cache`, for any other commit, such as a fork's, passes no secret.
-  The boundary is the call: a runner can hold every secret that its job names, whatever a step's condition says, and the key writes entries that later builds trust.
+The `trust` job checks the tested commit's repository provenance.
+It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`.
+The job fails unless GitHub provides valid branch results and, where there are no matching branches, a known comparison status against `main`.
+The `without-cache` job runs `test-target-run.yaml` on a separate runner for both repository and fork commits.
 
 Every requested test still runs: Bazel reuses no test result, and the evidence collector refuses one that the BEP marks or counts as cached.
 
@@ -1160,7 +1151,7 @@ Read those options in the tested commit's `.bazelrc` and in what the job's setup
 Otherwise a `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
 A test without a network can still connect to a socket file of the host, so the sandbox must block those too, as `.github/actions/setup-bazel/sandbox.bazelrc` does.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
-Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
+The trust artifact's `cache.json` records the tested commit, its repository provenance and that the shared cache is disabled.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
 Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
 An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.

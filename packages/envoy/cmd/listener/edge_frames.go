@@ -279,7 +279,7 @@ func directMessageSession(event map[string]json.RawMessage, delivery json.RawMes
 
 var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
 	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
-	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block"}
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with"}
 
 func directPostSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || roleframe.JSONText(event["type"]) != "comment.created" ||

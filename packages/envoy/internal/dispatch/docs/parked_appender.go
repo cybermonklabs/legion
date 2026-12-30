@@ -67,18 +67,20 @@ func (s *Service) handOffParked(room string) {
 func (s *Service) appendParked(room string, state *roomState) {
 	for {
 		state.mu.Lock()
-		state.storingParked = nil
 		if state.released || len(state.parked) == 0 {
 			state.appendingParked = false
 			s.unlockState(room, state)
 			return
 		}
 		batch := state.parked
-		state.storingParked, state.parked = batch, nil
+		state.parked = nil
 		state.mu.Unlock()
 		s.safeDeleteHooks.AwaitParkedAppend(context.Background(), room)
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
+			state.mu.Lock()
+			state.parkedUnstored -= len(entry.update)
+			state.mu.Unlock()
 		}
 	}
 }

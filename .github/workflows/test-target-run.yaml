@@ -18,18 +18,6 @@ on:
       evidence:
         required: true
         type: string
-      shared_cache:
-        required: true
-        type: boolean
-    secrets:
-      LEGION_CACHE_R2_ENDPOINT:
-        required: false
-      LEGION_CACHE_R2_BUCKET:
-        required: false
-      LEGION_CACHE_R2_ACCESS_KEY_ID:
-        required: false
-      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
-        required: false
 
 permissions:
   contents: read
@@ -110,11 +98,6 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
-          require-remote-cache: ${{ inputs.shared_cache }}
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       - name: Start isolated test Docker
         id: test-docker

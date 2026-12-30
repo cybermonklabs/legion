@@ -72,7 +72,7 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	defer load.mu.Unlock()
 	load.head, load.generation = int64(loaded.Version), loaded.Generation
 	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
-	load.guarded, load.stored = loaded.guarded, loaded.stored
+	load.guarded, load.stored = loaded.guarded, loaded.Bytes
 }
 
 func (load *roomLoad) storedBytes() int64 {

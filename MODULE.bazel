@@ -568,7 +568,7 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
-registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_head_bazel")
+registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "registry_head_bazel")
 
 registry_head_bazel(name = "registry_head_bazel")
 

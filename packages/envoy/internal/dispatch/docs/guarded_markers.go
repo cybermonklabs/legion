@@ -615,22 +615,17 @@ func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
 
 type guardedLoadResult struct {
 	StoredLoad
-	guardedLoad
-}
-
-type guardedLoad struct {
 	guarded guardedPart
-	stored  int64
 }
 
 type guardedLoadKey struct{}
 
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
-	sink := &guardedLoad{}
+	sink := new(guardedPart)
 	result, err := store.LoadRoom(context.WithValue(ctx, guardedLoadKey{}, sink), room)
-	read := *sink
-	*sink = guardedLoad{}
-	return guardedLoadResult{StoredLoad: result, guardedLoad: read}, err
+	guarded := *sink
+	*sink = guardedPart{}
+	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
 func stateWithGuarded(state []byte, guarded guardedPart, maxPending int) ([]byte, error) {

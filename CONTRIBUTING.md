@@ -28,7 +28,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory, and one `main-cache` job builds and tests each part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
+  The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.

@@ -79,8 +79,10 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 }
 
 // StoredLoad is a room's stored history as one load of it read it: Update, the state through
-// Version, the version that history stands at, and Generation, the history generation its room
-// state row holds (doc_room_state, 0 where no row stands). All three come from one
+// Version, the version that history stands at, Generation, the history generation its room
+// state row holds (doc_room_state, 0 where no row stands), and Bytes, which a room is charged by:
+// the size of the rows the state was folded from, and the cost of the ranges that senders still
+// hold. All four come from one
 // repeatable-read snapshot (loadStored), so the generation is the one that history was written
 // at, not one a replacement raised while the load ran.
 //
@@ -94,6 +96,7 @@ type StoredLoad struct {
 	Update     []byte
 	Version    persistence.Version
 	Generation int64
+	Bytes      int64
 }
 
 func (loaded StoredLoad) loadResult() persistence.LoadResult {
@@ -118,8 +121,8 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 		if err != nil {
 			return err
 		}
-		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedLoad); deferred {
-			sink.guarded = guarded
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedPart); deferred {
+			*sink = guarded
 			return nil
 		}
 		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
@@ -128,10 +131,12 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 	if err != nil {
 		return StoredLoad{}, err
 	}
-	if sink, asked := ctx.Value(guardedLoadKey{}).(*guardedLoad); asked {
-		sink.stored = stored.charge()
-	}
-	return StoredLoad{Update: update, Version: persistence.Version(stored.stamp.Version), Generation: stored.generation}, nil
+	return StoredLoad{
+		Update:     update,
+		Version:    persistence.Version(stored.stamp.Version),
+		Generation: stored.generation,
+		Bytes:      stored.charge(),
+	}, nil
 }
 
 // Load is LoadRoom without the generation: ygo's VersionedPersistence interface, which its

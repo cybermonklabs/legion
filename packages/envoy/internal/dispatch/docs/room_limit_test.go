@@ -10,11 +10,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -177,6 +179,57 @@ func TestAPageOpensADocumentInPlaceOfAnUnusedOne(t *testing.T) {
 	if figures.LimitCloses != 1 || figures.RefusedPages != 0 || figures.ChargedBytes > figures.LimitBytes {
 		t.Errorf("the room figures count %d closes, %d refused pages and %d of %d bytes charged, want one close, no refusal and a charge within the limit",
 			figures.LimitCloses, figures.RefusedPages, figures.ChargedBytes, figures.LimitBytes)
+	}
+}
+
+func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	closing, waiting, resume := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	finishClose := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, finishClose)
+	signal := func(to chan struct{}) {
+		select {
+		case to <- struct{}{}:
+		default:
+		}
+	}
+	service.afterRetireReserved = func(room string) {
+		if room == ids[0] {
+			signal(closing)
+			<-resume
+		}
+	}
+	service.awaitingRetirement = func(room string) {
+		if room == ids[0] {
+			signal(waiting)
+		}
+	}
+	openWithNoPage(t, service, ids[0])
+
+	pages := []<-chan openedSocket{dialSocketAsync(t, server.URL, ids[1])}
+	testwait.Receive(t, "the unused document to start closing for a page of the other", closing)
+	pages = append(pages, dialSocketAsync(t, server.URL, ids[0]))
+	testwait.Receive(t, "the page of the closing document to wait for the close", waiting)
+	finishClose()
+	admitted := 0
+	for _, page := range pages {
+		opened := testwait.Receive(t, "a page's socket to open", page)
+		if opened.err != nil {
+			t.Fatalf("open a page: %v", opened.err)
+		}
+		testcleanup.Add(t, func() { _ = opened.connection.Close() })
+		_ = opened.connection.SetReadDeadline(socketDeadline(t))
+		if _, _, err := opened.connection.ReadMessage(); err == nil {
+			admitted++
+		} else if !gws.IsCloseError(err, contracts.DocumentBusyCloseCode) {
+			t.Errorf("a page's first frame: %v, want the room's sync or a close with %d", err, contracts.DocumentBusyCloseCode)
+		}
+	}
+	if open, charged := service.ResidentRooms(), chargedSum(service); admitted != 1 || len(open) != 1 || charged > service.roomSlots.limit {
+		t.Errorf("%d pages were let in, with %v open and %d of %d bytes charged, want one page and its document", admitted, open, charged, service.roomSlots.limit)
 	}
 }
 
@@ -452,7 +505,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	database := storetest.Open(t)
 	here, hereServer := newTestServiceInstance(t, database)
 	there, thereServer := newTestServiceInstance(t, database)
-	runRoomSync(t, newRoomSync(here))
+	stopListening := runRoomSync(t, newRoomSync(here))
 	runRoomSync(t, newRoomSync(there))
 	id := createDocuments(t, database, 1)[0]
 	admitSocket(t, hereServer.URL, id, "a page of the first process")
@@ -484,8 +537,118 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	if charge := chargeOf(here, id); charge < roomCharge(folded) {
 		t.Errorf("the first process charges %d after the fold, below the %d of the folded rows", charge, roomCharge(folded))
 	}
+
+	for index := range typed / 4 {
+		if _, err := writer.Send(limitParagraph("x")); err != nil {
+			t.Fatalf("type %d after the fold: %v", index, err)
+		}
+	}
+	testwait.Until(t, "the first process to hold what the second stored after the fold", func() (int, bool) {
+		held := strings.Count(liveMarkdown(t, here, id), "x")
+		return held, held == typed+typed/4
+	})
+	waitForLandedAppends(t, there, id)
+	stopListening()
+	raised = chargeOf(here, id)
+	foldAgedRows(t, there, id)
+	if charge := chargeOf(here, id); charge != raised {
+		t.Fatalf("the first process charges %d of %d after a fold it could not hear, so its return tests nothing", charge, raised)
+	}
+	runRoomSync(t, newRoomSync(here))
+	testwait.Until(t, "the first process to charge less once it listens again", func() (int64, bool) {
+		charge := chargeOf(here, id)
+		return charge, charge < raised
+	})
 	if here.srv.GetDoc(id) == nil {
 		t.Error("the document closed in the first process, want it open throughout")
+	}
+}
+
+func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	id := createDocuments(t, service.store, 1)[0]
+	resume := make(chan struct{})
+	storeThem := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, storeThem)
+	service.beforeParkedAppend = func(string) { <-resume }
+	page := connectWriter(t, server.URL, id, "alice")
+	opened := chargeOf(service, id)
+
+	const size = 16 << 10
+	writer := crdt.New()
+	missing := docspeer.Transact(writer, limitParagraph("The edit that comes last."))
+	var sent int64
+	send := func(update []byte) {
+		t.Helper()
+		if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
+			t.Fatalf("send an update: %v", err)
+		}
+	}
+	sendWaiting := func() {
+		t.Helper()
+		send(docspeer.Transact(writer, limitParagraph(strings.Repeat("a", size))))
+		sent += size
+		testwait.Until(t, "the updates that wait for a missing edit to be charged", func() (int64, bool) {
+			charge := chargeOf(service, id)
+			return charge, charge >= opened+sent*roomHeapPerStoredByte
+		})
+	}
+	for range 4 {
+		sendWaiting()
+	}
+	service.reviseRoomCharge(ctx, id)
+	if charge := chargeOf(service, id); charge < opened+sent*roomHeapPerStoredByte {
+		t.Errorf("the document is charged %d after a fold while %d bytes that it holds are not stored, want at least %d",
+			charge, sent, opened+sent*roomHeapPerStoredByte)
+	}
+
+	table, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer table.Rollback(ctx)
+	if _, err := table.Exec(ctx, `lock table doc_updates in access exclusive mode`); err != nil {
+		t.Fatalf("hold the read of the stored rows: %v", err)
+	}
+	revised := make(chan struct{})
+	go func() {
+		defer close(revised)
+		service.reviseRoomCharge(ctx, id)
+	}()
+	testwait.Until(t, "a fold's read of the stored rows to wait", func() (int, bool) {
+		waits := lockWaits(t, ctx, service.store, "%octet_length(d.update)%")
+		return waits, waits > 0
+	})
+	sendWaiting()
+	if err := table.Rollback(ctx); err != nil {
+		t.Fatalf("let the read of the stored rows go on: %v", err)
+	}
+	testwait.Receive(t, "the charge to be read anew", revised)
+	if charge := chargeOf(service, id); charge < opened+sent*roomHeapPerStoredByte {
+		t.Errorf("the document is charged %d after a fold during which it took an update, want at least %d for the %d bytes it holds",
+			charge, opened+sent*roomHeapPerStoredByte, sent)
+	}
+
+	storeThem()
+	testwait.Until(t, "the waiting updates to be stored", func() (int64, bool) {
+		stored := storedBytes(t, service, id)
+		return stored, stored >= sent
+	})
+	charged := chargeOf(service, id)
+	if stored := storedBytes(t, service, id); charged < roomCharge(stored) {
+		t.Errorf("the document is charged %d while its rows hold %d bytes, want at least their %d", charged, stored, roomCharge(stored))
+	}
+
+	send(missing)
+	testwait.Until(t, "the document to place the waiting updates", func() (int, bool) {
+		placed := strings.Count(liveMarkdown(t, service, id), strings.Repeat("a", size))
+		return placed, int64(placed)*size == sent
+	})
+	waitForLandedAppends(t, service, id)
+	if charge := chargeOf(service, id); charge < charged || charge >= charged+size*roomHeapPerStoredByte {
+		t.Errorf("the charge went from %d to %d once the missing edit placed the waiting updates, want it raised by that edit alone", charged, charge)
 	}
 }
 
@@ -503,6 +666,22 @@ func TestAWriteThatPassesTheLimitClosesAnUnusedDocument(t *testing.T) {
 		open := service.ResidentRooms()
 		return open, slices.Equal(open, ids[:1])
 	})
+}
+
+func TestEachDocumentThatAWriteOpensPastTheLimitClosesAnUnusedOne(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	const fit = 2
+	ids := denseDocuments(t, service, 4, fit)
+	for index, id := range ids {
+		openWithNoPage(t, service, id)
+		testwait.Until(t, fmt.Sprintf("the open documents to fit the limit after %d were opened", index+1), func() (string, bool) {
+			open, charged := service.ResidentRooms(), chargedSum(service)
+			return fmt.Sprintf("%d open, %d charged of %d", len(open), charged, service.roomSlots.limit),
+				len(open) == min(index+1, fit) && charged <= service.roomSlots.limit
+		})
+	}
 }
 
 type openDocumentReading struct {

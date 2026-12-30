@@ -188,6 +188,7 @@
       "packages/envoy/githubrate/quotametrics/",
       "packages/envoy/internal/cipher/githubname/",
       "packages/envoy/internal/cipher/jws/",
+      "packages/envoy/internal/cipher/netaddr/",
       "packages/envoy/internal/cipher/oauthwire/",
       "packages/envoy/internal/cipher/proof/",
       "packages/envoy/internal/cipher/record/",
