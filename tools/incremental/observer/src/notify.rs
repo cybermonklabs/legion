@@ -2,7 +2,7 @@
 //! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
 use crate::child::{self, Keeper};
-use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
+use crate::guard::{self, ERESTARTNOINTR, Guard, Told, gettid, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
@@ -147,7 +147,7 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
         let shared = shared.clone();
         let (say, said) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let _ = say.send(unsafe { gettid() });
+            let _ = say.send(gettid());
             shared.serve();
         });
         (said.recv().unwrap_or(0), thread)

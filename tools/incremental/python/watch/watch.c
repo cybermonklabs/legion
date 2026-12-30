@@ -139,6 +139,22 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+// The C library names a system call that it knew when it was built. The wheel is built against glibc 2.28, which knew
+// none of these three; the kernel's headers give their numbers.
+#ifndef SYS_io_uring_setup
+#define SYS_io_uring_setup __NR_io_uring_setup
+#endif
+#ifndef SYS_openat2
+#define SYS_openat2 __NR_openat2
+#endif
+#ifndef SYS_faccessat2
+#define SYS_faccessat2 __NR_faccessat2
+#endif
+#if !__GLIBC_PREREQ(2, 34)
+// glibc has `execveat` since 2.34. Where it has none, this library gives the name all the same, and `REAL` finds no next one.
+int execveat(int dir, const char *path, char *const argv[], char *const envp[], int flags);
+#endif
+
 #define OUT __attribute__((visibility("default")))
 #define FROM __builtin_return_address(0)
 
