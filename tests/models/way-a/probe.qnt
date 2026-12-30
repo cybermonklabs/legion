@@ -910,6 +910,7 @@ module wayA {
 
 
 
+
   action addRecord(k: str, s: str, ts: Set[str], tok: Tok): bool =
     val u = env.uid + 1
     val q = log.last + 1
@@ -926,6 +927,7 @@ module wayA {
       if (rsSession(p) == s) { ...rs.programs.get(p), up: false } else rs.programs.get(p))
     all {
       allowed(k), not(rsDuty), rs.copies.get(s).writing.why == "",
+      b > 0 or rs.copies.get(s).newest.seq == 0 or rsTaken(s) or FAULT == "list-beside-lost",
       rsLogDrawn or FAULT == "list-write-before-log-ready",
       log' = { ...log, last: q, ents: log.ents.put(q, e) },
       ses' = ses.set(s, tok),
@@ -12466,6 +12468,20 @@ module wayAReadService {
       .then(rsBeatArrives).expect(ghost.unanswered.contains("s2"))
   run rsOldAnswerCountsFaultControl = rsAnswerBeforeStartLoss.expect(not(AtLeastOnce))
 
+
+  action rsStartedBehind: bool =
+    initProfile("readAnswers").then(loseStart).then(bucketLoss).then(publish("B")).then(takeover("r2"))
+  run rsNoListBesideLostCaseTest = rsStartedBehind.then(follow("s1", Set("A")).fail())
+
+  run rsLostListBackFirstCaseTest =
+    rsStartedBehind.then(rsHeartbeat("r1", 1, "s1", false, true)).then(follow("s1", Set("A"))).then(rsBeatArrives)
+      .expect(AtLeastOnce and bkt.pseq == 3 and log.last == 5 and not(ghost.unanswered.contains("s1"))
+        and ghost.told.contains(("s1", 1, 3)))
+
+  run rsListBesideLostFaultControl =
+    rsStartedBehind.then(follow("s1", Set("A", "B"))).then(rsHeartbeat("r1", 1, "s1", false, true)).then(rsBeatArrives)
+      .expect(not(AtLeastOnce))
+
   run rsRecoveryStartCaseTest =
     initProfile("readLog").then(tick(4)).then(publish("B")).then(tick(4)).then(logRestore(3)).then(rsConfirmRecovery)
       .then(tick(4)).then(rsMail("r1", "s1a", 1))
@@ -14345,7 +14361,7 @@ module probeRuns {
 
   action restored: bool =
     initProfile("listHandover").then(rsAdoptS1).then(logRestore(2)).then(rsConfirmRecovery).then(r1Again)
-      .then(wk("r1")).then(publish("A")).then(bothUpTo(3))
+      .then(wk("r1")).then(publish("A")).then(bothUpTo(2))
   run p1StoodBelow = initProfile("listHandover").then(rsAdoptS1).expect(bkt.pseq < 3 and ent(3).topic == "s2")
   run p1Copied = restored.expect(copiesOf("s1").size() == 1 and log.last == 3 and bkt.pseq == 3)
   run p1NotFinished = restored.then(rsFinish("s1", "s2").fail())
