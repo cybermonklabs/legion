@@ -460,21 +460,14 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	if err != nil {
 		t.Fatalf("read the results repository's GitHub address: %v", err)
 	}
-	arch := (&apitest.FakeGitHubApp{
-		Installations: map[string]string{callerArchRepo: "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{callerArchRepo: {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
-		Workflows: map[string]string{
-			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
-			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
-		},
-	}).Handler(t)
+	arch := apitest.GrantedArchitecture(t, callerArchRepo)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+apitest.SpecResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
 	mux.Handle("POST /app/installations/{id}/access_tokens", arch)
 	mux.Handle("/repos/"+callerArchRepo, arch)
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.Serve)
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: tour.Counted(mux.ServeHTTP)})
 }
 
 func callerAppKey(t *testing.T) string {

@@ -41,9 +41,9 @@ const (
 
 var RequestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
-var ErrRequestKeyTakenOver = Errorf(apicode.KeyInFlight,
-	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
-	contracts.IdempotencyKeyHeader)
+var ErrRequestKeyTakenOver = &apicode.Refused{Code: apicode.KeyInFlight, RetryAfter: 1,
+	Message: "another attempt under this " + contracts.IdempotencyKeyHeader +
+		" took the request over before this one ended: ask again under the same key"}
 
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
@@ -441,15 +441,15 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery | InterruptRecovery
 }
 
-const requestKeyRecoveryUpdate = `
+const RequestKeyRecoveryUpdate = `
 	update request_keys set recovery = $4
 	where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null and recovery is null
 `
 
-func requestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args []any, keyed bool, err error) {
+func RequestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args []any, keyed bool, err error) {
 	claim, ok := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
 	if !ok {
 		return nil, false, nil
@@ -483,11 +483,11 @@ func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
 }
 
 func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
-	args, keyed, err := requestKeyRecoveryArgs(ctx, point)
+	args, keyed, err := RequestKeyRecoveryArgs(ctx, point)
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+	tag, err := tx.Exec(ctx, RequestKeyRecoveryUpdate, args...)
 	if err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
@@ -498,11 +498,11 @@ func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, poi
 }
 
 func QueueRequestKeyRecovery[T RecoveryPoint](ctx context.Context, b *store.WriteBatch, point T) error {
-	args, keyed, err := requestKeyRecoveryArgs(ctx, point)
+	args, keyed, err := RequestKeyRecoveryArgs(ctx, point)
 	if err != nil || !keyed {
 		return err
 	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
+	b.Queue("commit a recovery point", RequestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
 		if tag.RowsAffected() == 0 {
 			return ErrRequestKeyTakenOver
 		}
