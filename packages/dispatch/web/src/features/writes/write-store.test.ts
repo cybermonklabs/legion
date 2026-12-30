@@ -780,8 +780,14 @@ test("a kept upload whose file is read after another person signed in is dropped
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
     const left: unknown[] = [];
+    const bob = signedIn("bob").getQueryData(["whoami"]);
+    const changes: [string, (after: Writes, client: QueryClient) => void][] = [
+      ["bob signed in", (after) => after.signedIn("bob")],
+      ["the page has read bob", (_, client) => client.setQueryData(["whoami"], bob)],
+      ["lapsed", (after) => after.signedIn(undefined)],
+    ];
     try {
-      for (const next of ["bob", undefined]) {
+      for (const [name, change] of changes) {
         const tab = keptTab();
         const files = memoryFiles();
         const read = Promise.withResolvers<File | undefined>();
@@ -792,22 +798,24 @@ test("a kept upload whose file is read after another person signed in is dropped
         await settle();
         const key = row(before)?.key ?? "";
 
-        const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+        const client = signedIn();
+        const after = new Writes(client, tab.page(), { ...files, get: () => read.promise });
         after.signedIn("alice");
         after.resume("alice");
-        after.signedIn(next);
+        change(after, client);
         read.resolve(spec);
         await settle();
         left.push([
-          next,
+          name,
           after.rows().map((write) => [write.login, write.status]),
           tab.kept(key) !== undefined,
         ]);
         tab.close();
       }
       expect(left).toEqual([
-        ["bob", [], false],
-        [undefined, [["alice", "queued"]], true],
+        ["bob signed in", [], false],
+        ["the page has read bob", [], false],
+        ["lapsed", [["alice", "queued"]], true],
       ]);
       expect(send).not.toHaveBeenCalled();
     } finally {
