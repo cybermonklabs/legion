@@ -199,7 +199,7 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
 	writer := newProofHistory(t, 303)
-	if _, err := versioned.RebuildTx(ctx, tx, rebuilt, persistence.Version(stored.head), stored.generation, writer.write("Rebuilt.\n")); err != nil {
+	if _, err := versioned.RebuildTx(ctx, tx, rebuilt, persistence.Version(stored.head), stored.generation, writer.write("Rebuilt.\n"), judged(t, versioned, tx, rebuilt)); err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

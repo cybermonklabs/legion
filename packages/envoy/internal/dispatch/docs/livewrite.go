@@ -84,9 +84,6 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
 	}
-	if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
-		return nil, err
-	}
 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
 	if err != nil {
 		return nil, err

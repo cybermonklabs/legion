@@ -34,8 +34,8 @@ var deleteCloses = []struct {
 	{name: "the delete's announcement", close: func(_ *testing.T, service *Service, artifactID string) {
 		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
-	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()))
+	{name: "the pass after a LISTEN", close: func(t *testing.T, service *Service, _ string) {
+		rereadRooms(t, service)
 	}},
 }
 
