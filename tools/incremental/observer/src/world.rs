@@ -35,6 +35,8 @@ const RESOLVE_IN_ROOT: u64 = 0x10;
 const FIRST_FREE_PORT: &[u8] = b"/proc/sys/net/ipv4/ip_unprivileged_port_start";
 /// Why a socket gets no port where the kernel is to pick one.
 const NO_PORT: &str = "the kernel had no port left for it, or somebody else listens at the one that it had";
+/// Why a call to the work's own server can fail all the same.
+const FEW_PORTS: &str = "this network has so many sockets that the kernel can have no port left for the work's own end";
 /// A call that stopped.
 #[derive(Clone, Copy)]
 pub struct Call {
@@ -1037,13 +1039,17 @@ impl World {
         let why = match found.map(|by| by.into_iter().find(|by| !state.spans.is_own(*by, target))) {
             Ok(None) => {
                 drop(state);
-                match peer {
-                    Peer::Inet(address) if !net::is_everywhere(net::end(address.ip())) => {
-                        self.rests_on(target, has_ours(call.tid), SocketAddr::new(net::end(address.ip()), 0));
-                    }
-                    _ => {}
+                let Peer::Inet(address) = peer else { return };
+                let end = net::end(address.ip());
+                if !net::is_everywhere(end) {
+                    self.rests_on(target, has_ours(call.tid), SocketAddr::new(end, 0));
                 }
-                return;
+                let why = match net::has_ports(&self.tables(call)) {
+                    Ok(true) => return,
+                    Ok(false) => FEW_PORTS.to_owned(),
+                    Err(error) => net::why(error),
+                };
+                return self.gap(call.tid, "network", format!("{address}: {why}"));
             }
             // As a pipe from there. There are such families only where the client answers for what they hand over.
             Ok(Some(by)) if state.spans.is_family(by) => {

@@ -620,6 +620,10 @@ fn an_address_that_the_kernel_refuses_says_why() {
                 seen.gaps
             );
         }
+        // Its own end of a call gets none either.
+        let (said, seen) = net(way, "tcp=127.0.0.1:7001 to=127.0.0.1:7001");
+        assert_eq!(said, "0 99", "by {way:?}");
+        assert!(seen.gaps.len() == 1 && seen.gaps[0].contains("can have no port left"), "by {way:?}: {:?}", seen.gaps);
     }
 }
 

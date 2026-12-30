@@ -120,6 +120,9 @@ and `0.0.0.0` it is asked only where the machine does not even have those. For a
 refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
 what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
 
+A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
+has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
+
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 ## How it watches

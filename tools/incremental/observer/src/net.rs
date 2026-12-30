@@ -124,6 +124,26 @@ pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>,
     Ok(there.iter().map(|one| one.inode).collect())
 }
 
+/// Whether the kernel surely has a port left where it is to pick one: this network has not half as many sockets as ports that
+/// it picks from, so one is left also where many come before the call. All sockets count, whatever port they have, and the
+/// closed connections that keep one for a while. A kernel that has no such counts passes for one with a port left. `tables`
+/// as for [`listeners`].
+pub fn has_ports(tables: &Path) -> Result<bool, i32> {
+    let text = match std::fs::read_to_string(tables.join("sockstat")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        text => text.map_err(|error| error.raw_os_error().unwrap_or(EIO))?,
+    };
+    let count = |row: &str, name: &str| {
+        let mut words = text.lines().find_map(|line| line.strip_prefix(row))?.split_ascii_whitespace();
+        words.find(|word| *word == name)?;
+        words.next()?.parse::<u32>().ok()
+    };
+    let there = count("sockets:", "used").zip(count("TCP:", "tw")).map(|(used, closed)| used + closed).ok_or(EIO)?;
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap_or_default();
+    let range: Vec<u32> = range.split_ascii_whitespace().filter_map(|port| port.parse().ok()).collect();
+    Ok(range.len() != 2 || there < (range[1] + 1).saturating_sub(range[0]) / 2)
+}
+
 /// The sockets with this port. Those of IPv4 are left out where nobody asks for them.
 fn on_port(tables: &Path, protocol: i32, port: u16, with_four: bool) -> Result<Vec<Socket<SocketAddr>>, i32> {
     let (four, six, waits) = match protocol {
@@ -373,6 +393,24 @@ mod tests {
         let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 1);
         assert!(is_here(at("127.0.0.1")) && !is_here(at("192.0.2.1")) && !is_here(at("2001:db8::1")));
         assert_eq!((has_address(at("127.0.0.1")), has_address(at("192.0.2.1"))), (Ok(true), Ok(false)));
+    }
+
+    #[test]
+    fn few_sockets_are_a_port_left() {
+        let tables = std::env::temp_dir().join(format!("observer-ports-{}", std::process::id()));
+        std::fs::create_dir_all(&tables).unwrap();
+        for (used, closed, is_sure) in [(9, 9, Ok(true)), (40000, 9, Ok(false)), (9, 40000, Ok(false))] {
+            // `inuse` lacks a socket that has a port and nothing else, and `alloc` has those of each other network too.
+            let text = format!(
+                "sockets: used {used}\nTCP: inuse 4 orphan 0 tw {closed} alloc 40000 mem 1\nUDP: inuse 3 mem 2\n"
+            );
+            std::fs::write(tables.join("sockstat"), text).unwrap();
+            assert_eq!(has_ports(&tables), is_sure, "{used} and {closed}");
+        }
+        std::fs::write(tables.join("sockstat"), "another shape").unwrap();
+        assert_eq!(has_ports(&tables), Err(EIO));
+        std::fs::remove_dir_all(&tables).unwrap();
+        assert_eq!(has_ports(&tables), Ok(true));
     }
 
     /// A table as the kernel gives it. At each read it finds its place by the count of what it has shown, and it gives no
