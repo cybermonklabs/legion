@@ -975,7 +975,9 @@ func (r *expiryRig) learnFloor(t *testing.T, standIn *sessionStandIn, sequence u
 		defer r.relays.framesMu.Unlock()
 		return record.pending
 	}
-	r.relays.readFloor(testwait.Context(t), run, consumer)
+	r.relays.readFloor(testwait.Context(t), run, consumer, func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+		return r.relays.delivery.consumers.Info(ctx, run.sessionID)
+	})
 	if floor := pending(); floor.ackFloor < sequence {
 		t.Fatalf("UNKNOWN: the relay learned the floor %+v, want one at or past the message at %d", floor, sequence)
 	}
