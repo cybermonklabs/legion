@@ -1,9 +1,11 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   isAgentStreamHistoryCursor,
+  readAgentStreamImagePiece,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
@@ -314,5 +316,79 @@ describe("a subagent's transcript", () => {
     for (const before of ["probe", "tail.c2lnbmF0dXJl", "child", "child.", "/sessions/x.jsonl"]) {
       expect(children.owns(before)).toBe(false);
     }
+  });
+
+  test("a picture on a subagent's page comes back whole through its cursor and each piece's next", async () => {
+    const children = new AgentStreamChildren();
+    const small = randomBytes(300).toString("base64");
+    const large = randomBytes(600_000).toString("base64");
+    const cursor = children.cursor(
+      "/sessions/parent/Scout.jsonl",
+      recorded([
+        {
+          content: [
+            { text: "Read image file [image/png]", type: "text" },
+            { data: small, mimeType: "image/png", type: "image" },
+            { data: large, mimeType: "image/png", type: "image" },
+          ],
+          isError: false,
+          role: "toolResult",
+          timestamp: 1,
+          toolCallId: "read-1",
+          toolName: "read",
+        },
+        assistant(2, "seen"),
+      ])
+    );
+    const [frame] = (await page(children, cursor)).frames;
+    const listed = frame?.kind === "tool-result" ? (frame.result.images ?? []) : [];
+    expect(listed).toHaveLength(2);
+    const joined: { data: string; pieces: number }[] = [];
+    for (const image of listed) {
+      expect(children.owns(image.cursor)).toBe(true);
+      let data = "";
+      let pieces = 0;
+      let next: string | undefined = image.cursor;
+      while (next !== undefined) {
+        const piece = readAgentStreamImagePiece(await page(children, next), SESSION);
+        if (piece === undefined) throw new Error(`Expected a piece for ${next}`);
+        data += piece.image.data;
+        pieces += 1;
+        next = piece.image.next;
+      }
+      joined.push({ data, pieces });
+    }
+    expect(joined).toEqual([
+      { data: small, pieces: 1 },
+      { data: large, pieces: 2 },
+    ]);
+  });
+
+  test("a piece of a picture on a subagent's page says what that subagent's rows come from", async () => {
+    const children = new AgentStreamChildren();
+    const data = randomBytes(300).toString("base64");
+    const sources: TranscriptSources = { kind: "sessions", sessions: ["ses_child"] };
+    const cursor = children.cursor("/sessions/parent/Scout.jsonl", {
+      read: () => ({
+        ...materializedHistory<unknown>([
+          {
+            content: [{ data, mimeType: "image/png", type: "image" }],
+            isError: false,
+            role: "toolResult",
+            timestamp: 1,
+            toolCallId: "read-1",
+            toolName: "read",
+          },
+        ]),
+        transcriptSources: () => sources,
+      }),
+    });
+    const [frame] = (await page(children, cursor)).frames;
+    const image = frame?.kind === "tool-result" ? frame.result.images?.[0] : undefined;
+    if (image === undefined) throw new Error("Expected a listed picture");
+
+    const answer = await page(children, image.cursor);
+    expect(readAgentStreamImagePiece(answer, SESSION)?.image.data).toBe(data);
+    expect(answer.transcriptSources).toEqual(sources);
   });
 });
