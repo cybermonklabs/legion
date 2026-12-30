@@ -33,4 +33,10 @@ go_test(
     size = "small",
     srcs = ["rollback_test.go"],
     embed = [":migration-rollback-check_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testpg/testdb",
+    ],
 )
