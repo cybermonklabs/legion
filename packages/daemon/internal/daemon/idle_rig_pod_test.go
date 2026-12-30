@@ -93,6 +93,11 @@ func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]string, prepare func(context.Context) error,
 	record func(role, dir string, processes *idleRigPodProcesses),
 ) {
+	offered := make([]string, 0, len(roles))
+	for role := range roles {
+		offered = append(offered, role)
+	}
+	fmt.Fprintf(p.logs, "D2 diag: pod %s/%s uid %s ready; launchers for %v at %s\n", cluster, pod, podUID, offered, time.Now().UTC().Format(time.RFC3339Nano))
 	connect, microVM, ok := p.launch(pod, podUID)
 	if !ok {
 		return

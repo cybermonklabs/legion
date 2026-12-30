@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -393,6 +394,7 @@ func (r *idleWakeRig) address() string {
 const idleRigControllerPod = "controller"
 
 func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles map[string]string) {
+	fmt.Fprintf(r.pods.logs, "D2 diag: the API made pod %s uid %s ready with launcher tokens for %d roles: %v\n", pod, uid, len(roles), slices.Collect(maps.Keys(roles)))
 	key := pod
 	var issue *idleRigIssue
 	for i := range r.issues {
@@ -715,6 +717,26 @@ func (r *idleWakeRig) logFile() io.Writer {
 			default:
 				r.t.Logf("the daemon's log, whole, %d bytes:\n%s", len(tail), tail)
 			}
+			if raw, err := os.ReadFile(file.Name()); err == nil {
+				var picked []string
+				for _, line := range strings.Split(string(raw), "\n") {
+					if strings.Contains(line, "could not settle the notification") || strings.Contains(line, "stop notice the worker missed") {
+						continue
+					}
+					if strings.Contains(line, "-task-") || strings.Contains(line, "uid-pod-") || strings.Contains(line, "launcher") || strings.Contains(line, "update round") {
+						picked = append(picked, line)
+					}
+				}
+				if len(picked) > 900 {
+					picked = picked[len(picked)-900:]
+				}
+				r.t.Logf("D2 diag: %d daemon log lines naming a task, a pod uid, a launcher or an update round:\n%s", len(picked), strings.Join(picked, "\n"))
+			}
+			launchers := r.pods.logs.String()
+			if len(launchers) > 24<<10 {
+				launchers = launchers[len(launchers)-24<<10:]
+			}
+			r.t.Logf("D2 diag: the rig's launcher log, its last %d bytes:\n%s", len(launchers), launchers)
 		})
 		r.t.Logf("the daemon's log: %s, a file the run removes when the test ends; a test that fails prints its last %d bytes instead",
 			file.Name(), idleRigLogTailBytes)
