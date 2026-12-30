@@ -162,7 +162,7 @@ export class Order {
     const base = this.baseOf(event);
     const isWhole = event.kind === "list" && caller?.whole === true;
     const shown = this.lists.shown(before, this.reader);
-    const isNamed = this.isNamed(base);
+    const lostBase = this.isNamed(base) ? base : undefined;
     const findings: ServiceOrderFinding[] = [];
     const find = (check: ServiceOrderFinding["check"], detail: string) =>
       findings.push({ check, detail });
@@ -185,9 +185,13 @@ export class Order {
       find("write-floor", `list ${list.log_seq} went into ${after.log.id}, read through ${floor}`);
     const known = gapsIn(before);
     const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
-    if (event.kind !== "restore" && this.lists.answered(before, after, answer, shown, isNamed, now))
+    if (
+      event.kind !== "restore" &&
+      this.lists.answered(before, after, answer, shown, lostBase, now)
+    )
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
-    const gapFault = this.gaps.observe(event, before, after, this.reader, now, base, isWhole);
+    const look = { before, after, reader: this.reader, now, base, isWhole };
+    const gapFault = this.gaps.observe(event, look);
     if (gapFault !== undefined) find("repeated-gap", gapFault);
     if (event.kind !== "restore") {
       const { reader } = this;
