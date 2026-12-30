@@ -16,9 +16,10 @@ body: |-
   could not read, and `github sender` names only the type of a sender field that is no text. A
   number from GitHub, such as a suite, App or run id or the line of a comment, reads
   `not-a-number` where GitHub sent something that is none, in the log and in the messages that
-  sessions get. Dispatch reads CI repair answers with the same decoders, so its error for an
-  answer it cannot read changes in the same way. Lines written before this release stay in the log
-  store until their retention ends.
+  sessions get. The `object_id` of a webhook delivery's own lines stays as GitHub sent it.
+  Dispatch reads CI repair answers with the same decoders, so its error for an answer it cannot
+  read changes in the same way. Lines written before this release stay in the log store until
+  their retention ends.
 time: 2026-12-30T06:30:00Z
 custom:
     Issue: INFRA-8286
