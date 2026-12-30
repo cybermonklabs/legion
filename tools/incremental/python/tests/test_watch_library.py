@@ -1519,7 +1519,12 @@ def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
     (tmp_path / "helper.py").write_text("")
     (tmp_path / "tool.py").write_text(code.format(**places))
     assert stage.run(sys.executable, "tool.py", cwd=tmp_path).returncode == 0
-    modules = stage.kinds("i")
+    notes, _ = stage.read()
+    modules = {text for kind, text in notes if kind in "ij"}
+    # j says that nothing was there, and only of a place where that is so.
+    there = {text for kind, text in notes if kind == "i" and text.startswith(places["root"])}
+    assert there <= {places["root"] + "/helper", places["root"] + "/importlib.metadata"}
+    assert places["root"] + "/helper" not in {text for kind, text in notes if kind == "j"}
     assert [
         place.format(**places) for place in noted if place.format(**places) not in modules
     ] == []

@@ -1,7 +1,7 @@
 """The library of C code that hears what C code does, here and in each program that is started.
 
-It is loaded before all others (`LD_PRELOAD`), so that its functions stand before those of the C
-library, and it gives itself to each program. What it hears goes to a file that all of them map.
+It gives itself to each program, which loads it before all others (`LD_PRELOAD`), so that its
+functions stand before those of the C library. What it hears goes to a file that all of them map.
 `watch/watch.c` describes the format.
 """
 
@@ -42,6 +42,9 @@ class Library:
         self._was_first = was_first
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
+        self._programs = held.watch_programs
+        self._programs.argtypes = [ctypes.c_char_p, ctypes.c_int64]
+        self._programs.restype = ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
         self._note = held.watch_note
         self._note.argtypes, self._note.restype = [ctypes.c_char, ctypes.c_char_p], None
@@ -52,17 +55,22 @@ class Library:
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
-    def begin(self, directory: str) -> str:
+    def begin(self, directory: str, programs_since: int | None = None) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
-        that many processes write to at once, so there are two more places."""
+        that many processes write to at once, so there are two more places. With `programs_since`,
+        of this process only the programs that it starts are noted, for a stage that began at that
+        moment."""
         error = 0
         for place in (directory, "/dev/shm", tempfile.gettempdir()):
             notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
             with contextlib.suppress(OSError):
                 os.makedirs(place, exist_ok=True)
-            again = self._begin(os.fsencode(notes))
+            if programs_since is None:
+                again = self._begin(os.fsencode(notes))
+            else:
+                again = self._programs(os.fsencode(notes), programs_since)
             if not again:
-                if not self._was_first:
+                if not self._was_first and programs_since is None:
                     self.tables()
                 return notes
             error = error or again

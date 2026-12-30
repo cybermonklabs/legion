@@ -71,7 +71,7 @@ def test_the_reader_refuses_another_file(tmp_path: pathlib.Path) -> None:
 
 
 def test_lost_notes_are_said(root: pathlib.Path) -> None:
-    assert record(root, "r~/a", lost=1)["missed"] == [
+    assert record(root, "r~/a", lost=1)["unheard"] == [
         "1 uses of C code or programs found no place in the notes"
     ]
 
@@ -246,20 +246,20 @@ def test_a_program_counts_by_where_the_path_leads(
 
 def test_a_process_that_becomes_one_program_after_the_other(root: pathlib.Path) -> None:
     found = record(root, "X12 /usr/bin/env", "P12 11", "X12 /opt/cat")
-    assert found["missed"] == [
+    assert found["unheard"] == [
         "nobody watched what /opt/cat used: it did not say that it has the library"
     ]
 
 
 def test_a_program_that_can_not_be_heard_is_named_with_the_reason(root: pathlib.Path) -> None:
     found = record(root, "X12 /opt/tool", "U/opt/tool: it is a program of Go")
-    assert found["missed"] == ["nobody watched what /opt/tool used: it is a program of Go"]
+    assert found["unheard"] == ["nobody watched what /opt/tool used: it is a program of Go"]
     assert found["programs"] == ["/opt/tool"]
 
 
 def test_a_shell_that_never_said_it_is_named(root: pathlib.Path) -> None:
-    assert record(root, "C11 /bin/sh", "P12 11")["missed"] == []
-    assert record(root, "C11 /bin/sh")["missed"] == [
+    assert record(root, "C11 /bin/sh", "P12 11")["unheard"] == []
+    assert record(root, "C11 /bin/sh")["unheard"] == [
         "nobody watched what a shell used: it did not say that it has the library"
     ]
 
@@ -271,13 +271,13 @@ def test_a_container_is_named_by_its_image_alone(root: pathlib.Path) -> None:
         "Adocker\x1frun\x1f--rm\x1falpine:3\x1fcat\x1f/x",
         "U/usr/bin/docker: it is a program of Go",
     )
-    assert found["missed"] == [
+    assert found["unheard"] == [
         "started docker with image alpine:3; nobody watched what the container read"
     ]
 
 
 def test_a_library_with_its_own_calls_is_named(root: pathlib.Path) -> None:
-    assert record(root, "L/opt/libfast.so")["missed"] == [
+    assert record(root, "L/opt/libfast.so")["unheard"] == [
         "/opt/libfast.so can use files that nobody hears: it calls the kernel itself"
     ]
 
@@ -322,7 +322,7 @@ def test_a_module_that_a_started_python_looked_for(root: pathlib.Path) -> None:
 def test_a_python_whose_looks_for_modules_nobody_hears_is_named(root: pathlib.Path) -> None:
     (root / "words.txt").write_text("x")
     found = record(root, "r~/words.txt", "I/opt/python3.11")
-    assert found["missed"] == [_library.MODULES.format("/opt/python3.11")]
+    assert found["unheard"] == [_library.MODULES.format("/opt/python3.11")]
     assert found["files"] == ["words.txt"]
 
 

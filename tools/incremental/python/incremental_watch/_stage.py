@@ -15,6 +15,7 @@ import posix
 import stat
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Collection, Iterable, Iterator
 from typing import TypedDict
@@ -60,7 +61,10 @@ class Record(TypedDict):
     programs: list[str]
     """That were started."""
     missed: list[str]
-    """What nobody watched, each in words for the user."""
+    """What it used and nobody compares, each in words for the user."""
+    unheard: list[str]
+    """What can have used something that nobody heard, each in words for the user: C code in the
+    process of the stage, or a program that the library can't hear."""
     earlier: list[str]
     """Those of `files`, `links` and `dirs` that only an earlier stage of this process used."""
     earlier_variables: list[str]
@@ -155,7 +159,8 @@ class Seen:
         self.programs: collections.Counter[str] = collections.Counter()
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
-        self.of_process: set[str] = set()  # of these, what each later stage says for itself
+        self.unheard: dict[str, None] = {}
+        self.of_process: set[str] = set()  # of both, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
         # The names in a directory before the stage changed them, if they were those of its begin.
@@ -347,8 +352,11 @@ class Seen:
 
     def start(self, program: str) -> None:
         _started[program] = None
-        if _held is None:
-            self.unwatched(program, _library.NO_LIBRARY)
+        try:
+            if not _hear_programs(self.began):
+                self.unwatched(program, _library.NO_LIBRARY)
+        except OSError as error:
+            self.unwatched(program, str(error))
 
     def network(self, address: object) -> None:
         if isinstance(address, tuple):
@@ -365,7 +373,7 @@ class Seen:
 
     def unwatched(self, program: str, why: str) -> None:
         self.is_deaf = True
-        self.missed[_library.UNWATCHED.format(program, why)] = None
+        self.unheard[_library.UNWATCHED.format(program, why)] = None
 
 
 class _Forked:
@@ -449,7 +457,11 @@ class _Forked:
 
 
 _held: _library.Library | None = None
+_programs: str | None = None  # the path of the library, where it hears programs alone
+_keep: str | None = None
+_starting = threading.Lock()
 _places: Places
+_scratch = ""
 _files: frozenset[str] = frozenset()
 _dirs: frozenset[str] = frozenset()
 _running: Seen | None = None
@@ -460,12 +472,15 @@ _knows_forks = False
 _started: dict[str, None] = {}  # the programs, as long as one of them can go on
 
 
-def install(own: Iterable[str], keep: str | None = None) -> None:
+def install(own: Iterable[str], keep: str | None = None, programs: str | None = None) -> None:
     """Once in a process in which stages run, before the libraries of the project are imported.
-    `own` has the directories of the host's own code: what that uses is not told. In `keep` the
-    library keeps what it learned about a program."""
-    global _held, _knows_forks
-    _held = _library.here()
+    `own` has the directories of the host's own code: what that uses is not told. `programs` is the
+    library that `write_library` wrote: it hears each program that a stage starts, and comes into
+    this process only as a stage starts its first one. In `keep` it keeps what it learned about a
+    program."""
+    global _held, _keep, _knows_forks, _programs
+    _programs, _keep = programs, keep
+    _held = _library.here() if programs is None else None
     if _held is not None and keep is not None:
         _held.keep(keep)
     _hooks.install(tuple(os.path.join(path, "") for path in own))
@@ -474,10 +489,27 @@ def install(own: Iterable[str], keep: str | None = None) -> None:
         _knows_forks = True
 
 
+def _hear_programs(began: int) -> bool:
+    """Before a program starts: whether somebody hears it. For the first one of a stage, that began
+    at this moment, the library makes its notes, and for the first of the process it is loaded."""
+    global _held, _notes
+    if _programs is None:
+        return _held is not None
+    with _starting, _hooks.quiet():
+        if _held is None:
+            held = _library.loaded(_programs)
+            if _keep is not None:
+                held.keep(_keep)
+            _held = held
+        if _notes is None:
+            _notes = _held.begin(_scratch, began)
+    return True
+
+
 def _in_a_fork() -> None:
     told = _hooks.listener
     if isinstance(told, Seen):
-        _hooks.listener = None if _held is None else _Forked(_held)
+        _hooks.listener = None if _held is None or _notes is None else _Forked(_held)
 
 
 def before_stages(root: str, scratch: str) -> None:
@@ -543,18 +575,18 @@ def _find_askers(path: str) -> None:
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
-    global _places, _notes, _running
-    _places = places(root, [*aside, scratch])
+    global _places, _notes, _running, _scratch
+    _places, _scratch = places(root, [*aside, scratch]), scratch
     _running = seen = Seen()
     if _started and _has_children():
-        seen.missed[_GOES_ON.format(", ".join(_started))] = None
+        seen.unheard[_GOES_ON.format(", ".join(_started))] = None
     else:
         _started.clear()
-    if _held is not None:
+    if _held is not None and _programs is None:
         try:
             _notes = _held.begin(scratch)
         except OSError as error:
-            seen.missed[f"nobody watched the C code and the programs: {error}"] = None
+            seen.unheard[f"nobody watched the C code and the programs: {error}"] = None
     _hooks.forget()
     _hooks.listener = seen
 
@@ -613,10 +645,11 @@ def _settle() -> Seen | None:
         _find_searches(seen)
         _find_modules(seen)
         if replaced := _hooks.replaced():
+            seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
-        if _held is None and (unheard := _c_code.unheard()):
+        if (_held is None or _programs is not None) and (unheard := _c_code.unheard()):
+            seen.unheard[unheard] = None
             seen.of_process.add(unheard)
-        seen.missed.update(dict.fromkeys(sorted(seen.of_process)))
     _notes = None
     return seen
 
@@ -656,15 +689,15 @@ def _merge(seen: Seen, path: str) -> None:
     os.unlink(path)
     if lost:
         seen.is_deaf = True
-        seen.missed[_library.LOST.format(lost)] = None
+        seen.unheard[_library.LOST.format(lost)] = None
     programs = _Programs(seen)
     for kind, text in notes:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
         elif kind == "L":
-            seen.missed[_library.OWN_CALLS.format(text)] = None
+            seen.unheard[_library.OWN_CALLS.format(text)] = None
         elif kind == "I":
-            seen.missed[_library.MODULES.format(text)] = None
+            seen.unheard[_library.MODULES.format(text)] = None
         elif kind in "vf":
             if kind == "f" or not text.startswith(_OF_THE_SYSTEM):
                 seen.variable(text, by_project=kind == "f")
@@ -764,7 +797,7 @@ class _Programs:
         elif kind == "C":
             self._shells[int(number)] += 1
         elif kind == "A":
-            self._seen.missed[_of_container(text.split("\x1f"))] = None
+            self._seen.unheard[_of_container(text.split("\x1f"))] = None
             self._seen.is_deaf = True
         else:
             path, _, why = text.partition(": ")
@@ -927,6 +960,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "searched": sorted(seen.searched | before.searched),
         "programs": list(+seen.programs),
         "missed": [*seen.missed, *earlier_missed],
+        "unheard": list({**seen.unheard, **before.unheard}),
         "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
         "earlier_variables": sorted(
             before.variables.keys() - seen.variables.keys() - _OF_A_SESSION
@@ -1064,6 +1098,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.variables.update(dict.fromkeys(of_libraries))
     asked = [name for name in seen.variables if name not in of_libraries]
     said = [one for one in seen.missed if one not in seen.of_process]
+    unheard = [one for one in seen.unheard if one not in seen.of_process]
     paths = [
         (found, [path for path in found if counts(path)], left)
         for found, left in (
@@ -1073,7 +1108,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
         )
     ]
     is_any = any(counted for _, counted, _ in paths) or asked or seen.before_python
-    if not (is_any or seen.searched or said or _files or _dirs):
+    if not (is_any or seen.searched or said or unheard or _files or _dirs):
         return
     # A module of the project can have got all that the stage had, the values of the host too. One
     # that the stage only imported has what was looked at for that.
@@ -1103,3 +1138,4 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     _earlier.named_in |= seen.named_in
     _earlier.searched |= seen.searched
     _earlier.missed.update(dict.fromkeys(said))
+    _earlier.unheard.update(dict.fromkeys(unheard))

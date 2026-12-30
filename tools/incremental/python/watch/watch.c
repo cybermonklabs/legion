@@ -38,6 +38,7 @@
 //                          a module that a started Python looked for in a place of sys.path, by its whole name, as the
 //                          import system asked for the time of the place; importlib.metadata as the module: it looked
 //                          there for the packages that are installed
+//   j <directory>/<module> the same, where no name in the directory was one of the module
 //   n <directory>\0<entries>
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
@@ -48,7 +49,7 @@
 //   X <process> <path>     that process is about to become this program; x: it did not
 //   S <process> <path>     a program was started as that process
 //   C <process> /bin/sh    that process starts a shell (system, popen)
-//   U <path>: <why>        a program that this library can't hear
+//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own (watch_begin)
 //   L <path>               a loaded library whose machine code calls the kernel itself
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
@@ -442,6 +443,7 @@ enum announced {
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
+static int only_programs;  // of this process itself only the programs that it starts are noted
 static struct {
     uintptr_t from, to;
 } interpreter[8];
@@ -643,6 +645,62 @@ static void *local_of(void *frame, const char *name) {
     return found;
 }
 
+#define TICK 10000000ll  // how much older than its end a write can look: file systems take the time of the last tick
+
+static int64_t nanoseconds(struct timespec t) { return t.tv_sec * 1000000000ll + t.tv_nsec; }
+static uint64_t stamp_key(const struct stat *s);
+static int installed(const char *path);
+
+// The names in the directories that were looked through last, up to their first dot, as bits of a hash: whether one is
+// there is asked for each module that is imported.
+static struct {
+    uint64_t stamp;  // of the directory then, or 0
+    unsigned char names[4096];
+} looked_through[8];
+static atomic_flag looking_through = ATOMIC_FLAG_INIT;
+
+static uint64_t name_bit(const char *name, size_t size) { return hash_of(1469598103934665603u, name, size) % (8 * sizeof looked_through[0].names); }
+
+static int read_stems(int fd, unsigned char *names) {
+    char *room = take_room();
+    long got = room ? 0 : -1;
+    memset(names, 0, sizeof looked_through[0].names);
+    while (room && (got = K3(SYS_getdents64, fd, room, ROOM)) > 0)
+        for (long at = 0; at < got;) {
+            const struct dirent64 *e = (const void *)(room + at);
+            uint64_t bit = name_bit(e->d_name, strcspn(e->d_name, "."));
+            names[bit / 8] |= 1 << bit % 8, at += e->d_reclen;
+        }
+    give_room(room);
+    return got == 0;
+}
+
+// Whether the directory can have a name of the module: the last part of the module's, alone or before a dot. 1 too where
+// that is not known.
+static int can_have(int dir, const char *path, const char *module, size_t size) {
+    for (size_t i = size; i > 0; i--)
+        if (module[i - 1] == '.') {
+            module += i, size -= i;
+            break;
+        }
+    struct stat s;
+    struct timespec now;
+    if (atomic_flag_test_and_set(&looking_through)) return 1;
+    int fd = (int)K3(SYS_openat, dir, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC), is_known = 0;
+    uint64_t bit = name_bit(module, size), stamp = fd >= 0 && K2(SYS_fstat, fd, &s) == 0 ? stamp_key(&s) : 0;
+    __typeof__(&looked_through[0]) one = &looked_through[stamp ? s.st_ino % 8 : 0];
+    if (stamp && !(is_known = one->stamp == stamp)) {
+        is_known = read_stems(fd, one->names);
+        // One that changed a moment ago can change once more and keep its time.
+        int is_old = clock_gettime(CLOCK_REALTIME, &now) == 0 && nanoseconds(s.st_ctim) < nanoseconds(now) - TICK;
+        one->stamp = is_known && is_old ? stamp : 0;
+    }
+    int can = !is_known || one->names[bit / 8] >> bit % 8 & 1;
+    if (fd >= 0) K1(SYS_close, fd);
+    atomic_flag_clear(&looking_through);
+    return can;
+}
+
 static void asked_for_module(int dir, const char *path, const void *from) {
     if (in_stage || !audit.lock || !from_interpreter(from) || !listening()) return;
     if (!atomic_load(&importing_found)) {
@@ -655,7 +713,7 @@ static void asked_for_module(int dir, const char *path, const void *from) {
     char *room = take_room();
     if (!room) return;
     size_t at = strnlen(path, PATH_MAX), size = 0;
-    int had = audit.lock();
+    int had = audit.lock(), can = 1;
     if (!python.failed()) {
         void *frame = python.frame(), *back = frame ? importing.back(frame) : NULL;
         void *code = back ? python.code_of(back) : NULL;
@@ -666,7 +724,8 @@ static void asked_for_module(int dir, const char *path, const void *from) {
             void *module = local_of(back, "fullname");
             const char *got = module ? python.text(module, &length) : NULL;
             if (got && length > 0 && at + 1 + (size_t)length < ROOM)
-                memcpy(room, path, at), room[at] = '/', memcpy(room + at + 1, got, (size_t)length), size = at + 1 + (size_t)length;
+                memcpy(room, path, at), room[at] = '/', memcpy(room + at + 1, got, (size_t)length), size = at + 1 + (size_t)length,
+                can = installed(path) || can_have(dir, path, got, (size_t)length);
             if (module) python.drop(module);
         }
         if (name) python.drop(name);
@@ -676,7 +735,7 @@ static void asked_for_module(int dir, const char *path, const void *from) {
         if (python.failed()) python.clear();
     }
     audit.unlock(had);
-    if (size) room[size] = 0, note_at('i', 0, dir, room, from);
+    if (size) room[size] = 0, note_at(can ? 'i' : 'j', 0, dir, room, from);
     give_room(room);
 }
 
@@ -766,11 +825,8 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
 
 // The names in a directory, from before a call that gives one there or takes one away.
 
-#define TICK 10000000ll        // how much older than its end a write can look: file systems take the time of the last tick
 #define LARGE (1 << 20)        // in bytes, a directory whose names are not read: it has some 30,000
 #define NAMES (4ul << 20)      // room for the names of one that is smaller
-
-static int64_t nanoseconds(struct timespec t) { return t.tv_sec * 1000000000ll + t.tv_nsec; }
 
 // Reads the names of the open directory into `into`, each as in the note: their size, or -1.
 static long read_names(int fd, char *into) {
@@ -1156,7 +1212,7 @@ static int note_adds(struct dl_phdr_info *info, size_t size, void *unused) {
 
 // `again`: note those that were noted before too, for the notes of a new stage.
 static void look_at_libraries(int again) {
-    if (!listening()) return;
+    if (!listening() || only_programs) return;
     int before = errno;
     dl_iterate_phdr(look_at_library, &again);
     dl_iterate_phdr(note_adds, NULL);
@@ -2554,12 +2610,26 @@ static void end(void) {
         K6(SYS_mmap, p->notes, p->length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
 }
 
-/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
-/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
-/// process has Python. 0, or errno.
-OUT int watch_begin(const char *notes) {
+OUT void watch_note(char kind, const char *text);
+
+// This process is itself a program whose notes somebody reads, and now makes notes of its own, with this library or with
+// another one. From here on they get none of it, and are told so.
+static void leave_others(void) {
+    static const char why[] = "it begins to watch programs of its own, and from then on nobody else hears it";
+    void (*theirs)(char, const char *) = (__typeof__(theirs))dlsym(RTLD_DEFAULT, "watch_note");
+    int is_other = theirs && theirs != watch_note;
+    if (!is_other && atomic_load(&here) != &handed.place) return;
+    char text[PATH_MAX + sizeof why + 2];
+    long size = K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", text, PATH_MAX);
+    if (size <= 0) size = 1, text[0] = '?';
+    memcpy(text + size, ": ", 2), memcpy(text + size + 2, why, sizeof why);
+    is_other ? theirs('U', text) : watch_note('U', text);
+}
+
+static int begin(const char *notes, int64_t began) {
     int before = errno;
     if (!notes || !*notes) return EINVAL;
+    leave_others();
     end();
     char path[PATH_MAX];
     size_t size = strlen(notes), at = 0;
@@ -2590,18 +2660,23 @@ OUT int watch_begin(const char *notes) {
     atomic_store(&n->first, first);
     fill_known(n->known);
     struct timespec now;
-    n->began = clock_gettime(CLOCK_REALTIME, &now) ? 0 : nanoseconds(now);
+    n->began = began ? began : clock_gettime(CLOCK_REALTIME, &now) ? 0 : nanoseconds(now);
     atomic_thread_fence(memory_order_release);
     memcpy(n->magic, MAGIC, 8);
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-    hook_python(1);
+    if (!only_programs) hook_python(1);
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(1);
     errno = before;
     return 0;
 }
+
+/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
+/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
+/// process has Python. 0, or errno.
+OUT int watch_begin(const char *notes) { return begin(notes, 0); }
 
 /// Stops noting in this process. The file stays for the reader. Threads and forked processes of the stage may still write
 /// into it, never into the notes of the next stage that they can be told apart from.
@@ -2671,7 +2746,9 @@ OUT int watch_keep(const char *directory) {
 struct stand_in {
     const char *name;
     void *ours;
-    int interpreter;  // it goes into the interpreter's tables too: all but the looks that no entry of os.scandir makes
+    // 1: it goes into the interpreter's tables too, as all but the looks that no entry of os.scandir makes. 2: it starts a
+    // program, and is the only kind that goes into tables where only the programs of a process are noted
+    int goes;
 };
 
 void *watch_dlsym(void *, const char *);
@@ -2697,16 +2774,16 @@ __asm__(".text\n"
         "1:  jmp *dlsym@GOTPCREL(%rip)\n"
         ".size watch_dlsym, .-watch_dlsym\n");
 
-#define STAND(name, interpreter) {#name, (void *)name, interpreter}
+#define STAND(name, goes) {#name, (void *)name, goes}
 static const struct stand_in stand_ins[] = {
     STAND(__fxstatat, 1), STAND(__fxstatat64, 1), STAND(__lxstat, 1), STAND(__lxstat64, 1), STAND(__open, 1),
     STAND(__open64, 1), STAND(__open64_2, 1), STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1),
     STAND(__readlink_chk, 0), STAND(__readlinkat_chk, 0), STAND(__realpath_chk, 0), STAND(__xstat, 1),
     STAND(__xstat64, 1), STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(chdir, 1), STAND(chmod, 0),
     STAND(chown, 0), STAND(creat, 1), STAND(creat64, 1), STAND(dlmopen, 1), STAND(dlopen, 1),
-    {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 1), STAND(execle, 1),
-    STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1), STAND(execvp, 1), STAND(execvpe, 1),
-    STAND(faccessat, 0), STAND(fchmodat, 0), STAND(fchownat, 0), STAND(fdopendir, 1), STAND(fexecve, 1),
+    {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 2), STAND(execle, 2),
+    STAND(execlp, 2), STAND(execv, 2), STAND(execve, 2), STAND(execveat, 2), STAND(execvp, 2), STAND(execvpe, 2),
+    STAND(faccessat, 0), STAND(fchmodat, 0), STAND(fchownat, 0), STAND(fdopendir, 1), STAND(fexecve, 2),
     STAND(fopen, 1), STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 1), STAND(fstatat64, 1),
     STAND(fts64_read, 1), STAND(fts_read, 1), STAND(ftw, 1), STAND(ftw64, 1), STAND(futimesat, 0), STAND(getdents64, 1),
     STAND(getdirentries, 1), STAND(getdirentries64, 1), STAND(getenv, 1), STAND(getxattr, 0), STAND(glob, 1),
@@ -2717,12 +2794,12 @@ static const struct stand_in stand_ins[] = {
     STAND(mkostemps, 1), STAND(mkostemps64, 1), STAND(mkstemp, 1), STAND(mkstemp64, 1), STAND(mkstemps, 1),
     STAND(mkstemps64, 1), STAND(mktemp, 1), STAND(name_to_handle_at, 0), STAND(nftw, 1), STAND(nftw64, 1),
     STAND(open, 1), STAND(open64, 1), STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(pathconf, 0),
-    STAND(popen, 1), STAND(posix_spawn, 1), STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1),
+    STAND(popen, 2), STAND(posix_spawn, 2), STAND(posix_spawn_file_actions_addopen, 2), STAND(posix_spawnp, 2),
     STAND(readlink, 0), STAND(readlinkat, 0), STAND(realpath, 0), STAND(remove, 1), STAND(removexattr, 0),
     STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1), STAND(scandir, 1), STAND(scandir64, 1),
     STAND(scandirat, 1), STAND(scandirat64, 1), STAND(secure_getenv, 1), STAND(setxattr, 0), STAND(stat, 1),
     STAND(stat64, 1), STAND(statfs, 0), STAND(statfs64, 0), STAND(statvfs, 0), STAND(statvfs64, 0), STAND(statx, 0),
-    STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(truncate, 1),
+    STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 2), STAND(truncate, 1),
     STAND(truncate64, 1), STAND(unlink, 1), STAND(unlinkat, 1), STAND(utime, 0), STAND(utimensat, 0), STAND(utimes, 0),
 };
 #define STAND_INS ((int)(sizeof stand_ins / sizeof *stand_ins))
@@ -2842,7 +2919,7 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
             const ElfW(Sym) *s = (const ElfW(Sym) *)symtab + symbol;
             if (s->st_shndx != SHN_UNDEF) continue;
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);
-            if (!one || (interpreter_only && !one->interpreter)) continue;
+            if (!one || (only_programs ? one->goes != 2 : interpreter_only && !one->goes)) continue;
             uintptr_t slot = info->dlpi_addr + r->r_offset;
             void *ours = ours_for(one, version_needed(strtab, versym, verneed, symbol));
             if (*(void **)slot == ours || !writable(info, r->r_offset, relro, relro_end)) continue;
@@ -2881,4 +2958,13 @@ OUT int watch_tables(void) {
     dl_iterate_phdr(put_in_tables, &t);
     errno = before;
     return t.error ? -t.error : t.changed;
+}
+
+/// As watch_begin, where of this process itself only the programs that it starts are to be noted: no audit hook goes into
+/// Python, and nobody looks at its libraries. `began` is when the stage began, by the system's clock in nanoseconds. The
+/// functions that start a program go into the tables as watch_tables puts them. 0, or errno.
+OUT int watch_programs(const char *notes, int64_t began) {
+    only_programs = 1;
+    int error = begin(notes, began), changed = error ? 0 : watch_tables();
+    return changed < 0 ? -changed : error;
 }

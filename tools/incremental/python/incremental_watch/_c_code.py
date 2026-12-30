@@ -1,4 +1,5 @@
-"""Whose C code the process has. Without the library, nobody hears what it opens by itself."""
+"""Whose C code the process has. Where the library hears programs alone, or is not there, nobody
+hears what this opens by itself."""
 
 from __future__ import annotations
 
@@ -8,7 +9,6 @@ import types
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from incremental_watch._library import NO_LIBRARY
 from incremental_watch._places import COMPILED, STANDARD_LIBRARY
 
 # Without the code that a module can put there.
@@ -40,7 +40,7 @@ def unheard() -> str | None:
     if not _owners:
         return None
     names = ", ".join(sorted(_owners))
-    return f"C code that was loaded can have read files, and {NO_LIBRARY}: {names}"
+    return f"C code that was loaded can have read files, and nobody hears it: {names}"
 
 
 def _is_of_python(file: str) -> bool:

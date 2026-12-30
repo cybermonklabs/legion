@@ -2223,11 +2223,11 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
 
     name = "a process that it forked" if way == "fork" else sys.executable
     said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
-    assert said in stage(work)["missed"]
+    assert said in stage(work)["unheard"]
     # The server goes on, and the module that started it holds it.
     after = [_stage._GOES_ON.format(sys.executable), said] if way == "forkserver" else []
     try:
-        assert stage(lambda: None)["missed"] == after
+        assert stage(lambda: None)["unheard"] == after
     finally:
         if way == "forkserver":
             multiprocessing.forkserver._forkserver._stop()
@@ -2241,9 +2241,9 @@ def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Fini
 
     stage(starts)
     said = _stage._GOES_ON.format("cat")
-    assert said in stage(lambda: None)["missed"]
+    assert said in stage(lambda: None)["unheard"]
     started[0].communicate()
-    assert said not in stage(lambda: None)["missed"]
+    assert said not in stage(lambda: None)["unheard"]
 
 
 def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage: Finish) -> None:
@@ -2254,7 +2254,7 @@ def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage
         os.waitid(os.P_PID, started[0].pid, os.WEXITED | os.WNOWAIT)
 
     stage(starts)
-    assert not any("still runs" in said for said in stage(lambda: None)["missed"])
+    assert not any("still runs" in said for said in stage(lambda: None)["unheard"])
     started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
     try:
         assert _stage._has_children()

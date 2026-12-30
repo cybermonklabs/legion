@@ -49,7 +49,7 @@ def explain(record: Record | None) -> list[str]:
         lines.append(f"the variables {', '.join(names)}: a command or script that ran names them")
     for name in record["earlier_searched"]:
         lines.append(f"where the program {name} is: {_EARLIER}")
-    lines += record["missed"]
+    lines += [*record["missed"], *record["unheard"]]
     if names := sorted({os.path.basename(path) for path in record["programs"]}):
         lines.append(OF_PROGRAMS.format(", ".join(names)))
     return lines
