@@ -250,6 +250,7 @@ go_library(
         "copy_steps.go",
         "copy_texts.go",
         "copy_title_check.go",
+        "copy_trigger_names.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",

@@ -260,9 +260,9 @@ func TestACopyStoppedAtItsPauseGoesOn(t *testing.T) {
 // TestAnOrderBoundaryIsMappedOrTheCopyIsRefused copies launches in schemas that hold the boundary or
 // its trigger under other names. A replica of a launch there would take its trigger's number, which
 // is 0, or its source's as it is, so the copy stops before a replica holds a row, with every trigger
-// as the source has it, and names what it does not know. A boundary of another type stops it before
-// it writes. With the trigger under the name that this program knows, the stopped copy runs to its
-// end. An earlier server has neither the boundary nor the trigger, and its launches are copied, as
+// as the source has it, and names what it does not know. A boundary of another type, or one whose
+// trigger alone has another name, stops it before it writes. With the trigger under the name that
+// this program knows, the refused copy runs to its end. An earlier server has neither the boundary nor the trigger, and its launches are copied, as
 // are those whose boundary is above each number that the events' sequence gave.
 func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 	t.Parallel()
@@ -271,14 +271,16 @@ func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 		renameColumn  = `alter table workflow_run_launches rename column team_lifecycle_event_id to cutoff_event_id;`
 	)
 	for _, schema := range []struct {
-		name, change, refused, repair string
-		unwritten                     bool
+		name, change, repair string
+		refused              []string
+		unwritten            bool
 	}{
-		{name: "a trigger of another name", change: renameTrigger, refused: "workflow_run_launches.workflow_run_launch_cutoff",
-			repair: `alter trigger workflow_run_launch_cutoff on workflow_run_launches rename to workflow_run_launch_team_lifecycle`},
-		{name: "a column of another name", change: renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: pauseLaunchTrigger},
-		{name: "a column and a trigger of other names", change: renameTrigger + renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: "workflow_run_launches.workflow_run_launch_cutoff"},
-		{name: "a column of another type", change: `alter table workflow_run_launches alter column team_lifecycle_event_id type numeric`, refused: `"team_lifecycle_event_id" is numeric`, unwritten: true},
+		{name: "a trigger of another name", change: renameTrigger, unwritten: true,
+			refused: []string{`copyBoundaryTriggers names the trigger "workflow_run_launch_team_lifecycle"`},
+			repair:  `alter trigger workflow_run_launch_cutoff on workflow_run_launches rename to workflow_run_launch_team_lifecycle`},
+		{name: "a column of another name", change: renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{pauseLaunchTrigger, "EventBoundaryCols"}},
+		{name: "a column and a trigger of other names", change: renameTrigger + renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{"workflow_run_launches.workflow_run_launch_cutoff", "EventBoundaryCols"}},
+		{name: "a column of another type", change: `alter table workflow_run_launches alter column team_lifecycle_event_id type numeric`, refused: []string{`"team_lifecycle_event_id" is numeric`, "EventBoundaryCols"}, unwritten: true},
 		{name: "neither the column nor the trigger", change: `drop trigger workflow_run_launch_team_lifecycle on workflow_run_launches; alter table workflow_run_launches drop column team_lifecycle_event_id`},
 		{name: "a boundary above the events' sequence", change: `update workflow_run_launches set team_lifecycle_event_id = (select last_value + 1000 from events_id_seq) where issue_key = 'PSE-1'`},
 	} {
@@ -288,9 +290,9 @@ func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 			c.exec(schema.change)
 			modes, launches := c.triggerModes(), c.launches()
 			err := c.run(opts)
-			if schema.refused != "" {
-				if err == nil || !strings.Contains(err.Error(), schema.refused) || !strings.Contains(err.Error(), "EventBoundaryCols") {
-					t.Fatalf("the copy ended with %v, want a refusal that names %s and EventBoundaryCols; its launches are\n%s", err, schema.refused,
+			if len(schema.refused) > 0 {
+				if err == nil || slices.ContainsFunc(schema.refused, func(named string) bool { return !strings.Contains(err.Error(), named) }) {
+					t.Fatalf("the copy ended with %v, want a refusal that names %q; its launches are\n%s", err, schema.refused,
 						strings.Join(c.lines(`select to_jsonb(l)::text from workflow_run_launches l order by issue_key`), "\n"))
 				}
 				c.requireTriggers(modes)
