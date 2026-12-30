@@ -16,13 +16,8 @@ import (
 
 func privateRecordVerdict(scope copyScope, projects []string) (frameVerdict, bool) {
 	project, verdict, private := privateRecordFrame(scope)
-	if private && verdict.action == framePass {
-		if !slices.Contains(projects, project) {
-			return frameDrops(withheldPrivateProject), true
-		}
-		if scope.text.Event != nil && scope.text.Owner != "" {
-			return cutFrame(scope.text, func(named string) bool { return slices.Contains(projects, named) }, nil), true
-		}
+	if private && verdict.action == framePass && !slices.Contains(projects, project) {
+		return frameDrops(withheldPrivateProject), true
 	}
 	return verdict, private
 }

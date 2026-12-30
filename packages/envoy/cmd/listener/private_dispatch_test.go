@@ -77,6 +77,8 @@ func TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject(t *testi
 	t.Parallel()
 	const payload = `{"id":71,"issue_key":"BB-1","project":"BB","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`
 	const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created"
+	const undelivered = "private.BB.notifications.dispatch.issue.BB.BB-1.role.undelivered"
+	ofTwoProjects := strings.NewReplacer("comment.created", "role.undelivered", `{"id":"c-1"}`, `{"event_projects":["BB","CC"]}`).Replace(payload)
 	for _, row := range []struct {
 		name     string
 		subject  string
@@ -90,6 +92,8 @@ func TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject(t *testi
 		{"mismatched payload project", subject, []string{"BB"}, strings.Replace(payload, `"project":"BB"`, `"project":"AA"`, 1), false},
 		{"mismatched payload issue", subject, []string{"BB"}, strings.Replace(payload, `"issue_key":"BB-1"`, `"issue_key":"BB-2"`, 1), false},
 		{"mismatched payload type", subject, []string{"BB"}, strings.Replace(payload, "comment.created", "comment.updated", 1), false},
+		{"reader of one of the event's two projects", undelivered, []string{"BB"}, ofTwoProjects, false},
+		{"reader of both of the event's projects", undelivered, []string{"BB", "CC"}, ofTwoProjects, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := contracts.Envelope{EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71",

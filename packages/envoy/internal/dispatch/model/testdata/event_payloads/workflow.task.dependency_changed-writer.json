@@ -1,0 +1,6 @@
+{
+  "type": "workflow.task.dependency_changed",
+  "payload": {
+    "pending": true
+  }
+}

@@ -163,7 +163,7 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 	}
 }
 
-func TestCountProjectionKeepsNonObjectAndMalformedPayloadFailures(t *testing.T) {
+func TestTheCountOwesAnEventToItsOwnerWhateverItsPayloadHolds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -176,7 +176,7 @@ func TestCountProjectionKeepsNonObjectAndMalformedPayloadFailures(t *testing.T) 
 	if _, err := database.Pool.Exec(t.Context(), "update issues set last_seq = 4 where key = 'T-1'"); err != nil {
 		t.Fatal(err)
 	}
-	requireUnsent(t, Deps{Store: database}, "with original non-object and overflowing payloads", map[string]int64{sendOwnerTopic: 3, "other": 1})
+	requireUnsent(t, Deps{Store: database}, "with non-object and undecodable payloads", map[string]int64{sendOwnerTopic: 4})
 }
 
 func TestCountProjectionPreservesEveryNonStringBody(t *testing.T) {

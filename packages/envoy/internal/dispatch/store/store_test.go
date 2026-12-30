@@ -1431,8 +1431,6 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	}
 }
 
-// shipped is the shipped set as pgmigrate.Load reads it, read once by this test binary: the
-// embedded files do not change while it runs.
 var shipped struct {
 	once       sync.Once
 	migrations []pgmigrate.Migration
@@ -1441,7 +1439,7 @@ var shipped struct {
 
 func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
-	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
+	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.LoadBuilt(migrationFiles, "migrations") })
 	if shipped.err != nil {
 		t.Fatalf("load migrations: %v", shipped.err)
 	}

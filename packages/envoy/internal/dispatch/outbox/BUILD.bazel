@@ -201,6 +201,7 @@ go_test(
         "owed_state_test.go",
         "owed_test.go",
         "owner_lane_test.go",
+        "payload_decode_test.go",
         "prior_sends_test.go",
         "private_dependency_test.go",
         "private_issue_test.go",

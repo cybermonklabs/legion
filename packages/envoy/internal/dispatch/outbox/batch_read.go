@@ -33,6 +33,7 @@ type pendingEvent struct {
 	ownerSeq      int
 	failure       error
 	failureLog    string
+	undecoded     error
 	record        *recordIssue
 	visibility    string
 	mayBeSent     bool
@@ -207,6 +208,9 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		item, scanned := scanEvent(rows)
 		if scanned {
 			item.mayBeSent = deps.prior.mayInclude(item.event.ID)
+			if item.undecoded != nil && item.due {
+				deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", item.undecoded)
+			}
 		} else {
 			stopped = true
 		}
@@ -228,6 +232,14 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		}
 	}
 	return pending, stopped, nil
+}
+
+func decodeStoredPayload(kind string, raw []byte) (any, error) {
+	payload, err := model.DecodeEventPayload(kind, raw)
+	if err != nil {
+		return model.UndecodedEventPayload(raw), err
+	}
+	return payload, nil
 }
 
 func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
@@ -295,11 +307,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		item.failureLog = "dispatch outbox: decode event actor"
 		return item, true
 	}
-	if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-		item.failure = fmt.Errorf("decode event payload: %w", err)
-		item.failureLog = "dispatch outbox: decode event payload"
-		return item, true
-	}
+	item.event.Payload, item.undecoded = decodeStoredPayload(item.event.Type, payload)
 	item.event, item.asksUnfollow = asPublished(item.event)
 	if refused != nil {
 		if err := json.Unmarshal(refused, &item.refused); err != nil {

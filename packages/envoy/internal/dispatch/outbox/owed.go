@@ -3,7 +3,6 @@ package outbox
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -300,9 +299,7 @@ func (r *owedReader) restoreCountPayloads(ctx context.Context, events []*batchEv
 			return err
 		}
 		event := needed[id]
-		if err := json.Unmarshal(raw, &event.event.Payload); err != nil {
-			event.failure = err
-		}
+		event.event.Payload, event.undecoded = decodeStoredPayload(event.event.Type, raw)
 	}
 	if err := rows.Err(); err != nil {
 		return err
