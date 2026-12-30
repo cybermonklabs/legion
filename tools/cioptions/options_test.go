@@ -7,7 +7,7 @@
 // that does not change Bazel's analysis. The build step takes LEGION_TEST_SANDBOX from ~/.bazelrc,
 // because a pull request's run takes setup-bazel from its recorded base, which can be older than the
 // workflow. A change to the form of that line in sandbox-rc.sh therefore needs a build step that
-// accepts the old form as well.
+// accepts the old form as well. (Measurement change for the build service's first CI run.)
 package cioptions
 
 import (
