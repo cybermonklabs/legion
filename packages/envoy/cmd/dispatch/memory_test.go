@@ -159,11 +159,15 @@ func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, cou
 }
 
 // requireSeededCopyIsTheUpload checks that a copy storeColdReadCopies stores of markdown's seed
-// (docs.SeededUpdateForTest) is what the upload of markdown stored as uploadedID: the same one
-// doc_updates row, every column but the artifact it belongs to and the time it was written,
-// byte for byte, in an artifact row equal to the upload's in every column but its id, its slug,
-// its name, its reference key and the time it was created. TestColdReadCacheEvictionPlateaus
-// reads only such copies, so this keeps its seed the product's.
+// (docs.SeededUpdateForTest) is what the upload of markdown stored as uploadedID. Both documents
+// hold one doc_updates row, equal in every column but the document it belongs to, the time it was
+// written and the update. A seed draws its client id and its blocks' ids at random, so the update
+// is checked byte for byte against the seed drawn as the upload's was
+// (docs.SeededUpdateAsStoredForTest), and the copy's own update is checked the same way against
+// itself. The copy's artifact row equals the upload's in every column but its id, its slug, its
+// name, its reference key, the time it was created and the count of its events (last_seq), which a
+// copy with no events has at zero. TestColdReadCacheEvictionPlateaus reads only such copies, so
+// this keeps its seed the product's.
 func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedID, markdown string) {
 	t.Helper()
 	update, err := docs.SeededUpdateForTest(markdown)
@@ -171,41 +175,48 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 		t.Fatalf("encode the seed of the cold-read document: %v", err)
 	}
 	seededID := storeColdReadCopies(t, memory, update, 1)[0]
-	var uploadedRows, seededRows, uploadedLength, seededLength int
-	var uploadedColumns, seededColumns, uploadedArtifact, seededArtifact string
-	var sameRow, sameUpdate, sameArtifact bool
-	if err := memory.database.Pool.QueryRow(context.Background(), `
-		with uploaded as (
-			select update, to_jsonb(u) - 'artifact_id' - 'created_at' as columns from doc_updates u where artifact_id = $1
-		), seeded as (
-			select update, to_jsonb(u) - 'artifact_id' - 'created_at' as columns from doc_updates u where artifact_id = $2
-		), artifact as (
-			select id, to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' as columns
-			from artifacts a where id in ($1, $2)
-		)
-		select (select count(*) from uploaded), (select count(*) from seeded),
-			coalesce((select (columns - 'update')::text from uploaded limit 1), ''),
-			coalesce((select (columns - 'update')::text from seeded limit 1), ''),
-			coalesce((select octet_length(update) from uploaded limit 1), 0),
-			coalesce((select octet_length(update) from seeded limit 1), 0),
-			coalesce((select u.columns = s.columns from uploaded u, seeded s), false),
-			coalesce((select u.update = s.update from uploaded u, seeded s), false),
-			coalesce((select columns::text from artifact where id = $1), ''),
-			coalesce((select columns::text from artifact where id = $2), ''),
-			coalesce((select u.columns = s.columns from artifact u, artifact s where u.id = $1 and s.id = $2), false)
-	`, uploadedID, seededID).Scan(&uploadedRows, &seededRows, &uploadedColumns, &seededColumns, &uploadedLength, &seededLength,
-		&sameRow, &sameUpdate, &uploadedArtifact, &seededArtifact, &sameArtifact); err != nil {
-		t.Fatalf("read the uploaded and the seeded copy of the cold-read document: %v", err)
+	type storedDocument struct {
+		rows              int
+		columns, artifact string
+		update            []byte
 	}
-	if uploadedRows != 1 || seededRows != 1 {
-		t.Fatalf("the upload of the cold-read document stored %d doc_updates rows and its seeded copy %d, want one each", uploadedRows, seededRows)
+	read := func(artifactID string) storedDocument {
+		t.Helper()
+		var stored storedDocument
+		if err := memory.database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from doc_updates where artifact_id = $1),
+				coalesce((select (to_jsonb(u) - 'artifact_id' - 'created_at' - 'update')::text from doc_updates u where artifact_id = $1 limit 1), ''),
+				coalesce((select update from doc_updates where artifact_id = $1 limit 1), ''::bytea),
+				coalesce((select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' - 'last_seq')::text from artifacts a where id = $1), '')
+		`, artifactID).Scan(&stored.rows, &stored.columns, &stored.update, &stored.artifact); err != nil {
+			t.Fatalf("read the stored row of document %s: %v", artifactID, err)
+		}
+		return stored
 	}
-	if !sameRow {
-		t.Errorf("the seeded copy of the cold-read document stores %s with a %d-byte update (bytes equal: %t), want the upload's row %s with its %d-byte update, byte for byte",
-			seededColumns, seededLength, sameUpdate, uploadedColumns, uploadedLength)
+	uploaded, seeded := read(uploadedID), read(seededID)
+	if uploaded.rows != 1 || seeded.rows != 1 {
+		t.Fatalf("the upload of the cold-read document stored %d doc_updates rows and its seeded copy %d, want one each", uploaded.rows, seeded.rows)
 	}
-	if !sameArtifact {
-		t.Errorf("the seeded copy of the cold-read document is the artifact %s, want the upload's %s", seededArtifact, uploadedArtifact)
+	if seeded.columns != uploaded.columns {
+		t.Errorf("the seeded copy of the cold-read document stores the row %s, want the upload's %s", seeded.columns, uploaded.columns)
+	}
+	if seeded.artifact != uploaded.artifact {
+		t.Errorf("the seeded copy of the cold-read document is the artifact %s, want the upload's %s", seeded.artifact, uploaded.artifact)
+	}
+	if !bytes.Equal(seeded.update, update) {
+		t.Errorf("the seeded copy of the cold-read document stores a %d-byte update, want the %d bytes its seed encoded", len(seeded.update), len(update))
+	}
+	for _, stored := range []struct {
+		name   string
+		update []byte
+	}{{"upload", uploaded.update}, {"seeded copy", seeded.update}} {
+		redrawn, err := docs.SeededUpdateAsStoredForTest(markdown, stored.update)
+		if err != nil {
+			t.Fatalf("draw the seed of the cold-read document as its %s's was drawn: %v", stored.name, err)
+		}
+		if !bytes.Equal(redrawn, stored.update) {
+			t.Errorf("the seed of the cold-read document, drawn as its %s's was, encodes %d bytes, want the %d bytes the %s stored, byte for byte", stored.name, len(redrawn), len(stored.update), stored.name)
+		}
 	}
 }
 
