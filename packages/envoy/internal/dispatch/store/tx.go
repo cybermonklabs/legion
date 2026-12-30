@@ -13,8 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// BeforeCommit is a step that a transaction which wrote takes just before COMMIT, inside that
-// transaction. An error rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step that a transaction takes just before COMMIT, inside that transaction. What
+// it writes commits with the transaction's own writes or not at all. After an error no COMMIT is sent
+// and no later step runs, and Commit returns the error wrapped in a *BeforeCommitError.
+//
+// A request's context holds steps in three slots, which a transaction takes in this order: the Legion
+// fence's (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit) and the ordinary steps
+// (WithBeforeCommit), the mark of a request's Idempotency-Key among them. The fence's step runs in each
+// transaction that did not begin read-only, whatever the record holds, since it asks PostgreSQL whether
+// the transaction wrote. The others run only where the record holds a write.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -102,10 +109,11 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
 // record of a check, what GitHub answered or the settlement of a document before its issue closes.
-// Its transactions take none of the request's steps. Such a write can commit before the request's
-// own: if it marked the request's key, a crash between the two would answer the repeat KEY_COMMITTED
-// for a write nobody made. A transaction that keeps the request's own books alone needs no such
-// context, since its record holds no write.
+// Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
+// write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
+// request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
+// made. A transaction that keeps the request's own books alone needs no such context, since its record
+// holds no write.
 func AsideFromRequest(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
@@ -131,6 +139,7 @@ type classedTx struct {
 type transactionState struct {
 	root            classedTx
 	active          *classedTx
+	fenceStep       BeforeCommit
 	beforeCommit    BeforeCommit
 	release         func()
 	releaseConn     func()
@@ -236,7 +245,7 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		_ = t.Rollback(ctx)
 		return err
 	}
-	if step := t.state.beforeCommit; step != nil && wrote && t.inner.Conn().PgConn().TxStatus() == 'T' {
+	if step := t.state.stepBefore(wrote); step != nil && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if err := step(ctx, t); err != nil {
 			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
@@ -245,6 +254,17 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	err := t.inner.Commit(ctx)
 	t.state.end()
 	return err
+}
+
+func (s *transactionState) stepBefore(wrote bool) BeforeCommit {
+	step := s.beforeCommit
+	if !wrote {
+		step = nil
+	}
+	if s.readOnly {
+		return step
+	}
+	return chainBeforeCommit(s.fenceStep, step)
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {

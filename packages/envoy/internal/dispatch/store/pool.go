@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -270,7 +269,7 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 	if err := refuseBeginOptions(begin); err != nil {
 		return nil, err
 	}
-	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: begin.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot}
+	state := &transactionState{fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), readOnly: begin.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot}
 	begin, class, err := beginWithSettings(begin, state, options.Settings)
 	if err != nil {
 		return nil, err

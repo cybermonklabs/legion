@@ -399,7 +399,7 @@ func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if r.PathValue("thing") == "slow" {
 			close(running)
 			<-release
@@ -544,14 +544,9 @@ func TestALapsedHolderIsTakenOver(t *testing.T) {
 	}
 }
 
-func newWritingRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite)) *testserver.KeyedRig {
-	t.Helper()
-	return testserver.NewWritingRigWith(t, testserver.TestServerOptions{}, answer)
-}
-
 func TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain(t *testing.T) {
 	t.Parallel()
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -609,7 +604,7 @@ func TestAReadOnlyTransactionMarksNothing(t *testing.T) {
 
 func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 	t.Parallel()
-	rig := newWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig := testserver.NewWritingRig(t, func(_ int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
@@ -632,7 +627,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	holding := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	slow := make(chan error, 1)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		var held func()
 		if run == 1 {
 			held = func() {
@@ -678,23 +673,23 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		ends   func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write apitest.RigWrite)
+		ends   func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write testserver.RigWrite)
 		status int
 	}{
-		{"it_commits_its_write", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+		{"it_commits_its_write", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 			if err := write(r.Context(), nil); err != nil {
 				api.ServerWriteHandlerErrorForTest(s, w, r, err)
 				return
 			}
 			testserver.AnswerRun(1, w, r)
 		}, http.StatusConflict},
-		{"it_says_that_it_lost_its_key", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ apitest.RigWrite) {
+		{"it_says_that_it_lost_its_key", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
-		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ apitest.RigWrite) {
+		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ testserver.RigWrite) {
 			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
-		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ apitest.RigWrite) {
+		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))
 		}, http.StatusInternalServerError},
 	} {
@@ -704,7 +699,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
 			endOld, letOldEnd := apitest.HeldUntilReleased(t)
 			commitNew, letNewCommit := apitest.HeldUntilReleased(t)
-			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+			rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 				s := &api.ServerForTest{Server: &core.Server{}}
 				var err error
 				switch run {
@@ -793,7 +788,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	t.Parallel()
 	answeredSignal := make(chan struct{})
 	detached := make(chan error, 1)
-	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+	rig := testserver.NewWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 		ctx := context.WithoutCancel(r.Context())
 		go func() {
 			select {

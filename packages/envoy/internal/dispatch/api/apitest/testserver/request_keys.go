@@ -97,32 +97,6 @@ func RefusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text st
 	return refusal.Code, refusal.Error
 }
 
-func NewWritingRigWith(t *testing.T, options TestServerOptions, answer func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite)) *KeyedRig {
-	t.Helper()
-	var database *store.Store
-	rig := NewKeyedRigWith(t, options, apitest.KeyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
-		answer(run, w, r, func(ctx context.Context, held func()) error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			if _, err := tx.Exec(ctx, `insert into keyed_rig_writes (run) values ($1)`, run); err != nil {
-				return err
-			}
-			if held != nil {
-				held()
-			}
-			return tx.Commit(ctx)
-		})
-	})
-	database = rig.Database
-	if _, err := database.Pool.Exec(context.Background(), `create table keyed_rig_writes (run integer not null)`); err != nil {
-		t.Fatalf("create the rig's table: %v", err)
-	}
-	return rig
-}
-
 func (rig *KeyedRig) Writes(t *testing.T) []int32 {
 	t.Helper()
 	rows, err := rig.Database.Pool.Query(context.Background(), `select run from keyed_rig_writes order by run`)

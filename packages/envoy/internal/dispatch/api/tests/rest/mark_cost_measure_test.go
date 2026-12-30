@@ -34,7 +34,7 @@ func TestAKeyedCommitCostsTheSameWhileAnotherSessionHoldsFiveThousandLocks(t *te
 	sent := &storetest.SentStatements{}
 	var elapsed time.Duration
 	rig := testserver.NewWritingRigWith(t, testserver.TestServerOptions{Store: storetest.SentStore(t, database, sent)},
-		func(run int32, w http.ResponseWriter, r *http.Request, write apitest.RigWrite) {
+		func(run int32, w http.ResponseWriter, r *http.Request, write testserver.RigWrite) {
 			var start time.Time
 			err := write(r.Context(), func() { start = time.Now() })
 			elapsed = time.Since(start)
