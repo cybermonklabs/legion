@@ -959,6 +959,72 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) {
+	t.Parallel()
+	const (
+		readApproval = "select coalesce(approved.version, 0)"
+		readApproved = "select ids.block_id, held.changed_version"
+		otherWords   = "The server refuses a request without a key."
+	)
+	for _, test := range []struct {
+		name, held, method string
+		typed              bool
+	}{
+		{"a dry run has read the approval", readApproval, http.MethodPut, true},
+		{"a dry run has read the approved checks", readApproved, http.MethodPut, true},
+		{"PUT has read the approved checks", readApproved, http.MethodPut, false},
+		{"PATCH has read the approved checks", readApproved, http.MethodPatch, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			held := apitest.NewHeldStatement(t, test.held)
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.Settle, options.BrowserPeers, options.Tracer = time.Hour, true, held
+			handler, database, deps := testserver.NewTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The gate goes while the close reads").Key
+			gate := func(steps ...string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'CLOSE'`, append([]string{}, steps...)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gate("spec")
+			owner := "/api/v1/issues/" + issue
+			document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+			apitest.ApproveVersion(t, handler, document, "alice", 1)
+			head := apitest.CloseCheckStoredMerge(t, database, issue)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
+			changed := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, otherWords)
+			if test.typed {
+				apitest.WriteBrowserDocument(t, deps.Docs.(*docs.Service), document, changed)
+				testwait.Until(t, "the typed words to owe settlement", func() (bool, bool) {
+					owed := apitest.DocumentOwesSettlement(t, database, document)
+					return owed, owed
+				})
+			} else {
+				apitest.UploadDocument(t, handler, owner, "verification.md", changed)
+			}
+			if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
+				t.Fatalf("while the approval applies, k1 stands %+v, want yes", stands)
+			}
+
+			path, body := owner, map[string]any{"status": "done"}
+			if test.method == http.MethodPut {
+				path, body = apitest.IssueStatePath(issue), map[string]any{"state": "done", "dry_run": test.typed}
+			}
+			held.Armed.Store(true)
+			closes := apitest.StartJSONRequest(t, testwait.Context(t), handler, test.method, path, body)
+			testwait.Receive(t, "the close's read", held.Reached)
+			gate()
+			held.Let()
+			answer := testwait.Receive(t, "the close to answer once its read was released", closes)
+			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no")
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
 func TestACloseWhoseInputsChangeOnEveryAttemptAnswers503(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo)
