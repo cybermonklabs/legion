@@ -358,7 +358,7 @@ func (w *keptWorld) search(t *testing.T, served *api.ServerForTest, viewer model
 	w.items = map[string][]string{}
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := api.ParseSearchKindsForTest([]string{kind})
+	kinds, known := api.ParseSearchKindsForTest(strings.Fields(kind))
 	if !known {
 		t.Fatalf("no search kind %q", kind)
 	}
@@ -915,6 +915,48 @@ func TestAListThatPassesItsBoundLeavesAColdGraphItsWalk(t *testing.T) {
 				t.Errorf("control: %s, with no time for a cold walk, answered %v marked %q, want nothing, %s", got.what, got.ids, got.degraded, contracts.SearchDegradedMeaningPartial)
 			}
 		})
+	}
+}
+
+// A list of one kind that completes takes none of that time from the walk of another kind either: with
+// one connection, the issues' list passes its bound, the messages' list then takes longer than a cold
+// walk has and completes, and the issues' cold walk still answers what it answers from a warm graph.
+func TestAListOfAnotherKindLeavesAColdGraphItsWalk(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.served.MeaningQueueHelpers = -1
+	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+		kind.L, kind.OneProjectDepth = keptItems, keptItems
+		if kind.Key == "issue" {
+			kind.L, kind.OneProjectDepth = keptDepth, keptDepth
+		}
+		return kind
+	}
+	var slow time.Duration
+	w.hold = func(seen core.MeaningItemSeenForTest) []string {
+		if core.MeaningItemSeenKindForTest(&seen) != core.MeaningKeptItemForTest {
+			return []string{"set local hnsw.ef_search = 1000"}
+		}
+		if core.MeaningItemSeenGraphForTest(&seen) == "message" {
+			w.clock.Advance(slow)
+		}
+		return nil
+	}
+	filter := w.sinceTheNewest(t, "issue", w.mostVectors(t, "issue", keptHome)+1)
+	warm := w.search(t, w.served, keptReader, "issue message", keptHome, filter)
+	issues := w.keeps("issue", keptProjects(keptHome), filter)
+	found := 0
+	for _, id := range warm.ids {
+		if slices.Contains(issues, id) {
+			found++
+		}
+	}
+	if found != keptDepth || found == len(warm.ids) {
+		t.Fatalf("%s, from warm graphs, answered %d issues in %d results, want %d and messages beside them", warm.what, found, len(warm.ids), keptDepth)
+	}
+	apitest.SeedExec(t, w.database, "forget that the graphs were read", `delete from public.meaning_vectors_residency`)
+	for _, slow = range []time.Duration{0, core.MeaningColdBudgetForTest + 100*time.Millisecond} {
+		w.search(t, w.served, keptReader, "issue message", keptHome, filter).require(t, warm.ids, "issue "+core.MeaningFilteredRowBoundForTest.String(), []string{keptHome}, "kept", "kept", "walk")
 	}
 }
 
