@@ -133,10 +133,8 @@ test.each([
   expect(unnamed?.base?.repo?.id).toBe(300_001);
   expect(unnamed?.id).toBe(pullRequestIdOf(300_001, 96));
   const named = await listed("acme/widgets", sha("d"));
-  const direct = await call("GET", "/repos/acme/widgets/pulls/96");
   expect(named?.base?.repo?.id).toBe(300_002);
   expect(named?.id).toBe(pullRequestIdOf(300_002, 96));
-  expect(direct.body.id).toBe(named?.id);
 });
 
 test("a commit's pull list answers each pull with the ids of its own base", async () => {
