@@ -1411,8 +1411,9 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterNotListed:
 		return requesterNotListed(name)
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
-		// Paused, not ended: the list may still name this person, which a fresh read will say.
-		return requesterGroupUnread(set, name)
+		// Paused, not ended: the list may still name this person, which a fresh read will say. The
+		// groups are the ones the decision's one look found unread.
+		return RequesterGroupUnread{Name: name, Groups: d.UnreadGroups}
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:

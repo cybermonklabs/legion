@@ -119,8 +119,8 @@ func (f *fakeGrants) ProxyPlaceholderGrant(_ context.Context, placeholder string
 
 // pauseGrant marks the grant placeholder opens paused for why, as the broker's read answers a grant
 // whose requesters group has no fresh read, or not paused again for nil: its connection read is
-// refused with why (AirlockConnection), and the read of its enrollment's grants answers it with
-// Paused set.
+// refused with why and answers the grant with Paused set beside it (AirlockConnection), and the
+// read of its enrollment's grants answers it with Paused set.
 func (f *fakeGrants) pauseGrant(placeholder string, why *requests.RequesterGroupUnread) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

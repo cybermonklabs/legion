@@ -1703,7 +1703,9 @@ otherwise) are answered `503 ROSTER_UNAVAILABLE` in words that name the secret a
 which the session sends again, the airlock ends none of its open calls, and it releases again once
 a read lists the person; and an approval of a pending request is refused and leaves it pending.
 The pause is the answer only where nothing ends the grant: a fresh read that no longer lists the
-person for another secret of the same grant ends it for good. A call through another grant's
+person for another secret of the same grant ends it for good, and the airlock ends the grant's
+open calls at its next read of the grant's values, which it makes for a paused grant as for a live
+one. A call through another grant's
 connection that carries the paused grant's placeholder is answered the same `503`, and the
 session's other grants go on. A grant a member approved rests on that
 member, and releases only while the group admits the member who decided it, whoever owns the

@@ -614,7 +614,8 @@ type AirlockConnection struct {
 	// broker has not read in the last two hours (RequesterGroupUnread): the grant is paused, not
 	// ended, so it stays among the enrollment's grants, and the proxy refuses a request handled
 	// for it 503 with this refusal while the enrollment's other grants go on. AirlockConnection
-	// never answers a paused grant: it refuses the connection with the same refusal.
+	// refuses a paused grant's connection with the same refusal, and answers the grant beside it
+	// with Paused set, which only the proxy's watch of the grant's carried calls reads on from.
 	Paused *RequesterGroupUnread
 	// Operator is the enrollment's operator, the person its session acts for, whose hold the
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
@@ -758,6 +759,13 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
+// A name of a requester role whose requesters name a group not read in the last two hours pauses the
+// grant (proxyNamesOf): the connection is refused with the RequesterGroupUnread, which the proxy
+// answers 503 for every request on it, and the grant comes with that refusal, its names read and
+// Paused set. The proxy's watch of a call it already carries for the grant reads on from it to the
+// grant's values read, as it does from a live grant, so a real end of another name of the grant,
+// which only the release checks find (a name with no requester role), still ends that call.
+//
 // A restricted member, a project rule refusal, or the loss of a role reader's placement or group
 // membership ends the grant only under the policy
 // set the connection captured at its start, in a fenced transaction of their own (endFenced),
@@ -831,7 +839,16 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr)
+	var paused RequesterGroupUnread
+	switch {
+	case errors.As(err, &paused):
+		// Paused, not ended: the refusal comes with the grant and its names, Paused set, so the
+		// proxy's watch of a call it already carries for the grant reads on to the grant's values
+		// read, which a real end of another of its names reaches (proxy's readCarried).
+		conn.Paused = &paused
+		return conn, err
+	case err != nil:
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
@@ -888,13 +905,14 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 			if set.Secrets[name].RequesterRole == "" {
 				continue
 			}
-			switch set.RequesterRestriction(name, requester) {
+			switch reason, unread := set.RequesterRestriction(name, requester); reason {
 			case policy.ReasonRequesterNotListed:
 				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
 			case policy.ReasonRequesterGroupUnread:
 				if paused == nil {
-					unread := requesterGroupUnread(set, name)
-					paused = &unread
+					// The groups the one look that decided the pause found unread: a read landing
+					// after it must not leave a pause that names no group.
+					paused = &RequesterGroupUnread{Name: name, Groups: strings.Join(unread, ", ")}
 				}
 			}
 		}
@@ -1089,21 +1107,16 @@ func rolePodRosterUnavailable() error {
 // ErrGrantNotLive, which the proxy answers 407 and which ends those calls. A pause is the last
 // answer of every check that makes it: an end of the same grant found by any other check is
 // answered instead. A read of an enrollment's other grants (proxyGrantsOfEnrollment) keeps such a
-// grant, marked Paused, rather than refusing the whole enrollment for it.
+// grant, marked Paused, rather than refusing the whole enrollment for it, and a connection read
+// answers the grant, marked Paused, beside the refusal (AirlockConnection).
 type RequesterGroupUnread struct {
 	// Name is the secret whose requesters tag names the groups.
 	Name string
-	// Groups is the address of each group Name's requesters tag names that has no read in the
-	// last two hours (policy.Set.UnreadRequesterGroups), joined with ", ". It is a string so that
-	// the refusal stays comparable. It is "" only where a read landed between the decision and
-	// the lookup of the groups.
+	// Groups is the address of each group Name's requesters tag names that had no read in the
+	// last two hours, joined with ", ", as the one look that decided the pause found them
+	// (policy.Set.RequesterRestriction, policy.Decision.UnreadGroups): a read landing after that
+	// look cannot leave it empty. It is a string so that the refusal stays comparable.
 	Groups string
-}
-
-// requesterGroupUnread is the pause of a grant holding name under set: name and the groups of its
-// requesters tag set's group reader has not read in the last two hours.
-func requesterGroupUnread(set *policy.Set, name string) RequesterGroupUnread {
-	return RequesterGroupUnread{Name: name, Groups: strings.Join(set.UnreadRequesterGroups(name), ", ")}
 }
 
 func (e RequesterGroupUnread) Error() string {

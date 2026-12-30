@@ -92,7 +92,9 @@ const watchInterval = 13 * time.Second
 type GrantSource interface {
 	// AirlockConnection is what one connection's password proves: the live grant behind it and
 	// every name it may carry. Its own two refusals are this port's 407s, and every other
-	// error of it is a read that did not happen (grantRefusal).
+	// error of it is a read that did not happen (grantRefusal). A requests.RequesterGroupUnread
+	// comes with the grant it paused, Paused set, which only the watch of that grant's carried
+	// calls reads on from (readCarried); a request is refused 503 for it.
 	AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error)
 	// AirlockValues runs the full release checks and answers the real value of every slot of
 	// every name, with when each name must be read or minted again, and the policy version it

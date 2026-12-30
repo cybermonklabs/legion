@@ -1,16 +1,18 @@
 kind: Fixed
 body: |-
-  The airlock and the release no longer treat a grant as ended while a group that one of its names'
-  requesters tag names has no fresh read. The grant is paused: a proxy call of it, the proxy's
-  reread of its values, its release and an ask that would reuse it are refused 503
+  The airlock and the release no longer treat a grant as ended while a group that one of its
+  names' requesters tag names has no fresh read. The grant is paused: a proxy call of it, the
+  proxy's reread of its values, its release and an ask that would reuse it are refused 503
   ROSTER_UNAVAILABLE, which the caller makes again, and the proxy ends none of the grant's open
-  calls. The proxy's and the API's answers name the secret and the unread group and say to try
-  again. A call through another grant's connection that carries the paused grant's placeholder is
-  refused the same way, and the session's other grants go on. A fresh read that drops the person
-  for another secret of the same grant still ends the grant. The grant works again once a fresh
-  read lists the person. Before, the airlock answered 407 GRANT_NOT_LIVE and ended the grant's
-  open calls, and the release answered 403 GRANT_NOT_LIVE, as for a revoked or expired grant. A grant
-  that has really ended is still answered 407 GRANT_NOT_LIVE.
+  calls. The proxy's and the API's answers name the secret and the unread group, as the check that
+  paused the grant found it, and say to try again. A call through another grant's connection that
+  carries the paused grant's placeholder is refused the same way, and the session's other grants
+  go on. A fresh read that drops the person for another secret of the same grant still ends the
+  grant, and the proxy ends the grant's open calls at its next reread of the grant's values, which
+  it makes for a paused grant too. The grant works again once a fresh read lists the person.
+  Before, the airlock answered 407 GRANT_NOT_LIVE and ended the grant's open calls, and the
+  release answered 403 GRANT_NOT_LIVE, as for a revoked or expired grant. A grant that has really
+  ended is still answered 407 GRANT_NOT_LIVE.
 time: 2026-12-30T16:10:54Z
 custom:
   Issue: INFRA-4518

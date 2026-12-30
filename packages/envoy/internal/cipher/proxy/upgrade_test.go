@@ -673,6 +673,69 @@ func TestAJoinedConnectionSurvivesAnUnreadRequestersGroup(t *testing.T) {
 	}
 }
 
+// TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead: the grant a joined connection carries
+// is paused: its connection read is refused with requests.RequesterGroupUnread, for a name of a
+// requester role, and answers the grant beside the refusal, as the broker's read does. A fresh read
+// of another name's requesters group that no longer lists the person, for a name with no requester
+// role, is a real end that only the values read finds. The watch reads on from the paused connection
+// read to the values read when it is due, here after a policy change, and a values read that finds
+// the grant ended closes the connection. The control: a values read that finds the grant paused too
+// keeps it open, and its frames still reach the service. The named revert: the watch deciding on the
+// paused connection read as on any read that failed (readCarried), which never reads the values and
+// carries the connection on past the end.
+// If this test fails because it is brittle, delete it.
+func TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead(t *testing.T) {
+	paused := requests.RequesterGroupUnread{Name: workerName, Groups: "readers@example.com"}
+	ended := &requests.EndedGrantError{GrantID: testGrantID, Reason: &requests.EndedGrant{GrantID: testGrantID, Why: requests.GrantRevoked}}
+	for _, row := range []struct {
+		name   string
+		why    error
+		closed bool
+	}{
+		{"a values read that finds the grant ended", ended, true},
+		{"the control: a values read that finds the grant paused too", paused, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const carried = "a frame before the pause"
+			r := newRig(t, Options{Clock: fakeClock()})
+			stand, conn, reader := joinedThrough(t, r)
+			frame(t, conn, reader, carried)
+
+			r.grants.pauseGrant(workerPlaceholder, &paused)
+			before := r.grants.valueReads(testGrantID)
+			r.grants.refuseValues(row.why)
+			r.grants.setPolicyVersion("policy-v2")
+			if row.closed {
+				r.watchTick(t)
+				waitClosed(t, conn, reader)
+				_, _ = conn.Write([]byte("a frame after the grant ended\n"))
+				stand.waitDone(t)
+				if frames := stand.read(); !slices.Equal(frames, []string{carried}) {
+					t.Fatalf("the service read %q; want the one frame from before the grant ended", frames)
+				}
+				if lines := r.logs.joins(); len(lines) != 1 || lines[0].fields["reason"] != requests.ErrGrantNotLive.Error() {
+					t.Fatalf("the close lines = %+v; want one, naming %q", lines, requests.ErrGrantNotLive)
+				}
+				return
+			}
+			for range 3 {
+				r.watchTick(t)
+			}
+			testwait.Until(t, "the watcher to have read the paused grant's values three more times", func() (int, bool) {
+				reads := r.grants.valueReads(testGrantID)
+				return reads, reads >= before+3
+			})
+			frame(t, conn, reader, "a frame while the grant is paused")
+			if frames := stand.read(); len(frames) != 2 {
+				t.Fatalf("the service read %q; want both frames: a paused grant closes no connection", frames)
+			}
+			if lines := r.logs.joins(); len(lines) != 0 {
+				t.Fatalf("the proxy closed the joined connection and logged %d lines for it; want none", len(lines))
+			}
+		})
+	}
+}
+
 // blockedClose is the socket under a joined connection's TLS, with a Close that waits to be
 // released and nothing else of it changed. tls.Conn.Close writes close_notify and closes the
 // socket under it only after that write, so a Close held here holds open the exact window
