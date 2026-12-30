@@ -136,11 +136,8 @@ func (v TextVersions) SQL() string {
                                 where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
         v.search as match_search
-   from public.search_text_versions v
-  where v.started_at <= ` + cut + `
-    and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
-                       and l.started_at <= ` + cut + `))`
+   from public.search_text_versions_ended v
+  where v.started_at <= ` + cut + ` and v.ended_at > ` + cut + `)`
 }
 
 type TextVersionsNotReachedError struct {
