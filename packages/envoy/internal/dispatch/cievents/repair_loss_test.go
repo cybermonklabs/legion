@@ -155,7 +155,7 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 	apply(t, pool, delivery(t, recorded(t, "completed", run, nil), 12))
 	holdSuite(t, pool, run)
 	reader := NewServingReader(pool, client)
-	read := func(stage, want string) {
+	read := func(stage, want string, wantBrokerGap bool) {
 		t.Helper()
 		single, err := reader.Read(ctx, run.repo, run.sha)
 		if err != nil {
@@ -180,9 +180,15 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 			if got != want {
 				t.Errorf("%s: %s got %s, want %s (gaps %+v)", stage, through.name, got, want, through.head.Missing)
 			}
+			brokerGap := slices.ContainsFunc(through.head.Missing, func(gap Gap) bool {
+				return gap.Reason == GapCIReceiptsUnprocessed
+			})
+			if brokerGap != wantBrokerGap {
+				t.Errorf("%s: %s has broker receipt gap=%t, want %t (gaps %+v)", stage, through.name, brokerGap, wantBrokerGap, through.head.Missing)
+			}
 		}
 	}
-	read("before update", "WHOLE")
+	read("before update", "WHOLE", false)
 
 	const id = "held-head-update"
 	updateBody := recorded(t, "completed", run, func(_, checkRun map[string]any) {
@@ -231,13 +237,20 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 		if err != nil || info.AckFloor.Stream != receipt.StreamSeq {
 			t.Fatalf("receipt acknowledgement: consumer=%+v, err=%v", info, err)
 		}
-		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = $1 where durable = $2`,
-			info.AckFloor.Stream, cievidence.ReceiptsDurable); err != nil {
-			t.Fatal(err)
+	}
+	setCheckpoint := func(epoch, consumerCreated int64) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `update ci_event_positions
+			set last_applied_seq = $1, stream_epoch = $2, consumer_created = $3
+			where durable = $4 and worker = 0`,
+			receipt.StreamSeq, epoch, consumerCreated, cievidence.ReceiptsDurable)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("update receipt checkpoint: %s, err=%v", tag, err)
 		}
 	}
 	if receiptProcessed {
 		processReceipt()
+		setCheckpoint(receiptInfo.Created.UnixMicro(), consumer.Created.UnixMicro())
 	}
 	var debt, applied bool
 	if err := pool.QueryRow(ctx, `select
@@ -250,7 +263,7 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 		t.Fatalf("during hold: ledger=%v, PostgreSQL receipt debt=%t (want %t), effect applied=%t (want false)", ledger, debt, receiptProcessed, applied)
 	}
 	t.Logf("during hold: one stored copy, one stored receipt, one ledger entry, PostgreSQL receipt debt=%t, effect applied=%t", debt, applied)
-	read("while held", "INCOMPLETE")
+	read("while held", "INCOMPLETE", !receiptProcessed)
 
 	if !receiptProcessed {
 		processReceipt()
@@ -260,7 +273,16 @@ func testHeldCopyRead(t *testing.T, receiptProcessed bool) {
 		Scan(&applied); err != nil || !applied {
 		t.Fatalf("after release: effect applied=%t, err=%v", applied, err)
 	}
-	read("after apply", "WHOLE")
+	if !receiptProcessed {
+		epoch, created := receiptInfo.Created.UnixMicro(), consumer.Created.UnixMicro()
+		read("after apply with a lagging checkpoint", "INCOMPLETE", true)
+		setCheckpoint(epoch, created-1)
+		read("after apply with another consumer's checkpoint", "INCOMPLETE", true)
+		setCheckpoint(epoch-1, created)
+		read("after apply with another stream epoch's checkpoint", "INCOMPLETE", true)
+		setCheckpoint(epoch, created)
+	}
+	read("after apply and checkpoint", "WHOLE", false)
 }
 
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
