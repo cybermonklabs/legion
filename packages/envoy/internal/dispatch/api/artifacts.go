@@ -273,36 +273,28 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		s.WriteHandlerError(w, r, err)
 		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
-	refused := func(err error) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
-		_ = tx.Rollback(ctx)
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
 	var target core.ArtifactTarget
+	var locked model.Artifact
 	open := true
-	switch {
-	case artifact.IssueKey != nil:
-		target = core.ArtifactTarget{IssueKey: artifact.IssueKey}
-		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, core.LockedOwnerRead(tx), markWrite); err != nil {
-			return refused(err)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		switch {
+		case artifact.IssueKey != nil:
+			target = core.ArtifactTarget{IssueKey: artifact.IssueKey}
+			open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, core.LockedOwnerRead(tx), markWrite)
+		case artifact.Project != "":
+			target = core.ArtifactTarget{Project: artifact.Project}
+			if err = docs.LockProjectArtifacts(ctx, tx, artifact.Project); err == nil {
+				err = store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID))
+			}
 		}
-	case artifact.Project != "":
-		target = core.ArtifactTarget{Project: artifact.Project}
-		if err := docs.LockProjectArtifacts(ctx, tx, artifact.Project); err != nil {
-			return refused(err)
+		if err == nil {
+			locked, err = artifactWriteRow(ctx, tx, artifact.ID, markWrite)
 		}
-		if err := store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID)); err != nil {
-			return refused(err)
-		}
-	}
-	locked, err := artifactWriteRow(ctx, tx, artifact.ID, markWrite)
+		return err
+	})
 	if err != nil {
-		return refused(err)
+		s.WriteHandlerError(w, r, err)
+		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
 	return tx, locked, target, open, true
 }

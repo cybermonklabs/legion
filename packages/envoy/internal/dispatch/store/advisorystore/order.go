@@ -505,7 +505,6 @@ var Order = []string{
 	OwnerIssue.Name,
 	OwnerProject.Name,
 	IssueRank.Name,
-	ConditionalEditQueue.Name,
 	ProjectCopies.Name,
 	DecisionStep.Name,
 	DecisionRestore.Name,
