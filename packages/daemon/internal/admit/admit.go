@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -586,7 +587,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
 				return nil, nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
@@ -762,9 +763,13 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
+func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, observedSeq int64, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
+		return err
+	}
+	written, err := a.ownWriteSince(ctx, tx, key, observedSeq)
+	if err != nil || written {
 		return err
 	}
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
@@ -772,6 +777,18 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	}
 	pg.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
 	return nil
+}
+
+// ownWriteSince answers whether the daemon wrote a status of key after it read the issue at observedSeq
+// or later, and has not yet taken that write's event. A delivered handover finishes its outbox row
+// before its todo event arrives, and a listing or an event read before the write still shows the
+// person's label on triage: it must not queue the handover a second time.
+func (a *Admission) ownWriteSince(ctx context.Context, tx pgx.Tx, key string, observedSeq int64) (bool, error) {
+	askers, err := a.store.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(askers, func(asker record.OwnWriteAsker) bool { return asker.ReadingSeq >= observedSeq }), nil
 }
 
 type tickReading struct {
@@ -1244,7 +1261,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
-			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
+			return a.queuePersonHandover(ctx, tx, summary.Key, summary.Seq, "triage", "listing")
 		}
 		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)

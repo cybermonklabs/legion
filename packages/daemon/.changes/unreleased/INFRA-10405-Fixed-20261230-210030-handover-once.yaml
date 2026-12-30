@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The daemon queues a person's handover of a labelled root in `triage` once. Before, a listing or
+  label event that the daemon read before its handover write could queue a second handover after the
+  outbox wrote `todo` and before the daemon took the event of that write.
+time: 2026-12-30T21:00:30Z
+custom:
+    Issue: INFRA-10405
