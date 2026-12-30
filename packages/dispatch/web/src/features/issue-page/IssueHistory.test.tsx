@@ -3159,6 +3159,37 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
+  test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. stays plain text", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(
+      stepsOf([
+        stepRecord({ id: "recorded", session: "omp:recorded" }),
+        stepRecord({ attempt: 2, id: "dot", session: "." }),
+        stepRecord({ attempt: 3, id: "dots", session: ".." }),
+      ])
+    );
+    const agent = (id: string) => {
+      const field = runEntry(id).querySelector<HTMLElement>('[data-step-field="agent"] dd');
+      if (field === null) throw new Error(`run ${id} draws no agent`);
+      return field;
+    };
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() => expect(drawnRuns()).toHaveLength(3));
+      expect(
+        within(agent("recorded")).getByRole("link", { name: "legion-core-core-1-implementer" })
+      ).toHaveAttribute("href", "/agents/omp%3Arecorded/live");
+      for (const id of ["dot", "dots"]) {
+        expect(within(agent(id)).queryByRole("link"), `the agent of run ${id}`).toBeNull();
+        expect(agent(id).textContent).toBe("legion-core-core-1-implementer");
+      }
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  });
+
   test("T2: the handoff a run reports is drawn open in its entry", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(
