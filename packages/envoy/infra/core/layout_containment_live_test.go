@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,35 +32,45 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The containment render's Dispatch grant keeps its _INBOX.> subscribe, and a Dispatch client's
-// request through the cut's crossing gets its reply there.
-func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
+// The session step's render keeps the _INBOX.> subscribe of Dispatch's grant, and the request of a
+// Dispatch that has changed over gets its reply there through the crossing.
+func TestTheSessionRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepContainment)
+	l := natsLayout(t, natslayout.StepSession)
 	sides, added := storeSides(t, l, bus.Stream)
-	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
+	r := startStepRig(t, natslayout.StepSession, nil, "", added...)
 	text := r.hub.text(t, r.l)
 	_, rendered, ok := strings.Cut(text, "# "+rigDispatch+"\n")
 	require.True(t, ok)
 	line, _, _ := strings.Cut(rendered, "\n")
-	require.Contains(t, line, `"subscribe": {"allow": ["_INBOX.>"`, "the containment render's Dispatch grant lost its _INBOX.> subscribe")
+	require.Contains(t, line, `"subscribe": {"allow": ["_INBOX.>"`, "the session step's Dispatch grant lost its _INBOX.> subscribe")
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
+	dispatch := mustService(t, r.s.url, natsgrant.KindDispatch)
 	require.Equal(t, natslayout.ClientsAccount, r.s.account(t, dispatch.Conn))
 	got := answered(t, dispatch.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	require.Len(t, got, 1, "Dispatch's request got no reply on its inbox")
 	require.Contains(t, string(got[0].Data), `"config"`)
 }
 
-// At the containment cut Dispatch's user is in CLIENTS and every stream it uses is in another
-// account, so each answer to the outbox's own connection comes back as the response of a service
-// import. Each arrives under the outbox's inbox, where a watcher in CLIENTS sees it: a fast batch's
-// flow acknowledgements and its commit, a role forward's acknowledgement, and the five reads that
-// decide what the outbox sends.
-func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
+// Dispatch's outbox gets each answer from both places: from $G, beside every stream it uses, and
+// from CLIENTS, where each answer comes back as the response of a service import. Each arrives under
+// the outbox's inbox, where a watcher in its account sees it: a fast batch's flow acknowledgements
+// and its commit, a role forward's acknowledgement, and the five reads that decide what the outbox
+// sends.
+func TestDispatchsOutboxIsAnsweredOnItsInboxFromBothPlaces(t *testing.T) {
 	t.Parallel()
-	r := startOutboxInboxRig(t, nil)
+	for _, account := range []string{natslayout.GlobalAccount, natslayout.ClientsAccount} {
+		t.Run(natslayout.AccountWord(account), func(t *testing.T) {
+			t.Parallel()
+			outboxIsAnswered(t, account)
+		})
+	}
+}
+
+func outboxIsAnswered(t *testing.T, account string) {
+	t.Helper()
+	r := startOutboxInboxRig(t, account, nil)
 	const events = 200
 	topic, agent := "notifications.dispatch.issue.T-1.comment.created", "notifications.agent.s1"
 	answers, err := r.watcher.SubscribeSync(r.inbox + ".>")
@@ -94,7 +105,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 
 	items := make([]contracts.Envelope, events)
 	for i := range items {
-		id := fmt.Sprintf("containment-%03d", i)
+		id := fmt.Sprintf("outbox-%03d", i)
 		items[i] = contracts.Envelope{
 			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
 		}
@@ -152,7 +163,8 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 }
 
 // A push consumer on the notification stream that delivers to a subject under the outbox's inbox
-// reaches a subscription of the stream's own account and none in CLIENTS, where the outbox listens.
+// reaches a subscription of the stream's own account and none in CLIENTS, where the outbox listens
+// once it has changed over.
 // The control adds the stream import that would carry the inbox there, and the delivery arrives.
 func TestNoPushConsumerReachesDispatchsOutboxInbox(t *testing.T) {
 	t.Parallel()
@@ -168,7 +180,7 @@ func TestNoPushConsumerReachesDispatchsOutboxInbox(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := startOutboxInboxRig(t, row.mutate)
+			r := startOutboxInboxRig(t, natslayout.ClientsAccount, row.mutate)
 			deliver := r.inbox + ".push"
 			outside, err := r.watcher.SubscribeSync(deliver)
 			require.NoError(t, err)
@@ -201,11 +213,13 @@ type outboxInboxRig struct {
 	watcher          *rigClient
 }
 
-func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.Layout, inbox string)) *outboxInboxRig {
+func startOutboxInboxRig(t *testing.T, account string, mutate func(t *testing.T, l *natslayout.Layout, inbox string)) *outboxInboxRig {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
-	r := &outboxInboxRig{inbox: natsgrant.DispatchOutboxInbox(rigDispatch), seed: h.seeds[rigDispatch], sides: map[string]*rigClient{}}
+	r := &outboxInboxRig{inbox: natsgrant.DispatchOutboxInbox(rigDispatch), sides: map[string]*rigClient{}}
+	dispatch := todaySwitched(t, rigDispatch, core.KindDispatch, false)
+	dispatch.account = account
 	if mutate != nil {
 		mutate(t, &l, r.inbox)
 	}
@@ -216,11 +230,11 @@ func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.L
 	sides, added := storeSides(t, l, slices.Sorted(maps.Keys(subjects))...)
 	side := sides[bus.Stream]
 	side.grant.Subscribe = append(slices.Clone(side.grant.Subscribe), r.inbox+".>")
-	watcher := &rigStatic{name: "fixture-outbox-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
+	watcher := &rigStatic{name: "fixture-outbox-watcher", account: account, grant: natsgrant.Permissions{
 		Publish: []string{"layout.none"}, Subscribe: []string{r.inbox + ".>"},
 	}}
-	s := startRigServer(t, "layout-outbox-inbox", "", withStatic(t, h.text(t, l), append(added, watcher)...))
-	r.url = s.url
+	s := startRigServer(t, "layout-outbox-inbox", "", withStatic(t, h.text(t, l), append(added, watcher, dispatch)...))
+	r.url, r.seed = s.url, dispatch.seed
 	for stream, user := range sides {
 		r.sides[stream] = static(t, s.url, user.name, user.seed)
 		_, err := rigJetStream(t, r.sides[stream].Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
@@ -241,7 +255,7 @@ func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.L
 // removes it.
 func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepContainment)
+	l := natsLayout(t, natslayout.StepSession)
 	stores := l.StoreAccounts()
 	var added []*rigStatic
 	admins := map[string]*rigStatic{}
@@ -249,11 +263,11 @@ func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 		admins[a.Name] = &rigStatic{name: "layout-admin-" + strings.ToLower(a.Name), account: a.Name, grant: adminGrant}
 		added = append(added, admins[a.Name])
 	}
-	r := startStepRig(t, natslayout.StepContainment, nil, "held", added...)
+	r := startStepRig(t, natslayout.StepSession, nil, "held", added...)
 	sides := map[string]*rigClient{}
 	canaries := map[string]jetstream.Stream{}
 	for _, a := range stores {
-		word := strings.ToLower(a.Name)
+		word := natslayout.AccountWord(a.Name)
 		side := static(t, r.s.url, admins[a.Name].name, admins[a.Name].seed)
 		sides[a.Name] = side
 		canaries[a.Name] = createIn(t, side.Conn, "LAYOUT_CANARY_"+a.Name, "layout.canary."+word)
@@ -392,27 +406,27 @@ func accountNames(l natslayout.Layout) []string {
 	return names
 }
 
-// In a hold the census reads three servers started from the containment render: a connection in
-// CLIENTS, in CLICKHOUSE and in JETSTREAM, each on its own server, comes back in its account, and
+// In a hold the census reads three servers started from the session step's render: a connection in
+// CLIENTS, in CLICKHOUSE and in $G, each on its own server, comes back in its account, and
 // each declared account's graph is read; a KICK of a sacrificial connection is answered and closes
 // it. kick-outside-hold: released, the census user is refused; held, its LDM is refused.
 func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	c := startRigCluster(t, h.text(t, l))
 	callout := h.startCallout(t, c.urls(), "held")
 	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
 	require.NoError(t, err)
-	listener := static(t, c.servers[1].url, rigListener, h.seeds[rigListener])
+	listener := mustService(t, c.servers[1].url, natsgrant.KindListener)
 	clickHouse, err := callout.clickHouseClient(t, c.servers[2].url)
 	require.NoError(t, err)
-	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.JetStreamAccount)
+	operator, err := operatorUserIn(t, c.servers[0].url, natslayout.GlobalAccount)
 	require.NoError(t, err)
 	got := censusOf(t, census, c.names, accountNames(l))
 	require.Equal(t, natslayout.ClientsAccount, connectionOf(t, got, c.names[1], listener).Account)
 	require.Equal(t, natslayout.ClickHouseAccount, connectionOf(t, got, c.names[2], clickHouse).Account)
-	require.Equal(t, natslayout.JetStreamAccount, connectionOf(t, got, c.names[0], operator).Account)
+	require.Equal(t, natslayout.GlobalAccount, connectionOf(t, got, c.names[0], operator).Account)
 	for _, server := range c.names {
 		for _, account := range accountNames(l) {
 			require.True(t, slices.ContainsFunc(got.Accounts, func(g natscensus.AccountGraph) bool { return g.Server == server && g.Account == account }),
@@ -439,12 +453,11 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	})
 }
 
-// In a hold the census reads three servers started from the containment render: a connection in
-// CLIENTS and in each other declared account, each found in its account, and every declared
-// account read.
-func TestTheHoldCensusSeesEveryContainmentAccount(t *testing.T) {
+// In a hold the census reads three servers started from the session step's render: a connection in
+// $G and in each other declared account, each found in its account, and every declared account read.
+func TestTheHoldCensusSeesEveryDeclaredAccount(t *testing.T) {
 	t.Parallel()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	l := h.layout(t, nil)
 	var added []*rigStatic
 	for _, name := range accountNames(l) {
@@ -535,7 +548,7 @@ func streamInfoName(t *testing.T, data []byte) string {
 // through INTAKE's same-name imports; its publish of the deliveries' fence, which its grant allows,
 // draws the server's no-responders status and stores nothing. A client allowed every subject has
 // each of those publishes refused the same way from CLIENTS, from fan-out's account, and from
-// LEGACY, a store account that holds neither store: the exports reach INTAKE alone. CLIENTS's info
+// STORE, a store account that holds neither store: the exports reach INTAKE alone. CLIENTS's info
 // of either store draws no responders.
 func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 	t.Parallel()
@@ -559,7 +572,7 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 			others := []*rigStatic{
 				{name: "fixture-clients-everything", account: natslayout.ClientsAccount, grant: adminGrant},
 				{name: "fixture-fanout-everything", account: natslayout.FanoutAccount, grant: adminGrant},
-				{name: "fixture-legacy-everything", account: natslayout.LegacyAccount, grant: adminGrant},
+				{name: "fixture-store-everything", account: natslayout.StoreAccount, grant: adminGrant},
 			}
 			r := startStepRig(t, step, nil, "", slices.Concat(added, []*rigStatic{receiver}, others)...)
 			side := static(t, r.s.url, sides[deliveries].name, sides[deliveries].seed)
@@ -633,8 +646,8 @@ func accountStreams(t *testing.T, data []byte) int {
 // from the account that holds its store: each stored publish and put gets a PubAck that names its
 // stream and is stored, each direct get returns the stored value, each info names its stream or
 // durable with no error code, each pull for two messages returns both, and each acknowledgement
-// takes its message from the durable's num_ack_pending; its $JS.API.INFO is JETSTREAM's. A static
-// user in SERVING under the same grant gets no responders on each request of the input, so none of
+// takes its message from the durable's num_ack_pending; its $JS.API.INFO is the global account's. A
+// static user in SESSION under the same grant gets no responders on each request of the input, so none of
 // its publishes or puts gets a PubAck or stores anything, and its acknowledgement, judged while two
 // messages are pulled and unacknowledged, leaves num_ack_pending at two.
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
@@ -673,8 +686,8 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 
 			sides, added := storeSides(t, l, catchupStoreStreams()...)
 			catchup := &rigStatic{name: "fixture-catchup-store", account: natslayout.CatchupStoreAccount, grant: grant}
-			serving := &rigStatic{name: "fixture-catchup-serving", account: natslayout.ServingAccount, grant: grant}
-			r := startStepRig(t, step, &in, "", append(added, catchup, serving)...)
+			session := &rigStatic{name: "fixture-catchup-session", account: natslayout.SessionAccount, grant: grant}
+			r := startStepRig(t, step, &in, "", append(added, catchup, session)...)
 			conns := map[string]*natsgo.Conn{}
 			side := func(stream string) *natsgo.Conn {
 				admin := sides[stream]
@@ -712,18 +725,20 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				return counts
 			}
 			c := connectStatic(t, r.s.url, catchup)
-			sv := connectStatic(t, r.s.url, serving)
+			outside := connectStatic(t, r.s.url, session)
 
 			before := held()
 			for subject := range publishes {
-				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
+				requireNoRespondersTo(t, outside.Conn, subject, []byte("session"))
 			}
+			var calls []string
 			for _, call := range in.CatchupStorageCalls {
 				if strings.HasPrefix(call.Call, "$JS.API.") {
-					requireNoRespondersTo(t, sv.Conn, instance(call.Call), nil)
+					calls = append(calls, instance(call.Call))
 				}
 			}
-			require.Equal(t, before, held(), "a SERVING publish or put was stored")
+			requireNoStoreAnswers(t, outside.Conn, nil, calls...)
+			require.Equal(t, before, held(), "a publish or put of SESSION was stored")
 
 			for subject, stream := range publishes {
 				count := streamMsgs(t, streams[stream])
@@ -742,7 +757,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				require.NotContains(t, info, `"error"`, "the info of %s", stream)
 			}
 			own := accountStreams(t, []byte(answerOf(t, side(bus.Stream), "$JS.API.INFO", nil)))
-			require.Equal(t, own, accountStreams(t, []byte(answerOf(t, c.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not JETSTREAM's")
+			require.Equal(t, own, accountStreams(t, []byte(answerOf(t, c.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not the global account's")
 
 			for _, d := range catchupDurables {
 				consumer := d.stream + "." + d.name
@@ -767,9 +782,9 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 					require.Equal(t, 2, pending(), "%s's num_ack_pending after the pull", consumer)
 
 					for _, reply := range pulled {
-						requireNoRespondersTo(t, sv.Conn, reply, []byte("+ACK"))
+						requireNoRespondersTo(t, outside.Conn, reply, []byte("+ACK"))
 					}
-					require.Equal(t, 2, pending(), "a SERVING acknowledgement changed %s's num_ack_pending", consumer)
+					require.Equal(t, 2, pending(), "an acknowledgement of SESSION changed %s's num_ack_pending", consumer)
 
 					for k, reply := range pulled {
 						_, err := c.Request(reply, []byte("+ACK"), testwait.UntilGiveUp(t))

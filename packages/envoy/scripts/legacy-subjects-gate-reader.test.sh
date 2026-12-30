@@ -22,8 +22,8 @@ rows=(
   authorization-callout-private-before-timeout.golden
   authorization-callout-private.golden
   authorization-callout.golden
-  authorization-containment.golden
   authorization-no-callout-before-timeout.golden
+  authorization-session.golden
 )
 declare -A goldens=()
 for path; do
@@ -71,7 +71,7 @@ varied() {
 
 public='{"callout":true,"users":["example-hub","example-dispatch","example-daemon","example-sessions","example-auth"]}'
 private='{"callout":true,"users":["example-auth"]}'
-layout='{"error":{"line":3,"text":"accounts {","why":"comes before its authorization block"}}'
+session='{"callout":true,"users":["example-listener","example-listener-host","example-webhook","example-dispatch","example-host","example-daemon","example-edge","example-sessions","example-auth"]}'
 
 echo "case: the renders before the timeout line read as they read at the base"
 check "authorization-no-callout-before-timeout.golden reads its four users and no callout" \
@@ -96,9 +96,30 @@ check "authorization-callout-private.golden reads as authorization-callout-priva
   "$(auth_conf <"${goldens[authorization-callout-private-before-timeout.golden]}")" \
   "$(auth_conf <"${goldens[authorization-callout-private.golden]}")"
 
-echo "case: a layout render, which opens with accounts {, is refused as at the base"
-check "authorization-containment.golden is refused at its accounts block" \
-  "$layout" "$(reading <"${goldens[authorization-containment.golden]}")"
+echo "case: a render with accounts, which opens with accounts {, reads its users"
+check "authorization-session.golden reads its nine users and a callout" \
+  "$session" "$(reading <"${goldens[authorization-session.golden]}")"
+check "authorization-session.golden's listeners and Dispatch may publish a notification, and its sessions may not" \
+  '["example-listener","example-listener-host","example-webhook","example-dispatch","example-host","example-edge"]' \
+  "$(auth_conf <"${goldens[authorization-session.golden]}" | jq -c -L "$lib" 'include "legacy-subjects-gate-publishers"; [.users[] | select(.permissions | can_publish_notifications) | .name]')"
+check "authorization-session.golden with both tags reads as with its own" \
+  "$session" "$(varied authorization-session.golden 'server_tags: ["envoy-layout-session"]' \
+    'server_tags: ["envoy-private-projects", "envoy-layout-session"]' | reading)"
+
+echo "case: a render with accounts and a line that the rendering does not write is refused there"
+refused_line() { jq -r 'if .error then "\(.error.text // "") - \(.error.why)" else "read" end'; }
+check "authorization-session.golden with a user in \$G's entry is refused at its users list" \
+  '    users: [ { nkey: U } ] - is no line of an account as the rendering writes it, which names no user there' \
+  "$(varied authorization-session.golden '  "$G" {' '  "$G" {' '    users: [ { nkey: U } ]' | auth_conf | refused_line)"
+check "authorization-session.golden with an account under another name is refused there" \
+  '  "$SYS" { - is no account of its accounts block' \
+  "$(varied authorization-session.golden '  "$G" {' '  "$SYS" {' | auth_conf | refused_line)"
+check "authorization-session.golden with a line between its blocks is refused there" \
+  'system_account: "$SYS" - follows its accounts block' \
+  "$(varied authorization-session.golden 'authorization {' 'system_account: "$SYS"' 'authorization {' | auth_conf | refused_line)"
+check "authorization-session.golden without its tag is refused" \
+  ' - it declares accounts and no server_tags line names their step' \
+  "$(varied authorization-session.golden 'server_tags: ["envoy-layout-session"]' '' | auth_conf | refused_line)"
 
 echo "case: a callout render with another line in the timeout line's place is refused there"
 check "authorization-callout.golden with timeout: 3 is refused at line 21" \
@@ -117,14 +138,14 @@ check "authorization-no-callout-before-timeout.golden with timeout: 2 after its 
   "$(varied authorization-no-callout-before-timeout.golden '  ]' '  ]' '  timeout: 2' | reading)"
 
 echo "case: a private-projects callout render whose server_tags line names another tag or list is refused there"
-check "authorization-callout-private.golden tagged envoy-layout-containment is refused at line 19" \
-  '{"error":{"line":19,"text":"server_tags: [\"envoy-layout-containment\"]","why":"follows its authorization block"}}' \
+check "authorization-callout-private.golden tagged envoy-layout-session is refused at line 19" \
+  '{"error":{"line":19,"text":"server_tags: [\"envoy-layout-session\"]","why":"follows its authorization block"}}' \
   "$(varied authorization-callout-private.golden 'server_tags: ["envoy-private-projects"]' \
-    'server_tags: ["envoy-layout-containment"]' | reading)"
+    'server_tags: ["envoy-layout-session"]' | reading)"
 check "authorization-callout-private.golden tagged with a list of two is refused at line 19" \
-  '{"error":{"line":19,"text":"server_tags: [\"envoy-private-projects\", \"envoy-layout-containment\"]","why":"follows its authorization block"}}' \
+  '{"error":{"line":19,"text":"server_tags: [\"envoy-private-projects\", \"envoy-layout-session\"]","why":"follows its authorization block"}}' \
   "$(varied authorization-callout-private.golden 'server_tags: ["envoy-private-projects"]' \
-    'server_tags: ["envoy-private-projects", "envoy-layout-containment"]' | reading)"
+    'server_tags: ["envoy-private-projects", "envoy-layout-session"]' | reading)"
 
 [ "$failed" = 0 ] || exit 1
 echo "PASS: the legacy-subjects gate reads each render it is given and refuses each other line"
