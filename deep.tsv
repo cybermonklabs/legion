@@ -1,0 +1,360 @@
+READ AT	2026-12-29 13:46:05.745462+00
+SNAPSHOT	513277680:513284803:513277680,513284788
+COMMON	1002
+DOCS	1	t	0	0
+SHAPE	1	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	L <-> L <-> L & L & L & L <-> L <2> L & L & L <-> L <-> L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L <-> L & L & L <-> L <-> L <-> L <-> L & L & L & L & L & L <-> L <-> L <-> L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & !L & L & L & L & L & L & L & L & L <-> L <-> L <-> L <-> L <-> L & L & L & L & L <-> L <-> L <-> L & L	66	0.625 0.606 0.565 0.471 0.453 0.439 0.437 0.414 0.410 0.318 0.307 0.306 0.297 0.246 0.232 0.221 0.199 0.191 0.179 0.171 0.149 0.147 0.132 0.122 0.098 0.097 0.095 0.086 0.082 0.081 0.076 0.068 0.066 0.065 0.062 0.060 0.044 0.040 0.037 0.034 - - - - - - - - - - - - - - - - - - - - - - - - - -
+DOCS	2	t	0	0
+SHAPE	2	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	L <-> L & L & L & L & L & L & L & L & L & L & L & L <-> L <-> L & L & L & L & L & L & !L & L <-> L <-> L & L & L & L & L & !L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & !L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L <-> L <-> L <-> L & L & L & L & L <-> L & L <-> L <2> L <-> L <3> L <2> L <-> L <-> L <3> L <-> L <2> L <2> L <3> L <-> L <-> L	73	0.625 0.606 0.565 0.565 0.453 0.439 0.439 0.437 0.364 0.359 0.346 0.324 0.321 0.318 0.307 0.297 0.297 0.296 0.284 0.256 0.245 0.232 0.225 0.208 0.206 0.202 0.194 0.183 0.147 0.137 0.137 0.135 0.127 0.125 0.123 0.116 0.112 0.101 0.097 0.074 0.071 0.064 0.064 0.062 0.052 0.052 0.050 0.050 0.046 0.045 0.043 0.043 0.040 0.039 0.033 0.033 0.032 - - - - - - - - - - - - - - - -
+DOCS	3	t	0	0
+SHAPE	3	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & LL & L & LL & L & L & L & L & L & L & L & L & L	L & L & L & L <-> L <-> L <-> L <-> L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L <-> L <-> L <-> L & L & L <-> L <-> LL <-> L <-> LL & L & L & L & L & L & L & L & L & L	55	0.453 0.439 0.437 0.395 0.353 0.326 0.318 0.306 0.276 0.270 0.265 0.226 0.214 0.213 0.208 0.199 0.170 0.161 0.160 0.149 0.137 0.125 0.109 0.105 0.096 0.092 0.092 0.090 0.080 0.080 0.069 0.054 0.042 0.038 0.036 - - - - - - - - - - - - - - - - - - - -
+DOCS	4	t	0	0
+SHAPE	4	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L <-> L <-> L <-> L <-> L & L & L & L & L & L & L & L & L <-> L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	69	0.603 0.477 0.439 0.396 0.391 0.372 0.370 0.359 0.327 0.306 0.297 0.296 0.293 0.279 0.272 0.245 0.226 0.223 0.221 0.214 0.210 0.208 0.208 0.207 0.192 0.191 0.186 0.182 0.178 0.175 0.171 0.151 0.149 0.149 0.137 0.124 0.124 0.116 0.116 0.105 0.095 0.095 0.094 0.092 0.092 0.088 0.084 0.082 0.079 0.078 0.070 0.066 0.066 0.059 0.057 0.050 0.042 0.033 - - - - - - - - - - -
+DOCS	5	t	0	0
+SHAPE	5	L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	L & L & L & L <-> L & L & L & L & L <-> L <-> L <-> L & L & L & L <-> L <-> L <-> L <-> L <2> L <-> L <3> L <-> L <-> L & L <-> L <-> L & L & L & L & L & L & L & L & L & L <-> L <-> L <-> L <-> L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L & L	57	0.625 0.565 0.565 0.453 0.437 0.412 0.396 0.395 0.364 0.337 0.297 0.293 0.284 0.276 0.222 0.213 0.211 0.199 0.182 0.178 0.161 0.156 0.151 0.140 0.129 0.124 0.120 0.116 0.116 0.111 0.111 0.108 0.104 0.097 0.095 0.088 0.085 0.084 0.076 0.073 0.067 0.064 0.048 0.048 0.041 0.036 - - - - - - - - - - -
+DOCS	6	t	1628	1433
+SHAPE	6	L & L & L	L & L <-> L	3	0.437 0.160 -
+DOCS	7	t	17772	12830
+SHAPE	7	L | L & L	L | L <-> L	3	0.202 - -
+DOCS	8	t	1	1
+SHAPE	8	L & L & L | L | L	L <-> L <-> L | L | L	5	0.086 - - - -
+DOCS	9	t	18423	0
+SHAPE	9	L & L & L & L | L & L & L & L & L & L	L <2> L <-> L <2> L | L <-> L <2> L <2> L <3> L <2> L	9	0.606 0.432 0.393 0.337 0.170 0.147 0.124 0.109 -
+DOCS	10	t	3569	5
+SHAPE	10	L & L | L & L & L	L <-> L | L <-> L <-> L	5	0.079 0.043 0.039 - -
+DOCS	11	t	1628	1433
+SHAPE	11	L & L & L	L <-> L & L	3	0.437 0.160 -
+DOCS	12	t	10301	32
+SHAPE	12	L & L | L & L	L <-> L | L <-> L	3	0.105 0.105 0.050
+DOCS	13	t	8892	107
+SHAPE	13	L & L | L & L | L & L & L & L	L <-> L | L <-> L | L <-> L <-> L <-> L	8	0.200 0.103 0.092 0.087 0.064 0.034 - -
+DOCS	14	t	10882	126
+SHAPE	14	L & L | L & L | L & L & L	L <-> L | L <-> L | L <-> L <-> L	7	0.432 0.137 0.066 0.060 0.037 0.035 -
+DOCS	15	t	0	0
+SHAPE	15	L & L & L & L & L & L	L <-> L <-> L <-> L <-> L <-> L	6	0.041 - - - - -
+DOCS	16	t	6	6
+SHAPE	16	L & L & L & L	L & L <-> L <-> L	4	0.229 0.210 - -
+DOCS	17	t	8	5
+SHAPE	17	L & L & L	L & L <-> L	3	0.477 - -
+DOCS	18	t	4	3
+SHAPE	18	L & L & L & L & L	L & L <-> L <-> L <-> L	5	0.229 0.135 0.092 - -
+DOCS	19	t	7	7
+SHAPE	19	L	L	1	-
+DOCS	20	t	14	14
+SHAPE	20	L & L	L & L	2	- -
+DOCS	21	t	9916	30
+SHAPE	21	L & L | L & L & L & L	L <-> L | L <-> L <3> L <-> L	5	0.432 0.191 0.182 0.060 -
+DOCS	22	t	717	87
+SHAPE	22	L & L | L & L | L & L & L	L <-> L | L <-> L | L <-> L <-> L	5	0.324 0.036 - - -
+DOCS	23	t	13	0
+SHAPE	23	L | L & L & L & L	L | L <-> L <-> L <-> L	5	0.222 0.186 0.062 - -
+DOCS	24	t	65889	58248
+SHAPE	24	L & L | L	L <2> L | L	3	0.270 0.191 0.103
+DOCS	25	t	148	2
+SHAPE	25	L & L & L & L	L <-> L & L <-> L	4	0.437 0.053 - -
+DOCS	26	t	18387	32
+SHAPE	26	L & L	L <-> L	2	0.353 0.064
+DOCS	27	t	24	21
+SHAPE	27	L & L & L & L	L <-> L <-> L <-> L	4	0.606 0.229 0.109 -
+DOCS	28	t	4947	71
+SHAPE	28	L & L	L <-> L	2	0.393 -
+DOCS	29	t	45615	217
+SHAPE	29	L & L & L | L & L & L	L <-> L <-> L | L <-> L <-> L	4	0.471 0.284 0.182 0.169
+DOCS	30	t	652	16
+SHAPE	30	L & L	L <-> L	2	0.250 -
+DOCS	31	t	50150	5
+SHAPE	31	L & L & L	L <-> L <2> L	3	0.447 0.372 0.302
+DOCS	32	t	37374	796
+SHAPE	32	L & L	L <-> L	2	0.208 0.179
+DOCS	33	t	14216	139
+SHAPE	33	L & L	L <-> L	2	0.179 0.035
+DOCS	34	t	15482	153
+SHAPE	34	L & L | L & L	L <-> L | L <-> L	4	0.179 0.037 0.035 -
+DOCS	35	t	56430	421
+SHAPE	35	L & L & L & L | L & L & L | L & L | L & L	L <-> L <-> L <-> L | L <3> L <2> L | L <-> L | L <-> L	11	0.625 0.432 0.346 0.232 0.229 0.169 0.118 0.111 0.039 - -
+DOCS	36	t	1611	605
+SHAPE	36	L & L | L & L	L <-> L | L <2> L	4	0.437 - - -
+DOCS	37	t	55	2
+SHAPE	37	L & L & L & L & L	L <-> L <-> L & L <-> L	5	0.346 0.207 0.137 0.105 -
+DOCS	38	t	8	0
+SHAPE	38	L & L & L & L & L	L <-> L & L <-> L <-> L	5	0.112 0.050 0.050 0.043 -
+DOCS	39	t	20	20
+SHAPE	39	L & L	L & L	2	0.031 -
+DOCS	40	t	1843	31
+SHAPE	40	L & L & L & L	L <-> L & L <-> L	4	0.127 0.065 0.056 -
+DOCS	41	t	15	1
+SHAPE	41	L & L & L & L	L <-> L <-> L <-> L	4	0.162 0.031 - -
+DOCS	42	t	413	9
+SHAPE	42	L & L & L & L & L	L <-> L <-> L & L <-> L	5	0.212 0.188 0.171 0.034 -
+DOCS	43	t	2315	75
+SHAPE	43	L & L | L & L	L <2> L | L <-> L	3	0.037 - -
+DOCS	44	t	287	21
+SHAPE	44	L | L & L & L & L	L | L <-> L <2> L <-> L	5	0.182 0.124 - - -
+DOCS	45	t	8	8
+SHAPE	45	L & L & L	L & L & L	3	0.214 0.073 -
+DOCS	46	t	320	0
+SHAPE	46	L & L & L & L & L	L <-> L <-> L & L <-> L	5	0.212 0.171 0.106 0.055 -
+DOCS	47	t	10	10
+SHAPE	47	L & L & L & L	L & L & L & L	4	0.127 0.062 0.032 -
+DOCS	48	t	2078	40
+SHAPE	48	L & L & L | L | L & L & L & L | L & L & L & L & L & L | L & L & L & L	L <-> L <-> L | L | L <-> L <2> L <-> L | L <-> L <-> L <-> L <-> L <-> L | L <-> L <-> L <-> L	18	0.453 0.353 0.346 0.171 0.098 0.097 0.085 0.062 0.049 0.044 0.044 0.033 - - - - - -
+DOCS	49	t	3790	3783
+SHAPE	49	L & L | L & L	L & L | L <-> L	3	0.050 0.035 -
+DOCS	50	t	76	59
+SHAPE	50	L & L & L & L & L & L & L	L <-> L <-> L <-> L <-> L <-> L <-> L	7	- - - - - - -
+DOCS	51	t	0	0
+SHAPE	51	L | L | L | L | L | L	L | L | L | L | L | L	6	- - - - - -
+DOCS	52	t	29	29
+SHAPE	52	L & L	L & L	2	0.107 -
+DOCS	53	t	360	3
+SHAPE	53	L & L & L	L <-> L & L	3	0.050 - -
+DOCS	54	t	464	52
+SHAPE	54	L & L & L	L <-> L & L	3	0.162 0.127 -
+DOCS	55	t	5261	11
+SHAPE	55	L & L & L & L	L <-> L & L <-> L	3	0.565 0.056 0.046
+DOCS	56	t	4	4
+SHAPE	56	L & L	L & L	2	0.046 -
+DOCS	57	t	522	33
+SHAPE	57	L & L & L	L <-> L & L	3	0.046 - -
+DOCS	58	t	446	5
+SHAPE	58	L & L & L & L	L <-> L & L <-> L	4	0.437 0.276 - -
+DOCS	59	t	282	262
+SHAPE	59	L & L	L <-> L	2	0.437 -
+DOCS	60	t	2647	2463
+SHAPE	60	L & L	L <-> L	2	0.437 -
+DOCS	61	t	28037	169
+SHAPE	61	L & L | L & L | L & L	L <-> L | L <-> L | L <-> L	5	0.170 0.123 0.059 0.047 0.032
+DOCS	62	t	19	1
+SHAPE	62	L & L	L <-> L & !L & !L & !L & !L & !L & !L & !L	9	0.245 0.078 0.076 0.038 - - - - -
+DOCS	63	t	10	0
+SHAPE	63	L & L & L & L	L <-> L <-> L <-> L & !L & !L & !L & !L & !L & !L & !L	11	0.245 0.204 0.078 0.076 0.038 - - - - - -
+DOCS	64	t	788	19
+SHAPE	64	L & L & L & L | L & L | L & L & L | L & L	L <-> L <-> L <-> L | L <-> L | L & L <-> L | L & L	8	0.447 - - - - - - -
+DOCS	65	t	429	427
+SHAPE	65	L & L & L & L & L | L & L | L & L & L	L & L <-> L <-> L & L | L & L | L & L & L	9	0.439 0.214 0.051 - - - - - -
+DOCS	66	t	258	257
+SHAPE	66	L & L & L | L & L & L | L & L & L & L	L <-> L & L | L & L & L | L & L <-> L <-> L	8	0.182 0.179 0.158 - - - - -
+DOCS	67	t	36	2
+SHAPE	67	L & L & L & L & L | L & L & L & L & L	L <-> L <-> L <-> L & L | L <-> L <3> L <-> L & L	9	0.447 0.414 0.391 0.158 - - - - -
+DOCS	68	t	109	3
+SHAPE	68	L & L & L | L & L & L & L | L & L & L & L	L <-> L & L | L <-> L <-> L & L | L & L <-> L <-> L & !L & !L & !L & !L & !L	14	0.204 0.158 0.078 0.076 0.044 - - - - - - - - -
+DOCS	69	t	20	18
+SHAPE	69	L & L & L & L | L & L & L & L | L & L & L & L & L	L <-> L <-> L & L | L <-> L <-> L & L | L & L <-> L <-> L <-> L	9	0.606 0.182 0.158 - - - - - -
+DOCS	70	t	12	1
+SHAPE	70	L & L & L & L & L & L & L & L | L & L & L & L | L & L & L	L <-> L <-> L <-> L <-> L <-> L & L <-> L | L & L <-> L & L | L & L <-> L & !L & !L & !L & !L & !L	18	0.204 0.188 0.078 0.076 0.047 - - - - - - - - - - - - -
+DOCS	71	t	382	382
+SHAPE	71	L & L | L & L & L | L & L & L	L & L | L & L & L | L & L & L	6	0.447 0.161 - - - -
+DOCS	72	t	7	2
+SHAPE	72	L & L & L	L & L & L & !L & !L & !L & !L & !L	8	0.078 0.076 - - - - - -
+DOCS	73	t	1	0
+SHAPE	73	L & L & L & L	L <-> L <-> L <-> L & !L & !L & !L & !L & !L & !L & !L	11	0.245 0.204 0.078 0.076 0.038 - - - - - -
+DOCS	74	t	5059	5059
+SHAPE	74	L & L & L	L & L & L	3	0.318 0.154 0.038
+DOCS	75	t	21783	321
+SHAPE	75	L & L | L & L	L <-> L | L <2> L	3	0.176 0.101 -
+DOCS	76	t	369	369
+SHAPE	76	L & L	L & L	2	0.056 -
+DOCS	77	t	13814	108
+SHAPE	77	L & L | L & L | L & L & L & L | L & L	L <-> L | L <-> L | L <-> L <-> L <-> L | L <-> L	10	0.168 0.124 0.123 0.119 0.071 0.061 0.047 0.044 - -
+DOCS	78	t	8723	100
+SHAPE	78	L | L & L & L | L & L	L | L <-> L <-> L | L <-> L	6	0.277 0.123 0.058 0.054 - -
+DOCS	79	t	25	25
+SHAPE	79	L	L	1	-
+DOCS	80	t	331	0
+SHAPE	80	L & L & L & L	L <-> L & L <-> L	4	0.072 0.065 0.035 -
+DOCS	81	t	7524	107
+SHAPE	81	L & L | L & L | L & L & L & L & L	L <-> L | L <-> L | L <-> L <-> L <-> L <-> L	9	0.192 0.178 0.154 0.086 0.085 0.067 - - -
+DOCS	82	t	0	0
+SHAPE	82	L & L	L & L	2	- -
+DOCS	83	t	7	7
+SHAPE	83	L & L & L & L	L <-> L <-> L & L	4	0.214 - - -
+DOCS	84	t	2203	2203
+SHAPE	84	L & L & L	L & L & L	3	0.214 0.097 -
+DOCS	85	t	80231	80231
+SHAPE	85	L	L	1	0.243
+DOCS	86	t	29908	29908
+SHAPE	86	L & L	L & L	2	0.191 0.137
+DOCS	87	t	1096	1096
+SHAPE	87	L & L	L & L	2	0.057 -
+DOCS	88	t	5188	475
+SHAPE	88	L & L & L	L <-> L & L	3	0.214 0.045 0.033
+DOCS	89	t	26	25
+SHAPE	89	L & L & L & L & L	L <-> L <-> L <-> L & L	5	0.214 0.037 - - -
+DOCS	90	t	62	6
+SHAPE	90	L & L & L	L <-> L <-> L	3	- - -
+DOCS	91	t	22	19
+SHAPE	91	L & L & L & L	L <-> L <-> L & L	4	0.214 0.097 - -
+DOCS	92	t	2535	2535
+SHAPE	92	L & L	L & L	2	0.090 -
+DOCS	93	t	662	551
+SHAPE	93	L & L	L <-> L	2	0.437 -
+DOCS	94	t	10854	53
+SHAPE	94	L & L & L | L & L | L & L & L | L	L <-> L <-> L | L <-> L | L <-> L <-> L | L	9	0.603 0.127 0.085 0.048 0.046 - - - -
+DOCS	95	t	1	1
+SHAPE	95	L | L	L | L	2	- -
+DOCS	96	t	16804	16804
+SHAPE	96	L & L & L | L & L	L & L & L | L & L	5	0.245 0.170 0.123 0.119 -
+DOCS	97	t	0	0
+SHAPE	97	L & L & L & L	L <-> L <-> L & L	4	0.099 0.050 - -
+DOCS	98	t	2961	44
+SHAPE	98	L & L & L | L & L & L	L & L <-> L | L <-> L <-> L	6	0.171 0.103 0.099 0.038 - -
+DOCS	99	t	0	0
+SHAPE	99	L & L & L	L <-> L & L	3	0.161 - -
+DOCS	100	t	20	20
+SHAPE	100	L & L & L	L & L & L	3	0.128 0.120 -
+DOCS	101	t	0	0
+SHAPE	101	L	L	1	-
+DOCS	102	t	13509	244
+SHAPE	102	L & L | L & L	L <-> L | L <-> L	4	0.245 0.067 0.031 -
+DOCS	103	t	5841	492
+SHAPE	103	L & L | L & L	L <-> L | L <-> L	4	0.437 0.091 0.037 -
+DOCS	104	t	24017	1076
+SHAPE	104	L & L | L & L & L	L <-> L | L <-> L <-> L	3	0.192 0.170 0.066
+DOCS	105	t	30	3
+SHAPE	105	L & L & L	L & L <-> L	3	0.279 0.072 -
+DOCS	106	t	17853	50
+SHAPE	106	L & L	L <-> L	2	0.123 0.105
+DOCS	107	t	13798	702
+SHAPE	107	L & L & L	L <-> L & L	3	0.192 0.170 0.135
+DOCS	108	t	7	3
+SHAPE	108	L & L & L & L & L	L <-> L <-> L <-> L & L	5	0.565 0.395 0.107 - -
+DOCS	109	t	21894	472
+SHAPE	109	L & L	L <-> L	2	0.625 0.070
+DOCS	110	t	9678	11
+SHAPE	110	L & L & L & L | L & L	L <-> L <-> L <-> L | L <-> L	6	0.243 0.154 0.123 0.090 0.077 -
+DOCS	111	t	50181	1822
+SHAPE	111	L & L & L | L & L	L <-> L <2> L | L <3> L	5	0.439 0.167 0.160 0.096 -
+DOCS	112	t	354	133
+SHAPE	112	L & L	L <-> L	2	0.214 -
+DOCS	113	t	6639	95
+SHAPE	113	L & L | L & L | L & L	L <-> L | L <-> L | L <-> L	6	0.192 0.160 0.045 0.036 - -
+DOCS	114	t	11260	11260
+SHAPE	114	L & L | L & L & L	L & L | L & L & L	4	0.453 0.337 0.048 -
+DOCS	115	t	1	0
+SHAPE	115	L & L & L & L & L & L	L <-> L <-> L <-> L <-> L & L	6	0.211 0.100 0.071 - - -
+DOCS	116	t	41	11
+SHAPE	116	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	117	t	41	11
+SHAPE	117	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	118	t	41	11
+SHAPE	118	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	119	t	41	11
+SHAPE	119	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	120	t	41	11
+SHAPE	120	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	121	t	41	11
+SHAPE	121	L & L & L & L	L <-> L <-> L <-> L	4	0.439 0.359 - -
+DOCS	122	t	24	2
+SHAPE	122	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	123	t	24	2
+SHAPE	123	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	124	t	24	2
+SHAPE	124	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	125	t	24	2
+SHAPE	125	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	126	t	24	2
+SHAPE	126	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	127	t	24	2
+SHAPE	127	L & L & L	L <-> L <-> L	3	0.439 - -
+DOCS	128	t	89	19
+SHAPE	128	L & L	L <-> L	2	0.439 -
+DOCS	129	t	89	19
+SHAPE	129	L & L	L <-> L	2	0.439 -
+DOCS	130	t	89	19
+SHAPE	130	L & L	L <-> L	2	0.439 -
+DOCS	131	t	89	19
+SHAPE	131	L & L	L <-> L	2	0.439 -
+DOCS	132	t	89	19
+SHAPE	132	L & L	L <-> L	2	0.439 -
+DOCS	133	t	89	19
+SHAPE	133	L & L	L <-> L	2	0.439 -
+DOCS	134	t	15621	140
+SHAPE	134	L & L	L <-> L	2	0.439 0.048
+DOCS	135	t	600	600
+SHAPE	135	L & L & L & L & L & L & L & L & L	L & L & L & L & L & L & L & L & L	8	0.565 0.439 0.439 0.192 0.127 0.118 0.033 0.032
+DOCS	136	t	9743	9743
+SHAPE	136	L & L & L	L & L & L	3	0.267 0.161 0.038
+DOCS	137	t	93	10
+SHAPE	137	L & L & L	L <-> L & L	3	0.439 0.068 -
+DOCS	138	t	144	21
+SHAPE	138	L & L & L	L <-> L & L	3	0.439 0.353 -
+DOCS	139	t	2	2
+SHAPE	139	L & L	L & L	2	0.353 -
+DOCS	140	t	2	2
+SHAPE	140	L & L	L & L	2	0.068 -
+DOCS	141	t	92	2
+SHAPE	141	L & L & L	L <-> L <-> L	3	0.439 0.178 -
+DOCS	142	t	104	4
+SHAPE	142	L & L & L	L <-> L & L	3	0.353 0.127 -
+DOCS	143	t	39	29
+SHAPE	143	L & L & L & L & L	L <-> L & L & L & L	5	0.192 0.060 0.059 0.037 -
+DOCS	144	t	126	68
+SHAPE	144	L & L & L	L <-> L & L	3	0.044 - -
+DOCS	145	t	126	68
+SHAPE	145	L & L & L	L <-> L & L	3	0.044 - -
+DOCS	146	t	126	68
+SHAPE	146	L & L & L	L <-> L & L	3	0.044 - -
+DOCS	147	t	126	68
+SHAPE	147	L & L & L	L <-> L & L	3	0.044 - -
+DOCS	148	t	247	139
+SHAPE	148	L & L & L & L & L & L & L & L & L	L & L & L <-> L <-> L & L & L <-> L <-> L	8	0.439 0.437 0.302 0.204 0.056 0.032 - -
+DOCS	149	t	22	22
+SHAPE	149	L	L	1	-
+DOCS	150	t	27938	27938
+SHAPE	150	L & L	L & L	2	0.279 0.099
+DOCS	151	t	22	22
+SHAPE	151	L	L	1	-
+DOCS	152	t	22	22
+SHAPE	152	L	L	1	-
+DOCS	153	t	22	22
+SHAPE	153	L	L	1	-
+DOCS	154	t	22	22
+SHAPE	154	L	L	1	-
+DOCS	155	t	22	22
+SHAPE	155	L	L	1	-
+DOCS	156	t	22	22
+SHAPE	156	L	L	1	-
+DOCS	157	t	22	22
+SHAPE	157	L	L	1	-
+DOCS	158	t	22	22
+SHAPE	158	L	L	1	-
+DOCS	159	t	39	39
+SHAPE	159	L	L	1	-
+DOCS	160	t	39	39
+SHAPE	160	L	L	1	-
+DOCS	161	t	39	39
+SHAPE	161	L	L	1	-
+DOCS	162	t	39	39
+SHAPE	162	L	L	1	-
+DOCS	163	t	39	39
+SHAPE	163	L	L	1	-
+DOCS	164	t	39	39
+SHAPE	164	L	L	1	-
+DOCS	165	t	39	39
+SHAPE	165	L	L	1	-
+DOCS	166	t	39	39
+SHAPE	166	L	L	1	-
+CUT	24	2026-12-26 02:14:31+00		1	f
+SCOPED	24	ask	475	475
+SCOPED	24	comment	21227	21227
+SCOPED	24	issue	1282	1282
+SCOPED	24	message	1135	1135
+SCOPED	24	document	6302	6302
+SCOPED	24	documents_changed_since	115	60
+CUT	29	2026-12-26 04:49:29+00	{ask}	0	f
+SCOPED	29	ask	5	5
+SCOPED	29	document	0	0
+SCOPED	29	documents_changed_since	0	0
+CUT	35	2026-12-26 06:51:00+00		1	f
+SCOPED	35	ask	5	5
+SCOPED	35	comment	156	156
+SCOPED	35	issue	18	18
+SCOPED	35	message	6	6
+SCOPED	35	document	249	249
+SCOPED	35	documents_changed_since	1325	18
+CUT	60	2026-12-26 10:57:24+00		0	f
+SCOPED	60	ask	167	167
+SCOPED	60	comment	14351	14351
+SCOPED	60	issue	484	484
+SCOPED	60	message	207	207
+SCOPED	60	document	1888	1888
+SCOPED	60	documents_changed_since	1674	239

@@ -1,0 +1,150 @@
+autovacuum_worker_slots	16	
+autovacuum_work_mem	-1	kB
+backend_flush_after	0	8kB
+bgwriter_delay	50	ms
+bgwriter_flush_after	64	8kB
+bgwriter_lru_maxpages	200	
+bgwriter_lru_multiplier	2	
+block_size	8192	
+checkpoint_completion_target	0.9	
+checkpoint_flush_after	32	8kB
+checkpoint_timeout	300	s
+checkpoint_warning	30	s
+commit_delay	0	
+commit_siblings	5	
+commit_timestamp_buffers	1024	8kB
+compute_query_id	auto	
+constraint_exclusion	partition	
+cpu_index_tuple_cost	0.005	
+cpu_operator_cost	0.0025	
+cpu_tuple_cost	0.01	
+cursor_tuple_fraction	0.1	
+data_checksums	on	
+debug_io_direct		
+debug_parallel_query	off	
+default_statistics_target	100	
+default_text_search_config	pg_catalog.english	
+default_toast_compression	pglz	
+effective_cache_size	10728889	8kB
+effective_io_concurrency	16	
+enable_async_append	on	
+enable_bitmapscan	on	
+enable_distinct_reordering	on	
+enable_gathermerge	on	
+enable_group_by_reordering	on	
+enable_hashagg	on	
+enable_hashjoin	on	
+enable_incremental_sort	on	
+enable_indexonlyscan	on	
+enable_indexscan	on	
+enable_material	on	
+enable_memoize	on	
+enable_mergejoin	on	
+enable_nestloop	on	
+enable_parallel_append	on	
+enable_parallel_hash	on	
+enable_partition_pruning	on	
+enable_partitionwise_aggregate	off	
+enable_partitionwise_join	off	
+enable_presorted_aggregate	on	
+enable_self_join_elimination	on	
+enable_seqscan	on	
+enable_sort	on	
+enable_tidscan	on	
+from_collapse_limit	8	
+fsync	on	
+full_page_writes	on	
+geqo	on	
+geqo_effort	5	
+geqo_generations	0	
+geqo_pool_size	0	
+geqo_seed	0	
+geqo_selection_bias	2	
+geqo_threshold	12	
+hash_mem_multiplier	2	
+huge_pages	try	
+huge_page_size	0	kB
+huge_pages_status	on	
+io_combine_limit	16	8kB
+io_max_combine_limit	16	8kB
+io_max_concurrency	64	
+io_method	worker	
+io_workers	3	
+jit	on	
+jit_above_cost	100000	
+jit_debugging_support	off	
+jit_dump_bitcode	off	
+jit_expressions	on	
+jit_inline_above_cost	500000	
+jit_optimize_above_cost	500000	
+jit_profiling_support	off	
+jit_tuple_deforming	on	
+join_collapse_limit	8	
+local_preload_libraries		
+logical_decoding_work_mem	65536	kB
+maintenance_work_mem	65536	kB
+max_connections	2000	
+max_parallel_apply_workers_per_subscription	2	
+max_parallel_maintenance_workers	2	
+max_parallel_workers	8	
+max_parallel_workers_per_gather	2	
+max_wal_senders	10	
+max_wal_size	8192	MB
+max_worker_processes	8	
+min_parallel_index_scan_size	64	8kB
+min_parallel_table_scan_size	1024	8kB
+parallel_leader_participation	on	
+parallel_setup_cost	1000	
+parallel_tuple_cost	0.1	
+pg_textsearch.allow_rls	on	
+pg_textsearch.background_compaction_schedule	*/5 * * * *	
+pg_textsearch.bulk_load_threshold	100000	
+pg_textsearch.compress_segments	off	
+pg_textsearch.debug_segment_graph_snapshot_pause_before_lock_ms	0	
+pg_textsearch.debug_segment_graph_snapshot_pause_before_unlock_ms	0	
+pg_textsearch.debug_segment_graph_snapshot_pause_ms	0	
+pg_textsearch.default_limit	1000	
+pg_textsearch.filtered_seed	on	
+pg_textsearch.filtered_seed_margin	3	
+pg_textsearch.library_version	1.5.1	
+pg_textsearch.log_bmw_stats	off	
+pg_textsearch.log_cache_state	off	
+pg_textsearch.log_scores	off	
+pg_textsearch.max_segment_size	4095	MB
+pg_textsearch.memory_limit	2097152	kB
+pg_textsearch.memtable_cache_enabled	on	
+pg_textsearch.memtable_pages_threshold	64	
+pg_textsearch.segments_per_level	8	
+plan_cache_mode	auto	
+random_page_cost	4	
+recursive_worktable_factor	10	
+seq_page_cost	1	
+shared_buffers	8940672	8kB
+stats_fetch_consistency	cache	
+synchronous_commit	on	
+temp_buffers	1024	8kB
+track_activities	on	
+track_activity_query_size	1024	B
+track_cost_delay_timing	off	
+track_counts	on	
+track_functions	none	
+track_io_timing	on	
+track_lockwait_timing	on	
+track_wal_io_timing	off	
+vacuum_buffer_usage_limit	2048	kB
+vacuum_cost_delay	0	ms
+vacuum_cost_limit	200	
+vacuum_cost_page_dirty	20	
+vacuum_cost_page_hit	1	
+vacuum_cost_page_miss	2	
+vacuum_failsafe_age	1600000000	
+vacuum_freeze_min_age	50000000	
+vacuum_freeze_table_age	150000000	
+vacuum_max_eager_freeze_failure_rate	0.03	
+vacuum_multixact_failsafe_age	1600000000	
+vacuum_multixact_freeze_min_age	5000000	
+vacuum_multixact_freeze_table_age	150000000	
+vacuum_truncate	on	
+wal_buffers	8192	8kB
+wal_compression	lz4	
+work_mem	4096	kB
