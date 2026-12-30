@@ -205,6 +205,9 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// DocumentPointerBroken is a document holding a block whose pointer to another node breaks a
+	// rule, such as a plan_task that needs an issue and names no role.
+	DocumentPointerBroken = Condition{"document's block pointer breaks a rule"}
 )
 
 var (

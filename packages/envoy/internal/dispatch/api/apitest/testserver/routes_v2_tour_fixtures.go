@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -55,6 +56,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	DocumentsDown               *atomic.Bool
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -139,6 +141,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
+	documentsDown := &atomic.Bool{}
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
@@ -163,7 +166,10 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
-		Files:                    filestest.NewMemory(),
+		DocsTestOptions: apitest.DocsTestOptions{Persistence: func(database *store.Store) docs.VersionedStore {
+			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
+		}},
+		Files: filestest.NewMemory(),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
@@ -176,6 +182,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		RewriteModel:   stand,
 		Statements:     statements,
 		RouteRequests:  requests,
+		DocumentsDown:  documentsDown,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)

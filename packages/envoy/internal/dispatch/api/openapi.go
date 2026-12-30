@@ -37,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1016,13 +1017,13 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 }
 
 func bodyNamesWriter(body core.RequestBodyForAPI) bool {
-	actor := reflect.TypeFor[*model.Actor]()
+	actors := []reflect.Type{reflect.TypeFor[*model.Actor](), reflect.TypeFor[*issues.Actor]()}
 	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
 		if typ.Kind() != reflect.Struct {
 			return false
 		}
 		field, found := typ.FieldByName("Actor")
-		return found && field.Type == actor
+		return found && slices.Contains(actors, field.Type)
 	})
 }
 

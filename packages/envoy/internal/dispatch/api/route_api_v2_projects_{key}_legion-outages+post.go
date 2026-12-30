@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
 		Replay:    core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
@@ -42,11 +42,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.LegionOutageEndedAgain, Code: apicode.IssueClosed},
 			{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			core.DocumentPastSizeBoundRefusal, core.DocumentNewerContentRefusal, core.DocumentServiceDownRefusal,
+			core.DocumentPastSizeBoundRefusal,
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
-		}...),
+		}...)...),
 	}
 })

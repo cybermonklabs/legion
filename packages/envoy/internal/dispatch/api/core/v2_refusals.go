@@ -46,7 +46,8 @@ var (
 	DocumentServiceDownRefusal   = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	DocumentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
-	DocumentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
+	DocumentPointerBrokenRefusal = apicode.Refusal{Condition: apicode.DocumentPointerBroken, Code: apicode.InvalidMarkdown}
+	documentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
 // SelectedPlanRefusals adds the refusals of a write or a read that reads the plan version its
@@ -62,7 +63,7 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // StoredVersionRefusals adds the refusals of a read that renders a stored version of a document.
 func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
+	return append(more, DocumentNewerContentRefusal, documentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
 }
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {

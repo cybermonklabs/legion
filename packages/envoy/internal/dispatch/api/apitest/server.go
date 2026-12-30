@@ -468,6 +468,42 @@ func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (doc
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }
 
+type SwitchedLoadStore struct {
+	docs.VersionedStore
+	Down *atomic.Bool
+}
+
+func (s SwitchedLoadStore) loads() docs.VersionedStore {
+	if s.Down.Load() {
+		return FailingLoadStore{VersionedStore: s.VersionedStore}
+	}
+	return s.VersionedStore
+}
+
+func (s SwitchedLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	return s.loads().Load(ctx, room)
+}
+
+func (s SwitchedLoadStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
+	return s.loads().LoadRoom(ctx, room)
+}
+
+func (s SwitchedLoadStore) DocumentStamp(ctx context.Context, room string) (docs.DocumentStamp, error) {
+	return s.loads().DocumentStamp(ctx, room)
+}
+
+func (s SwitchedLoadStore) DocumentStamps(ctx context.Context, rooms []string) ([]docs.DocumentStamp, error) {
+	return s.loads().DocumentStamps(ctx, rooms)
+}
+
+func (s SwitchedLoadStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
+	return s.loads().LoadDocument(ctx, room)
+}
+
+func (s SwitchedLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	return s.loads().LoadForEdit(ctx, room, client)
+}
+
 func AgentRequest(t *testing.T, handler http.Handler, method, target string, body any, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)

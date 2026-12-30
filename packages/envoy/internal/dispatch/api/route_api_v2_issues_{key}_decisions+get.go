@@ -27,6 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
 		Query:    issueDecisionsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
-		Refusals: core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })
