@@ -55,7 +55,7 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 	}
 }
 
-// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (2,000) write themselves.
+// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (1,000) write themselves.
 func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 	for _, written := range []struct {
 		slug, what string
@@ -67,15 +67,15 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 			return func(index int) string { return fmt.Sprintf(":::plan_task{#%s%05d}\n%s.\n:::", word, index, word) }
 		}},
 	} {
-		blocks := func(word string) string { return paragraphs(deferBlockIndexBlocks/2, written.block(word)) }
-		document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%d", written.slug, run), blocks("Old"))
+		blocks := func(count int, word string) string { return paragraphs(count, written.block(word)) }
+		document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%d", written.slug, run), blocks(deferBlockIndexBlocks/2, "Old"))
 		requireIndexed := func(what string) {
 			t.Helper()
 			if owed, err := h.service.owesBlockIndex(context.Background(), h.database.Pool, document); err != nil || owed {
 				t.Fatalf("%s %s left the index owed: %t (%v), want it to write the index itself", what, written.what, owed, err)
 			}
 		}
-		h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, blocks("New"))))
+		h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, blocks(deferBlockIndexBlocks/2, "New"))))
 		h.measure(t, lockMeasurement{row: "5b", run: run, what: "the settlement that writes the largest index itself " + written.what, limit: lockHoldLimit}, lockHoldStop, nil,
 			func(context.Context) (time.Time, error) {
 				settleNow(h.service, document)
@@ -83,7 +83,7 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 			})
 		requireIndexed("the settlement")
 		h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit that writes the largest index itself " + written.what, limit: editHoldLimit}, document,
-			model.EditOp{Op: "insert", After: "end", Markdown: blocks("More")})
+			model.EditOp{Op: "insert", After: "end", Markdown: blocks(deferBlockIndexBlocks/4, "More")})
 		requireIndexed("the edit")
 		h.forget(t, document)
 	}

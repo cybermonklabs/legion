@@ -104,8 +104,9 @@ func (s *Service) mostIndexWrites(part indexPart) int {
 		// for the pass to name a block of it.
 		return 2 * s.blockIndexBound
 	case indexUnlessMuchChanged:
-		// An agent's edit is to hold the owner's lock for at most 1 s, and it writes more than its index.
-		return s.blockIndexBound
+		// An agent's edit is to hold the owner's lock for at most 1 s, and one that writes
+		// 2,000 rows of the index takes longer. Rounded up, since 0 is no limit.
+		return (s.blockIndexBound + 1) / 2
 	default:
 		return 0
 	}

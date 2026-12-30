@@ -13,6 +13,7 @@ import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { tabComesBackTo } from "./held-press";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -598,6 +599,7 @@ test.each([
     expect(beside).toHaveAccessibleDescription(reason);
     expect(beside.title).toBe(reason);
     expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    expect(await tabComesBackTo(user, beside)).toBe(open.length === 2);
     act(() => beside.focus());
     expect(beside).toHaveFocus();
     await user.keyboard("{Enter}");

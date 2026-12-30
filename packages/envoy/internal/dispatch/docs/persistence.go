@@ -124,8 +124,8 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stamp, generation, err := p.loadStored(ctx, room, nil, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
+	stamp, generation, err := p.loadStored(ctx, room, nil, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 
 // loadStored folds the stored edits up to the version that end reads in the same snapshot, or up to the head
 // where end is nil. The stamp and the generation are those of the whole history in both cases.
-func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), use func(through persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, 0, err
 	}
@@ -177,7 +177,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, end func(cont
 
 const beginStoredRead = "begin isolation level repeatable read read only; "
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), use func(through persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error), use func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -211,7 +211,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, end fun
 	}
 	through := persistence.Version(stored.through)
 	if err := p.foldRead(ctx, tx, room, through, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
-		return use(through, updates, cuts)
+		return use(ctx, through, updates, cuts)
 	}); err != nil {
 		return DocumentStamp{}, 0, err
 	}
@@ -515,7 +515,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
