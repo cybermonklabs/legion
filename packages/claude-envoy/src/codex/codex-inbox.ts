@@ -532,7 +532,7 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
           `envoy: skipping unreadable Codex queue history ${file} — ${messageFor(error)}\n`,
         )
       }
-      continue
+      throw error
     }
     for (const [index, entry] of sent.entries()) {
       const fields = record(entry)
