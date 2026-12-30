@@ -124,20 +124,26 @@ func TestOneLostProjectGetsNewAuthority(t *testing.T) {
 	// Not parallel: it holds the end of connections to ten seconds of the wall clock.
 	const session = "ses_loses_one"
 	s := newSignedStand(t)
+	s.source.setList(t, 10, accesswire.List{Projects: []accesswire.Project{
+		{Key: "PP", State: accesswire.Public}, {Key: "QQ", State: accesswire.Public},
+		{Key: "RR", State: accesswire.Private, Named: []string{keepsP, losesP}},
+	}})
 	s.startCopies(t, true, true)
 	s.awaitList(t, 10)
 	machine := s.machineOf(t, losesP)
-	lost := s.onMachine(t, machine, "the session that loses PP", session, "PP QQ")
-	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody named for PP", "ses_named", "PP QQ"))
+	lost := slices.Concat(s.onMachine(t, machine, "the session that loses PP", session, "PP QQ"),
+		s.onMachine(t, machine, "the session whose person RR names no more", "ses_named_no_more", "RR QQ"))
+	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody named for PP and RR", "ses_named", "PP QQ RR"))
 	s.awaitCuts(t, "list_reconciled")
 	requireStay(t, stay, "before the loss")
 
 	s.requireCut(t, lost, 11, accesswire.List{Projects: []accesswire.Project{
 		{Key: "PP", State: accesswire.Private, Named: []string{keepsP}}, {Key: "QQ", State: accesswire.Public},
+		{Key: "RR", State: accesswire.Private, Named: []string{keepsP}},
 	}}, "project_lost")
-	requireStay(t, stay, "with the session that lost PP")
+	requireStay(t, stay, "with the sessions that lost PP and RR")
 	for _, one := range lost {
-		s.requireRefusedByEachCopy(t, one, one.token, "access_lost", "by its old token, which names PP")
+		s.requireRefusedByEachCopy(t, one, one.token, "access_lost", "by its old token, which names the project that it lost")
 	}
 
 	asksForQAlone := machine.nativeTokenFor(t, session, "QQ")

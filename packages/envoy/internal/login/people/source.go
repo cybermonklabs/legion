@@ -13,16 +13,15 @@ import (
 // ErrSource identifies stored authority that cannot be authenticated and reopened.
 var ErrSource = errors.New("people: the stored access list cannot be read")
 
-// Source binds an authenticated record and its immutable decoded list and bytes to their rights view.
+// Source binds an authenticated record and its immutable decoded list to their rights view.
 type Source struct {
 	Record accesswire.Record
-	Body   []byte
 	List   accesswire.List
 	Rights rights.View
 }
 
 // OpenSource authenticates stored authority with the currently configured keys. No failure
-// returns an applied rights view. The caller leaves body unchanged while the source is used.
+// returns an applied rights view.
 func OpenSource(signed string, body []byte, keys accesswire.Keys) (Source, error) {
 	record, err := accesswire.ParseRecord(signed)
 	if err != nil {
@@ -35,5 +34,5 @@ func OpenSource(signed string, body []byte, keys accesswire.Keys) (Source, error
 	if err != nil {
 		return Source{}, fmt.Errorf("%w: %w", ErrSource, err)
 	}
-	return Source{Record: record, Body: body, List: list, Rights: rights.New(list)}, nil
+	return Source{Record: record, List: list, Rights: rights.New(list)}, nil
 }

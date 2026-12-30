@@ -36,9 +36,7 @@ func TestDispatchRestoreKeepsRemovalsUntilConfirmed(t *testing.T) {
 		backup.Source.Record.String(), backupBody, backup.ContactAt)
 	old := pending(t, a)
 	oldAnswer := answerFor(t, a, old, 12, currentBody)
-	if err := a.store.RequireFresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	countAsRestored(t, a)
 	cutsBefore := scalar[int](t, a.store.Pool, `select count(*) from nats_cuts`)
 	for _, name := range []string{"unknown", "higher-number-without-list", "another-question", "contradiction", "pre-restore-question"} {
 		t.Run(name, func(t *testing.T) {

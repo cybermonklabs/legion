@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/closer"
@@ -32,6 +34,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
+
+func readAppliedList(ctx context.Context, pool *pgxpool.Pool, schema string, access *people.Access) (people.State, error) {
+	reading := access.Reading()
+	if err := pool.QueryRow(ctx, people.SelectReading(schema, "$1"), reading.Known()).Scan(reading.Into()...); err != nil {
+		return people.State{}, err
+	}
+	state := *reading.State()
+	return state, state.Unread
+}
 
 type followerSource struct {
 	server *httptest.Server
@@ -141,11 +152,11 @@ func TestTheBinaryFollowsDispatchWithTheCutOffAndOnlyWithKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := people.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}
+	schema := parsed.Query().Get("search_path")
 	read := func(number int64) people.State {
 		t.Helper()
 		return testwait.Until(t, "cut-off follower to apply the signed list", func() (people.State, bool) {
-			state, err := store.Read(testwait.Context(t), with.keys)
+			state, err := readAppliedList(testwait.Context(t), pool, schema, &people.Access{Keys: with.keys})
 			return state, err == nil && state.Usable && state.Source.Record.Number() == number
 		})
 	}
@@ -210,7 +221,7 @@ func TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer(t *testing.T) {
 			server := httptest.NewServer(row.dispatch)
 			t.Cleanup(server.Close)
 			client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("follower-fixture"), server.Client())
-			follower := newDispatchFollower(config.NATSCallout{AccessKeys: &source.keys}, &loginDatabase{Database: &logindb.Database{}}, client, nil, metrics.New())
+			follower := newDispatchFollower(&people.Access{Keys: source.keys}, &loginDatabase{Database: &logindb.Database{}}, client, nil, metrics.New())
 			_, err := follower.Ask(testwait.Context(t), accesswire.NewQuestion(accesswire.Record{}))
 			if err == nil {
 				t.Fatal("cause: the question was answered")
@@ -236,7 +247,7 @@ func newFollowedLooks(t *testing.T) *followedLooks {
 	f := &followedLooks{looksRig: r, source: newDispatchSource(t, r.ends.Pool, r.ends.Schema),
 		clock: clocktest.New(time.Unix(1_800_000_000, 0)), seen: make(chan []closer.Row, 8)}
 	login := &loginDatabase{Database: &logindb.Database{Pool: r.ends.Pool, Schema: r.ends.Schema}}
-	f.follower = newDispatchFollower(config.NATSCallout{AccessKeys: &f.source.keys}, login, nil, &connectionCut{looks: r.cutLooks}, r.registry)
+	f.follower = newDispatchFollower(&people.Access{Keys: f.source.keys, CutOn: true}, login, nil, &connectionCut{looks: r.cutLooks}, r.registry)
 	if f.follower == nil {
 		t.Fatal("configured-follower: no loop was made")
 	}

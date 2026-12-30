@@ -146,9 +146,7 @@ func eachRoundCountsOnceByItsEnd(t *testing.T) {
 		{"late", another(13, closed), f.list(12, open), []string{`answers_total{outcome="late"}`}},
 		{"list_missing", another(14, open), f.list(15, closed), []string{`answers_total{outcome="list_missing"}`}},
 		{"before-a-restore", func() {
-			if err := a.store.RequireFresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			countAsRestored(t, a)
 		}, f.list(14, open), []string{`failures_total{cause="no_answer"}`}},
 		{"cuts-stuck", func() { cutsStuck.Store(true) }, f.list(16, closed), []string{`answers_total{outcome="new_list"}`, `failures_total{cause="cuts_not_begun"}`}},
 	} {
