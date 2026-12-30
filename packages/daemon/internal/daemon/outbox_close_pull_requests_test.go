@@ -31,6 +31,7 @@ type closingGitHub struct {
 	behind                   time.Duration
 	comments                 map[string][]closingComment
 	ids                      int64
+	idBase                   map[string]int64
 	lists                    int
 	refusedSince             []string
 	seen                     []string
@@ -100,7 +101,7 @@ func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number s
 		}
 		g.ids++
 		now := g.clock()
-		made := closingComment{id: g.ids, body: body.Body, updated: now.Add(-g.behind), visible: now}
+		made := closingComment{id: g.idBase[number] + g.ids, body: body.Body, updated: now.Add(-g.behind), visible: now}
 		if fault != nil {
 			made.visible = now.Add(fault.lag)
 		}

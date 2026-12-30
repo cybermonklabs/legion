@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A close of a task pull request whose GitHub comment id is above 2^31 runs once and then stays
+  in the outbox, where it no longer runs. This release cannot record such an id, so each retry
+  failed in the same way and read the pull request and its comments again, about once a minute.
+  The row keeps its error with the comment's id, and the daemon logs one error line naming the
+  row, the pull request, the comment's id and its marker. The pull request stays open and the
+  row is not finished.
+time: 2026-12-30T18:03:45Z
+custom:
+    Issue: INFRA-3663
