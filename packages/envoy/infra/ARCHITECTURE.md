@@ -51,7 +51,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
-  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
@@ -61,6 +61,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
+
+- `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
+  It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.
+  A finding is a report, not a refusal, so it exits zero, while a reading that is not complete exits one and says nothing of the consumers.
 
 - The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
   The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
