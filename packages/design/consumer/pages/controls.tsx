@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   CONTROL_ROW,
+  CONTROL_WRAP,
   Collapsible,
   Count,
   Description,
@@ -82,8 +83,29 @@ export function Page() {
           <Button onClick={press} pending variant="primary">
             Save
           </Button>
+        </div>
+        <div className={CONTROL_ROW} data-row="held-looks">
           <Button onClick={press} refused="Checks have not passed" variant="ghost">
             Discard
+          </Button>
+          <Button onClick={press} refused="Checks have not passed" variant="success-outline">
+            Publish
+          </Button>
+          <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
+            Revert
+          </Button>
+          <Button onClick={press} pending>
+            Rebuild
+          </Button>
+        </div>
+      </Section>
+      <Section heading="Wrapped">
+        <div className={`w-40 ${CONTROL_WRAP}`} data-case="wrapped-words">
+          <Button onClick={press} wrap>
+            Save every change of this page
+          </Button>
+          <Button onClick={press} variant="ghost" wrap>
+            Leave it
           </Button>
         </div>
       </Section>

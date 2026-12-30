@@ -1,4 +1,4 @@
-import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
@@ -19,18 +19,9 @@ const ON_PAGE = {
 
 export type IssueField = "parent" | "route";
 
-const CLOSED = {
-  parent: { id: "issue-parent-closed", words: STATE_LINES.closed },
-  route: { id: "issue-route-closed", words: STATE_LINES.closed },
-} as const;
+const CLOSED = { id: "issue-editor-closed", words: STATE_LINES.closed } as const;
 
-function ClosedReason({ field }: { field: IssueField }): ReactNode {
-  return (
-    <span className="sr-only" id={CLOSED[field].id} {...pageChrome}>
-      {CLOSED[field].words}
-    </span>
-  );
-}
+type Refusal = ComponentProps<typeof Button>["refused"];
 
 export function IssueFieldForms({
   field,
@@ -45,28 +36,17 @@ export function IssueFieldForms({
   onClose: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  if (field === "route") {
-    return (
-      <RouteForm
-        drafts={writes.drafts}
-        isClosed={isClosed}
-        onClose={onClose}
-        saving={writes.updateIssue.isPending}
-      />
-    );
-  }
-  if (field === "parent") {
-    return (
-      <ParentForm
-        drafts={writes.drafts}
-        isClosed={isClosed}
-        issue={issue}
-        onClose={onClose}
-        saving={writes.updateIssue.isPending}
-      />
-    );
-  }
-  return null;
+  if (field === null) return null;
+  const { isPending, variables } = writes.updateIssue;
+  const saving = isPending && variables?.input[field] !== undefined;
+  const form = {
+    drafts: writes.drafts,
+    isClosed,
+    onClose,
+    refusal: isClosed ? CLOSED : isPending && !saving ? STATE_LINES.other_change_saving : undefined,
+    saving,
+  };
+  return field === "route" ? <RouteForm {...form} /> : <ParentForm {...form} issue={issue} />;
 }
 
 export function FormActions({
@@ -77,19 +57,20 @@ export function FormActions({
   waiting = false,
 }: {
   cancel: () => void;
-  refusal?: ComponentProps<typeof Button>["refused"];
+  refusal?: Refusal;
   saveLabel: string;
   saving: boolean;
   waiting?: boolean;
 }): ReactNode {
   return (
     <PaletteScope name="page">
-      <span className={`${CONTROL_ROW} ${pressLine}`}>
+      <span className={`${CONTROL_WRAP} gap-y-2 ${pressLine}`}>
         <Button
           pending={saving}
           refused={refusal}
           type="submit"
           variant="secondary"
+          wrap
           {...pageChrome}
         >
           {saveLabel}
@@ -99,6 +80,7 @@ export function FormActions({
           pending={waiting}
           refused={waiting ? ANSWER_LINES.saving_field : undefined}
           variant="ghost"
+          wrap
           {...pageChrome}
         >
           {CONTROL_LABELS.cancel}
@@ -111,10 +93,12 @@ export function FormActions({
 function EditorForm({
   cancel,
   children,
+  isClosed,
   onSubmit,
 }: {
   cancel: () => void;
   children: ReactNode;
+  isClosed: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }): ReactNode {
   return (
@@ -133,6 +117,11 @@ function EditorForm({
       onSubmit={onSubmit}
     >
       {children}
+      {isClosed ? (
+        <span className="sr-only" id={CLOSED.id} {...pageChrome}>
+          {CLOSED.words}
+        </span>
+      ) : null}
     </form>
   );
 }
@@ -141,11 +130,13 @@ function RouteForm({
   drafts,
   isClosed,
   onClose,
+  refusal,
   saving,
 }: {
   drafts: IssueDrafts;
   isClosed: boolean;
   onClose: () => void;
+  refusal: Refusal;
   saving: boolean;
 }): ReactNode {
   const input = useRef<HTMLInputElement>(null);
@@ -163,13 +154,13 @@ function RouteForm({
     onClose();
   };
   return (
-    <EditorForm cancel={cancel} onSubmit={save}>
+    <EditorForm cancel={cancel} isClosed={isClosed} onSubmit={save}>
       {}
       <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
         {PROPERTY_LABELS.route}
       </label>
       <input
-        aria-describedby={isClosed ? `issue-route-help ${CLOSED.route.id}` : "issue-route-help"}
+        aria-describedby={isClosed ? `issue-route-help ${CLOSED.id}` : "issue-route-help"}
         {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-route"
@@ -181,11 +172,10 @@ function RouteForm({
       <FormActions
         cancel={cancel}
         refusal={
-          isClosed
-            ? CLOSED.route
-            : drafts.routeIsValid
-              ? undefined
-              : { id: "issue-route-help", words: HELP_LINES.route_shape }
+          refusal ??
+          (drafts.routeIsValid
+            ? undefined
+            : { id: "issue-route-help", words: HELP_LINES.route_shape })
         }
         saveLabel={CONTROL_LABELS.save_route}
         saving={saving}
@@ -197,7 +187,6 @@ function RouteForm({
       >
         {HELP_LINES.route_shape}
       </span>
-      {isClosed ? <ClosedReason field="route" /> : null}
     </EditorForm>
   );
 }
@@ -207,12 +196,14 @@ function ParentForm({
   isClosed,
   issue,
   onClose,
+  refusal,
   saving,
 }: {
   drafts: IssueDrafts;
   isClosed: boolean;
   issue: IssueDetails;
   onClose: () => void;
+  refusal: Refusal;
   saving: boolean;
 }): ReactNode {
   const input = useRef<HTMLInputElement>(null);
@@ -230,13 +221,13 @@ function ParentForm({
     onClose();
   };
   return (
-    <EditorForm cancel={cancel} onSubmit={save}>
+    <EditorForm cancel={cancel} isClosed={isClosed} onSubmit={save}>
       {}
       <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
         {PROPERTY_LABELS.parent}
       </label>
       <input
-        aria-describedby={isClosed ? `issue-parent-help ${CLOSED.parent.id}` : "issue-parent-help"}
+        aria-describedby={isClosed ? `issue-parent-help ${CLOSED.id}` : "issue-parent-help"}
         {...heldField(isClosed)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-parent"
@@ -247,14 +238,13 @@ function ParentForm({
       />
       <FormActions
         cancel={cancel}
-        refusal={isClosed ? CLOSED.parent : undefined}
+        refusal={refusal}
         saveLabel={CONTROL_LABELS.save_parent}
         saving={saving}
       />
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {issue.project} or another project; leave empty to clear the parent.
       </span>
-      {isClosed ? <ClosedReason field="parent" /> : null}
     </EditorForm>
   );
 }

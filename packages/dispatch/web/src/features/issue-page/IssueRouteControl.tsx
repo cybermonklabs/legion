@@ -43,7 +43,7 @@ export function IssueRouteControl({
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeControl = (name: ReactNode) => (
-    <span className="inline-flex max-w-full min-w-0">
+    <span className="inline-flex max-w-full min-w-0 any-pointer-coarse:min-w-11">
       <PaletteScope name="page">
         <TextButton
           aria-label={routeLabel}
