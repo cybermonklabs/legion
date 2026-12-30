@@ -10,19 +10,27 @@ import (
 // ExpiryLossPatience is how long a possible loss waits for its session to catch up before the session is told of it.
 const ExpiryLossPatience = time.Hour
 
+// ExpiryNoticeReach is how long after its consumer was made a notice that the session got under it stands for possible
+// losses too. Until the listener knows the new consumer's first position, nothing shows whether the mail that leaves the
+// stream meanwhile was for the session.
+const ExpiryNoticeReach = time.Minute
+
 // ExpiryRead is what the writer of a record knows of the stream and of the session. First, the stream's first
 // sequence, was read after the position that Proof rests on: the other way round, a message that expired between the
-// two reads would count as read. FirstAt is when that first message was stored. Unanswered are the old messages that
-// were handed to the session and wait for its answer. Answered holds what the listener has seen the session answer.
+// two reads would count as read. FirstAt is when that first message was stored, and ReadAt the server's time at that
+// read. Unanswered are the old messages that
+// were handed to the session and wait for its answer. Answered reports whether the listener has seen the session answer
+// a message of the stream, or has withheld it since it was last shown.
 type ExpiryRead struct {
 	StreamID   string
 	First      uint64
 	FirstAt    int64
+	ReadAt     time.Time
 	MaxAge     time.Duration
 	Now        time.Time
 	Proof      ExpiryProof
 	Unanswered []ExpiryCandidate
-	Answered   func(sequence uint64) bool
+	Answered   func(message ExpiryCandidate) bool
 }
 
 // WrittenAt is r as it may be written at now. That a session has caught up is the one part of r that ages: mail that was
@@ -51,12 +59,14 @@ func (r ExpiryRead) speaks(next uint64, storedAt int64) bool {
 		time.UnixMilli(storedAt).Add(r.MaxAge).After(r.Proof.At.Add(ExpiryFrontMargin))
 }
 
+// hasRead takes no proof from the consumer's position for a message that was shown again: an acknowledgement that
+// answers an earlier delivery moves that position over the message as well.
 func (r ExpiryRead) hasRead(owed ExpiryCandidate) bool {
-	return owed.StreamID == r.StreamID && (r.Answered != nil && r.Answered(owed.Sequence) ||
-		owed.Sequence <= r.Proof.Through && r.speaks(owed.Sequence, owed.StoredAt))
+	return owed.StreamID == r.StreamID && (r.Answered != nil && r.Answered(owed) ||
+		owed.Shown == nil && owed.Sequence <= r.Proof.Through && r.speaks(owed.Sequence, owed.StoredAt))
 }
 
-// Pass records that the expiry walk passes next, which the session has not read.
+// Pass records that the expiry walk passes next, or that a relay hands it out, and that the session has not read it.
 func (e *KnownExpiry) Pass(next ExpiryCandidate) {
 	if e.Covers(next) {
 		return
@@ -65,10 +75,30 @@ func (e *KnownExpiry) Pass(next ExpiryCandidate) {
 	e.Owe(next)
 }
 
+// Show records the delivery at which a relay is about to show the session a message that can have been handed out
+// before. From then on the message stands on the record for itself alone: a late word about an earlier delivery can end
+// the consumer's wait for it, and then nothing else says that the session has not read it. What it stood for passes to
+// its open set.
+func (e *KnownExpiry) Show(shown ExpiryCandidate) {
+	at := slices.IndexFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == shown.Key() })
+	switch {
+	case at < 0:
+		if e.Judged.StreamID != shown.StreamID || shown.Sequence > e.Judged.Sequence {
+			e.Owed = append(e.Owed, shown)
+		}
+	case e.Owed[at].Shown == nil:
+		e.open(e.Owed[at])
+		e.Owed[at].Shown = shown.Shown
+	case shown.ShownAfter(*e.Owed[at].Shown):
+		e.Owed[at].Shown = shown.Shown
+	}
+}
+
 // Reconcile takes the owed messages that the session has read off the record and records those that left the stream
-// unread as lost, and once the session has caught up also those from before its consumer's start, which nothing hands
-// out any more. An open set's place moves as far as the proof speaks. Where the front has passed it first, what left in
-// between is a possible loss. A set closes once its session has caught up.
+// unread as lost. Nothing hands out what lies before the start of the session's consumer. Once the session has caught
+// up, that leaves the record: as lost, or without a record where the session was told already under this consumer. An
+// open set's place moves as far as the proof speaks. Where the front has passed it first, what left in between is a
+// possible loss, unless a notice under a new consumer stands for it. A set closes once its session has caught up.
 func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 	e.takeSettled()
 	e.take(read.hasRead)
@@ -83,7 +113,13 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 		}
 		e.Lose(owed)
 		if owed.StreamID == read.StreamID {
-			e.open(owed).passLoss(read)
+			set := e.openSet(owed)
+			if set == nil && owed.Shown == nil {
+				set = e.open(owed)
+			}
+			if set != nil {
+				set.passLoss(read)
+			}
 			e.Judged = read.gone()
 		}
 		return true
@@ -115,17 +151,23 @@ func (e *KnownExpiry) judge(set *ExpiryOpenSet, read ExpiryRead) {
 		set.moveTo(read.Proof.Through, read.Proof.StoredAt)
 	}
 	if read.First > set.Sequence+1 {
-		e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
+		if !e.toldUnder(read) || read.ReadAt.Sub(e.ToldUnder).Abs() >= ExpiryNoticeReach {
+			e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
+		}
 		set.passLoss(read)
 		e.Judged = read.gone()
 	}
+}
+
+func (e *KnownExpiry) toldUnder(read ExpiryRead) bool {
+	return !e.ToldUnder.IsZero() && e.ToldUnder.Equal(read.Proof.Began)
 }
 
 func (e *KnownExpiry) settleBefore(read ExpiryRead) {
 	before := func(streamID string, sequence uint64) bool {
 		return streamID == read.StreamID && sequence < read.Proof.From
 	}
-	told := !e.ToldUnder.IsZero() && e.ToldUnder.Equal(read.Proof.Began)
+	told := e.toldUnder(read)
 	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
 		if !before(owed.StreamID, owed.Sequence) {
 			return false
@@ -169,20 +211,27 @@ func (s *ExpiryOpenSet) passLoss(read ExpiryRead) {
 	}
 }
 
-// Withhold records that the listener will not show the session the message under key.
-func (e *KnownExpiry) Withhold(key ExpiryKey) {
+// Withhold records that the listener, or the host, did not show the session the message under key at delivery. That
+// says nothing of a message that has been shown again since.
+func (e *KnownExpiry) Withhold(key ExpiryKey, delivery ExpiryDelivery) {
 	if e != nil {
-		e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key })
+		e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key && !owed.ShownAfter(delivery) })
 	}
 }
 
-// Answer records that the session has answered the message under key. It ends the wait for a notice after the last
-// one. It moves no other place: what lies before that message can still have left unseen.
+// Answer records that the session has answered the message under key, at whichever delivery. It ends the wait for a
+// notice after the last one. It moves no other place: what lies before that message can still have left unseen.
 func (e *KnownExpiry) Answer(key ExpiryKey) {
 	if e != nil {
 		e.Told, e.Stopped = false, false
-		e.Withhold(key)
+		e.TakeAnswered(key)
 	}
+}
+
+// TakeAnswered takes the message under key, which the session has answered at whichever delivery, off the record. The
+// wait for a notice goes on.
+func (e *KnownExpiry) TakeAnswered(key ExpiryKey) {
+	e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key })
 }
 
 // Stop makes each loss that waits due at the session's return, and so is one that is found then.
@@ -193,9 +242,33 @@ func (e *KnownExpiry) Stop() {
 	}
 }
 
+func (e *KnownExpiry) owed(key ExpiryKey) (message ExpiryCandidate, owes bool) {
+	if e == nil {
+		return ExpiryCandidate{}, false
+	}
+	at := slices.IndexFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key })
+	if at < 0 {
+		return ExpiryCandidate{}, false
+	}
+	return e.Owed[at], true
+}
+
 // Owes reports whether the session is owed the message under key.
 func (e *KnownExpiry) Owes(key ExpiryKey) bool {
-	return e != nil && slices.ContainsFunc(e.Owed, func(owed ExpiryCandidate) bool { return owed.Key() == key })
+	_, owes := e.owed(key)
+	return owes
+}
+
+// ShownAfter reports whether the session is owed the message under key and was shown it again after delivery.
+func (e *KnownExpiry) ShownAfter(key ExpiryKey, delivery ExpiryDelivery) bool {
+	message, _ := e.owed(key)
+	return message.ShownAfter(delivery)
+}
+
+// ShownAgain reports whether the record alone can say that the session has answered the message under key.
+func (e *KnownExpiry) ShownAgain(key ExpiryKey) bool {
+	message, _ := e.owed(key)
+	return message.Shown != nil
 }
 
 // AnswerCounts reports whether the session's answer to the message under key changes the record.
@@ -208,27 +281,40 @@ func (e *KnownExpiry) Unsettled() bool {
 	return e != nil && (len(e.Owed)+len(e.Open) > 0 || slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return lost.DueAt > 0 }))
 }
 
-func (e *KnownExpiry) takeSettled() {
-	e.take(func(owed ExpiryCandidate) bool { return e.Settles(owed.StreamID, owed.Sequence, owed.Sequence) })
+// settlesOwed is Settles for an owed message. A saved position is a consumer's, so it does not speak for a message that
+// was shown again (hasRead).
+func (e *KnownExpiry) settlesOwed(owed ExpiryCandidate) bool {
+	return owed.Shown == nil && e.Settles(owed.StreamID, owed.Sequence, owed.Sequence)
 }
+
+func (e *KnownExpiry) takeSettled() { e.take(e.settlesOwed) }
 
 func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
 	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
 		if !read(owed) {
 			return false
 		}
-		e.open(owed)
+		if owed.Shown == nil {
+			e.open(owed)
+		}
 		return true
 	})
+}
+
+func (e *KnownExpiry) openSet(owed ExpiryCandidate) *ExpiryOpenSet {
+	for i := range e.Open {
+		if e.Open[i].StreamID == owed.StreamID && e.Open[i].AccessFacts.Equal(owed.AccessFacts) {
+			return &e.Open[i]
+		}
+	}
+	return nil
 }
 
 // open returns the open set of owed's access facts. A new one begins at owed: the walk recorded nothing of the set
 // behind it.
 func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
-	for i := range e.Open {
-		if e.Open[i].StreamID == owed.StreamID && e.Open[i].AccessFacts.Equal(owed.AccessFacts) {
-			return &e.Open[i]
-		}
+	if set := e.openSet(owed); set != nil {
+		return set
 	}
 	e.Open = append(e.Open, ExpiryOpenSet{StreamID: owed.StreamID, Sequence: owed.Sequence, StoredAt: owed.StoredAt, AccessFacts: owed.AccessFacts})
 	return &e.Open[len(e.Open)-1]
@@ -241,13 +327,17 @@ func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 	})
 }
 
-// Covers reports whether the expiry walk has nothing to record of next: next is settled, or an unsettled message of
-// the same access facts, stored no later, is owed. Whatever ends that message opens its set at it, before next.
+// Covers reports whether the expiry walk has nothing to record of next: next is settled, or shown and owed by itself, or
+// an unsettled message of the same access facts, stored no later, is owed. Whatever ends that message opens its set at
+// it, before next.
 func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
 	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
 		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
+			if held.Shown != nil {
+				return held.Key() == next.Key()
+			}
 			return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
-				!e.Settles(held.StreamID, held.Sequence, held.Sequence)
+				!e.settlesOwed(held)
 		})
 }
 
@@ -271,13 +361,14 @@ func holdsMessage(held []ExpiryCandidate, next ExpiryCandidate) bool {
 	return slices.ContainsFunc(held, func(message ExpiryCandidate) bool { return message.Key() == next.Key() })
 }
 
-// Owe keeps the oldest owed message of each set of access facts. A message stands once, under the facts it had first.
+// Owe keeps the oldest owed message of each set of access facts, beside those that a relay has shown (Show). A message
+// stands once, under the facts it had first.
 func (e *KnownExpiry) Owe(next ExpiryCandidate) {
 	if holdsMessage(e.Owed, next) {
 		return
 	}
 	for i, held := range e.Owed {
-		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
+		if held.Shown == nil && held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
 			if next.Sequence < held.Sequence {
 				e.Owed[i] = next
 			}
@@ -293,6 +384,7 @@ func (e *KnownExpiry) Lose(next ExpiryCandidate) {
 	if holdsMessage(e.Lost, next) {
 		return
 	}
+	next.Shown = nil
 	for i, held := range e.Lost {
 		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) && !e.reported(held.Key()) {
 			if next.Sequence < held.Sequence {
@@ -467,9 +559,11 @@ func (e *KnownExpiry) forbidden(report ExpiryReport, permits func(ExpiryAccessFa
 // of them it is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was
 // told last goes on.
 //
-// A new report covers each loss that no other does, once one of them is due. After it no loss is told until the
-// session answers a message or comes back after a stop.
-func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
+// A new report covers each loss that no other does, once one of them is due. After it neither a loss nor a gap of the
+// stream's front is told until the session answers a message or comes back after a stop. A gap of the front does not
+// wait behind a report that may not be told now, since the session may never have heard that one. under is the consumer
+// that the session has now, by the time at which it was made, and zero where that is not known.
+func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
 	for i, held := range slices.Backward(e.Reports) {
 		if e.stands(held, permits) {
 			forbidden := e.forbidden(held, permits)
@@ -478,29 +572,29 @@ func (e *KnownExpiry) Report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 			return &held, false
 		}
 	}
-	return e.report(permits, key)
+	return e.report(permits, key, under)
 }
 
 // ReportFront records the front gap that a frame carries under its own key gone. The notice says that messages are
 // missing, so it stands for each loss on the record as well. answered says that the session has answered a message since
 // that frame, so the wait for a further notice is over before it is written.
-func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool) {
+func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone ExpiryKey, answered bool, under time.Time) {
 	e.Notice(gone)
 	if slices.Contains(e.Notices, gone) && !e.reported(gone) {
 		e.Told = false
-		e.report(permits, gone)
+		e.report(permits, gone, under)
 		e.Told = e.Told && !answered
 	}
 }
 
-func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey) (report *ExpiryReport, fresh bool) {
+func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
 	report = &ExpiryReport{Key: key}
 	for _, notice := range e.Notices {
 		if !e.reported(notice) {
 			report.Notices = append(report.Notices, notice)
 		}
 	}
-	due := len(report.Notices) > 0
+	due := len(report.Notices) > 0 && (!e.Told || len(e.Reports) > 0)
 	if !e.Told {
 		for _, lost := range e.Lost {
 			if !e.reported(lost.Key()) && permits(lost.AccessFacts) {
@@ -513,6 +607,15 @@ func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 		return nil, false
 	}
 	e.Told, e.Stopped = true, false
+	if !under.IsZero() && !e.hides(permits) {
+		e.ToldUnder = under
+	}
 	e.Reports = append(e.Reports, *report)
 	return report, true
+}
+
+func (e *KnownExpiry) hides(permits func(ExpiryAccessFacts) bool) bool {
+	hidden := func(message ExpiryCandidate) bool { return !permits(message.AccessFacts) }
+	return slices.ContainsFunc(e.Lost, hidden) || slices.ContainsFunc(e.Owed, hidden) ||
+		slices.ContainsFunc(e.Open, func(set ExpiryOpenSet) bool { return !permits(set.AccessFacts) })
 }

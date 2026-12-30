@@ -6,10 +6,8 @@ body: |-
   an answer, or the withholding of a message, that was lost before it was recorded, and a session
   that catches up on mail older than 48 hours, where the listener cannot prove that it was handed
   everything that left the stream meanwhile. That last one comes at most once an hour while the
-  session catches up, and once more when it has caught up. With one copy of the stream, a session
-  whose last message expired before the listener could hand it over is told once more than it lost.
-  After a notice, a session that
-  takes no mail hears no second one until it takes a message or comes back after a stop. Where
+  session catches up, and once more when it has caught up. After a notice, a session that takes
+  no mail hears no second one until it takes a message or comes back after a stop. Where
   mail left the stream before the listener read it, as before the upgrade or after a time with no
   listener, a session is told by its resume point or its consumer's place, as before. The listener
   reads each stored message at two thirds of the stream's `max_age` and records whom it is still

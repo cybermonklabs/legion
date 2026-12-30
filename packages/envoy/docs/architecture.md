@@ -1062,6 +1062,8 @@ A receipt is the session's first `received` reply to a frame, or its `done` wher
 The relay keeps in memory, for its whole life, a record of the stored messages it framed to the session and their receipts, keyed by session, stream identity and stored sequence, never by the server's delivery count.
 So a copy it sends again after its own pause or consumer restart, whose `Envoy-Delivered` can be 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
+So does the host's `received` or `done` on a sending that a relay socket withheld, beside the refusal that the socket's answer counts, whichever of the two came first.
+That `received` opens the message's settled record again, since the message can come once more, and the first `done` to any of its copies counts once and settles it.
 The record keeps only a message's newest four forgotten reply tokens, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt or, for a notice, settles the message.
 The in-memory receipt identity bookkeeping writes no NATS state, and no listener keeps receipt state for another listener's relay.
@@ -1285,7 +1287,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
 
 - **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
-  Each listener reads that message each cycle, walking or not, and the age grows between the reads.
+  Each listener that may walk reads that message each cycle, also while another one walks, and the age grows between the reads.
   It stays near two thirds of `max_age` or below while the walk keeps up.
   At five sixths of `max_age` (60 of 72 hours), half of what the walk has left, each listener logs one WARN until the age falls below it again.
   It is 0 when the walk has passed every stored message, and on a stream with no age limit.
