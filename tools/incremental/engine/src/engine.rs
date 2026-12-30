@@ -3054,26 +3054,40 @@ impl<'a> Engine<'a> {
         Why::Excluded(Excluded::new(NotUsed::Moved { question: self.question(question) }, why))
     }
 
-    /// The place of the first record that holds, or what is wrong with the newest.
+    /// The place of the first record that holds, or what is wrong with the record whose result the unit stands on now
+    /// ([`Engine::stands_on`]).
     fn find_record(
         &self,
         candidate: &Candidate,
         looks: &Map<*const NoteNo, Look>,
     ) -> std::result::Result<usize, Box<Why>> {
-        let entries = candidate.records.iter().map(|(record, excluded)| {
+        let records = &candidate.records;
+        let entry = |(record, excluded): &(Rc<Record>, Option<Excluded>)| {
             // Whether it lacks something takes longer to find than whether something changed, and says less.
             let changed = if excluded.is_none() { self.change(candidate, looks, record) } else { None };
             let is_open = excluded.is_none() && changed.is_none();
             let lacks = if is_open { self.lacks(candidate, record) } else { None };
             Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
-        });
-        // Where something changed, it says that.
-        Err(Box::new(match decide(entries) {
+        };
+        let failure = match decide(records.iter().map(&entry)) {
             Decision::Reuse(place) => return Ok(place),
-            Decision::Run(None) => Why::NoRecord,
-            Decision::Run(Some(Failure::Excluded(why))) => Why::Excluded(why),
-            Decision::Run(Some(Failure::Changed(Err(fault)))) => self.why(fault),
-            Decision::Run(Some(Failure::Changed(Ok(note)))) => {
+            Decision::Run(failure) => failure,
+        };
+        // A unit that went back to an older result runs for what changed since that one, as its outputs are that result's.
+        // What the newest record differs in can be what a person set back.
+        let failure = match self.stands_on(candidate) {
+            Some(place) if place > 0 => match decide([entry(&records[place])]) {
+                Decision::Run(Some(failure)) => Some(failure),
+                _ => failure,
+            },
+            _ => failure,
+        };
+        // Where something changed, it says that.
+        Err(Box::new(match failure {
+            None => Why::NoRecord,
+            Some(Failure::Excluded(why)) => Why::Excluded(why),
+            Some(Failure::Changed(Err(fault))) => self.why(fault),
+            Some(Failure::Changed(Ok(note))) => {
                 let facts = &self.store.facts;
                 let note = facts.notes.get(note);
                 let now = self.answer(candidate.asker, note.question);
@@ -3106,6 +3120,16 @@ impl<'a> Engine<'a> {
             changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
         });
         changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
+    }
+
+    /// The place of the record of a unit that has outputs and whose outputs all lie in their places, the newest first: the result
+    /// that the unit stands on now. Of results with the same outputs nobody can say which one that is, and the newest counts.
+    /// `None` where the unit has one record or none, or where no record's outputs are all there.
+    fn stands_on(&self, candidate: &Candidate) -> Option<usize> {
+        candidate.records.get(1)?;
+        let is_there =
+            |record: &Record| !record.outputs.is_empty() && matches!(self.in_place(record), Verdict::Keep { .. });
+        candidate.records.iter().position(|(record, _)| is_there(record))
     }
 
     fn in_place(&self, record: &Record) -> Verdict {

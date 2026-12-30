@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Asked, Question, Why};
+use incremental::message::{Answer, Asked, Question, Why};
 use incremental::plugin::WithoutRun;
 use std::collections::BTreeMap;
 use std::fs;
@@ -188,6 +188,30 @@ fn a_unit_that_never_saw_what_the_run_puts_back_runs_in_the_status_as_in_the_run
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends["make"], RESTORED);
     assert!(ran_for(&ends["use"], &file("made.txt")), "{ends:?}");
+}
+
+/// A unit that went back to an older result, as its input was set back, runs for what changed since that result, and not for
+/// what its newest record differs in: here for its code alone, and not for what it read.
+#[test]
+fn a_unit_that_went_back_to_an_older_result_runs_for_what_changed_since_that_one() {
+    let scratch = Scratch::new();
+    let code = std::cell::Cell::new("v1");
+    let mut plugin = copy_and_reader(&scratch, &code);
+    let mut ends = BTreeMap::new();
+    for input in ["1", "2", "1"] {
+        scratch.write("in", input);
+        ends = scratch.drive(&mut plugin);
+    }
+    assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &RESTORED), "the first result of each was put back");
+    assert_eq!(scratch.read("use.txt"), "v1 of 1");
+    code.set("v2");
+    let said = now(&scratch, &mut plugin);
+    let Now::Runs(Why::Changed { question, then, now: today, .. }) = &said["use"] else { panic!("{said:?}") };
+    let text = |text: &str| Answer::Found(text.to_owned());
+    assert_eq!((question, then, today), (&own("code", "use"), &text("v1"), &text("v2")), "only its code changed since");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["use"], &own("code", "use")), "{ends:?}");
+    assert_eq!(scratch.read("use.txt"), "v2 of 1");
 }
 
 #[test]
