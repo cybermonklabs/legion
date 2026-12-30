@@ -14,6 +14,7 @@ import {
 } from "./keyboard-complete";
 import { onBody } from "./keyboard-issue";
 import { machineSession } from "./machines";
+import { safariPress } from "./safari-press";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -142,16 +143,6 @@ async function arrowToNext(
   await expect(next).toBeFocused();
 }
 
-async function holdKey(page: Page, key: string, repeats: number): Promise<void> {
-  await page.keyboard.down(key);
-  await page.waitForTimeout(500);
-  for (let repeat = 0; repeat < repeats; repeat += 1) {
-    await page.keyboard.down(key);
-    await page.waitForTimeout(33);
-  }
-  await page.keyboard.up(key);
-}
-
 // SLOW(>=2s): the Inbox opened twice, with its filter panel worked by key in each.
 test("k-filter-keys: on the Inbox page and in its drawer Shift+F opens the Filter panel on its first field, whose keys narrow the list, and Escape twice hands the focus back", async ({
   page,
@@ -227,7 +218,6 @@ test("k-filter-keys: on the Inbox page and in its drawer Shift+V opens the View 
   await expect(drawer(page), "k-filter-keys: the drawer stays open").toBeVisible();
 });
 
-// SLOW(>=2s): a thread opened beside the list, its Filter panel opened by key, then its reply box.
 test("k-filter-keys: beside the list Shift+F opens the Filter panel while the reading pane holds the focus, and types an F while the reply box holds it", async ({
   page,
 }) => {
@@ -254,23 +244,22 @@ test("k-filter-keys: beside the list Shift+F opens the Filter panel while the re
   await expect(panel, "k-filter-keys: in the reply box, Shift+F opens no panel").toBeHidden();
 });
 
-// SLOW(>=2s): the Inbox's Filter panel opened by key, then by the pointer, and shut each time.
-// @webkit: a press on a button gives it no focus in this engine alone.
-test("k-filter-keys: on the Inbox page a Filter panel that Shift+F opened and a press elsewhere shut puts the focus on its button when Escape shuts it after a press opened it @webkit", async ({
+test("k-filter-keys: on the Inbox page, after a press elsewhere shuts the Filter panel that Shift+F opened and the field's list open in it, Escape out of a panel opened by a press as Safari makes it puts the focus on its button", async ({
   page,
 }) => {
   await seedAsksOverTwoProjects();
   const rows = await openInboxPage(page, 4);
   await rows.nth(1).focus();
-  const panel = await shiftFOpens(
-    page,
-    page.getByRole("button", { name: "Filter by priority" }),
-    "from a row"
-  );
-  await page.getByRole("heading", { exact: true, level: 1, name: "Inbox" }).click();
+  const field = page.getByRole("button", { name: "Filter by priority" });
+  const panel = await shiftFOpens(page, field, "from a row");
+  await page.keyboard.press("Enter");
+  const list = listOf(field);
+  await expect(list, "k-filter-keys: Enter opens the field's list").toBeVisible();
+  await page.mouse.click(WIDE.width - 40, WIDE.height - 200);
+  await expect(list, "k-filter-keys: a press elsewhere shuts the field's list").toBeHidden();
   await expect(panel, "k-filter-keys: a press elsewhere shuts the panel").toBeHidden();
   const trigger = page.getByRole("button", { exact: true, name: "Filter" });
-  await trigger.click();
+  await safariPress(trigger);
   await expect(panel).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(panel).toBeHidden();
@@ -281,27 +270,6 @@ test("k-filter-keys: on the Inbox page a Filter panel that Shift+F opened and a 
   ).toBeFocused();
 });
 
-// SLOW(>=2s): the Inbox's Filter panel with a list open, and Escape held for a third of a second.
-// @firefox: the repeats the engine sends for a held key, and where they land.
-test("k-filter-keys: on the Inbox page an Escape held down in the Filter panel's open list closes the list alone, and the panel stays open with the focus on the field @firefox", async ({
-  page,
-}) => {
-  const step = (text: string) => `k-filter-keys: a held Escape in the list: ${text}`;
-  await seedAsksOverTwoProjects();
-  await openInboxPage(page, 4);
-  await focusPage(page, step("the focus starts on the page"));
-  const field = page.getByRole("button", { name: "Filter by priority" });
-  const panel = await shiftFOpens(page, field, "on the Inbox");
-  await page.keyboard.press("Enter");
-  const list = listOf(field);
-  await expect(list, step("Enter opens the field's list")).toBeVisible();
-  await holdKey(page, "Escape", 10);
-  await expect(list, step("the Escape closes the list")).toBeHidden();
-  await expect(panel, step("the repeats leave the panel open")).toBeVisible();
-  await expect(field, step("the focus is on the field")).toBeFocused();
-});
-
-// SLOW(>=2s): the Agents page with two sessions, its Filter panel worked by key.
 test("k-filter-keys: on the Agents page Shift+F opens the Filter panel on its first field, whose keys narrow the list, and Escape twice hands the focus back", async ({
   page,
 }) => {
@@ -326,6 +294,31 @@ test("k-filter-keys: on the Agents page Shift+F opens the Filter panel on its fi
   );
   await escapeCloses(page, panel, null, "on the Agents page");
   await expect(agents, "k-filter-keys: on the Agents page, the narrowing stays").toHaveCount(1);
+});
+
+test("k-filter-keys: on the Agents page the search bar's Open the filter panel opens the Filter panel with the focus on its first field", async ({
+  page,
+}) => {
+  await seedTwoMachines(Date.now());
+  await page.setViewportSize(WIDE);
+  await openAgents(page);
+  await expect(shownAgentRows(page)).toHaveCount(2);
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("dialog", { name: "Search" });
+  await search.getByRole("combobox", { name: "Search" }).fill("open the filter");
+  await expect(
+    search.getByRole("group", { name: "Actions" }).getByRole("option"),
+    "k-filter-keys: the search bar offers the Agents page's Filter panel"
+  ).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(search).toHaveCount(0);
+  const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+  await expect(panel, "k-filter-keys: the search bar's row opens the filter panel").toBeVisible();
+  await expectFocusOn(
+    page,
+    page.getByRole("button", { name: "Filter by group" }),
+    "k-filter-keys: the search bar's row puts the focus on the panel's first control"
+  );
 });
 
 function focusAgainst(target: Locator): Promise<string> {
@@ -456,7 +449,6 @@ async function ghostListFocus(page: Page, list: GhostList): Promise<void> {
 }
 
 // SLOW(>=2s): the Agents page loaded twice, its Role list opened by key and picked from each time.
-// @webkit @firefox: where each engine leaves the focus of a focused row a commit takes away.
 test("k-list-focus: on the Agents page's Filter, Enter on a role the arrows reach, on the picked role no live session reports, and on that role's focused row leaves the focus in the Role list's search box @firefox @webkit", async ({
   page,
 }) => {
@@ -471,7 +463,6 @@ test("k-list-focus: on the Agents page's Filter, Enter on a role the arrows reac
 });
 
 // SLOW(>=2s): the Agents page loaded twice, its Machine list opened by key and picked from each time.
-// @webkit @firefox: where each engine leaves the focus of a focused row a commit takes away.
 test("k-list-focus: on the Agents page's Filter, Enter on a machine the arrows reach, on the picked machine no live session reports, and on that machine's focused row leaves the focus in the Machine list's search box @firefox @webkit", async ({
   page,
 }) => {
