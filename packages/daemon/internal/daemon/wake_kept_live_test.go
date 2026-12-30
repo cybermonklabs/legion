@@ -112,6 +112,7 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 		restored.WakePlace.Queue != saved.WakePlace.Queue {
 		t.Fatalf("stopped claim after restart has wake place %+v (found %t, %v), want its saved place %+v", restored.WakePlace, found, err, saved.WakePlace)
 	}
+	controller.d = r.d
 	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
 	due = r.checkpoint("stopped launch back at its place after daemon restart")
