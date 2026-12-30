@@ -703,16 +703,16 @@ func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered 
 	})
 }
 
-func scanMyReplyAnswer(row pgx.Row) (model.Ask, error) {
+func scanMyReplyAnswer(row pgx.Row) (asks.Ask, error) {
 	var id, state string
 	var answer, nodeAnswer []byte
 	if err := row.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
-		return model.Ask{}, fmt.Errorf("scan the answer of my reply: %w", err)
+		return asks.Ask{}, fmt.Errorf("scan the answer of my reply: %w", err)
 	}
 	return asks.ReadAnswer(id, state, answer, nodeAnswer)
 }
 
-func answerReply(reply *displaymodel.MyReplyReply, ask model.Ask, origins text.Origins) {
+func answerReply(reply *displaymodel.MyReplyReply, ask asks.Ask, origins text.Origins) {
 	if ask.Answer == nil {
 		return
 	}

@@ -86,7 +86,7 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 		store.QueueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
 	}
 	var refused error
-	var parts func([]*Ask, []refs.AskIDs)
+	var parts func(model.Ask) refs.AskIDs
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
 		refused = refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
@@ -103,7 +103,9 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 		}
 		if parts != nil {
 			beside.Parts = make([]refs.AskIDs, len(asks))
-			parts(asks, beside.Parts)
+			for index, ask := range asks {
+				beside.Parts[index] = parts(ask.Wire())
+			}
 		}
 		return beside.Give(asks)
 	}

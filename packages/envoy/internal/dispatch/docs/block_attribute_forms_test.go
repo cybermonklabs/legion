@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -77,7 +78,7 @@ Which transports should we expose?
 		t.Fatalf("set JSON server attributes on the ask: %v", err)
 	}
 	wantOptions := []model.AskOption{{Label: "REST", Description: "Use HTTP."}, {Label: "gRPC", Description: "Use protobuf."}}
-	ask := model.Ask{
+	ask := asks.Ask{
 		ID: "11111111-1111-4111-8111-111111111111", State: "answered",
 		Answer: &model.AskAnswer{
 			User: "alice", At: time.Date(2026, time.October, 8, 12, 0, 0, 0, time.UTC),
