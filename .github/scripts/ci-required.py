@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
+import ast
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -70,6 +72,68 @@ def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
 
 
+def repository_file(commit, paths, path):
+    if path not in paths:
+        return ''
+    if paths[path] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular {path} in {commit}')
+    return git('show', f'{commit}:{path}')
+
+
+def repo_ignore_patterns(text):
+    calls = [node for node in ast.walk(ast.parse(text, filename='REPO.bazel'))
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+             and node.func.id == 'ignore_directories']
+    if not calls:
+        return []
+    if len(calls) != 1 or len(calls[0].args) != 1 or calls[0].keywords:
+        sys.exit('Expected one literal ignore_directories list in REPO.bazel')
+    try:
+        patterns = ast.literal_eval(calls[0].args[0])
+    except (ValueError, SyntaxError):
+        sys.exit('Expected one literal ignore_directories list in REPO.bazel')
+    if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
+        sys.exit('Expected a list of directory patterns in REPO.bazel')
+    return patterns
+
+
+def bazel_directory_segment(pattern):
+    match = re.escape(pattern.replace('(', '').replace(')', '')).replace(r'\?', '.')
+    return re.compile(match if pattern.startswith('.') else r'(?!\.)' + match)
+
+
+def ignored_directories(commit, paths):
+    """Read literal prefixes and the recursive basename patterns used in this workspace."""
+    prefixes, repo_prefixes, basenames = set(), [], []
+    bazelignore = repository_file(commit, paths, '.bazelignore')
+    for line in bazelignore.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        if line and not line.startswith('#'):
+            if line.startswith('/') or '\0' in line:
+                sys.exit(f'Invalid directory in .bazelignore: {line!r}')
+            prefixes.add(PurePosixPath(posixpath.normpath(line)))
+    repo = repository_file(commit, paths, 'REPO.bazel')
+    for pattern in repo_ignore_patterns(repo):
+        basename = pattern.removeprefix('**/')
+        if basename != pattern and basename and not re.search('[/*]', basename):
+            basenames.append(bazel_directory_segment(basename))
+        elif not any(symbol in pattern for symbol in '*?[') and not any(
+            part in ('', '.', '..') for part in pattern.split('/')
+        ):
+            repo_prefixes.append(tuple(bazel_directory_segment(part) for part in pattern.split('/')))
+        else:
+            sys.exit(f'Unsupported ignore_directories pattern in REPO.bazel: {pattern!r}')
+
+    def ignored(directory):
+        parts = directory.parts
+        return (any(parent in prefixes for parent in (directory, *directory.parents))
+                or any(len(prefix) <= len(parts) and all(
+                    segment.fullmatch(part) for segment, part in zip(prefix, parts)
+                ) for prefix in repo_prefixes)
+                or any(pattern.fullmatch(part) for pattern in basenames for part in parts))
+
+    return ignored
+
+
 def tree_files(commit):
     definitions, paths = {}, {}
     for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
@@ -78,7 +142,10 @@ def tree_files(commit):
         directory, _, name = path.rpartition('/')
         if name in ('BUILD', 'BUILD.bazel') and paths[path] != '040000':
             definitions[directory] = paths[path]
-    return definitions, paths
+    ignored = ignored_directories(commit, paths)
+    definitions = {directory: mode for directory, mode in definitions.items()
+                   if not ignored(PurePosixPath(directory))}
+    return definitions, paths, ignored
 
 
 def changed_inputs(base, head):
@@ -87,22 +154,29 @@ def changed_inputs(base, head):
     if git('rev-parse', 'HEAD').strip() != head:
         sys.exit('The checkout does not match the tested commit')
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
-    before, old_paths = tree_files(base)
-    after, paths = tree_files(head)
+    before, old_paths, old_ignored = tree_files(base)
+    after, paths, new_ignored = tree_files(head)
     packages, modules, native = set(), set(), set()
     entries = False
     build_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
+        changed = PurePosixPath(path)
+        boundary = changed.name in ('BUILD', 'BUILD.bazel')
+        revisions = [(after, new_ignored)] if status == 'A' and not boundary else [
+            (before, old_ignored), (after, new_ignored),
+        ]
+        package_trees = [tree for tree, ignored in revisions if not ignored(changed.parent)]
+        if not package_trees:
+            continue
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
             entries = True
             continue
-        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-        boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        parents = [parent.as_posix() if parent.parts else '' for parent in changed.parents]
         build_changed |= boundary
-        for tree in ([after] if status == 'A' and not boundary else [before, after]):
+        for tree in package_trees:
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
                 sys.exit(f'No regular BUILD file owns {path!r}')
