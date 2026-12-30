@@ -640,6 +640,33 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = [
+            "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
+            "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+        ],
+        rule = dict(
+            name = "dispatch_blocked_log_pipe_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld"],
+        rule = dict(
+            name = "dispatch_scheduled_lease_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
         rule = dict(
             name = "dispatch_signalled_stop_test",
@@ -1041,6 +1068,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_sys//unix",
     ],
 )
 
