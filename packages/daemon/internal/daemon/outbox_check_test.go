@@ -1223,7 +1223,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 			return nil
 		}
 		held, err := records.Issue(ctx, tx, todo.Key)
-		if err != nil || held == nil || held.StoppedBy == "" {
+		if err != nil || held == nil || held.StoppedBy == "" || !workflow.TodoMoveClearsStop(*held, todo) || !held.TodoClearsHold(todo.Seq) {
 			return err
 		}
 		_, err = records.ResumeStopped(ctx, tx, todo.Key)
@@ -1265,7 +1265,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	result, err = intake.ApplyFact(ctx, pool, "test", "person-resumes", intake.DispatchIssue{
 		Key: issue.Key, Seq: 3, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
 		PersonActor: "operator@example.org", StatusChanged: true, StatusMoveSeq: 3,
-	}, custody, engine)
+	}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("person resumes verification: %+v, %v", result, err)
 	}
