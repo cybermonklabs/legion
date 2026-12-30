@@ -264,21 +264,20 @@ export function ContentsList({
 
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-          <h2 className={CAP} {...pageChrome}>
-            {CONTROL_LABELS.contents}
-          </h2>
-          <PaletteScope name="page">
-            <span className={pressLine} {...pageChrome}>
-              <Switch
-                checked={focusBranch}
-                label={CONTROL_LABELS.focus_branch}
-                onCheckedChange={() => onFocusBranch(current)}
-              />
-            </span>
-          </PaletteScope>
-        </div>
+      {/* biome-ignore lint/plugin: main's existing inset, which INFRA-8370's shared switch does not change */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
+        <h2 className={CAP} {...pageChrome}>
+          {CONTROL_LABELS.contents}
+        </h2>
+        <PaletteScope name="page">
+          <span className={pressLine} {...pageChrome}>
+            <Switch
+              checked={focusBranch}
+              label={CONTROL_LABELS.focus_branch}
+              onCheckedChange={() => onFocusBranch(current)}
+            />
+          </span>
+        </PaletteScope>
       </div>
       <div
         aria-label={CONTROL_LABELS.contents}

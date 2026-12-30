@@ -1159,11 +1159,14 @@ export function KeepOpen({
   tabStops: boolean;
 }): ReactNode {
   return (
-    <p className={`flex text-xs font-medium ${pageQuietText}`}>
-      <LineAct onClick={onPin} tabIndex={tabStops ? undefined : -1} {...pageChrome}>
-        <span className="block py-1">
-          {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
-        </span>
+    <p className={pageRowActs}>
+      <LineAct
+        line={pageQuietText}
+        onClick={onPin}
+        tabIndex={tabStops ? undefined : -1}
+        {...pageChrome}
+      >
+        {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
       </LineAct>
     </p>
   );
