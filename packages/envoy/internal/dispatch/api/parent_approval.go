@@ -39,10 +39,7 @@ type parentApprovalVersion int
 
 func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 	var number int
-	if err := json.Unmarshal(raw, &number); err != nil {
-		return err
-	}
-	if number < 1 {
+	if err := json.Unmarshal(raw, &number); err != nil || number < 1 {
 		return errors.New("document version must be a positive integer")
 	}
 	*v = parentApprovalVersion(number)
@@ -52,7 +49,7 @@ func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 type parentApprovalLink string
 
 func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '"' {
 		return errors.New("parent block link must be a string")
 	}
 	return json.Unmarshal(raw, (*string)(link))
@@ -61,7 +58,7 @@ func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
 type parentApprovalLinks map[string]parentApprovalLink
 
 func (links *parentApprovalLinks) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '{' {
 		return errors.New("parent block links must be a JSON object")
 	}
 	return json.Unmarshal(raw, (*map[string]parentApprovalLink)(links))
@@ -151,19 +148,18 @@ func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
-	tx, err := s.Begin(ctx)
+	owner := core.IssueOwner(key)
+	var parent string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if parent, err = lockParentApprover(ctx, tx, key, project, actor.ID); err != nil {
+			return err
+		}
+		return s.RequireOpenOwner(ctx, tx, owner)
+	})
 	if err != nil {
 		return response, "", err
 	}
 	defer tx.Rollback(ctx)
-	owner := core.IssueOwner(key)
-	parent, err := lockParentApprover(ctx, tx, key, project, actor.ID)
-	if err != nil {
-		return response, "", err
-	}
-	if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
-		return response, "", err
-	}
 	ctx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 

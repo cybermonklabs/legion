@@ -102,16 +102,15 @@ func TestVersionReaderRefusalsDoNotChangeLaterChecks(t *testing.T) {
 		t.Fatalf("create the version table: %v", err)
 	}
 	databaseURL := store.Pool.Config().ConnString()
-	var ordinary, baseline pgmigrate.Migration
+	baseline := newestBaseline(t, shippedMigrations(t))
+	var ordinary pgmigrate.Migration
 	for _, migration := range shippedMigrations(t) {
-		if ordinary.Name == "" && migration.Baseline == nil && len(migration.Replaces) > 0 {
+		if migration.Baseline == nil && len(migration.Replaces) > 0 {
 			ordinary = migration
-		}
-		if migration.Baseline != nil {
-			baseline = migration
+			break
 		}
 	}
-	if ordinary.Name == "" || baseline.Name == "" || !slices.ContainsFunc(baseline.Baseline.Covers, func(c pgmigrate.Covered) bool {
+	if ordinary.Name == "" || !slices.ContainsFunc(baseline.Baseline.Covers, func(c pgmigrate.Covered) bool {
 		return deferredIndexVersion(c.Version)
 	}) {
 		t.Fatal("the shipped set must hold an ordinary replacement and a baseline covering an optional index")

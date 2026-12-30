@@ -56,8 +56,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
-  Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
+  Dispatch telemetry, the listener and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The Dispatch API and store packages share a job apart from the other Dispatch packages.
   The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
@@ -112,6 +113,26 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
+
+- Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
+  The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It reports the migration and affected object, earlier query, or unsupported statement.
+  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
+  It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
+  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
+  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
+  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
+  Replay refuses other non-B-tree access methods on those tables.
+  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It refuses new or changed test failures and missing test results.
+  It reports identical failures on both schemas as uncovered cases.
+  Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
+  The check reports how many passing tests used that template.
+  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

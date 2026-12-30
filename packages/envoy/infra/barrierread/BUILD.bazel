@@ -32,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "census_test.go",
+        "file_entry_test.go",
         "fixture_test.go",
         "level_test.go",
         "read_test.go",

@@ -5,9 +5,9 @@
 # must fail: TestAnExtraServersAnswerDoesNotStandInForAMissingOne
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -245,7 +245,7 @@
- 		}
- 		passes[name] = pass{id: a.Server.ID, accounts: accounts}
+@@ -236,7 +236,7 @@
+ 	if err != nil {
+ 		return passes, err
  	}
 -	loud := len(problems) > 0
 +	loud := false
