@@ -259,6 +259,11 @@ impl Missing {
     pub fn new(gap: Gap, why: impl Into<String>) -> Self {
         Self { gap: Box::new(gap), why: why.into() }
     }
+
+    /// Where the one who ran it did not say whether anything is missing.
+    pub fn unsaid() -> Self {
+        Self::new(Gap::Unsaid, "nobody said that it is complete")
+    }
 }
 
 /// What a plug-in says in its own words.
