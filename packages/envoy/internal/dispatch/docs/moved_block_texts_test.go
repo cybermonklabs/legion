@@ -127,21 +127,22 @@ func secondSectionText(t *testing.T, q store.Queryer, post string, revision int)
 
 // TestTheDrainRecordsTheTextsTheCopyQueued: the copy queues revision 1 of each post the base
 // indexed, and the drain records each block's text of it: of a post the base edits after the copy
-// from the text its edit kept, none of a post deleted since, and none, with one WARN line, of a post
-// whose stored texts give no body of the queued sum. It leaves the queue empty, and a write of the
-// base after the copy queues nothing. A drain whose context ended records nothing and leaves the
-// posts to the next run.
+// from the text its edit kept, none of a post deleted since, none of a post whose stored texts give
+// no body of the queued sum, and none of a block whose stored hash fits no block of the body. One
+// WARN line counts the blocks of the last two, and a drain that records every text logs none. It
+// leaves the queue empty, and a write of the base after the copy queues nothing. A drain whose
+// context ended records nothing and leaves the posts to the next run.
 //
 // If this test fails because it is brittle, delete it.
 func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
 	database := openMovedPostsBase(t)
-	kept, edited, deleted, unmatched := movedID(71), movedID(72), movedID(73), movedID(74)
-	for _, id := range []string{kept, edited, deleted, unmatched} {
+	kept, edited, deleted, unmatched, recut := movedID(71), movedID(72), movedID(73), movedID(74), movedID(75)
+	for _, id := range []string{kept, edited, deleted, unmatched, recut} {
 		writeIndexedBaseMessage(t, database, id, body)
 	}
 	migrateMovedPosts(t, database)
-	for _, id := range []string{kept, edited, deleted, unmatched} {
+	for _, id := range []string{kept, edited, deleted, unmatched, recut} {
 		if queued, recorded := queuedRevisions(t, database.Pool, id), recordedTexts(t, database.Pool, id, 1); !slices.Equal(queued, []int{1}) || recorded != 0 {
 			t.Fatalf("after the copy %s queues the revisions %v and records %d texts, want revision 1 queued and no text", id, queued, recorded)
 		}
@@ -149,6 +150,9 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 	editBaseMessage(t, database, edited, strings.Replace(body, "The second section.", "The second section, edited by the base.", 1))
 	deleteBaseMessage(t, database.Pool, deleted)
 	movedExec(t, database.Pool, `update comment_block_texts_owed set body_sha256 = repeat('0', 64) where comment_id = $1`, unmatched)
+	movedExec(t, database.Pool, `
+		update comment_block_texts_owed set blocks = jsonb_set(blocks, '{0,text_sha256}', to_jsonb(repeat('0', 64))) where comment_id = $1`, recut)
+	movedExec(t, database.Pool, `create table queued_again as select * from comment_block_texts_owed where comment_id = $1`, kept)
 	for id, want := range map[string][]int{edited: {1}, deleted: nil} {
 		if queued := queuedRevisions(t, database.Pool, id); !slices.Equal(queued, want) {
 			t.Errorf("the base's write after the copy leaves the revisions %v of %s queued, want %v", queued, id, want)
@@ -162,10 +166,10 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 	}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	if drained, err := DrainCopiedBlockTexts(context.Background(), database.Pool); err != nil || drained != 3 {
-		t.Errorf("the drain answered %d revisions (%v), want the three queued", drained, err)
+	if drained, err := DrainCopiedBlockTexts(context.Background(), database.Pool); err != nil || drained != 4 {
+		t.Errorf("the drain answered %d revisions (%v), want the four queued", drained, err)
 	}
-	for _, id := range []string{kept, edited, deleted, unmatched} {
+	for _, id := range []string{kept, edited, deleted, unmatched, recut} {
 		if queued := queuedRevisions(t, database.Pool, id); len(queued) != 0 {
 			t.Errorf("after the drain the revisions %v of %s stay queued, want none", queued, id)
 		}
@@ -183,8 +187,24 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 			t.Errorf("the drain recorded %d texts of %s, want none", recorded, id)
 		}
 	}
-	if warned := recordsAt(records, slog.LevelWarn, "comment", unmatched); len(warned) != 1 {
-		t.Errorf("the drain logged %d WARN lines naming the post it found no body of, want one", len(warned))
+	if recorded := recordedTexts(t, database.Pool, recut, 1); recorded != 3 {
+		t.Errorf("the drain recorded %d texts of %s, want its 3 blocks whose hash fits", recorded, recut)
+	}
+	warned := recordsAt(records, slog.LevelWarn, "comments", fmt.Sprint([]string{unmatched, recut}))
+	if all := recordsAt(records, slog.LevelWarn, "", ""); len(all) != 1 || len(warned) != 1 {
+		t.Fatalf("the drain logged %d WARN lines, %d of them naming the two posts, want one line for both", len(all), len(warned))
+	}
+	for key, want := range map[string]string{"blocks": "5", "posts": "2"} {
+		if len(recordsAt(records, slog.LevelWarn, key, want)) != 1 {
+			t.Errorf("the WARN line does not say %s=%s", key, want)
+		}
+	}
+	movedExec(t, database.Pool, `insert into comment_block_texts_owed select * from queued_again`)
+	if drained, err := DrainCopiedBlockTexts(context.Background(), database.Pool); err != nil || drained != 1 {
+		t.Errorf("the drain of a post that fits answered %d revisions (%v), want one", drained, err)
+	}
+	if all := recordsAt(records, slog.LevelWarn, "", ""); len(all) != 1 {
+		t.Errorf("a drain that recorded every text logged %d more WARN lines, want none", len(all)-1)
 	}
 }
 
