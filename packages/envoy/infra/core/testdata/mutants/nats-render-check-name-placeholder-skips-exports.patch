@@ -12,6 +12,6 @@
  		fields, _ := plain(accounts[account]).(map[string]any)
 -		for _, key := range []string{"exports", "imports"} {
 +		for _, key := range []string{"imports"} {
- 			walk(key, confValue(fields, key))
+ 			walk(key, fields[key])
  		}
  	}

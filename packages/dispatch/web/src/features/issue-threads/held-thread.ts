@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { buildIssuePath } from "../refs/page-routes";
 import type { IssueThreadOpening } from "./useIssueThreads";
@@ -10,6 +10,7 @@ export function useHeldThread(
   opened: IssueThreadOpening | undefined
 ): boolean {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const passed = useRef<readonly string[]>([]);
   const [looped, setLooped] = useState<string | undefined>(undefined);
   const kind = opened?.kind;
@@ -28,9 +29,9 @@ export function useHeldThread(
       return;
     }
     if (passed.current.at(-1) !== record) passed.current = [...passed.current, record];
-    navigate(buildIssuePath({ key: issueKey, kind: "threads", record: heldIn }), {
+    navigate(`${buildIssuePath({ key: issueKey, kind: "threads", record: heldIn })}${search}`, {
       replace: true,
     });
-  }, [heldIn, issueKey, kind, navigate, record]);
+  }, [heldIn, issueKey, kind, navigate, record, search]);
   return looped !== undefined && looped === record;
 }
