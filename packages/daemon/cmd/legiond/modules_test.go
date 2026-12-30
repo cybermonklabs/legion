@@ -119,6 +119,8 @@ github.com/spf13/pflag
 github.com/spf13/viper
 github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
+github.com/swaggest/jsonschema-go
+github.com/swaggest/refl
 github.com/synadia-io/orbit.go/jetstreamext
 github.com/synadia-io/orbit.go/natsext
 github.com/therootcompany/xz

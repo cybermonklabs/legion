@@ -262,11 +262,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
-// ask and message arms keep every post in their item maps; and two searches of the project
+// ask and message arms keep the posts of every project; and two searches of the project
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
 // some posts pass and some fail, whose post arms read each post's written time at the cut
-// (searchAsOfWrittenSince). In the status search, every case for both readers also holds the
+// (searchAsOfPostFilters). In the status search, every case for both readers also holds the
 // head's issue arm to reading at least one version and fewer versions than the windows it
 // checks (cutReadsVersionHolds): row filters must run before the version read, even under a plan
 // of main that reads a version for every window and so lets the old order pass rule 6.
@@ -1712,16 +1712,16 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	t.Helper()
 	at := cut.Literal()
 	planted := search.live
-	for _, of := range []struct{ kind, posts string }{{"ask", askrows.Judged(askrows.ID, askrows.EditedAt)}, {"message", "messages"}} {
-		filters := core.SearchAsOfPostFiltersForTest(of.posts, at)
+	for _, of := range []struct{ kind, posts, post string }{{"ask", askrows.Judged(askrows.ID, askrows.EditedAt), "k"}, {"message", "messages", "m"}} {
+		filters := core.SearchAsOfPostFiltersForTest(of.posts, of.post, at)
 		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
-				label, count, of.kind)
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+				label, count, of.kind, filters)
 		}
 		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
-		return "took the status and updated_since filters out of the " + kind + " arm's held"
+		return "took the status and updated_since filters out of the " + kind + " arm"
 	})
 }
 
