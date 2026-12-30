@@ -337,10 +337,16 @@ func (state *State) decodeWire(decode func(wire any) error) (bool, error) {
 	if err := decode(&wire); err != nil {
 		return false, err
 	}
-	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
+	state.settledCount(wire.Resettled)
+	return len(wire.Kind) != 0, nil
+}
+
+// settledCount is decodeWire's rule for a decoded state: a record that emitted a settlement, by the
+// retired resettled marker (resettled) or by SettledEmitted, emitted at least one.
+func (state *State) settledCount(resettled bool) {
+	if (resettled || state.SettledEmitted) && state.EmittedCount == 0 {
 		state.EmittedCount = 1
 	}
-	return len(wire.Kind) != 0, nil
 }
 
 const retiredHeadKind = "head"
@@ -523,6 +529,7 @@ type Store struct {
 	casHook         func(key string)
 	queueHook       func(key string)
 	pendingJobs     sync.Map
+	written         writtenRecords
 }
 
 type openOpts struct {
@@ -1377,7 +1384,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps

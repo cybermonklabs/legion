@@ -84,7 +84,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := stored()
+		st, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
@@ -101,6 +101,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		checks = len(st.Checks)
 		applied := appliedRecord{state: st, hash: beforeHash, generation: generation}
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		written := st
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.strictBounds {
@@ -113,14 +114,15 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 				bounded.warn(s.logger, identity)
 				return bounded.refused
 			}
-			buf = bounded.buf
+			buf, written = bounded.buf, bounded.state
 		} else if err != nil {
 			return err
 		}
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		var revision uint64
+		revision, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -128,6 +130,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			s.written.wrote(key, revision, buf, written, s.verdictApp)
 			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -145,6 +148,22 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			retryErr = err
 		}
 	}
+}
+
+// storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, error) {
+	if rev == 0 {
+		return stored()
+	}
+	st, held := s.written.take(key, rev, entry.Value())
+	if !held {
+		return stored()
+	}
+	if checkWritten != nil {
+		checkWritten(key, st, func() (any, error) { return stored() })
+	}
+	return st, nil
 }
 
 func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
@@ -176,6 +195,7 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 
 type boundWrite struct {
 	buf             []byte
+	state           State
 	refused         error
 	refusedStatuses []string
 	refusedNotes    []string
@@ -252,7 +272,11 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			}
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
-		return sealRecord(key, &st, existing, hash, generation)
+		buf, err := sealRecord(key, &st, existing, hash, generation)
+		if err == nil {
+			bounded.state = st
+		}
+		return buf, err
 	}
 	buf, err := fit(true, false)
 	if err == nil {
@@ -306,6 +330,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return boundWrite{}, err
 		}
 	}
+	bounded.state = st
 	return bounded, nil
 }
 
