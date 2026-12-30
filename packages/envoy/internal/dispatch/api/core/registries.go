@@ -64,7 +64,7 @@ func (pair RouteRegistries) Of(module string) *routeRegistry {
 	return pair.Api
 }
 
-func (pair RouteRegistries) declaration(ref RouteRef) RouteDecl {
+func (pair RouteRegistries) Declaration(ref RouteRef) RouteDecl {
 	if ref.Row {
 		panic(fmt.Sprintf("api: a row of the %s registry has no route file declaration", ref.Module))
 	}

@@ -291,7 +291,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "keyed":
 					api.ServerRefuseKeyedForTest(served, w, r, core.KeyedRouteForTest{}, failure, nil)
 				case "keyed status":
-					statusChange := api.V1RouteForTest(served, core.RouteRegistriesDeclarationForTest(core.PackageRegistriesForTest(), api.RoutePostV1IssuesKeyStatusChangeForTest))
+					statusChange := api.V1RouteForTest(served, core.PackageRegistriesForTest().Declaration(api.RoutePostV1IssuesKeyStatusChangeForTest))
 					api.ServerRefuseKeyedForTest(served, w, r, core.ApiRouteKeyedForTest(statusChange), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)

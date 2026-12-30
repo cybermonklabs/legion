@@ -172,8 +172,6 @@ var RequestSessionForTest = RequestSession
 
 var ReviewerActorForTest = ReviewerActor
 
-var RouteRegistriesDeclarationForTest = RouteRegistries.declaration
-
 var RouteRowPolicyForTest = RouteRow.policy
 
 var RuleAtCallOfForTest = RuleAtCallOf
