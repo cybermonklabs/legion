@@ -163,23 +163,31 @@ func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
 
 func TestDispatchOmitsGitHubCredentialsFromReadOnlySchedulerModes(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"DISPATCH_CODEGRAPH_TEST_ONLY", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, row := range []struct {
+		name, mode, value string
+	}{
+		{"DISPATCH_CODEGRAPH_TEST_ONLY", "DISPATCH_CODEGRAPH_TEST_ONLY", "1"},
+		{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "1"},
+		{"DISPATCH_CODEGRAPH_TEST_ONLY/padded", "DISPATCH_CODEGRAPH_TEST_ONLY", " 1 "},
+		{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY/padded", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", " 1 "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			args := dispatchRoleArgs()
 			setApp(args)
 			withDispatchScheduler(args)
-			args.Roles[2].Env = map[string]string{mode: "1"}
+			args.Roles[2].Env = map[string]string{row.mode: row.value}
 			m := renderDispatchRoles(t, args)
 
 			api := dispatchRoleEnv(t, m, roleDispatchName)
 			require.Subset(t, api, dispatchAppEnv)
-			require.NotContains(t, api, mode)
+			require.NotContains(t, api, row.mode)
 
 			scheduler := dispatchRoleEnv(t, m, dispatchSchedulerName)
-			require.Equal(t, "1", scheduler[mode])
+			require.Equal(t, row.value, scheduler[row.mode])
 			require.NotContains(t, scheduler, "DISPATCH_CODEGRAPH_BROKER_PROFILE")
 			require.Equal(t, map[string]any{"name": "dispatch-dispatch", "key": "DATABASE_URL"}, scheduler["DATABASE_URL"])
 			require.NotContains(t, scheduler, "NATS_URLS")
+			require.NotContains(t, scheduler, "DISPATCH_APP_PEM_B64")
 			for name := range dispatchAppEnv {
 				require.NotContains(t, scheduler, name)
 			}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -48,7 +49,7 @@ func (state *startupState) runCodegraphRole() {
 	var github *githubapp.Client
 	if !boot.Codegraph.discoveryOnly {
 		var err error
-		github, err = githubapp.New(state.appCfg, boot.GitHubAPIBase, githubapp.WithLimits(ratelimit.New(database.Pool)))
+		github, err = newCodegraphGitHubClient(boot, state.appCfg, githubapp.WithLimits(ratelimit.New(database.Pool)))
 		if err != nil {
 			slog.ErrorContext(ctx, "dispatch codegraph bases: configure GitHub client", "error", err)
 			os.Exit(1)
@@ -78,6 +79,14 @@ func (state *startupState) runCodegraphRole() {
 		os.Exit(1)
 	default:
 	}
+}
+
+func newCodegraphGitHubClient(boot bootConfig, app *auth.AppConfig, options ...githubapp.Option) (*githubapp.Client, error) {
+	client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
+	if err != nil || client != nil {
+		return client, err
+	}
+	return publicCodegraphGitHubClient(boot.GitHubAPIBase)
 }
 
 func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {

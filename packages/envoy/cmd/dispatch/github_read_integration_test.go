@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -50,6 +51,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		wrongAccount  bool
 		expired       bool
 		rotate        bool
+		scheduler     bool
 	}{
 		{name: "wrong pod token", wrongIdentity: true, refusal: "ACCOUNT_NOT_LISTED", brokerCalls: 1},
 		{name: "other repository", foreignRepo: true, refusal: "repository"},
@@ -62,11 +64,18 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		{name: "broker unavailable", outage: true, refusal: "log in the pod"},
 		{name: "configured pod and exact target"},
 		{name: "refresh renews with the current projected token", rotate: true},
+		{name: "scheduler reads a private branch", scheduler: true},
+		{name: "scheduler refuses a denied private grant", scheduler: true, deny: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var brokerCalls, releases, gitHubCalls atomic.Int32
 			podToken := comparisonPodToken("example-reader")
 			rotatedPodToken := comparisonPodTokenWithSignature("example-reader", "rotated fixture signature")
+			profile, service := comparisonTestProfile, comparisonTestService
+			if row.scheduler {
+				profile, service = "EXAMPLE_SCHEDULER_GITHUB_READ", "codegraph-bases"
+				podToken = comparisonPodToken("example-scheduler")
+			}
 			var proofs sync.Mutex
 			var launcherKey, sessionKey string
 			seenProofs := map[string]bool{}
@@ -110,7 +119,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 						return
 					}
 					object, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
-					if err != nil || object.Service() != comparisonTestService || len(object.Details) != 1 || object.Details[0].Identifier != "pod-uid" {
+					if err != nil || object.Service() != service || len(object.Details) != 1 || object.Details[0].Identifier != "pod-uid" {
 						t.Errorf("login did not sign the configured service and pod UID: %v", err)
 					}
 					launcherKey = object.Thumbprint
@@ -135,7 +144,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				case "/v1/requests":
 					body := readComparisonBrokerBody(t, r)
 					object, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
-					if err != nil || len(object.Details) != 1 || object.Details[0].Identifier != comparisonTestProfile ||
+					if err != nil || len(object.Details) != 1 || object.Details[0].Identifier != profile ||
 						!slices.Equal(object.Details[0].Locations, []string{comparisonTestTarget}) || object.Thumbprint != sessionKey {
 						t.Errorf("grant request did not sign the configured profile and exact target: %v", err)
 					}
@@ -180,7 +189,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					if err != nil {
 						t.Errorf("encode fixture installation: %v", err)
 					}
-					answer := map[string]any{"locations": []string{target}, "values": map[string]string{comparisonTestProfile: string(value)}}
+					answer := map[string]any{"locations": []string{target}, "values": map[string]string{profile: string(value)}}
 					if row.rotate && releaseNumber == 1 {
 						answer["expires_at"] = time.Now().Add(20 * time.Second)
 					}
@@ -199,6 +208,10 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 			}
 			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gitHubCalls.Add(1)
+				if row.scheduler && r.Header.Get("Authorization") == "" {
+					http.NotFound(w, r)
+					return
+				}
 				wantToken := comparisonTestToken
 				if row.rotate && r.URL.Path == "/repos/example/widgets/pulls/7" {
 					wantToken = comparisonRotatedToken
@@ -209,6 +222,10 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					return
 				}
 				switch r.URL.Path {
+				case "/repos/example/widgets":
+					fmt.Fprint(w, `{"id":123456789,"full_name":"example/widgets","private":true}`)
+				case "/repos/example/widgets/git/ref/heads/main":
+					fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, comparisonTestSHA)
 				case "/repos/example/widgets/compare/main..." + comparisonTestSHA:
 					fmt.Fprint(w, `{"status":"behind"}`)
 				case "/repos/example/widgets/pulls/7":
@@ -224,14 +241,46 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				identity = comparisonPodToken("other-reader")
 			}
 			tokenFile := writeFile(t, "projected-token", identity+"\n")
-			boot := resolveWith(t, map[string]string{
+			settings := map[string]string{
 				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
 				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
 				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
 				"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
 				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
 				"DISPATCH_GITHUB_API_BASE":                  github.URL,
-			})
+			}
+			if row.scheduler {
+				delete(settings, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
+				delete(settings, "DISPATCH_GITHUB_READ_REPOSITORY")
+				delete(settings, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
+				for name, value := range bundleFixtureSettings() {
+					settings["DISPATCH_CODEGRAPH_"+name] = value
+				}
+				settings["DISPATCH_ROLES"] = "codegraph-bases"
+				settings["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = "github.com/" + comparisonTestRepo
+				settings["DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"] = profile
+				settings["DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"] = service
+				boot := resolveWith(t, settings)
+				reader, err := newCodegraphGitHubClient(boot, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				backend := codegraphBackend{config: boot.Codegraph, github: reader}
+				head, err := backend.Head(t.Context(), codegraphsched.Source{
+					Repo: "github.com/" + comparisonTestRepo, RepositoryID: 123456789, DefaultBranch: "main",
+				})
+				if row.deny {
+					if err == nil || !strings.Contains(err.Error(), "denied") || head != "" || gitHubCalls.Load() != 0 {
+						t.Fatalf("denied private grant: head=%q, error=%v, GitHub requests=%d, want a refusal before GitHub", head, err, gitHubCalls.Load())
+					}
+					return
+				}
+				if err != nil || head != comparisonTestSHA || gitHubCalls.Load() != 2 || releases.Load() != 1 {
+					t.Fatalf("private branch: head=%q, error=%v, GitHub requests=%d, broker releases=%d", head, err, gitHubCalls.Load(), releases.Load())
+				}
+				return
+			}
+			boot := resolveWith(t, settings)
 			app, err := appContextFor(t, boot, routes.AppContextOptions{})
 			if err != nil {
 				t.Fatalf("configure without an App key: %v", err)

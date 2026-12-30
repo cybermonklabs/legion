@@ -146,11 +146,15 @@ func codegraphManagerHTTPClient(config *rest.Config) (*http.Client, error) {
 	return client, nil
 }
 
+func publicCodegraphGitHubClient(githubURL string) (*githubapp.Client, error) {
+	return githubapp.NewRepositoryReader(githubURL, func(context.Context, string, string) (string, int64, time.Time, error) {
+		return "", 0, time.Time{}, githubapp.ErrNoInstallation
+	})
+}
+
 func openCodegraphBackend(ctx context.Context, config codegraphConfig, github *githubapp.Client, githubURL string, metrics *codegraphMetrics) (*codegraphBackend, error) {
 	if github == nil {
-		public, err := githubapp.NewRepositoryReader(githubURL, func(context.Context, string, string) (string, int64, time.Time, error) {
-			return "", 0, time.Time{}, githubapp.ErrNoInstallation
-		})
+		public, err := publicCodegraphGitHubClient(githubURL)
 		if err != nil {
 			return nil, err
 		}
