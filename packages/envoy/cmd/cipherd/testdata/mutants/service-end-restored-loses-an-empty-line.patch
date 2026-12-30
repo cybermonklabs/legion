@@ -1,0 +1,13 @@
+# service-end-restored-loses-an-empty-line: an empty line is in no count, so the counts do not add up to the file's lines.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -161,7 +161,6 @@
+ 	unread := json.Unmarshal([]byte(line), &fields)
+ 	switch message := fields["message"]; {
+ 	case line == "":
+-		l.empty++
+ 	case message == api.SignInRevokedMessage:
+ 		return l.takeRevokedSignIn(fields)
+ 	case message == api.OperatorActMessage:

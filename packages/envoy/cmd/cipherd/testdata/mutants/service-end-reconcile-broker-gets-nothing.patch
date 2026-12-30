@@ -2,12 +2,13 @@
 # package: ./cmd/cipherd/
 # must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
 # must fail: TestStoredEndsAcrossCopiesAndRestores/ends-of-the-login-alone-and-a-restored-broker
+# must fail: TestStoredEndsAcrossCopiesAndRestores/the-brokers-database-from-a-backup
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -96,7 +96,7 @@
+@@ -100,7 +100,7 @@
  		return reconciled{}, nil, endsUnread("the broker's database", err)
  	}
- 	for _, end := range mergeEnds(atLogin, atBroker) {
+ 	for _, end := range serviceends.Merge(atLogin, atBroker) {
 -		met, err := r.endAtBroker(ctx, end)
 +		met, err := enroll.Inspection{}, error(nil)
  		if err != nil {

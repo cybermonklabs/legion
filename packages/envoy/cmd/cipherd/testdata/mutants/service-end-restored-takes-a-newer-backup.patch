@@ -1,0 +1,14 @@
+# service-end-restored-takes-a-newer-backup: the commands run on a database of a newer release, which can hold rights that they do not know.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/a_newer_one
+--- a/packages/envoy/cmd/cipherd/database_command.go
++++ b/packages/envoy/cmd/cipherd/database_command.go
+@@ -41,7 +41,7 @@
+ 		return false, err
+ 	case check.Recorded == 0:
+ 		return false, fmt.Errorf("%s records no version, so no copy has ever used this database: check its address", check.Table)
+-	case len(check.NoFile) != 0:
++	case len(check.NoFile) < 0:
+ 		return false, fmt.Errorf("%s records the versions %v, which a newer release has made and this one does not know: use the command of that release", check.Table, check.NoFile)
+ 	case len(check.Refusals) != 0:
+ 		return false, errors.Join(check.Refusals...)

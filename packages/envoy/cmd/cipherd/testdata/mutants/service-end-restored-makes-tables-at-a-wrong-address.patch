@@ -1,0 +1,14 @@
+# service-end-restored-makes-tables-at-a-wrong-address: the commands make their tables in a database that no copy has used, and say that they are done.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/a_database_that_no_copy_has_used
+--- a/packages/envoy/cmd/cipherd/database_command.go
++++ b/packages/envoy/cmd/cipherd/database_command.go
+@@ -39,7 +39,7 @@
+ 	switch {
+ 	case err != nil:
+ 		return false, err
+-	case check.Recorded == 0:
++	case check.Recorded < 0:
+ 		return false, fmt.Errorf("%s records no version, so no copy has ever used this database: check its address", check.Table)
+ 	case len(check.NoFile) != 0:
+ 		return false, fmt.Errorf("%s records the versions %v, which a newer release has made and this one does not know: use the command of that release", check.Table, check.NoFile)

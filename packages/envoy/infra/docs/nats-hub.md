@@ -553,7 +553,7 @@ accounts and paths whose connections are cut.
 in the broker's own database, and rows that are there stay.
 
 The broker keeps the ended pods and accounts a second time in its own database, for its HTTP routes.
-So where this setting names another database and only one of the two is restored, no end is lost: `envoy-broker reconcile-service-ends` gives the restored one what the other has ("Bring the ends of pods and accounts together" in `docs/site/src/content/docs/broker/operate.md`).
+So where this setting names another database and only one of the two is lost, no end is lost with it: `envoy-broker reconcile-service-ends` gives the one that took its place what the other has ("Bring the ends of pods and accounts together" in `docs/site/src/content/docs/broker/operate.md`).
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the
   same way. The tables stand in the one schema that its `search_path` names, or in `public`. Write
@@ -766,52 +766,45 @@ and for secrets.
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
-**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
-paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind.
+**After a restore of the login's database**, alone or with the broker's, the login gets a new, empty database, and no backup is loaded.
+It then knows no path of a session from before, and nothing would refuse a session on the side that it was moved away from, so its unread mail would stay behind.
 
-Where the broker's own tables came back too, take all steps of "After a restore of the broker's database" in `docs/site/src/content/docs/broker/operate.md` instead.
-Its step 12 sends you back here for steps 3 to 5.
-
-With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, also for the login's tables alone.
+Take the steps of "After a restore of a database" in `docs/site/src/content/docs/broker/operate.md`.
+They say what to do in each case, and send you back here for steps 3 to 5.
+At the hub they come to this:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
-   broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
-   auth pod before you restore the database, also while the old database still serves. No session is let
-   in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
-   request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-   If this rollout does not end, because the database is already away, do not wait for it: the pods get
-   `restore` together with the new address in step 2.
+   broker kept and the new links that it gave.
 
-2. Bring the backup up at one pod first, and only then at the others.
-   "Since the backup" means here from the moment that the restored data shows, so from the beginning of the backup, until the old database was closed or the last pod with its address has ended.
+2. Give the login its new database, and the pods the address of the hub last:
 
-   - Close the old database, and restore the backup into another one, never over the old one.
-     If you cannot close it, give every pod a `BROKER_NATS_LOGIN_DATABASE_URL` at which nothing listens, together with `restore`, and stop the older pods by hand, since the rollout can wait for them.
-     Nobody gets secrets for up to 75 seconds.
-     Go on only once a new pod serves and no older one runs; the others can wait until they get the new address.
+   - Every auth pod gets three settings in one step: the new address in `BROKER_NATS_LOGIN_DATABASE_URL`, `BROKER_NATS_SESSION_PROFILES=restore`, and in `BROKER_NATS_URLS` an address at which nothing listens, such as `nats://127.0.0.1:1`.
+     A pod without `BROKER_NATS_URLS` stays without it.
+     The first pods make the tables in the new database.
 
-   - Delete the row of the writer hold in the restored database, after every restore: `delete from nats_hold`.
-     If the backup has no such table, there is nothing to delete.
-     A `released` row that stays counts as genuine, although a stop may stand.
+     With `restore`, no session is let in at the hub.
+     The tool gets 503 `try_again` to each request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 
-   - Give one pod the new address, and no other calls.
-     Set it up as the lone copy in step 9 of "After a restore of the broker's database" in the broker's guide: it keeps the settings for the cut and `restore`, and its `BROKER_NATS_URLS` names an address at which nothing listens.
+     Where `BROKER_NATS_NATIVE_INSTALL` is empty, every session is on the old path: leave `BROKER_NATS_SESSION_PROFILES` as it is, and leave out steps 3 to 5.
+     If Dispatch's own database came back older too, set `restore` there as well, and take step 5 alone.
 
-   - With `BROKER_NATS_HOLD_READ=true`, write the row anew at this pod, before any path, by "The row of the writer hold after a restore" in the broker's guide.
-     It also says what to do with a stop that was released since the backup, and when nobody may start a held command.
+   - Once no older pod runs, run `envoy-broker reconcile-service-ends`, and go on only when it has left with 0.
 
-   - Send to this pod again each end of a pod or an account since the backup that was answered with 503 or got no answer.
-     If a part of the log is missing, ask each operator which ones they ended.
-     Then run `envoy-broker reconcile-service-ends` at this pod, and go on only when it has left with 0.
+   - With `BROKER_NATS_HOLD_READ=true`, write the row by "The row of the writer hold after a restore" in the broker's guide.
+     `released` is written before any pod gets the address of the hub back.
+     Where a stop stood, write no row, and do not run `envoy-infra hold restore`, which would write `released`: the pods get the address back without a row, and no program that signs in through the auth service gets in, as during the stop.
+     How such a stop goes on stands in this guide's own section on a stop whose rows are gone with their database.
 
-   - Give the other pods the new address, and stop the first one.
-     No pod gets the address without `restore`.
-     Then run `envoy-broker reconcile-service-ends` once more: an end that another pod got meanwhile is stored in the broker's half alone.
+   - Give the pods the address of the hub back at the earliest 15 minutes after the last older pod has ended.
+     `restore` stays.
 
-   - If step 6 of "The row of the writer hold after a restore" looked at a stop, end that look now, by step 7 or 8 there.
+   - Then run `envoy-infra topology check`, before the job that makes the stores runs again.
+     No store may be missing, except one that the command itself reports as owed.
+     The new database does not know which stores there were, so that job would make a lost one again, empty.
 
-   - Go on with step 3 once 12 minutes have passed since the last auth pod without `restore` ended.
-     As long as the hub lets no program in, since the row of the writer hold is not written or says `held`, keep `restore`, and take steps 3 to 5 afterwards.
+     Where a stop stood and the hub reads the row, it refuses that check and that job until `released` is written.
+     Start the job only after the check: one that waits goes on by itself once `released` is written.
+
 3. Set the path of each session that the listener knows, that has a record at the move tool or that
    has a list in the log. Take the first line that fits:
 
@@ -830,6 +823,8 @@ With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, a
    `other_path` for good.
 5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
    30 seconds in that time and come back by themselves.
+   If Dispatch's own database came back older too, wait with this until Dispatch has compared its data
+   and given out its list.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
 clock is compared. A request whose `place` is not above the stored one changes nothing and answers

@@ -1,0 +1,22 @@
+# service-end-stop-logged-before-the-routes-end: a copy logs that it stopped before it waits for its requests, so the acts that it still stores stand in no number.
+# package: ./cmd/cipherd/
+# must fail: TestACopyThatStopsLogsHowManyActLinesItWrote/requests_that_end_within_the_shutdown
+--- a/packages/envoy/cmd/cipherd/boot.go
++++ b/packages/envoy/cmd/cipherd/boot.go
+@@ -169,6 +169,7 @@
+ 		}
+ 	}
+ 	s.Log.Info("broker shutting down")
++	logStopped(s.Log, s.ActLines)
+ 	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout/time.Second*cmp.Or(s.TestSecond, time.Second))
+ 	defer cancel()
+ 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
+@@ -195,7 +196,7 @@
+ 	s.EndServing()
+ 	s.CloseStore()
+ 	// A request that still runs can store one more act.
+-	if overran == nil {
++	if false {
+ 		logStopped(s.Log, s.ActLines)
+ 	}
+ }
