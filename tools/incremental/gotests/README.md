@@ -151,7 +151,7 @@ Three things follow for a test that shares something with others:
 ## Where the plug-in puts its files
 
 All that the plug-in makes outside the project is in one directory, `gotests/0` in the user's cache (`$XDG_CACHE_HOME`, else `~/.cache`). If that is another user's, the next number is taken.
-It stays after a run, and only what is in it is taken away. You can enter it and `gotests` above it but not list them, since some programs list each directory above the one they work in, as Bun does.
+It stays after a run, and only what is in it is taken away. The test binary of each package stays until the engine has taken the end of its tests, because the engine still asks about it then: a run needs room for as many binaries as `-p` says. You can enter it and `gotests` above it but not list them, since some programs list each directory above the one they work in, as Bun does.
 So such a program finds no other test or run there, and in the cache only the name `gotests`. Root can list them all the same, and then such a test can run for nothing.
 Where there is no cache of the user, it is in the project, or its `gotests` is another user's or can be listed, the directory is `gotests-0` in the directory for temporary files, and such a program lists that directory with all that other programs put there.
 At each start the plug-in takes away what a run that was killed left there, and not what a run that still goes has.

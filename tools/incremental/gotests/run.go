@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
@@ -26,8 +27,7 @@ import (
 const longest = 100 << 10
 
 // leftover is how long the output of a process may still come once the process has ended, as with go test (testWaitDelay in
-// cmd/go/internal/test/test.go): a program that a test left running can hold it, and on a machine with much to do nobody has read
-// it yet. What is not read by then is lost, also the line that says how the test ended.
+// cmd/go/internal/test/test.go): a program that a test left running can hold it. What is in the pipe by then still counts (output).
 func (l limits) leftover() time.Duration { return max(5*time.Second, l.time/10) }
 
 // batches says which tests share a process: none, unless they are to run together. Together, an example still
@@ -60,7 +60,9 @@ type process struct {
 	asked    []string
 	outcomes map[string]outcome
 	// exit says what was wrong with the end of the process, and is empty where nothing was.
-	exit  string
+	exit string
+	// end is the status or the signal with which it ended.
+	end   string
 	marks marks.Process
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
@@ -139,18 +141,22 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	if _, given := os.LookupEnv(arenas); !given {
 		cmd.Env = append(cmd.Env, arenas+"=128")
 	}
-	// A program that a test left running can hold the output open. go test waits a little for it, and then
-	// calls the run failed.
-	cmd.WaitDelay = r.limits.leftover()
-	out, said := io.Pipe()
-	cmd.Stdout, cmd.Stderr = said, r.to
-	if err := cmd.Start(); err != nil {
+	out, said, err := os.Pipe()
+	if err != nil {
 		return p, err
 	}
+	defer out.Close()
+	cmd.Stdout, cmd.Stderr = said, r.to
+	err = cmd.Start()
+	_ = said.Close()
+	if err != nil {
+		return p, err
+	}
+	text := &output{from: out}
 	heard := make(chan map[string]outcome)
 	go func() {
 		most := 0
-		heard <- read(out, r.to, func() {
+		heard <- read(text, r.to, func() {
 			if most > 0 {
 				return
 			}
@@ -163,16 +169,23 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 		})
 	}()
 	err = cmd.Wait()
-	_ = said.Close()
+	// A program that a test left running can hold the output open. go test waits a little for it, and then
+	// calls the run failed.
+	late := out.SetReadDeadline(time.Now().Add(r.limits.leftover()))
 	p.outcomes = <-heard
 	var failed *exec.ExitError
+	if err != nil && !errors.As(err, &failed) || late != nil {
+		return p, errors.Join(err, late)
+	}
+	p.end = cmd.ProcessState.String()
+	if signal, err := os.ReadFile(p.home.signal()); err == nil {
+		p.end = string(signal)
+	}
 	switch {
-	case errors.As(err, &failed):
-		p.exit = fmt.Sprintf("the process then ended with %d", failed.ExitCode())
-	case errors.Is(err, exec.ErrWaitDelay):
+	case failed != nil:
+		p.exit = "the process then ended with " + p.end
+	case text.held:
 		p.exit = "a program that it started still held its output"
-	case err != nil:
-		return p, err
 	}
 	number, err := os.ReadFile(p.home.number())
 	if err != nil {
@@ -180,6 +193,74 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	}
 	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
 	return p, nil
+}
+
+// output is what a process says, until nobody holds its end of the pipe any more or the read deadline of the pipe is over.
+//
+// All that the process itself said is in the pipe when it ends, so what is there when the deadline is over still counts. This
+// program can come to read it only then: a machine with much to do, or whoever watches it, can hold it up for longer than that.
+type output struct {
+	from *os.File
+	over bool
+	// left is how many bytes can be of those that were there then: no more than the pipe holds.
+	left int
+	// held says that a program still had the other end of the pipe then.
+	held bool
+}
+
+func (o *output) Read(to []byte) (n int, err error) {
+	if !o.over {
+		if n, err = o.from.Read(to); !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		o.over = true
+		if err := o.control(func(pipe int) error {
+			const getPipeSize = 1032
+			size, _, why := syscall.Syscall(syscall.SYS_FCNTL, uintptr(pipe), getPipeSize, 0)
+			if why != 0 {
+				return os.NewSyscallError("fcntl", why)
+			}
+			o.left = int(size)
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+	}
+	if o.left > 0 {
+		to = to[:min(len(to), o.left)]
+	}
+	err = o.control(func(pipe int) (err error) {
+		n, err = syscall.Read(pipe, to)
+		return err
+	})
+	switch {
+	case err == nil && n == 0:
+		return 0, io.EOF
+	case err == nil && o.left > 0:
+		o.left -= n
+		return n, nil
+	case err == nil, errors.Is(err, syscall.EAGAIN):
+		o.held = true
+		return 0, io.EOF
+	}
+	return 0, err
+}
+
+// control does not wait, and so it does not care that the deadline is over.
+func (o *output) control(do func(pipe int) error) error {
+	raw, err := o.from.SyscallConn()
+	if err != nil {
+		return err
+	}
+	for {
+		var did error
+		if err := raw.Control(func(pipe uintptr) { did = do(int(pipe)) }); err != nil {
+			return err
+		}
+		if !errors.Is(did, syscall.EINTR) {
+			return did
+		}
+	}
 }
 
 // started says whether these tests started a program.
@@ -251,6 +332,8 @@ func (p *process) ends() map[string]ran {
 			r.Ended = "done"
 		case o.word == wordPaused, o.word == wordRunning && died > 1 && culprit:
 			r.Ended = "not_run"
+		case o.word == wordRunning:
+			r.Ended, r.Word = "failed", o.word+", with "+p.end
 		default:
 			r.Ended = "failed"
 		}
