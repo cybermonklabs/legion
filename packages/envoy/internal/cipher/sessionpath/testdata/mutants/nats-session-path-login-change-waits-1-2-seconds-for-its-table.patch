@@ -1,0 +1,16 @@
+# nats-session-path-login-change-waits-1-2-seconds-for-its-table: a change of the login's tables waits 1.2 seconds for a transaction that has read them, and each sign-in waits behind it.
+# package: ./internal/pgmigrate/
+# must fail: TestAMigrationInOneQueryKeepsNoReadWaiting/a_table_that_its_text_names
+# package: ./cmd/cipherd/
+# must fail: TestAChangeOfTheTablesKeepsNoSessionOut/4-another-transaction-has-read-the-table
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -91,7 +91,7 @@
+ 	fmt.Fprintf(&query, "begin isolation level read committed;\n%sselect pg_advisory_xact_lock(%d);\n",
+ 		setLocal([]setting{{"lock_timeout", l.timeoutSetting()}}), lock)
+ 	if len(tables) > 0 {
+-		fmt.Fprintf(&query, "%s;\n%s;\n", lockTables(tables, "share update exclusive mode"), lockTables(tables, "access exclusive mode nowait"))
++		fmt.Fprintf(&query, "%s;\nset local lock_timeout = 1200;\n%s;\n", lockTables(tables, "share update exclusive mode"), lockTables(tables, "access exclusive mode"))
+ 	}
+ 	fmt.Fprintf(&query, "%s%s\n;\n%s\n%s%s;\ncommit", bounds, migration.SQL, resetLocal, bounds, recordOrFail(table, migration))
+ 	return query.String()
