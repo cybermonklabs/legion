@@ -167,10 +167,13 @@ func requirementNodePointers(tree *Node) []requirementNodePointer {
 	return pointers
 }
 
-// CheckRequirementNodes refuses a write whose plan tasks' serves name a requirement node prior did
-// not, unless resolve holds the node: resolve is given the ids of those nodes, once, and answers the
-// issue of the document written and the ids of the requirements of that issue's conversation tree
-// among them. A node resolve does not hold is refused in the same words whatever the reason.
+// CheckRequirementNodes refuses a write whose plan tasks' serves name a requirement node that the
+// same task did not name in prior. This build reads such an address and adds none: it refuses every
+// new one, as it refuses a qualified need, unless the process creates what the next release creates
+// (CreateStagedForTest); the next release drops that condition. Past it, resolve is given the ids of
+// the new nodes, once, and answers the issue of the document written and the ids among them of the
+// requirements of that issue's conversation tree or of an issue above it. A node resolve does not
+// hold is refused in the same words whatever the reason.
 func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue string, held map[string]bool, err error)) error {
 	named := make(map[[2]string]struct{})
 	for _, pointer := range requirementNodePointers(prior) {
@@ -190,17 +193,22 @@ func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue 
 	if len(introduced) == 0 {
 		return nil
 	}
+	at := func(pointer requirementNodePointer) string {
+		return fmt.Sprintf("typed block %q %s attribute %q points at %s", "plan_task", TypedBlockIDAttribute(pointer.block), planServes, pointer.ref)
+	}
+	if !createsStaged() {
+		return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce a requirement of a conversation tree", ErrBlockPointer, at(introduced[0]))
+	}
 	issue, held, err := resolve(ids)
 	if err != nil {
 		return err
 	}
 	for _, pointer := range introduced {
-		at := fmt.Sprintf("typed block %q %s attribute %q points at %s", "plan_task", TypedBlockIDAttribute(pointer.block), planServes, pointer.ref)
 		switch {
 		case issue == "":
-			return fmt.Errorf("%w: %s; a document no issue holds names no requirement of a conversation tree", ErrBlockPointer, at)
+			return fmt.Errorf("%w: %s; a document no issue holds names no requirement of a conversation tree", ErrBlockPointer, at(pointer))
 		case !held[pointer.id]:
-			return fmt.Errorf("%w: %s, which names no requirement of %s's conversation tree that is not deleted", ErrBlockPointer, at, issue)
+			return fmt.Errorf("%w: %s, which names no requirement of the conversation tree of %s or of an issue above it, or names a deleted one", ErrBlockPointer, at(pointer), issue)
 		}
 	}
 	return nil

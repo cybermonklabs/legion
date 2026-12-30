@@ -679,7 +679,11 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil || address.IssueKey == "" {
 			return "", nil, err
 		}
-		held, err := graphstore.RequirementsOfIssue(ctx, tx, address.IssueKey, ids)
+		ancestors, err := refs.WritingAncestors(ctx, tx, address)
+		if err != nil {
+			return "", nil, err
+		}
+		held, err := graphstore.RequirementsOfIssues(ctx, tx, append([]string{address.IssueKey}, ancestors...), ids)
 		return address.IssueKey, held, err
 	}); err != nil {
 		return err

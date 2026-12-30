@@ -2021,6 +2021,23 @@ type DocumentAddress struct {
 	Project, Session string
 }
 
+// WritingAncestors is the issues above the issue of the document at address, nearest first, the
+// issues whose blocks and requirements a write of the document may name beside its own issue's.
+// Where this transaction creates the issue's row too, the walk starts at its PendingParent.
+func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddress) ([]string, error) {
+	var ancestors []string
+	above := address.IssueKey
+	if address.PendingParent != "" {
+		above = address.PendingParent
+		ancestors = append(ancestors, address.PendingParent)
+	}
+	rest, err := IssueAncestors(ctx, q, above)
+	if err != nil {
+		return nil, err
+	}
+	return append(ancestors, rest...), nil
+}
+
 // BlockTargets reads the introduced pointers as the document index would hold them after the
 // write. An unreadable target of a qualified need is absent, like a missing block. The resolver
 // reads the writer's ancestors only for a target outside the writing document, and walks only
@@ -2067,16 +2084,11 @@ func BlockTargets(
 	if len(elsewhere) == 0 {
 		return writing, found, nil
 	}
-	above := writing.Issue
-	if address.PendingParent != "" {
-		above = address.PendingParent
-		writing.Ancestors = append(writing.Ancestors, address.PendingParent)
-	}
-	ancestors, err := IssueAncestors(ctx, q, above)
+	ancestors, err := WritingAncestors(ctx, q, address)
 	if err != nil {
 		return pmdoc.BlockWriting{}, nil, err
 	}
-	writing.Ancestors = append(writing.Ancestors, ancestors...)
+	writing.Ancestors = ancestors
 
 	const ordinaryTargets = `
 		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, ''), false

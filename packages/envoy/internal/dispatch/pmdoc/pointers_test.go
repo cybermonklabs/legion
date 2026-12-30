@@ -212,50 +212,61 @@ func TestAPlanTasksServesNamesARequirementOfAConversationTree(t *testing.T) {
 	}
 }
 
-// The requirement nodes a write adds to a plan task's serves are resolved once, together, and a
-// node the resolver does not hold refuses the write with the same words whatever the reason; a
-// node the document already named is not resolved again, and a document no issue holds names none.
-func TestOnlyTheRequirementNodesAWriteAddsAreResolved(t *testing.T) {
+const (
+	firstRequirementNode  = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+	secondRequirementNode = "dispatch://requirement/5d1c9f0e-8a2b-4c3d-9e4f-a0b1c2d3e4f5"
+)
+
+func parsedPlan(t *testing.T, markdown string) *Node {
+	t.Helper()
+	tree, err := Parse(LineFeeds(markdown))
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", markdown, err)
+	}
+	return tree
+}
+
+func servingTask(id, serves string) string {
+	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
+}
+
+// This build reads a requirement node in a plan task's serves and refuses every write that adds
+// one, even a node of the document's own issue, until the next release lets a write add it. A node
+// the same task already named stays. Neither case asks the resolver anything.
+func TestThisBuildReadsARequirementNodeAndRefusesAWriteThatAddsOne(t *testing.T) {
 	t.Parallel()
-	parse := func(markdown string) *Node {
-		t.Helper()
-		tree, err := Parse(LineFeeds(markdown))
-		if err != nil {
-			t.Fatalf("Parse(%q): %v", markdown, err)
+	asked := 0
+	resolve := func(ids []string) (string, map[string]bool, error) {
+		asked++
+		held := map[string]bool{}
+		for _, id := range ids {
+			held[id] = true
 		}
-		return tree
+		return "CORE-1", held, nil
 	}
-	first := "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
-	second := "dispatch://requirement/5d1c9f0e-8a2b-4c3d-9e4f-a0b1c2d3e4f5"
-	task := func(serves string) string { return ":::plan_task{#t1 serves=\"" + serves + "\"}\nDo the work.\n:::\n" }
-	prior, tree := parse(task(first)), parse(task(first+" "+second))
-	var asked [][]string
-	resolve := func(issue string, held ...string) func([]string) (string, map[string]bool, error) {
-		return func(ids []string) (string, map[string]bool, error) {
-			asked = append(asked, ids)
-			found := map[string]bool{}
-			for _, id := range held {
-				found[id] = true
+	prior := parsedPlan(t, servingTask("t1", firstRequirementNode))
+	for _, row := range []struct {
+		why     string
+		tree    *Node
+		refused string
+	}{
+		{"a node the task adds beside the one it names", parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode)), secondRequirementNode},
+		{"the same node under another task", parsedPlan(t, servingTask("t2", firstRequirementNode)), firstRequirementNode},
+		{"the node the same task named", prior, ""},
+	} {
+		err := CheckRequirementNodes(row.tree, prior, resolve)
+		if row.refused == "" {
+			if err != nil {
+				t.Errorf("%s: %v, want it kept", row.why, err)
 			}
-			return issue, found, nil
+			continue
+		}
+		if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), "this Dispatch build reads but cannot introduce") {
+			t.Errorf("%s: %v, want a block pointer refusal that names %s and says this build reads but cannot introduce it", row.why, err, row.refused)
 		}
 	}
-	err := CheckRequirementNodes(tree, prior, resolve("CORE-1"))
-	if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), "CORE-1") || strings.Contains(err.Error(), first) {
-		t.Errorf("a new node the resolver does not hold: %v, want a block pointer refusal naming %s and CORE-1 alone", err, second)
-	}
-	if want := [][]string{{second[len("dispatch://requirement/"):]}}; !slices.EqualFunc(asked, want, slices.Equal) {
-		t.Errorf("the resolver was asked %q, want %q: the new node alone, once", asked, want)
-	}
-	if err := CheckRequirementNodes(tree, prior, resolve("CORE-1", second[len("dispatch://requirement/"):])); err != nil {
-		t.Errorf("a new node of the issue: %v, want none", err)
-	}
-	asked = nil
-	if err := CheckRequirementNodes(prior, prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
-		t.Errorf("an unchanged node: %v after %d reads, want no refusal and no read", err, len(asked))
-	}
-	if err := CheckRequirementNodes(tree, prior, resolve("")); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "no issue") {
-		t.Errorf("a document no issue holds: %v, want a refusal that says no issue holds it", err)
+	if asked != 0 {
+		t.Errorf("the resolver was asked %d times, want none", asked)
 	}
 }
 

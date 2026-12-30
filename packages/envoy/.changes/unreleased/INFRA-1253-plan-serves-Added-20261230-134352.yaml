@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-  A `plan_task`'s `serves` can name a requirement of its issue's conversation tree,
-  `dispatch://requirement/<uuid>`, beside requirement blocks. A write that adds such an address is
-  refused with one message when it names no requirement of the document's issue that is not deleted:
-  a requirement of another issue or project, a deleted one, or none. An address the document already
-  held stays when its requirement is deleted later. The task's citations of the spec read past the
-  address. The coverage read, the block links and the plan view do not count it yet. The Plan tab
-  shows the address as text, and the issue page keeps the task's other requirements.
+  A `plan_task`'s `serves` may hold the address of a requirement of a conversation tree,
+  `dispatch://requirement/<uuid>`, beside requirement blocks. This release reads such an address,
+  and an API write or rebuild that adds one is refused: "this Dispatch build reads but cannot
+  introduce a requirement of a conversation tree". An address the same task already holds stays.
+  The task's citations of the spec read past the address. The coverage read, the block links and
+  the plan view do not count it yet. The Plan tab shows the address as text, and the issue page
+  keeps the task's other requirements.
 time: 2026-12-30T13:43:52Z
 custom:
   Issue: INFRA-1253
