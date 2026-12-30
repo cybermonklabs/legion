@@ -13,5 +13,13 @@ export function ComposerLateStatus({
   readonly quietTone: string;
   readonly stopping: boolean;
 }): ReactNode {
-  return <LateStatus onStop={onStop} stopping={stopping} text={message} tone={quietTone} />;
+  return (
+    <LateStatus
+      className="any-pointer-coarse:py-2.5"
+      onStop={onStop}
+      stopping={stopping}
+      text={message}
+      tone={quietTone}
+    />
+  );
 }

@@ -9,9 +9,6 @@ export const CONTROL_GAP = "gap-2 md:any-pointer-coarse:gap-4";
 
 export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
-export const CONTROL_FOCUS_RING =
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-
 export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-6";
 
 export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;

@@ -18,17 +18,15 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
   );
-  expect(button.className).toContain("justify-center");
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
 
 test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).toContain("focus-visible:outline-focus");
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
   expect(button.className).toContain(CONTROL_TARGET);
   expect(button.className).toContain("whitespace-nowrap");
 });

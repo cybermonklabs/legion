@@ -1,5 +1,4 @@
 import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
-import { CONTROL_FOCUS_RING } from "@legion/design/ui";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
@@ -133,7 +132,6 @@ const FOCUS_VARIANTS: readonly string[] = [
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
   [
-    CONTROL_FOCUS_RING,
     focusBorder,
     focusRing,
     focusVisibleRing,
