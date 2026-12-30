@@ -126,7 +126,7 @@ Each concern goes through one module (paths under `web/src/`):
   It does not compare the version that the reader saw with the newest one, so it can send a request for changes that was made on an earlier version.
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
   A recent review still in flight at reload keeps its automatic resend while those reads are unknown; a known stale read or refusal stops it.
-  A mounted chip can replace the document's page read, the text version it shows and the current text of a comparison, while the other covered reads stay with the kept review.
+  A mounted chip replaces the text version it shows and the current text of a comparison, and the page read unless a chip with the kept one is still mounted; the other covered reads stay.
   An Inbox Approve kept through a reload carries the same reads, and takes a newer version only once the pane has drawn its text.
   Its Retry in the corner notice asks the pane's rule: it sends nothing once Dispatch refuses a document of the request or the text of its newest version, or while the request names a newer version than the pane showed, and it still sends where a document may only be old.
   Once stopped, that Retry also waits for reads that have not loaded: for the text alone while the pane is open, else for every document of the request too.
