@@ -174,9 +174,8 @@ func writeComplete(ctx context.Context, call marksCall) int {
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
 	for _, entry := range entries {
-		at := markstore.Reading{Owner: owner, Session: entry.Session, Store: reading.Store, Complete: reading.Complete, Mark: entry.Value}
-		if standing, _ := at.Judge(nil); standing.Counts() {
-			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(at))
+		if standing, _ := entry.Judge(); standing.Counts() {
+			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(markstore.Reading{Owner: owner, Session: entry.Session, Mark: entry.Value}))
 		}
 	}
 	if len(entries) == 0 && reading.Complete.Data == nil && !reading.Complete.IsUnreadable {

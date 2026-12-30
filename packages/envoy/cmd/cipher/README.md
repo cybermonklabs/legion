@@ -1,5 +1,87 @@
 # agent-secrets
 
+## Install
+
+Each `legion-envoy-v*` release of this repository ships the client. The release tag names the Envoy
+package, not `agent-secrets`, and the repository's newest release can be another package's, so
+look the tag up rather than reading `releases/latest`. These commands need `curl`, `tar`, `sort`
+and `sha256sum` (on Ubuntu: `apt-get install -y curl ca-certificates`), and install into
+`~/.local/bin`. On Linux arm64 run `asset=agent-secrets-arm64.tar.gz` first, and on macOS
+`asset=agent-secrets-darwin-arm64.tar.gz` (Apple silicon) or `asset=agent-secrets-darwin-amd64.tar.gz`
+(Intel); the block uses `agent-secrets-amd64.tar.gz` otherwise. The install steps run in a subshell
+with `set -eu`, so a failed download or checksum stops them before anything is installed:
+
+```sh
+asset=${asset:-agent-secrets-amd64.tar.gz}
+tag=legion-envoy-$(curl -fsSL 'https://github.com/cybermonklabs/legion.git/info/refs?service=git-upload-pack' \
+  | grep -aoE 'refs/tags/legion-envoy-v[0-9]+\.[0-9]+\.[0-9]+([^-0-9]|$)' | grep -aoE 'v[0-9.]+[0-9]' \
+  | sort -u -t . -k 1.2,1n -k 2,2n -k 3,3n | tail -n 1)
+(
+  set -eu
+  test "$tag" != legion-envoy-
+  echo "installing $tag"
+  base=https://github.com/cybermonklabs/legion/releases/download/$tag
+  curl -fsSLO "$base/$asset"
+  curl -fsSLO "$base/SHA256SUMS"
+  grep " $asset\$" SHA256SUMS > "$asset.sha256"
+  if command -v sha256sum >/dev/null; then sha256sum -c "$asset.sha256"; else shasum -a 256 -c "$asset.sha256"; fi
+  tar -xzf "$asset"
+  mkdir -p ~/.local/bin
+  install -m 0755 agent-secrets/bin/* ~/.local/bin/
+)
+export PATH="$HOME/.local/bin:$PATH"
+agent-secrets --version
+```
+
+`sha256sum -c` (`shasum` on macOS) prints `<asset>: OK`; any other result stops the subshell.
+If `~/.local/bin` is not already on your `PATH`, add the `export PATH=...` line to your shell
+profile. The Linux archives hold `agent-secrets` and `agent-secrets-helper`; the macOS archives
+hold `agent-secrets` alone. `agent-secrets --version` prints the release tag, such as
+`agent-secrets legion-envoy-v28.1.1`. To also check that this repository's release
+workflow on `main` built the archive from the commit the tag names, run, in the same shell and with
+the GitHub CLI signed in:
+
+```sh
+commit=$(gh api "repos/cybermonklabs/legion/commits/$tag" --jq .sha) &&
+  test -n "$commit" &&
+  gh attestation verify "$asset" --repo cybermonklabs/legion \
+    --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-listener.yaml@refs/heads/main \
+    --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
+```
+
+## Give a new machine access
+
+A machine that runs agent sessions needs the helper and a machine login that its operator (the
+person whose agents it runs) approves in Dispatch. The helper runs on Linux only, as a
+`systemd --user` service. Replace `<broker URL>` with your deployment's broker address and
+`<you@example.com>` with your Dispatch login:
+
+```sh
+export AGENT_SECRETS_URL=<broker URL>
+mkdir -p ~/.config/agent-secrets
+echo '<you@example.com>' > ~/.config/agent-secrets/operator
+agent-secrets-helper install --url "$AGENT_SECRETS_URL"
+loginctl enable-linger "$USER"
+agent-secrets machine login
+```
+
+`loginctl enable-linger` keeps your `systemd --user` services, the helper among them, running
+after you log out; without it, the helper stops when your last login session ends.
+
+`agent-secrets machine login` prints a confirmation code and waits. Open Dispatch's machine-login
+page (`/credentials/machine`; set `AGENT_SECRETS_APPROVE_URL` to Dispatch's address and the
+command prints the full link), type the code, check that it matches your terminal, and approve. The
+command then exits 0. Only the person named in the operator file can approve. The helper keeps the
+login in `~/.config/agent-secrets/machine.json` and refreshes it itself, so you log a machine in
+once; `agent-secrets machine login-status` prints `issued` while it holds the login.
+
+Put `export AGENT_SECRETS_URL=<broker URL>` in the profile your shells and agents start from, and
+start each agent as a machine session, so the helper signs for it:
+
+```sh
+agent-secrets register --wait 10 --exec -- <agent command>
+```
+
 ## Build
 
 ```sh

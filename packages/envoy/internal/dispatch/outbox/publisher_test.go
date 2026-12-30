@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -121,8 +120,6 @@ type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
 
-func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
-
 type resumedPastTheDeadline struct{ unfenced }
 
 func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
@@ -161,7 +158,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		send := &chainSend{dest: dest}
+		send := &chainSend{event: single, dest: dest}
 		if dest.postIntentComment != "" {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {

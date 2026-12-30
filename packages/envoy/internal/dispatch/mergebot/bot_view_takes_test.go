@@ -403,6 +403,7 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := detachedTakesWindow(t)
+			w.h.Evaluator.FactWait = -1
 			w.h.Exec(row.edit, mergewindowtest.Repo)
 			s, err := w.h.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.h.Clock.Now())
 			if err != nil {

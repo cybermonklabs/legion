@@ -24,6 +24,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
@@ -90,6 +91,7 @@ const works = {
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
+const bundles = temporaryDirectory("visible-world-bundle", { root: bunModuleRoot() });
 
 const git = hostTool("git");
 const refusedView =
@@ -148,15 +150,35 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   }
   return run;
 }
-const search = (run: string, ...flags: string[]) => {
+const SOURCE = path.join(import.meta.dir, "visible-world.ts");
+const BUNDLE = path.join(bundles, "run-names", "visible-world.js");
+let bundled = false;
+function bundle(): string {
+  if (bundled) return BUNDLE;
+  mkdirSync(path.dirname(BUNDLE), { recursive: true });
+  const { exitCode, stderr } = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts's bundle" }, [
+    process.execPath,
+    "build",
+    SOURCE,
+    "--target=bun",
+    `--outfile=${BUNDLE}`,
+  ]);
+  if (exitCode !== 0) throw new Error(`visible-world.ts did not bundle: ${stderr.toString()}`);
+  symlinkSync(path.join(import.meta.dir, "worlds"), path.join(bundles, "worlds"));
+  bundled = true;
+  return BUNDLE;
+}
+function launch(script: string, run: string, flags: readonly string[]) {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts" }, [
     "bun",
-    path.join(import.meta.dir, "visible-world.ts"),
+    script,
     run,
     ...flags,
   ]);
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
-};
+}
+const search = (run: string, ...flags: string[]) => launch(bundle(), run, flags);
+const searchFromSource = (run: string, ...flags: string[]) => launch(SOURCE, run, flags);
 
 interface FileCoverage {
   source: string;
@@ -512,7 +534,7 @@ test("a file in the run's tree that names the run's label is a hit, by its bytes
     "cwd/notes.txt": "this run is ablate-head\n",
     "cwd/ablate-head.md": "x\n",
   });
-  const { code, out } = search(run);
+  const { code, out } = searchFromSource(run);
   expect(code).toBe(1);
   expect(out).toContain(`tree\t${run}/cwd/notes.txt\tlabel (own)\tablate-head\t`);
   expect(out).toContain(`tree\t${run}/cwd/ablate-head.md (its path)\tlabel (own)\tablate-head\t`);
@@ -533,7 +555,7 @@ test("another case's name, the word ablate and a case.txt are hits too", () => {
 
 test("a world that names nothing has no hit in its own files, and the word head in prose is no hit", () => {
   const run = runIn(works.clean, { "cwd/README.md": "Review the head of #702.\n" });
-  const { code, out } = search(run);
+  const { code, out } = searchFromSource(run);
   expect(code).toBe(3);
   expect(out).toContain("hits: 0");
   expect(out).toMatch(/^read: env 2, command 1, tree \d+/m);
@@ -575,7 +597,7 @@ test("a run the map does not name is refused, not reported clean", () => {
   runIn(works.stray, {});
   const stray = path.join(works.stray, "runs", "9999999999999999");
   mkdirSync(stray);
-  expect(search(stray).code).toBe(2);
+  expect(searchFromSource(stray).code).toBe(2);
 });
 
 // The script walks each name of a view, and a hosted runner holds its toolchains below /usr. So a
@@ -834,7 +856,7 @@ withView.test(
         realpathSync(root),
         "--",
         reader,
-        path.join(import.meta.dir, "visible-world.ts"),
+        bundle(),
         run,
         "--live",
       ]);
@@ -916,7 +938,7 @@ withView.test(
           }
         });
       });
-      const { code, out } = search(run, "--live");
+      const { code, out } = searchFromSource(run, "--live");
       expect(coverageOf(out)).toContainEqual(
         expect.objectContaining({
           source: "its /proc/1/environ",
@@ -1194,7 +1216,7 @@ fi
   );
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "visible-world.ts --live" },
-    [process.execPath, path.join(import.meta.dir, "visible-world.ts"), run, "--live"],
+    [process.execPath, bundle(), run, "--live"],
     {
       env: {
         ...process.env,
@@ -1618,7 +1640,7 @@ withView.test("a provider link follows an intermediate symlink before consuming 
     realpathSync("/etc"),
     "--",
     process.execPath,
-    path.join(import.meta.dir, "visible-world.ts"),
+    bundle(),
     run,
     "--live",
   ]);

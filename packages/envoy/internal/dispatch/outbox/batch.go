@@ -31,8 +31,8 @@ type destination struct {
 	role     string
 	forward  *roleForward
 	envelope *contracts.Envelope
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -97,8 +97,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item          contracts.Envelope
-	reachesNobody bool
+	item contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -189,13 +188,6 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
-	// made no send to this destination because a mention of this comment is
-	// still being sent to that session, and the copy behind it cannot be decided until that
-	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
-	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
-	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
 	waiting
 )
 
@@ -273,6 +265,9 @@ func (s *chainSend) sent() bool {
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
 		return false
+	}
+	if errors.Is(s.err, errIntentLeftToLaterRelease) {
+		return true
 	}
 	switch s.state {
 	case unsent, held, skipped, waiting:
@@ -614,6 +609,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:

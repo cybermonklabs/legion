@@ -37,10 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
@@ -104,14 +102,14 @@ func (r *recorder) sent(eventID string) []string {
 // (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{ roleresolution.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "s-heard"}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
 func (heldRoles) LastSeen(string) int64 { return 0 }
@@ -1077,6 +1075,18 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 	if !absent {
 		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+func TestTheAuditMaySitIdleWhileItsOutputIsRead(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select current_setting('idle_in_transaction_session_timeout')::interval = interval '5 minutes 15 seconds' as bound;\n", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "bound\nt\n" {
+		t.Errorf("the runner wrote %q, want its transaction to sit idle for up to 5 minutes 15 seconds", out.String())
 	}
 }
 
