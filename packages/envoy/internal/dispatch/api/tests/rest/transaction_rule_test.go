@@ -377,14 +377,15 @@ func requireDropped(t *testing.T, what string, dropped <-chan struct{}, answered
 	})
 }
 
-// writingTransactionStart waits for the call's transaction that writes: a read before it has a
-// transaction of its own, which holds no transaction ID.
+// writingTransactionStart waits for the call's transaction that writes. A read before it has a
+// transaction of its own, which holds no transaction ID. The claim of a request key commits with its
+// one statement, so it never stands idle in its transaction.
 func writingTransactionStart(t *testing.T, database *store.Store, pid uint32, answered <-chan *httptest.ResponseRecorder) time.Time {
 	t.Helper()
 	open := testwait.UntilBeforeAnswer(t, "Postgres listed the call's transaction with a write", "the call", answered, func() (*time.Duration, bool) {
 		var open *time.Duration
 		if err := database.Pool.QueryRow(context.Background(),
-			`select max(clock_timestamp() - xact_start) from pg_stat_activity where pid = $1 and backend_xid is not null`, pid,
+			`select max(clock_timestamp() - xact_start) from pg_stat_activity where pid = $1 and backend_xid is not null and state = 'idle in transaction'`, pid,
 		).Scan(&open); err != nil {
 			t.Fatalf("read when the call's backend %d began its transaction: %v", pid, err)
 		}
