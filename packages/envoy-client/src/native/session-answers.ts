@@ -5,7 +5,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isPassive, isRecoveryOpen, isSignInOwed, signIn } from "./follows";
+import { isPassive, isRecoveryOpen, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -141,7 +141,7 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
   update(turn, { unfit });
 }
 
-/** Whether a sign-in takes the place of this list, or a newer try has done so. */
+/** Whether a sign-in that is owed now takes the place of this list. */
 const isAbandoned = ({ follows: { debts } }: Session, attempt: Attempt): boolean =>
   attempt.kind === "list" &&
   (["start", "rights"] as const).some(
