@@ -178,7 +178,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 const staleRelaunchHeldLine = "supervise: a registration on another plugin contract reached a claim whose relaunch the project release holds; nothing is relaunched or charged here"
 
 func StaleRefusesCalls(c Claim, daemonContract int, pluginRelaunchable bool, noPluginInstall func(Claim) bool) bool {
-	if !pluginRelaunchable || c.PluginContract == daemonContract || c.UpdateRound != "" {
+	if !pluginRelaunchable || c.PluginContract == daemonContract {
 		return false
 	}
 	return InstallsPlugin(c, noPluginInstall)
