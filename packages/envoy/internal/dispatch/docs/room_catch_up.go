@@ -147,9 +147,7 @@ func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crd
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if err := instance.catchUp.LockContext(ctx); err != nil {
-		return 0, fmt.Errorf("wait for another read of the document's stored updates past its room: %w", err)
-	}
+	instance.catchUp.Lock()
 	defer instance.catchUp.Unlock()
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil

@@ -202,7 +202,7 @@ func (q *turnQueue) end(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.ended = true
-	if t.holds > 0 && t.publish == nil && q.limits.Publish > 0 {
+	if false && t.holds > 0 && t.publish == nil && q.limits.Publish > 0 {
 		t.publish = time.AfterFunc(q.limits.Publish, func() { q.endHolds(t) })
 	}
 	q.leaveEnded(t)
