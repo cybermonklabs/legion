@@ -53,6 +53,12 @@ pub fn can_wake() {
     }
 }
 
+/// The calling thread's id, by the system call: glibc has the function `gettid` from 2.30 on, and the module is built to load
+/// with glibc 2.28.
+pub fn gettid() -> pid_t {
+    unsafe { syscall(SYS_gettid) as pid_t }
+}
+
 /// A call: its number, its arguments, and where the program goes on after it.
 type Call = (i32, [u64; 6], u64);
 
@@ -178,7 +184,7 @@ impl Guard {
         self.running.get_or_init(|| {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let thread = std::thread::spawn(move || {
-                let _ = say.send(unsafe { gettid() });
+                let _ = say.send(gettid());
                 Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
             });
             Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) }
@@ -397,7 +403,7 @@ fn can_wait(path: &[u8]) -> bool {
 
 /// Whether this thread is traced by the one that asks.
 fn is_own(tid: i32) -> bool {
-    is_traced_by(tid, unsafe { gettid() })
+    is_traced_by(tid, gettid())
 }
 
 fn is_traced_by(tid: i32, by: i32) -> bool {
