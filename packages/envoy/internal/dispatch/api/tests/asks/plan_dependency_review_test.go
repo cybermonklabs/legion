@@ -83,14 +83,19 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(observePull(wasReported, ""), nil)
 			team := uuid.NewString()
 			key := testserver.SelectedDependencyTaskPath(t, source, "deliver")
-			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
-				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK))
+			contract := testserver.NewTourContract(t)
+			taken := apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
+				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK)
+			contract.Hold(t, tour.RequireMounted(t, http.MethodPost, "/issues/{key}/tasks/{task}/take"), taken)
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, taken)
 			worker := source.Worker(t, "session-delivery-subject")
 			binding := source.Confirm(t, grant.Attempt, team, worker)
-			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
+			accepted := apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
 				Summary: "Produced the deliverable", Commit: wasReported, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 42},
-			}), http.StatusOK))
+			}), http.StatusOK)
+			contract.Hold(t, tour.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports"), accepted)
+			receipt := apitest.DecodeBody[report.Receipt](t, accepted)
 			if example.carried {
 				writePull(observePull(actual, ""), nil)
 				gate := api.NewGateReaderForTest(api.GateReaderFieldsForTest{S: tour.Served})

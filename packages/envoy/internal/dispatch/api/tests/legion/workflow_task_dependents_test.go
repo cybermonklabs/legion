@@ -43,10 +43,13 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	testserver.SetDefaultRepository(t, handler, "MID", apitest.CloseRepo)
 	one := map[string]any{"id": "one", "role": "implementer", "merges": true}
 	rig.SetPlan(t, one)
+	contract, rankOrder := testserver.NewTourContract(t), tour.RequireMounted(t, http.MethodGet, "/projects/{key}/rank-order")
 	revision := func() int64 {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-		return apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, apitest.WantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+		response := apitest.WantStatus(t, "the upstream order",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice"), http.StatusOK)
+		contract.Hold(t, rankOrder, response)
+		return apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, response).Revision
 	}
 	before := revision()
 	apitest.SeedExec(t, database, "bind the selected first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)

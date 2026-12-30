@@ -323,15 +323,20 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					sendReport(wrong, uuid.NewString()), http.StatusBadRequest)
 			}
 			acceptedKey := uuid.NewString()
-			receipted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the bound merger's exact report",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			contract, reports := testserver.NewTourContract(t), f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
+			recorded := apitest.WantStatus(t, "record the bound merger's exact report",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, recorded)
+			receipted := apitest.DecodeBody[report.Receipt](t, recorded)
 			if receipted.ID == "" || !receipted.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) ||
 				receipted.Status != report.Accepted || receipted.Commit != apitest.TaskWorkflowHead ||
 				receipted.PullRequest == nil || receipted.PullRequest.MergeCommit != merge {
 				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
 			}
-			replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "recover the same merger receipt",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			replayed := apitest.WantStatus(t, "recover the same merger receipt",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, replayed)
+			replay := apitest.DecodeBody[report.Receipt](t, replayed)
 			if replay.ID != receipted.ID || !replay.Facts.SameAs(receipted.Facts) {
 				t.Fatalf("replayed merger report %+v, want original receipt %+v", replay, receipted)
 			}
