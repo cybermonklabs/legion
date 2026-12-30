@@ -579,7 +579,10 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, clocktest.New(time.Now()), nil)
+	// A real clock: the relay weighs a "no live session" answer by its clock against the first try the
+	// database stamps, so a fake clock that nothing advances reads every try as before the first and
+	// retries it through the takeover window for as long as the rig took to start.
+	rig := newDispatchSendRig(t, nil, func(input *api.DepsInput) { input.ListenerTakeoverWindow = apitest.TestTakeoverWindow })
 	for _, session := range []string{"ses_unknown", "ses_released"} {
 		subject := contracts.LegacyAgentSubject(session)
 		response := rig.asHuman(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
