@@ -132,12 +132,12 @@ func twinCases() []twinCase {
 			if status == "done" {
 				reach = `"unmet_blockers": \["PUB-2"\]`
 			}
-			cases = append(cases, twinCase{"B1", version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
+			cases = append(cases, twinCase{"B1 " + version, version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
 		}
 		cases = append(cases,
-			twinCase{"B1", version + " POST records the new issue's open blocker", waits("in_progress"), []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "Waiting work", "force": true, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"issue.created".*"unmet_blockers": \["PUB-1"\]`},
-			twinCase{"B1", version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
-			twinCase{"B1", version + " POST returns the visible holder's hidden blocker decision", func(t *testing.T, d *store.Store) {
+			twinCase{"B1 " + version, version + " POST records the new issue's open blocker", waits("in_progress"), []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "Waiting work", "force": true, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"issue.created".*"unmet_blockers": \["PUB-1"\]`},
+			twinCase{"B1 " + version, version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
+			twinCase{"B1 " + version, version + " POST returns the visible holder's hidden blocker decision", func(t *testing.T, d *store.Store) {
 				waits("in_progress")(t, d)
 				apitest.SeedExec(t, d, "only the hidden blocker holds the visible issue", `delete from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by' and target_key = 'PUB-2'`)
 				apitest.SeedExec(t, d, "the visible issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/widgets/issues/8', 'url')`)
@@ -162,16 +162,18 @@ func twinCases() []twinCase {
 		}
 		return twinCall{http.MethodPost, "/api/v1/issues/PUB-1/status-change", map[string]any{"status": status, "reason": "a reason"}}
 	}
-	for _, route := range []string{"status-change", "status-writes"} {
+	for route, version := range map[string]string{"status-change": "v1", "status-writes": "v2"} {
 		cases = append(cases,
-			twinCase{"B1", route + " of an issue with a hidden open blocker", waits("in_progress"), []twinCall{write(route, "in_progress")}, []int{200}, "events", `"unmet_blockers": \[[^\]]*"PRIV-1"`},
+			twinCase{"B1 " + version, route + " of an issue with a hidden open blocker", waits("in_progress"), []twinCall{write(route, "in_progress")}, []int{200}, "events", `"unmet_blockers": \[[^\]]*"PRIV-1"`},
 			twinCase{"B3", route + " that parks a team over a hidden child", team, []twinCall{write(route, "backlog")}, []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
 			twinCase{"B4", route + " that closes what a hidden issue waits for", held, []twinCall{write(route, "done")}, []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 		)
 	}
 	return cases
 }
-func TestAnOutsidersIssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1") }
+func TestAnOutsidersIssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1 v1") }
+
+func TestAnOutsidersV2IssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1 v2") }
 
 func TestAnOutsidersIssueWriteMovesEveryRankOrder(t *testing.T) { storesAsForAFullViewer(t, "B2") }
 
@@ -280,7 +282,7 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 				if strings.Contains(answer, "PRIV") {
 					t.Errorf("LEAK in the outsider's answer: %.600s", answer)
 				}
-				if c.row == "B1" {
+				if strings.HasPrefix(c.row, "B1 ") {
 					for _, body := range []string{seen[index], answer} {
 						var fields map[string]json.RawMessage
 						if err := json.Unmarshal([]byte(body), &fields); err != nil {

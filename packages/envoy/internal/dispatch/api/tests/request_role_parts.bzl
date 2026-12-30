@@ -7,6 +7,7 @@ REQUEST_ROLE_PARTS = [
     "issue_capability_checks_test",
     "issue_create_replay_test",
     "issue_every_blocker_test",
+    "issue_every_blocker_v2_test",
     "issue_every_holder_test",
     "issue_every_order_test",
     "issue_every_stop_test",
