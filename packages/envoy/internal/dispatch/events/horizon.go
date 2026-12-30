@@ -520,9 +520,9 @@ type Horizon struct {
 	// it started in, so one in flight across a Reset cannot bring back what the Reset forgot; it
 	// never stands as h.ended, and Safe answers no H from it.
 	generation uint64
-	// log is the identity of the log that the newest recorded observation saw, "" before the first.
-	// A Reset keeps it.
-	log string
+	// logID is the identity of the log that the newest recorded observation saw, "" before the
+	// first. A Reset keeps it.
+	logID string
 	// started counts observations ever started and is never reset: an observation's number is
 	// its order, and Safe and Await each wait for one numbered above the count when called.
 	// inFlight is the one a caller joins: the newest started, until it ends or a caller passes
@@ -889,7 +889,7 @@ func (h *Horizon) Proven() int64 {
 func (h *Horizon) ProvenLog() (safe int64, log string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.safe, h.log
+	return h.safe, h.logID
 }
 
 // ProvenEvent returns H and its event's created_at as one coherent pair, without observing.
@@ -1196,7 +1196,7 @@ func (h *Horizon) forgetLocked() {
 
 // run takes flight's observation and, unless a Reset came between its start and its end or a
 // caller passed it over, records it when it succeeded and leaves flight as h.ended, failed or
-// not. One of another log than h.log first forgets what was recorded of that one, as a Reset does,
+// not. One of another log than h.logID first forgets what was recorded of that one, as a Reset does,
 // and belongs to the generation that this begins. It runs on a goroutine of its own (observe) and
 // waits for its connection on ctx, its starter's: a starter that leaves first ends that wait, and
 // flight is then abandoned, with nothing sent, logged or recorded, so that no caller takes that
@@ -1257,12 +1257,12 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
 	current := !passedOver && flight.generation == h.generation
-	if err == nil && current && observation.log != h.log {
-		if h.log != "" {
+	if err == nil && current && observation.log != h.logID {
+		if h.logID != "" {
 			h.forgetLocked()
 			flight.generation = h.generation
 		}
-		h.log = observation.log
+		h.logID = observation.log
 	}
 	if current && !abandoned {
 		h.ended, flight.stoodEnded = flight, true
