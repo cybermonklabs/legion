@@ -65,6 +65,9 @@ type ExchangeConfig struct {
 	Hold               *hold.Gate
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
+	// WorkspaceDomains are the domains that the deployment's Google Workspace owns. Only on one of them
+	// is a person whom Dispatch has no row for a full member (projectaccess.ClassifyMember).
+	WorkspaceDomains []string
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
@@ -393,6 +396,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	decided.HeldFor = heldFor
+	if !placeholderTrade {
+		if decided.Member, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+	}
 	samePerson, err := p.samePersonHolder(ctx, subjectTokenType, session.Principal, decided)
 	if err != nil {
 		p.writeError(ctx, w, request, err)

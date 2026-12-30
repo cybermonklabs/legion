@@ -15,14 +15,20 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type holdDecisionClock struct{ *clocktest.Fake }
@@ -132,4 +138,121 @@ func keptBy(st *store.Store, url string) *projectaccess.Client {
 	client := projectaccess.New(url, projectaccesstest.StaticAccount("token"), nil)
 	client.Keep(st, nil, nil)
 	return client
+}
+
+type keptFullKeeper struct{ notHeldKeeper }
+
+func (k keptFullKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
+	return store.MemberKind{Kind: projectaccess.MemberFull, AsOf: k.asOf}, true, nil
+}
+
+func TestTheKindLeavesTimeForThePathAndTheList(t *testing.T) {
+	t.Parallel()
+	const (
+		holdAsked    = 600 * time.Millisecond
+		justInTime   = 200*time.Millisecond - time.Nanosecond
+		rowAtTheLast = natshold.ReadDeadline - time.Nanosecond
+	)
+	for _, row := range []struct {
+		name            string
+		rowTook, kindBy time.Duration
+	}{
+		{"after a hold row that is read at once", 0, 800 * time.Millisecond},
+		{"after a hold row that is read at the end of its limit", rowAtTheLast, 1100 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			fake := clocktest.New(start)
+			dispatchAsked := make(chan struct{}, 2)
+			access := projectaccess.New(hangingDispatch(t, dispatchAsked), projectaccesstest.StaticAccount("token"), nil)
+			access.UseClock(fake.Now)
+			access.Keep(keptFullKeeper{notHeldKeeper{asOf: start.Add(-time.Minute)}}, nil, nil)
+			gate := hold.New(hold.Config{Access: access, Clock: fake})
+			signer := newHoldSigner(t)
+			released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
+			s := newSession(t, "ses_a", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+			base := introspector(s)
+			steps := make(chan string, 8)
+			answerPath, answerList := make(chan struct{}), make(chan struct{})
+			deps := Deps{
+				Clock: fake, NativeGrant: fixtureNativeGrant,
+				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+					answer, err := base(ctx, token)
+					if err != nil {
+						return answer, err
+					}
+					return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+				},
+				Hold: NewHoldView(func(ctx context.Context) (natshold.Reading, bool, error) {
+					if row.rowTook > 0 {
+						ctx, cancel := fake.WithTimeout(ctx, row.rowTook)
+						defer cancel()
+						steps <- "the hold row"
+						<-ctx.Done()
+					}
+					return released, true, nil
+				}, signer.HoldKeys, nil, nil),
+				Member: func(ctx context.Context, person string) (rights.Member, error) {
+					steps <- "the kind"
+					kind, err := access.MemberKind(ctx, person)
+					if err != nil {
+						return rights.MemberUnknown, err
+					}
+					return projectaccess.ClassifyMember(kind, person, nil)
+				},
+				Paths: func(ctx context.Context, _ sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+					steps <- "the path"
+					select {
+					case <-ctx.Done():
+						return sessionpath.Admission{}, nil, ctx.Err()
+					case <-answerPath:
+						return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+					}
+				},
+				Lists: func(ctx context.Context, _ string, _ sessionlist.List, _ time.Duration) (string, []string, error) {
+					steps <- "the list"
+					select {
+					case <-ctx.Done():
+						return "", nil, ctx.Err()
+					case <-answerList:
+						return "a-list", nil, nil
+					}
+				},
+			}
+			ctx, cancel := holdDecisionClock{fake}.WithDeadline(t.Context(), start.Add(decideBudget))
+			t.Cleanup(cancel)
+			req := s.request(t, "nonce")
+			var refused error
+			go func() {
+				_, refused = Decide(ctx, deps, nil, req)
+				steps <- "the end"
+			}()
+			next := func(want string) {
+				t.Helper()
+				require.Equal(t, want, testwait.Receive(t, "the sign-in to come to "+want, steps))
+			}
+
+			testwait.Receive(t, "Dispatch to be asked whether it holds the person", dispatchAsked)
+			fake.AwaitArmedAt(t, "the end of the question whether Dispatch holds the person", start.Add(holdAsked))
+			fake.Advance(holdAsked)
+			if row.rowTook > 0 {
+				next("the hold row")
+				fake.Advance(row.rowTook)
+			}
+			next("the kind")
+			require.Equal(t, 1, armedAt(fake, start.Add(row.kindBy)), "the question for the kind does not end %s after the start, with the time of the path and the list left", row.kindBy)
+			fake.Set(start.Add(row.kindBy))
+			next("the path")
+			fake.Advance(justInTime)
+			close(answerPath)
+			next("the list")
+			fake.Advance(justInTime)
+			close(answerList)
+			next("the end")
+			require.NoError(t, refused, "the sign-in of a person whose kept kind is full")
+			require.NoError(t, ctx.Err(), "the answer came after the decision's time")
+			require.Empty(t, dispatchAsked, "Dispatch was asked about the person a second time while it hung")
+		})
+	}
 }

@@ -81,6 +81,8 @@ const (
 	ClaimPathProblem = ExtraPathProblem
 	// ClaimPrograms is what the session's program can run, as the token's request said it.
 	ClaimPrograms = FormPaths
+	// ClaimMember is the word member of the token's rights: the key a request asks for it under too.
+	ClaimMember = FormMember
 	// ClaimPersonSignInID is the row of the person's sign-in on a machine that minted the token.
 	ClaimPersonSignInID = "person_signin_id"
 	// ClaimRegistration is the registration of the pod's or the pane's session that admitted the
@@ -192,6 +194,9 @@ type Claims struct {
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// Programs are the paths that the session's program can run, nil where the request did not say.
 	Programs []string `json:"envoy_paths,omitempty"`
+	// Member is the word member of the token's rights (native.TokenAnswer), "" where the token's
+	// request did not ask for it or nobody can tell.
+	Member string `json:"envoy_member,omitempty"`
 	// PersonSignInID is the id of the person's sign-in on a machine that minted the token, ""
 	// for every other token.
 	PersonSignInID string `json:"person_signin_id,omitempty"`
@@ -321,6 +326,7 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		extra[ClaimPrograms] = strings.Join(c.Programs, " ")
 	}
+	putString(extra, ClaimMember, c.Member, false)
 	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
 	putString(extra, ClaimRegistration, c.Registration, false)
 	putString(extra, ClaimBindingID, c.BindingID, false)
@@ -433,6 +439,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 			c.Programs = append([]string{}, strings.Fields(words)...)
 		}
 	}
+	readString(extra, ClaimMember, &c.Member, &bad)
 	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
 	readString(extra, ClaimRegistration, &c.Registration, &bad)
 	readString(extra, ClaimBindingID, &c.BindingID, &bad)

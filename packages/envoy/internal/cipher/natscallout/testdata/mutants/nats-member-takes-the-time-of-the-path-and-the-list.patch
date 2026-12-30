@@ -1,0 +1,14 @@
+# nats-member-takes-the-time-of-the-path-and-the-list: the question for the kind always gets its whole limit, so the list of projects is not stored in time after a Dispatch that hangs and a slow hold row.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheKindLeavesTimeForThePathAndTheList/after_a_hold_row_that_is_read_at_the_end_of_its_limit
+--- a/packages/envoy/internal/cipher/natscallout/rights_member.go
++++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
+@@ -24,7 +24,7 @@
+ 	}
+ 	limit := memberLimit
+ 	if deadline, ok := ctx.Deadline(); ok {
+-		limit = min(limit, deadline.Sub(deps.clock().Now())-pathLimit-listLimit)
++		limit = min(limit, deadline.Sub(deps.clock().Now()))
+ 	}
+ 	ctx, cancel := deps.clock().WithTimeout(ctx, limit)
+ 	defer cancel()
