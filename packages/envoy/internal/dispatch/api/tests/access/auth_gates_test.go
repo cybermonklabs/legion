@@ -274,6 +274,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's requirement that an ask informed", Gate: "conversationnodes.(*batch).informedBy", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v2/issues/"+own.Issue+"/node-operations",
 			map[string]any{"ops": []map[string]any{{"op": "create", "kind": "requirement", "text": "A comment keeps its place.",
 				"under": "dispatch://" + own.Issue + "/message/" + own.Message, "informed_by": []string{"dispatch://" + own.Issue + "/ask/" + own.Ask}}}})},
+		{What: "a person's count of what refers to an issue", Gate: "refs.ReferencedByIssueReadable", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, "/api/v2/reference-row-count?"+apitest.ReferenceRowsQuery("dispatch://"+own.Issue, "header").Encode(), nil)},
 		{What: "a person's read of a comment's followers", Gate: "api.commentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
 		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/documents/"+own.Document+"/read", nil)},
 		{What: "a person's read of a deleted document's block", Gate: "core.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
