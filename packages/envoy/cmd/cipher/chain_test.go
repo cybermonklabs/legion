@@ -659,6 +659,7 @@ func TestNoFormSendsToTheProxyThatASpellingOfLocalhostNames(t *testing.T) {
 		{"no source named, LOCALHOST", "http://LOCALHOST:8443", unnamed, false},
 		{"a named identity, LOCALHOST", "http://LOCALHOST:8443", namedIdentity, false},
 		{"a named identity, localhost with its root's dot", " http://localhost.:8443", namedIdentity, false},
+		{"a named identity, a loopback address with a dot", "http://127.0.0.1.:8443", namedIdentity, false},
 		{"a key directory, LOCALHOST", "http://LOCALHOST:8443", keyDirectory, false},
 		{"control: a named identity, a host on the network", "http://broker.example.test", namedIdentity, true},
 		{"control: a key directory, a host on the network", "http://broker.example.test", keyDirectory, true},
