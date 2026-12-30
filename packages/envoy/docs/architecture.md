@@ -946,6 +946,20 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
+A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
+For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
+Where the record does not say that the session's consumer relays the message, the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error` (`session.Resolve`):
+
+| `error` begins | Meaning | Copy |
+| --- | --- | --- |
+| `no session record` | The listener holds no record of the session | Not sent back for this recipient |
+| `the session record names no consumer delivery` | The record names no consumer that relays the session's messages | Sent back |
+| `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
+| `the stored message is below the consumer start in the session record` | One of three, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message | Sent back |
+
+A copy sent back returns after 30 s (`durableRetryDelay`), up to the durable's 20 deliveries (`consumerMaxDeliver`), and the listener compares it with the record again, since a registration can rewrite the record's start.
+The consumer's acknowledgement floor does not settle the last reason either: a new consumer's floor is the sequence before its start, whatever the session took.
+
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
