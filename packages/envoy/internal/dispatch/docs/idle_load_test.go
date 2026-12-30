@@ -295,6 +295,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
 	versioned := NewPgVersioned(database)
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 	release := versioned.HoldFoldsForTest()
@@ -371,6 +372,7 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	versioned.logger = logger
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 	usual := coldReadTimeout
