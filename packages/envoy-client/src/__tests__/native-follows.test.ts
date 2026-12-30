@@ -1324,6 +1324,26 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
   expect(nextList(state, 0)).toBeUndefined();
 });
 
+test("rule 13: a sign-in for replaces_wanted takes the place of a list that is out, and what that list carried goes again", () => {
+  const first = send(change(signed(), [follow("t", "T")]));
+  const wanted = heartbeat(
+    first.state,
+    first.state,
+    knownMail({ log_id: "l1", list_seq: 10n, replaces_wanted: true })
+  );
+  const until = takeAnswer(wanted, first.call, stored(list(11, ["T"])), 0, () => 0);
+  expect(until.base?.list_seq).toBe(11n);
+
+  const start = send(retryList(wanted));
+  expect(start.call).toMatchObject({ start: true, add: [] });
+  expect(takeAnswer(start.state, first.call, stored(list(11, ["T"])), 0, () => 0)).toBe(
+    start.state
+  );
+  const again = send(retryList(start.state));
+  const done = saved(takeAnswer(again.state, start.call, stored(list(12)), 0, () => 0));
+  expect(nextList(done, 0)).toMatchObject({ start: false, add: ["T"] });
+});
+
 test("rule 13: an answer of another log ends the question for a number of the old one, so a number of the new log asks anew", () => {
   const start = send(remembered(hostList()));
   const named = heartbeat(

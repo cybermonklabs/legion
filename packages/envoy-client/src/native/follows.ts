@@ -62,6 +62,8 @@ export interface Follows extends NewsQueue {
   readonly version: number;
   readonly calls: number;
   readonly open?: ListCall;
+  /** The sign-in that the newest try carries: with another one a list takes the place of those that are out. */
+  readonly signInOut?: number;
   readonly trying: ReadonlySet<string>;
   readonly listAnswers: number;
   readonly savedNews: number;
@@ -227,9 +229,12 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
 }
 
 export function startList(
-  state: Follows,
+  before: Follows,
   now: number
 ): { readonly state: Follows; readonly call: ListCall } | undefined {
+  const { start } = before.debts;
+  const isReplacing = start !== undefined && start !== before.signInOut;
+  const state = isReplacing ? { ...reconnect(before), signInOut: start } : before;
   const call = nextList(state, now);
   return call === undefined
     ? undefined

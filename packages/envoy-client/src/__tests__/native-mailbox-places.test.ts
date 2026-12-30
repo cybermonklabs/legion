@@ -449,20 +449,20 @@ describe("rule 1: a message that the host has from a mailbox that was left", () 
     acknowledge(sendPlace(state, spot(place)), spot(place), [], false, store);
 
   for (const stores of [["m2"], ["m2", "m3"]])
-    test(`keeps each number that a later mailbox shows, after ${stores.length} other mailboxes`, () => {
+    test(`keeps each number that is named for it on the way back, after ${stores.length} other mailboxes`, () => {
       let state = started(copy(1, "x"));
-      let store = "m1";
-      for (store of stores) {
+      for (const store of stores) {
         state = otherMailbox(state, store);
         state = answer(state, read(state), [], 1, { store, keep: ["x"] }).state;
       }
-      const early = read({ ...state, reach: 3n });
-      const both = [copy(2, "x"), copy(3, "x")];
-      const late = answer(outdateReads(state), early, both, 3, { store, keep: ["x"] });
+      state = answer(cut(state), read(cut(state)), [], 1, { keep: ["x"] }).state;
+      expect(state.store).toBe("m1");
+      const early = read({ ...state, reach: 5n });
+      const late = answer(outdateReads(state), early, [copy(5, "x")], 5, { keep: ["x"] });
       expect(late.kind).toBe("stale");
       state = complete(late.state, "x", true);
-      state = done(answer(state, read(state), [copy(2, "x")], 2, { store }).state, store, 2);
-      const next = answer(state, read({ ...state, reach: 3n }), [copy(3, "x")], 3, { store });
+      state = done(answer(state, read(state), [copy(2, "x")], 2).state, "m1", 2);
+      const next = answer(state, read({ ...state, reach: 5n }), [copy(5, "x")], 5);
       expect(next.copies).toEqual([]);
     });
 
