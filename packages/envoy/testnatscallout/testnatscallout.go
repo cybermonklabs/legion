@@ -257,6 +257,16 @@ func (h *Hub) Tokens() []string {
 	return slices.Clone(h.tokens)
 }
 
+// EndLogin closes conn's current login at the hub.
+func (h *Hub) EndLogin(t testing.TB, conn *nats.Conn) {
+	t.Helper()
+	login, err := conn.GetClientID()
+	if err != nil {
+		t.Fatalf("testnatscallout: read the login to end: %v", err)
+	}
+	h.server.CloseConnection(t, login)
+}
+
 func (h *Hub) Refused(t testing.TB, label string) int {
 	t.Helper()
 	total := 0
