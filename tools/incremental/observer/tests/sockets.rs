@@ -290,6 +290,20 @@ fn ended() -> std::net::SocketAddr {
     })
 }
 
+/// The end of a process cuts off the calls that the recorder holds. The kernel never makes them, so they ask nothing, whatever
+/// the recorder could still see of their threads.
+#[test]
+fn a_call_that_the_end_of_the_work_cuts_off_asks_nothing() {
+    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    let scratch = Scratch::new("sockets-cut-off");
+    for way in ways() {
+        for round in 0..8 {
+            let (said, gaps) = odd_by(way, &scratch, "ends-calling", None);
+            assert_eq!((said.trim(), gaps), ("Ok(())", Vec::new()), "round {round}, by {way:?}");
+        }
+    }
+}
+
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told
 /// stands in the record all the same.
 #[test]
