@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -44,14 +47,18 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
 	r := m.rig
 	r.t.Helper()
-	stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
-		return map[string]any{
-			"issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": report.TaskChangedEvent,
-			"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
-			"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": map[string]any{"task": string(issue.role)},
-		}
+	r.board.mu.Lock()
+	held := r.board.issues[issue.key]
+	held.listedSeq = r.board.lastSeq(issue.key) + 1
+	r.board.issues[issue.key] = held
+	seq := held.listedSeq
+	r.board.mu.Unlock()
+	r.tasks.serveEventLog(issue.key, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", issue.key, seq-1), nil))
+	return r.publishDispatch("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, map[string]any{
+		"issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": report.TaskChangedEvent,
+		"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": map[string]any{"task": string(issue.role)},
 	})
-	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
 }
 
 func (r *idleWakeRig) dispatchAcknowledged(seq uint64) bool {
