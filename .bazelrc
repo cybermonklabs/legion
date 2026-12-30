@@ -28,7 +28,7 @@ build:ci-test-env --test_env=GOROOT
 build:ci-test-env --test_env=LEGION_BASE_REQUIRED=1
 test --config=test-env
 test --run_under=//bazel/sh:test_path
-test --test_output=errors
+test --test_output=all
 
 build:ci --incompatible_strict_action_env
 build:ci --verbose_failures
