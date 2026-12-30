@@ -1,0 +1,15 @@
+# nats-visible-origin-ignored: the first subject of a message that was handed on is not counted.
+# package: ./internal/visible/
+# must fail: TestJudge/origin-of-a-private-project
+--- a/packages/envoy/internal/visible/projects.go
++++ b/packages/envoy/internal/visible/projects.go
+@@ -49,9 +49,6 @@
+ 	if !agent {
+ 		named = append(named, contracts.SubjectProjects(c.Subject)...)
+ 	}
+-	if c.Origin != c.Subject {
+-		named = append(named, contracts.SubjectProjects(c.Origin)...)
+-	}
+ 	return named, nil
+ }
+ 

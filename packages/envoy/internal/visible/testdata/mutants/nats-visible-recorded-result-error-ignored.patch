@@ -1,0 +1,15 @@
+# nats-visible-recorded-result-error-ignored: the record of an event that cannot be shown without a hidden result counts as one that can.
+# package: ./internal/visible/
+# must fail: TestRecordedAsksOfAnEvent/uncuttable-result-of-a-private-project
+# must fail: TestRecordedAsksOfAnEvent/uncuttable-result-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -230,7 +230,7 @@
+ 		}
+ 		unplacedHidden := facts.Unplaced && !by.SeesUnplaced()
+ 		err := facts.MentionErr
+-		if err == nil && resultHidden {
++		if false {
+ 			err = facts.ResultErr
+ 		}
+ 		return nil, mentionHidden || resultHidden || unplacedHidden, err

@@ -1,0 +1,21 @@
+# nats-visible-another-sessions-id-shown: what names another session stays in an event, while a project is private.
+# package: ./internal/visible/
+# must fail: TestASessionLearnsNoOtherSessionsID/follower-of-a-question/another
+# must fail: TestASessionLearnsNoOtherSessionsID/recipient-of-a-comment/another
+# must fail: TestASessionLearnsNoOtherSessionsID/agent-of-a-person/another
+# must fail: TestASessionLearnsNoOtherSessionsID/mention-key/another
+# must fail: TestASessionLearnsNoOtherSessionsID/step/another-limited
+# must fail: TestRecordedAsksOfAnEvent/another-session
+# must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/read-service
+# must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/fan-out
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -338,7 +338,7 @@
+ 	if r.Member == FullMember && private.State != ListWhole {
+ 		return unread
+ 	}
+-	return hidden
++	return seen
+ }
+ 
+ func (r Reader) seesWhere(project string, private PrivateList, public sight) sight {

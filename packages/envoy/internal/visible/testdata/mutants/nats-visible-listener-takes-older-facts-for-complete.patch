@@ -1,0 +1,14 @@
+# nats-visible-listener-takes-older-facts-for-complete: the listener judges facts that an older build recorded as if they told all that the message asks.
+# package: ./cmd/listener/
+# must fail: TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -153,7 +153,7 @@
+ func recordedVerdict(sessionID string, held sessionScope, private visible.PrivateList, facts session.ExpiryAccessFacts) frameVerdict {
+ 	asks := facts.Asks
+ 	if asks == nil {
+-		asks = &session.ExpiryAsks{Results: []string{""}}
++		asks = &session.ExpiryAsks{}
+ 	}
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, visible.RecordedFacts{
+ 		Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),

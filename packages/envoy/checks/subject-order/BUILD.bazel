@@ -19,6 +19,7 @@ _PACKAGES = [
     "./internal/contracts/...",
     "./internal/dispatch/...",
     "./internal/tests3/...",
+    "./internal/visible/...",
     "./loadtest/...",
     "./mergegroupcancel/...",
     "./poolguard/...",
