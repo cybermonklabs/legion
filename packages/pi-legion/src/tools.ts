@@ -459,7 +459,7 @@ function toolSchema(pi: PiApi): unknown {
     version: z.number().optional(),
     cancellations: z
       .array(z.object({ task: z.string(), reason: z.string() }))
-      .describe("Give each cancelled task and its reason. Use only for task-form plans.")
+      .describe("Give the ID and reason for each task removed. The new version must contain at least one authored task.")
       .optional(),
     transfers: z
       .array(z.object({ task: z.string(), binding: z.string() }))
@@ -786,7 +786,8 @@ export function createLegionTool(deps: {
         "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
         "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - In a task-form plan, record what happens to removed work. To cancel a task, register a new version with `{task, reason}` in `cancellations`. " +
+        "  - In a task-form plan, record what happens to removed work. To cancel a task, remove it from the next version while keeping at least one authored task in that version. " +
+        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "When cancelling unmerged implementation, include `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +

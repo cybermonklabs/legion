@@ -1761,7 +1761,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
 });
 
 test("register_plan forwards native disposition from the public tool schema to the daemon", async () => {
-  const taken = { plan: { version: 2, tasks: [] } };
+  const taken = { plan: { version: 2, tasks: [{ id: "continued", role: "implementer" }] } };
   const real = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
@@ -1776,6 +1776,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
+  expect(tool.description).toContain("at least one authored task");
   const request = {
     issue: "LEGION-208",
     artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",

@@ -931,9 +931,10 @@ const server = Bun.serve({
           response: failure(
             410,
             "ROUTE_REMOVED",
-            "The stop_task operation is removed. To cancel an individual task in a task-form plan, " +
-              "edit the plan and use register_plan with a cancellations entry. " +
-              "To stop the entire issue, ask an authorized person to move it to Backlog in Dispatch."
+            "The stop_task operation is removed. " +
+              "To cancel a task, remove it from the next plan version while keeping at least one authored task in that version. " +
+              "Call register_plan with the new version and the removed task's ID and reason in cancellations. " +
+              "To stop all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan."
           ),
         }
       : await answer(request.method, route, body, url.searchParams.get("claim"));
