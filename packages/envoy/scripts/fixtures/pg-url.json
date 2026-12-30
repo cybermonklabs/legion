@@ -261,6 +261,10 @@
       "fault": "removing its password changes its authority"
     },
     {
+      "url": "postgres://127.0.0.1? password =not-a-secret/a&application_name=x@other.example",
+      "fault": "removing its password changes its authority"
+    },
+    {
       "url": "postgres://127.0.0.1?pass%77ord =not-a-secret/a&application_name=x@other.example",
       "fault": "removing its password changes its authority"
     },
@@ -270,6 +274,10 @@
     },
     {
       "url": "postgres://127.0.0.1/postgres?service=fixture&password=not-a-secret",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres?service=fixture&password=",
       "fault": "a URL password and a service cannot be used together"
     },
     {
