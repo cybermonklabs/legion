@@ -1,10 +1,11 @@
 package core
 
 import (
+	"context"
 	"fmt"
-
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,9 +44,15 @@ func (refusal *ArtifactDeletedRefusal) Error() string {
 		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
 }
 
-func (refusal *ArtifactDeletedRefusal) body(code string) ArtifactDeletedBody {
+func (s *Server) deletedArtifactBody(ctx context.Context, refusal *ArtifactDeletedRefusal, code string) ArtifactDeletedBody {
+	by, err := s.NamedActor(ctx, *refusal.artifact.DeletedBy)
+	if err != nil {
+		s.Log().Warn("dispatch: read whether the caller sees who deleted a document", "error", err)
+		by = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	}
+	shown := *refusal
+	shown.artifact.DeletedBy = &by
 	return ArtifactDeletedBody{
-		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
-		Error: refusal.Error(),
+		Code: code, DeletedAt: *shown.artifact.DeletedAt, DeletedBy: by.Recorded(), Error: shown.Error(),
 	}
 }

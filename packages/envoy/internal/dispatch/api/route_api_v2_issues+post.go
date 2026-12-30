@@ -14,7 +14,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerJudgesSpecForm, store.OwnerJudgesChecks, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork},
 		Method:     http.MethodPost,
 		Pattern:    "/issues",
 		Caller:     core.CallerRule{Kind: core.CallerIssueCreatorForAPI},

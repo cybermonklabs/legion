@@ -93,7 +93,7 @@ func (f Finding) WithheldFrom(reader string) Finding {
 		f.Node, f.Where = "that "+reader+" may not read", "a version under the root"
 		f.Detail = hidden + " is part of this finding"
 	}
-	f.Issue = ""
+	f.Issue, f.Source = "", ""
 	return f
 }
 

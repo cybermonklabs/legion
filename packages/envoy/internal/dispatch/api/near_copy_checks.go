@@ -109,7 +109,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, page.Checks); err != nil {
+	if err := core.ProjectNearCopyChecks(r.Context(), pool, page.Checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -146,7 +146,7 @@ func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.N
 	if err != nil {
 		return model.NearCopyCheck{}, err
 	}
-	if err := core.ProjectNearCopyParents(ctx, q, checks[:]); err != nil {
+	if err := core.ProjectNearCopyChecks(ctx, q, checks[:]); err != nil {
 		return model.NearCopyCheck{}, err
 	}
 	return checks[0], nil

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,7 +86,8 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	rig.Listener.Mu.Lock()
 	rig.Listener.SendHold, rig.Listener.SendArrived = hold, arrived
 	rig.Listener.Mu.Unlock()
-	if err := api.ServerResumeDefinitionForTest(rig.Served, ctx, defined.ID, "alice"); err != nil {
+	reading := rig.Served.RequestContext(core.WithRequestViewer(ctx, model.BrowserActor("alice")))
+	if err := api.ServerResumeDefinitionForTest(rig.Served, reading, defined.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -94,7 +96,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 		t.Fatal("the recovered worker never started sending")
 	}
 	swept := make(chan error, 1)
-	go func() { swept <- api.ServerSettleOwedDeliveriesForTest(rig.Served, ctx) }()
+	go func() { swept <- api.ServerBackgroundForTest(rig.Served).SettleDeliveries(ctx) }()
 	select {
 	case err := <-swept:
 		if err != nil {

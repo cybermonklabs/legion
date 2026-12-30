@@ -4,6 +4,8 @@ package api
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
@@ -14,6 +16,19 @@ const AgentArtifactsListMaxForTest = agentArtifactsListMax
 const ApprovedCheckIndexSQLForTest = approvedCheckIndexSQL
 
 type ArtifactBlockChangeForTest = artifactBlockChange
+
+type ArtifactClearForTest struct {
+	What, Statement string
+	Args            []any
+}
+
+func ArtifactRemovalClearsForTest(artifact model.Artifact) []ArtifactClearForTest {
+	var clears []ArtifactClearForTest
+	for _, clear := range artifactRemovalClears(artifact) {
+		clears = append(clears, ArtifactClearForTest{What: clear.what, Statement: clear.statement, Args: clear.args})
+	}
+	return clears
+}
 
 type AskRepairHookAnswerForTest = askRepairHookAnswer
 

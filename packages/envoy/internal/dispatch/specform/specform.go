@@ -93,6 +93,7 @@ type Term struct {
 	NameHeld, DefinitionHeld Held
 	DefinitionNotes          []*Footnote
 	Issue                    string `json:"-"`
+	Source                   string `json:"-"`
 }
 
 type Context struct {
@@ -110,6 +111,8 @@ type Input struct {
 	Defined  []Term
 }
 
+// Finding is one break of a rule. Issue is the issue of another document that the finding names, and
+// Source is the id of another document whose definition Detail quotes.
 type Finding struct {
 	Node    string `json:"node"`
 	Kind    Kind   `json:"kind"`
@@ -118,6 +121,7 @@ type Finding struct {
 	Detail  string `json:"detail"`
 	Excerpt string `json:"excerpt"`
 	Issue   string `json:"-"`
+	Source  string `json:"-"`
 }
 
 const excerptRunes = 160

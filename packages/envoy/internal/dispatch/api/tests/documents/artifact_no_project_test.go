@@ -31,7 +31,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	s := testserver.DirectServer(deps)
-	ctx := context.Background()
+	ctx := core.AsServer(context.Background())
 
 	owner := testserver.CreateTestIssue(t, handler, "CORE", "Owner")
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{

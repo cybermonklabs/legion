@@ -98,6 +98,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[defineInput](r)
+	ctx := core.WithRequestViewer(r.Context(), caller)
+	if err := s.requireDefinitionSource(ctx, input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if s.Deps.RewriteDefine == nil {
 		core.WriteError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -114,13 +119,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := core.WithRequestViewer(r.Context(), caller)
 	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.subject)
+	record, err := s.backgroundModelRecord(ctx, where.subject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -136,7 +140,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.SideQuestionSession(ctx, where.subject.Writer) {
+	shown, err := s.ShownSessions(ctx, []string{where.subject.Writer})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if len(held) > 0 && shown(where.subject.Writer) && s.SideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.AskAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
@@ -194,6 +203,37 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	s.Detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
+}
+
+func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return err
+	}
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return nil
+	}
+	if askID != "" {
+		id, valid := asks.IDOf(askID)
+		if !valid {
+			return nil
+		}
+		found, sees, err := core.ReadAskSeen(asof.WithoutCut(ctx), s.Deps.Store.Pool, id, viewer)
+		if err == nil && (!found || !sees) {
+			return core.Errorf(apicode.NotFound, "no ask has the id %s", id)
+		}
+		return err
+	}
+	if _, err := uuid.Parse(document); err != nil {
+		return nil
+	}
+	var held bool
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.Errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	return err
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -547,6 +587,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
+		core.NoteRefusalItem(ctx, core.RefusalItem{Table: "asks", ID: askID})
 		if err := core.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
@@ -569,7 +610,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			subject: subject, answers: "ask:" + askID, project: core.Deref(facts.Project), askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
-	if _, err := uuid.Parse(document); err != nil {
+	id, err := uuid.Parse(document)
+	if err != nil {
 		return defineSubject{}, core.Errorf(apicode.DefinitionInput, "document is not a document's id")
 	}
 	var (
@@ -580,7 +622,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
 			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
@@ -601,6 +643,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		}
 	}
 	if err == nil {
+		core.NoteRefusalItem(ctx, core.RefusalItem{Table: "artifacts", ID: id.String()})
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
 		}
@@ -704,7 +747,29 @@ func (s *server) loadDefinition(ctx context.Context, id, person string, viewer m
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
-	return read, err
+	if err != nil {
+		return core.DefinitionRead{}, err
+	}
+	return read, s.hideDefinitionAgents(ctx, &read)
+}
+
+func (s *server) hideDefinitionAgents(ctx context.Context, reads ...*core.DefinitionRead) error {
+	var ids []string
+	for _, read := range reads {
+		if read.Agent.Session != "" {
+			ids = append(ids, read.Agent.Session)
+		}
+	}
+	shown, err := s.ShownSessions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, read := range reads {
+		if !shown(read.Agent.Session) {
+			read.Agent.Session = ""
+		}
+	}
+	return nil
 }
 
 func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +831,14 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	listed := make([]*core.DefinitionRead, len(items))
+	for index := range items {
+		listed[index] = &items[index]
+	}
+	if err := s.hideDefinitionAgents(ctx, listed...); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }

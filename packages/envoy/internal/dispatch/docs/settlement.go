@@ -165,13 +165,13 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	case settleDone:
 		return outcome
 	}
-	if step, outcome := settle.planRepairs(ctx); step != settleOn {
+	if step, outcome := settle.planRepairs(refs.WithWriters(ctx, settle.credit.authors)); step != settleOn {
 		return outcome
 	}
 	if step, outcome := settle.commitRepairs(ctx); step != settleOn {
 		return outcome
 	}
-	_, outcome := settle.commitVersion(ctx)
+	_, outcome := settle.commitVersion(refs.WithWriters(ctx, settle.credit.authors))
 	return outcome
 }
 

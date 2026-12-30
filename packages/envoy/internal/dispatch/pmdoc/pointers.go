@@ -119,8 +119,11 @@ func rolePlanTask(node *Node) bool {
 	return strings.TrimSpace(role) != "" && strings.TrimSpace(steps) == "" && owner == ""
 }
 
+// BlockTarget is a block that a pointer names. Artifact is the id of the document that holds it, and
+// "" for a block of the document that is written.
 type BlockTarget struct {
 	Types       []string
+	Artifact    string
 	Document    string
 	Issue       string
 	InIssueTree bool

@@ -113,7 +113,10 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			removedAt = artifact.CreatedAt.Add(time.Microsecond)
 		}
 		if held {
-			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
+			if err := store.AsOwnerIn(ctx, tx, store.OwnerStatesDerivedGraph, func(q store.Queryer) error {
+				marks, err = graphstore.CurrentOut(ctx, q, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun})
+				return err
+			}); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -156,11 +159,15 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
 		return
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
-		}
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsDocumentWork, func(tx pgx.Tx) error {
+		return clearRemoved(ctx, tx, artifactWorkClears(artifact))
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := clearRemoved(ctx, tx, artifactRemovalClears(artifact)); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -251,9 +258,59 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 	if unsettled {
 		return artifactNotUntouched(artifact, "an edit of it has not settled")
 	}
-	var points struct {
-		comment, ask, approval, review, result, read bool
+	var points documentPoints
+	if err := store.AsOwnerIn(ctx, q, store.OwnerChecksDocumentRemoval, func(q store.Queryer) error {
+		var err error
+		points, err = pointsAtDocument(ctx, q, artifact.ID)
+		return err
+	}); err != nil {
+		return err
 	}
+	if points != (documentPoints{}) {
+		if core.ViewerHidesRows(ctx) {
+			var err error
+			if points, err = pointsAtDocument(ctx, q, artifact.ID); err != nil {
+				return err
+			}
+		}
+		return artifactNotUntouched(artifact, points.reason())
+	}
+	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
+	if err != nil {
+		return err
+	}
+	if cited {
+		return artifactNotUntouched(artifact, documentLinked)
+	}
+	return nil
+}
+
+const documentLinked = "something in Dispatch links to it"
+
+type documentPoints struct {
+	comment, ask, approval, review, result, read bool
+}
+
+func (points documentPoints) reason() string {
+	switch {
+	case points.comment:
+		return "a comment points at it"
+	case points.ask:
+		return "an ask points at it"
+	case points.approval:
+		return "an approval request points at it"
+	case points.review:
+		return "a review points at it"
+	case points.result:
+		return "a check result points at it"
+	case points.read:
+		return "a person has read it"
+	}
+	return documentLinked
+}
+
+func pointsAtDocument(ctx context.Context, q store.Queryer, id string) (documentPoints, error) {
+	var points documentPoints
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
@@ -265,33 +322,10 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
 		       exists(select 1 from check_results c where c.check_artifact_id = $1),
 		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
-	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
-		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
+	`, id, id).Scan(&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read); err != nil {
+		return documentPoints{}, fmt.Errorf("read what points at %s: %w", id, err)
 	}
-	switch {
-	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
-	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
-	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
-	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
-	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
-	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
-	}
-	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
-	if err != nil {
-		return err
-	}
-	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
-	}
-	return nil
+	return points, nil
 }
 
 func artifactNotUntouched(artifact model.Artifact, reason string) error {
@@ -317,18 +351,38 @@ type artifactClear struct {
 	args      []any
 }
 
-func artifactRemovalClears(artifact model.Artifact) []artifactClear {
+func clearRemoved(ctx context.Context, tx pgx.Tx, clears []artifactClear) error {
+	for _, clear := range clears {
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			return fmt.Errorf("clear the %s of the removed document: %w", clear.what, err)
+		}
+	}
+	return nil
+}
+
+func artifactWorkClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
 		{what: "versions", statement: versions.DeleteVersionsOf, args: id},
+		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
+	}
+}
+
+func artifactRemovalClears(artifact model.Artifact) []artifactClear {
+	id := []any{artifact.ID}
+	return []artifactClear{
 		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
-		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
+		{what: "embedding windows", statement: `with locked as materialized (
+			select e.kind, e.id from embeddings e
+			where e.kind = 'document_block'
+				and e.id = any(array(select held.id from public.dispatch_embedding_window_keys('document_block', array[$1::text]) held))
+			order by e.kind, e.id for update of e
+		) delete from embeddings e using locked where e.kind = locked.kind and e.id = locked.id`, args: id},
 		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
 }

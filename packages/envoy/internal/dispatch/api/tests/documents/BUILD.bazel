@@ -7,6 +7,7 @@ go_test(
     name = "documents_test",
     size = "medium",  # keep
     srcs = [
+        "agent_artifact_address_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
         "agent_upload_repeats_test.go",
@@ -39,7 +40,9 @@ go_test(
         "artifact_name_bound_test.go",
         "artifact_no_project_test.go",
         "artifact_removal_copies_test.go",
+        "artifact_removal_hidden_result_test.go",
         "artifact_removal_lenses_test.go",
+        "artifact_removal_lock_test.go",
         "artifact_removal_rooms_test.go",
         "artifact_removal_run_test.go",
         "artifact_removal_test.go",
@@ -232,6 +235,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",

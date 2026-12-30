@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -115,7 +118,8 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+	request := httptest.NewRequestWithContext(core.AsServer(t.Context()), http.MethodGet, "/api/v1/artifacts/"+document.ID, nil)
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request,
 		core.ArtifactDeletedErrorForTest(document))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
@@ -133,6 +137,67 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
+	}
+}
+
+// TestDeletedArtifactRefusalProjectsItsPrivateActor: an agent of another project deleted the document. The refusal names
+// that agent twice, in deleted_by and in its sentence. Once the agent's project is private, a reader outside it finds the
+// agent in neither place, and a member of it finds it in both. While nothing is private each of them finds it in both.
+func TestDeletedArtifactRefusalProjectsItsPrivateActor(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Readable deleted document", nil)
+	document := testserver.UploadIssueDocument(t, rig.Handler, issue, "deleted.md", "Readable old document.")
+	apitest.SeedExec(t, rig.Database, "the agent's mark on the document", `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1::uuid, '2026-12-10T00:00:00Z', '{"kind":"session","id":"private-deleter","project":"PRIV","owner":"private-owner","act":{"session":"legion-daemon:PRIV"}}', 1)
+	`, document.ID)
+	at, by := deletedMark(t, rig.Database, document.ID)
+	if at == nil || by == nil || by.Project == nil || *by.Project != apitest.PrivateTestProject {
+		t.Fatalf("the mark did not retain its private attribution: %v %+v", at, by)
+	}
+	hidden := model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	person := func(login string) func(method, path string, body any) *httptest.ResponseRecorder {
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, method, path, body, login)
+		}
+	}
+	ofAnotherProject := func(method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Send(t, apitest.ScopedToken, method, path, body)
+	}
+	require := func(reader string, send func(method, path string, body any) *httptest.ResponseRecorder, want model.Actor) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/artifacts/" + document.ID, "/api/v2/artifacts/" + document.ID} {
+			for what, response := range map[string]*httptest.ResponseRecorder{
+				"GET " + path:                send(http.MethodGet, path, nil),
+				"POST " + path + "/comments": send(http.MethodPost, path+"/comments", map[string]any{"body": "Is this still the plan?"}),
+			} {
+				apitest.RequireTaken(t, what+" by "+reader, response, http.StatusGone)
+				body := apitest.DecodeBody[core.ArtifactDeletedBody](t, response)
+				if !reflect.DeepEqual(body.DeletedBy, want) || !body.DeletedAt.Equal(*at) ||
+					!strings.Contains(body.Error, " was deleted by "+want.Kind+" "+want.ID+" at ") ||
+					response.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("%s by %s names the deleter as %+v in %q, want %+v in both: %s", what, reader, body.DeletedBy, body.Error, want, response.Body)
+				}
+				if want.ID != hidden.ID {
+					continue
+				}
+				for _, private := range []string{"private-deleter", "private-owner", apitest.PrivateTestProject} {
+					if strings.Contains(response.Body.String(), private) {
+						t.Errorf("%s by %s discloses %q: %s", what, reader, private, response.Body)
+					}
+				}
+			}
+		}
+	}
+	require("a person outside the project while nothing is private", person("bob"), *by)
+	require("a member while nothing is private", person(apitest.BrokerTestPerson), *by)
+	rig.MakePrivate(t)
+	require("a person outside the private project", person("bob"), hidden)
+	require("a token of another project", ofAnotherProject, hidden)
+	require("a member of the private project", person(apitest.BrokerTestPerson), *by)
+	if afterAt, afterBy := deletedMark(t, rig.Database, document.ID); !afterAt.Equal(*at) || !reflect.DeepEqual(afterBy, by) {
+		t.Fatalf("the refusals changed the stored mark: %v %+v", afterAt, afterBy)
 	}
 }
 

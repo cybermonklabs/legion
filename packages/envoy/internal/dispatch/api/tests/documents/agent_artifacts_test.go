@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -211,20 +212,26 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 		return plans[0].Plan
 	}
 
-	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", core.AgentArtifactByNameOrSlugSQLForTest, "shot.png"},
-		{"agent_artifact_slug_taken", core.AgentArtifactSlugTakenSQLForTest, "shot-png"},
+	for _, lookup := range []struct {
+		statement, query, second string
+		args                     []any
+	}{
+		{"agent_artifact_by_name_or_slug", core.AgentArtifactByNameOrSlugSQLForTest(""), "shot.png", []any{apitest.AgentSession, "shot.png"}},
+		{"agent_artifact_by_name_or_slug_seen", core.AgentArtifactByNameOrSlugSQLForTest(" and " + core.ExceptFilesSQLForTest("artifacts.id", 3)), "shot.png", []any{apitest.AgentSession, "shot.png", []string{}}},
+		{"agent_artifact_by_name_or_slug_unseen", core.AgentArtifactByNameOrSlugSQLForTest(" and " + core.SentUnseenSQLForTest("artifacts.id")), "shot.png", []any{apitest.AgentSession, "shot.png"}},
+		{"agent_artifact_slug_taken", core.AgentArtifactSlugTakenSQLForTest, "shot-png", []any{apitest.AgentSession, "shot-png"}},
+		{"agent_artifacts_of_outsiders", core.OutsidersFilesSQLForTest, "", []any{apitest.AgentSession}},
 	} {
-		if custom := explain(lookup.query, apitest.AgentSession, lookup.second); !apitest.PlanReadsIndex(t, custom, "artifacts_session_id") {
+		if custom := explain(lookup.query, lookup.args...); !apitest.PlanReadsIndex(t, custom, "artifacts_session_id") {
 			t.Errorf("%s's custom plan reads no artifacts_session_id:\n%s", lookup.statement, custom)
 		}
-		if _, err := tx.Exec(ctx, "prepare "+lookup.statement+" (text, text) as "+lookup.query); err != nil {
+		if _, err := tx.Exec(ctx, "prepare "+lookup.statement+" (text, text, uuid[]) as "+lookup.query); err != nil {
 			t.Fatalf("prepare %s: %v", lookup.statement, err)
 		}
 		if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 			t.Fatalf("force generic plans: %v", err)
 		}
-		generic := explain("execute " + lookup.statement + "('" + apitest.AgentSession + "', '" + lookup.second + "')")
+		generic := explain("execute " + lookup.statement + "('" + apitest.AgentSession + "', '" + lookup.second + "', '{}')")
 		if !apitest.PlanReadsIndex(t, generic, "artifacts_session_id") {
 			t.Errorf("%s's generic plan reads no artifacts_session_id:\n%s", lookup.statement, generic)
 		}
@@ -275,6 +282,106 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
 			t.Errorf("POST %s on a session's file: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED", path, response.Code, response.Body.String())
 		}
+	}
+}
+
+func TestAnAgentsFileTakesAndListsNoCommentOrAsk(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png"), "alice")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	file := "/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, uploaded).Artifact.ID
+	want := apitest.RefusalAnswer{Code: "ARTIFACT_AGENT_OWNED", Error: "artifact belongs to agent " + apitest.AgentSession +
+		"'s conversation, which holds files and images only: it has no comments, asks, events or subscribers, " +
+		"which belong to an issue's or a project's documents"}
+	for _, login := range []string{"alice", "bob"} {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for _, post := range []struct{ path, field string }{{"/comments", "body"}, {"/asks", "question"}} {
+				for method, body := range map[string]any{http.MethodGet: nil, http.MethodPost: map[string]any{post.field: "Nice?"}} {
+					response := apitest.DispatchRequest(t, handler, method, version+file+post.path, body, login)
+					if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response) != want {
+						t.Errorf("%s %s%s of alice's file as %s: status=%d body=%s, want 400 %+v",
+							method, version, post.path, login, response.Code, response.Body.String(), want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestNoWriteLogsAnEventOnAConversationsFile: an event takes its project from its issue or its project's document, so one
+// on a file of an agent's conversation would stand without a project and be shown to every full member. The walk sends
+// each route of the table that writes to a document by its id a request that the route takes for a document, and fails for
+// a route that names no such request.
+func TestNoWriteLogsAnEventOnAConversationsFile(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	upload := func(content string) string {
+		t.Helper()
+		response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", apitest.PngBytes(content), "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[apitest.Uploaded](t, response).Artifact.ID
+	}
+	file := upload("the first version")
+	if again := upload("the second version"); again != file {
+		t.Fatalf("the second upload made the file %s, want a version of %s", again, file)
+	}
+
+	type refusedWrite struct {
+		body any
+		code string
+	}
+	edit := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "a", "with": "b"}}}
+	writes := map[string]refusedWrite{
+		"PATCH /artifacts/{id}":                           {map[string]any{"name": "other.png"}, "ARTIFACT_KIND_MISMATCH"},
+		"DELETE /artifacts/{id}":                          {nil, "ARTIFACT_NOT_UNTOUCHED"},
+		"DELETE /artifacts/{id}/subscribers/{session_id}": {nil, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/approval-requests":          {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/asks":                       {map[string]any{"question": "Nice?"}, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/blocks/{block_id}/keep":     {map[string]any{"text_sha256": strings.Repeat("0", 64)}, "TARGET_NOT_FOUND"},
+		"POST /artifacts/{id}/comments":                   {map[string]any{"body": "Nice."}, "ARTIFACT_AGENT_OWNED"},
+		"POST /artifacts/{id}/edits":                      {edit, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/plan-reviews":               {map[string]any{"version": 1}, "NOT_PLAN_DOCUMENT"},
+		"POST /artifacts/{id}/rebuild":                    {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/rebuilds":                   {map[string]any{}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/restores":                   {map[string]any{}, "ARTIFACT_KIND_MISMATCH"},
+		"POST /artifacts/{id}/reviews":                    {map[string]any{"state": "approved", "version": 1}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/versions":                   {map[string]any{"summary": "Named"}, "NOT_DOCUMENT"},
+		"POST /artifacts/{id}/versions/{number}/reviews":  {map[string]any{"state": "approved"}, "NOT_DOCUMENT"},
+	}
+	place := strings.NewReplacer("{id}", file, "{session_id}", apitest.AgentSession, "{block_id}", "b1", "{number}", "1")
+	walked := 0
+	for _, route := range api.ServerRoutesForTest(served) {
+		if route.Method == http.MethodGet || !strings.Contains(route.Pattern, "/artifacts/{id}") || strings.Contains(route.Pattern, "~test") {
+			continue
+		}
+		walked++
+		name := route.Method + " " + route.Pattern[strings.Index(route.Pattern, "/artifacts/{id}"):]
+		write, known := writes[name]
+		if !known {
+			t.Errorf("%s %s writes to a document by its id, and the walk has no request for it", route.Method, route.Pattern)
+			continue
+		}
+		response := apitest.DispatchRequest(t, handler, route.Method, place.Replace(route.Pattern), write.body, "alice")
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != write.code {
+			t.Errorf("%s %s of a conversation's file: status=%d body=%s, want %s", route.Method, route.Pattern, response.Code, response.Body.String(), write.code)
+		}
+	}
+	if walked < len(writes) {
+		t.Errorf("the walk sent %d writes, want at least one for each of the %d it knows", walked, len(writes))
+	}
+
+	var logged []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(type order by id), '{}') from events where artifact_id = $1 or payload::text like '%' || $1::text || '%'`, file).Scan(&logged); err != nil {
+		t.Fatal(err)
+	}
+	if len(logged) != 0 {
+		t.Errorf("the file has the events %v, want none", logged)
 	}
 }
 
