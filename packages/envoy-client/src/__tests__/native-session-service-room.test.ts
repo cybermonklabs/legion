@@ -35,13 +35,15 @@ describe("a record that holds 32 gaps", () => {
       mail: { state: "unknown", retry_after_ms: 1_000, gaps_full: true },
     });
     expect(await program.list()).toEqual({ ...TRY_AGAIN, gaps_full: true });
-    expect(await program.page()).toMatchObject({
-      gaps_full: true,
-      gaps: full,
-      copies: [],
-      through: new Map(),
-      retry_after_ms: 1_000,
-    });
+    expect(await program.page()).toEqual(
+      expect.objectContaining({
+        gaps_full: true,
+        gaps: full,
+        copies: [],
+        through: new Map(),
+        retry_after_ms: 1_000,
+      })
+    );
     expect(service.gaps(SESSION)).toEqual(full);
   });
 
