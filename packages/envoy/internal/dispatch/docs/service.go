@@ -1078,7 +1078,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	s.stopSettleTimer(state.settle)
 	timerID := s.nextSettleTimer.Add(1)
 	s.registerSettleTimer(timerID)
-	owner, record := weak.Make(s), weak.Make(state)
+	owner, _ := weak.Make(s), weak.Make(state)
 	due := s.clock.Now().Add(delay)
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
@@ -1091,7 +1091,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 			s.releaseIfUnused(room)
 			s.retireSettlementRoom(room)
 		}()
-		state := record.Value()
+		state := state
 		if current, _ := s.rooms.Load(room); state == nil || current != state {
 			s.scheduleSettle(room)
 			return
