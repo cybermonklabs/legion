@@ -7,7 +7,9 @@ import { testTone } from "./wav-fixture";
 test.use({ signedIn: false });
 
 // SLOW(>=2s): waits for the browser's audio decoder and playback clock.
-test("the browser plays the synthetic tone directly @firefox @webkit", async ({ page }, testInfo) => {
+test("the browser plays the synthetic tone directly @firefox @webkit", async ({
+  page,
+}, testInfo) => {
   const tone = testTone();
   expect(createHash("sha256").update(tone).digest("hex")).toBe(
     "3c005e102128c6d23fa1a6e66106f45c715d1f9966fcda5ce5162adb246114bc"
