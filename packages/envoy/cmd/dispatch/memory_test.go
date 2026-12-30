@@ -295,14 +295,9 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		}
 		// Production's put (read_cache.go) evicts the oldest entry only while the cache holds
 		// more than its budget, and every entry here is a copy of one document, so a full cache
-		// holds more than its budget less one entry. One entry of slack is therefore the exact
-		// floor: a cache that evicts before it reaches its budget, and so keeps an entry fewer,
-		// holds no more than its budget less one entry. The two-entry floor before it misses
-		// such a cache.
-		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
-			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
-		} else if held.Bytes <= held.Budget-held.Bytes/int64(held.Entries) {
-			t.Errorf("after the %s fill the cache holds %d entries of %d bytes, want more than %d bytes, its %d-byte budget less one entry, so a cache that evicts before it reaches its budget cannot pass", fill.name, held.Entries, held.Bytes, held.Budget-held.Bytes/int64(held.Entries), held.Budget)
+		// holds more than its budget less one entry.
+		if held.Entries == 0 || held.Bytes <= held.Budget-held.Bytes/int64(held.Entries) {
+			t.Errorf("after the %s fill the cache holds %d entries of %d bytes, want more than its %d-byte budget less one entry, so that neither a cache that stores nothing nor one that evicts before it reaches its budget passes", fill.name, held.Entries, held.Bytes, held.Budget)
 		}
 		if held.Bytes > held.Budget {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, past its %d MiB budget", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)

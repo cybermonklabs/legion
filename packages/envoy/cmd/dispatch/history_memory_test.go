@@ -29,12 +29,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		words = append(words, fmt.Sprintf("w%03d", index))
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
-	// Each history declares the updates and the bytes its log must reach, and the row below
-	// fails the build under either. Both floors are over the 32 MiB a fold buffers
-	// (foldBufferBytes in //packages/envoy/internal/dispatch/docs:fold.go), so a cold read and
-	// a compaction of these logs take the streamed branch of foldRead, which is the branch a
-	// stored history of this size meets in production. Lowering a floor under 32 MiB moves
-	// both off that branch.
 	histories := []struct {
 		name    string
 		updates int
@@ -138,19 +132,10 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)
 
-			// What this catches is a read that retains the history behind the document, and
-			// such a defect costs the read copies of the LOG, so the bound falls with the log
-			// the row stores. Production's 256 MiB request bound stays the ceiling, and three
-			// times the row's declared log is under it for both rows that declare one: 143 MiB
-			// for the replies and 183 MiB for the versions.
-			holdBound := int64(requestMemoryBound)
-			if history.bytes > 0 && int64(history.bytes)*3 < holdBound {
-				holdBound = int64(history.bytes) * 3
-			}
 			recordRead := func(name string, peak int64) {
 				t.Logf("a cold %s: %d MiB above idle", name, peak>>20)
-				if !history.live && peak > holdBound {
-					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB: production's request bound is %d MiB and this row's log is %d bytes, so a read that holds the history rather than the document it leaves is caught here", name, peak>>20, holdBound>>20, requestMemoryBound>>20, history.bytes)
+				if !history.live && peak > requestMemoryBound {
+					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
 				}
 			}
 			group := atOnce(t)
