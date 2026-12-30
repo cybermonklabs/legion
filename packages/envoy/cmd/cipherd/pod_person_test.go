@@ -276,10 +276,12 @@ func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
 }
 
 // TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait: a managed Pod's renewal
-// waits behind a writer that took the enrollment's row and changes nothing, while the worker's
-// service-proxy binding stops enforcing or is deleted. Once the writer rolls back, the renewal must
-// check the guard again and refuse with 403, leaving the lease as it was. A renewal that waits
-// while the worker still enforces extends the lease.
+// waits behind a writer that changes nothing, while the worker's service-proxy binding stops
+// enforcing or is deleted. The writer holds the enrollment's row, or holds the enrollments table in
+// share mode, which lets the renewal lock the row and stops its lease write. Once the writer rolls
+// back, the renewal must decide on the guard as it stands after the wait, and refuse with 403,
+// leaving the lease as it was. A renewal that waits while the worker still enforces extends the
+// lease.
 func TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait(t *testing.T) {
 	t.Parallel()
 	b := startManagedPersonPodBroker(t, nil)
@@ -296,86 +298,96 @@ func TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait(t *tes
 		body   []byte
 		err    error
 	}
-	for _, row := range []struct {
-		name    string
-		change  func(*managedFixture)
-		refused bool
+	for _, hold := range []struct {
+		name, statement, blocked string
+		args                     []any
 	}{
-		{"service proxy binding reduced to warn", func(next *managedFixture) { next.warns = "service-proxy-binding" }, true},
-		{"service proxy binding deleted", func(next *managedFixture) { next.absent = "service-proxy-binding" }, true},
-		{"worker still enforcing", func(*managedFixture) {}, false},
+		{"enrollment row writer", `select 1 from enrollments where id=$1 for update`, "from enrollments", []any{pod.enrollmentID}},
+		{"enrollments table share lock", `lock table enrollments in share mode`, "update enrollments set lease_expires_at=$2", nil},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			var before time.Time
-			if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&before); err != nil {
-				t.Fatalf("read the enrollment's lease: %v", err)
-			}
-			writer, err := db.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
-			if _, err := writer.Exec(t.Context(), `select 1 from enrollments where id=$1 for update`, pod.enrollmentID); err != nil {
-				t.Fatalf("take the enrollment's row for update: %v", err)
-			}
-			proofHeader, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+renewPath, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan renewed, 1)
-			go func() {
-				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.base+renewPath, bytes.NewReader(body))
-				if err != nil {
-					done <- renewed{err: err}
-					return
-				}
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("Proof", proofHeader)
-				answer, err := brokerHTTP.Do(request)
-				if err != nil {
-					done <- renewed{err: err}
-					return
-				}
-				defer answer.Body.Close()
-				payload, err := io.ReadAll(answer.Body)
-				done <- renewed{answer.StatusCode, payload, err}
-			}()
-			pid := int32(writer.Conn().PgConn().PID())
-			var early renewed
-			waiting := testwait.Until(t, "the renewal to wait behind the writer of the enrollment's row, or to answer", func() ([]string, bool) {
-				select {
-				case early = <-done:
-					return nil, true
-				default:
-				}
-				var queries []string
-				if err := monitor.QueryRow(t.Context(), `select coalesce(array_agg(query), '{}') from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, pid).Scan(&queries); err != nil {
-					t.Fatalf("read the backends waiting behind the writer: %v", err)
-				}
-				return queries, slices.ContainsFunc(queries, func(query string) bool { return strings.Contains(query, "from enrollments") })
-			})
-			if waiting == nil {
-				t.Fatalf("the renewal answered %d %s, error %v while the writer held the enrollment's row; want it to wait behind that writer", early.status, early.body, early.err)
-			}
-			next := b.live
-			row.change(&next)
-			b.state.Store(&next)
-			defer b.state.Store(&b.live)
-			if err := writer.Rollback(t.Context()); err != nil {
-				t.Fatalf("roll the writer back: %v", err)
-			}
-			got := testwait.Receive(t, "the renewal that waited behind the writer", done)
-			var after time.Time
-			if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&after); err != nil {
-				t.Fatalf("read the enrollment's lease: %v", err)
-			}
-			if row.refused && (got.err != nil || got.status != http.StatusForbidden || !after.Equal(before)) {
-				t.Fatalf("the renewal with the %s during its wait answered %d %s, error %v, and moved the lease from %s to %s; want 403 and the lease unchanged",
-					row.name, got.status, got.body, got.err, before, after)
-			}
-			if !row.refused && (got.err != nil || got.status != http.StatusOK || !after.After(before)) {
-				t.Fatalf("the renewal that waited while the worker still enforced answered %d %s, error %v, and moved the lease from %s to %s; want 200 and a later lease",
-					got.status, got.body, got.err, before, after)
+		t.Run(hold.name, func(t *testing.T) {
+			for _, row := range []struct {
+				name    string
+				change  func(*managedFixture)
+				refused bool
+			}{
+				{"service proxy binding reduced to warn", func(next *managedFixture) { next.warns = "service-proxy-binding" }, true},
+				{"service proxy binding deleted", func(next *managedFixture) { next.absent = "service-proxy-binding" }, true},
+				{"worker still enforcing", func(*managedFixture) {}, false},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					var before time.Time
+					if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&before); err != nil {
+						t.Fatalf("read the enrollment's lease: %v", err)
+					}
+					writer, err := db.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+					if _, err := writer.Exec(t.Context(), hold.statement, hold.args...); err != nil {
+						t.Fatalf("take the lock of the %s: %v", hold.name, err)
+					}
+					proofHeader, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+renewPath, time.Now())
+					if err != nil {
+						t.Fatal(err)
+					}
+					done := make(chan renewed, 1)
+					go func() {
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.base+renewPath, bytes.NewReader(body))
+						if err != nil {
+							done <- renewed{err: err}
+							return
+						}
+						request.Header.Set("Content-Type", "application/json")
+						request.Header.Set("Proof", proofHeader)
+						answer, err := brokerHTTP.Do(request)
+						if err != nil {
+							done <- renewed{err: err}
+							return
+						}
+						defer answer.Body.Close()
+						payload, err := io.ReadAll(answer.Body)
+						done <- renewed{answer.StatusCode, payload, err}
+					}()
+					pid := int32(writer.Conn().PgConn().PID())
+					var early renewed
+					waiting := testwait.Until(t, "the renewal to wait behind the writer, or to answer", func() ([]string, bool) {
+						select {
+						case early = <-done:
+							return nil, true
+						default:
+						}
+						var queries []string
+						if err := monitor.QueryRow(t.Context(), `select coalesce(array_agg(query), '{}') from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, pid).Scan(&queries); err != nil {
+							t.Fatalf("read the backends waiting behind the writer: %v", err)
+						}
+						return queries, slices.ContainsFunc(queries, func(query string) bool { return strings.Contains(query, hold.blocked) })
+					})
+					if waiting == nil {
+						t.Fatalf("the renewal answered %d %s, error %v while the %s held its lock; want it to wait behind that writer", early.status, early.body, early.err, hold.name)
+					}
+					next := b.live
+					row.change(&next)
+					b.state.Store(&next)
+					defer b.state.Store(&b.live)
+					if err := writer.Rollback(t.Context()); err != nil {
+						t.Fatalf("roll the writer back: %v", err)
+					}
+					got := testwait.Receive(t, "the renewal that waited behind the writer", done)
+					var after time.Time
+					if err := monitor.QueryRow(t.Context(), `select lease_expires_at from enrollments where id=$1`, pod.enrollmentID).Scan(&after); err != nil {
+						t.Fatalf("read the enrollment's lease: %v", err)
+					}
+					if row.refused && (got.err != nil || got.status != http.StatusForbidden || !after.Equal(before)) {
+						t.Fatalf("behind the %s, the renewal with the %s during its wait answered %d %s, error %v, and moved the lease from %s to %s; want 403 and the lease unchanged",
+							hold.name, row.name, got.status, got.body, got.err, before, after)
+					}
+					if !row.refused && (got.err != nil || got.status != http.StatusOK || !after.After(before)) {
+						t.Fatalf("behind the %s, the renewal that waited while the worker still enforced answered %d %s, error %v, and moved the lease from %s to %s; want 200 and a later lease",
+							hold.name, got.status, got.body, got.err, before, after)
+					}
+				})
 			}
 		})
 	}
