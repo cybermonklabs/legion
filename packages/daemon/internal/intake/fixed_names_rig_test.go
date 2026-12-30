@@ -12,6 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -24,8 +26,20 @@ func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec C
 	return consumers
 }
 
+func wakeConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
+}
+
+func keptConsumerName(project string) string {
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
+}
+
+func keptNoticeFilter(project string) string {
+	return keptNoticePrefix + project + ".>"
+}
+
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), WakeConsumerName(project), keptConsumerName(project)}
+	return []string{dispatchConsumerName(project), wakeConsumerName(project), keptConsumerName(project)}
 }
 
 func consumerNames(t testing.TB, stream jetstream.Stream) []string {

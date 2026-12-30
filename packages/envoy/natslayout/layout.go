@@ -23,6 +23,7 @@ const (
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
 	MoveToolAccount       = "MOVETOOL"
+	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
 	RoleClaimsAccount     = "ROLECLAIMS"

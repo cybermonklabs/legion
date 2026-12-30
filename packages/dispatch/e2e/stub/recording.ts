@@ -13,7 +13,7 @@ export interface HarEntry {
     method: string;
     url: string;
     headers: HarHeader[];
-    postData?: { mimeType?: string; text?: string };
+    postData?: { encoding?: string; mimeType?: string; text?: string };
     [key: string]: unknown;
   };
   response: {
@@ -273,11 +273,17 @@ export function retargeted(text: string, origin: string): string {
 
 export const READS_ROUTE = "/api/v1/reference-reads";
 
+export interface ReplayedAnswer {
+  readonly body: string;
+  readonly headers: readonly HarHeader[];
+  readonly status: number;
+}
+
 export function readsBatchedAnotherWay(
   har: Har,
   method: string,
   url: string
-): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
+): ReplayedAnswer | undefined {
   const asked = new URL(url);
   if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
   if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
@@ -286,12 +292,8 @@ export function readsBatchedAnotherWay(
   if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
   const answered = new Map<string, Set<string>>();
   let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
-  for (const entry of har.log.entries) {
-    const address = new URL(entry.request.url);
-    if (entry.request.method !== "GET" || address.origin !== asked.origin) continue;
-    if (address.pathname !== READS_ROUTE) continue;
-    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
-    const held = address.searchParams.getAll("read");
+  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
+    if (!readsOnly) continue;
     if (held.join("\n") === reads.join("\n")) return undefined;
     const answer = wholeReadsPage(entry, held);
     if (answer === undefined) continue;
@@ -311,10 +313,81 @@ export function readsBatchedAnotherWay(
       offset: 0,
       total: reads.length,
     }),
-    headers: page.entry.response.headers.filter(
+    headers: headersWithout(page.entry, ["content-encoding", "content-length"]),
+    status: page.entry.response.status,
+  };
+}
+
+export function readAloneFromItsBatch(
+  har: Har,
+  method: string,
+  url: string
+): ReplayedAnswer | undefined {
+  if (method !== "GET") return undefined;
+  const asked = new URL(url);
+  asked.hash = "";
+  const read = asked.href.slice(asked.origin.length);
+  const answers = new Map<string, HarEntry>();
+  for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
+    if (!held.includes(read)) continue;
+    const page = readsOnly ? wholeReadsPage(entry, held) : undefined;
+    const inOrder = page?.items.every((item, index) => item.read === held[index]);
+    const member = inOrder ? page?.items[held.indexOf(read)] : undefined;
+    if (member?.status !== 200 || !("body" in member)) return undefined;
+    answers.set(JSON.stringify(member.body), entry);
+  }
+  const [answer, ...others] = answers;
+  if (answer === undefined || others.length > 0) return undefined;
+  const [body, entry] = answer;
+  return {
+    body,
+    headers: headersWithout(entry, ["content-encoding", "content-length", "link"]),
+    status: 200,
+  };
+}
+
+interface BatchedReads {
+  readonly entry: HarEntry;
+  readonly held: string[];
+  readonly readsOnly: boolean;
+}
+
+function* batchedReads(har: Har, origin: string): Generator<BatchedReads> {
+  for (const entry of har.log.entries) {
+    const address = new URL(entry.request.url);
+    if (entry.request.method !== "GET" || address.origin !== origin) continue;
+    if (address.pathname !== READS_ROUTE) continue;
+    const readsOnly = [...address.searchParams.keys()].every((name) => name === "read");
+    yield { entry, held: address.searchParams.getAll("read"), readsOnly };
+  }
+}
+
+function headersWithout(entry: HarEntry, names: readonly string[]): HarHeader[] {
+  return entry.response.headers.filter(({ name }) => !names.includes(name.toLowerCase()));
+}
+
+function bytesOf(content: { readonly encoding?: unknown; readonly text?: string } | undefined) {
+  return Buffer.from(content?.text ?? "", content?.encoding === "base64" ? "base64" : "utf8");
+}
+
+export function recordedWrite(
+  har: Har,
+  method: string,
+  url: string,
+  body: Buffer | null
+): { readonly body: Buffer; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const sent = body ?? Buffer.alloc(0);
+  const entry = har.log.entries.find(
+    ({ request }) =>
+      request.method === method && request.url === url && bytesOf(request.postData).equals(sent)
+  );
+  if (entry === undefined) return undefined;
+  return {
+    body: bytesOf(entry.response.content),
+    headers: entry.response.headers.filter(
       ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
     ),
-    status: page.entry.response.status,
+    status: entry.response.status,
   };
 }
 

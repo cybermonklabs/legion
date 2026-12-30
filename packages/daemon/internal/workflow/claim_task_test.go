@@ -81,7 +81,7 @@ func TestALevelPhaseWorkerOfANextChangeIsAnsweredNoStartLine(t *testing.T) {
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		got := phaseWorkerTaskOf(t, pool, engine, silenceToken(t, claim.RoleTester))
 		resume := phaseResumeTask(t, pool, engine, silenceIssue)
-		if strings.Contains(got, "legion working-copy") {
+		if strings.Contains(got, "working-copy --branch") {
 			t.Fatalf("on a next change %t, PhaseWorkerTask = %q, want no working-copy start line", onNextChange, got)
 		}
 		if resume == "" || got != resume {

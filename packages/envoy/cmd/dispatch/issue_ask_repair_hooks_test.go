@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -61,7 +62,7 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	}
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	deps := api.Deps{Store: database, Docs: documents, Events: broker}
+	deps := core.Deps{Store: database, Docs: documents, Events: broker}
 	_, refusal := documents.Text(ctx, document)
 	if !errors.Is(refusal, docs.ErrDocNewerContent) || !strings.Contains(refusal.Error(), address) {
 		t.Fatalf("document read returned %v, want the full refusal quoting the stored value", refusal)
