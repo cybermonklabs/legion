@@ -340,6 +340,8 @@ var (
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
 
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+
+	InboxMuteHeld = v2Only("INBOX_MUTE_HELD", http.StatusServiceUnavailable)
 	//carry:part legion_codes.go
 )
 

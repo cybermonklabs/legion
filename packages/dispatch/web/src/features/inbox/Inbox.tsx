@@ -1,6 +1,6 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
-import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   memo,
@@ -15,7 +15,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+import { api } from "../../api/client";
+import {
+  askThreadQuery,
+  inboxQuery,
+  inboxRowSnapshotAt,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -468,7 +475,7 @@ function AnsweredShortRow({
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
                   {reference === undefined ? null : <CopyRefButton route={reference} />}
                   {answered.thread === undefined ? null : (
-                    <DismissControl shown={selected} thread={answered.thread} />
+                    <DismissControl mute={false} shown={selected} thread={answered.thread} />
                   )}
                 </div>
               </>
@@ -1736,7 +1743,7 @@ function InboxBody({
     writtenHere.current.has(id) ||
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
-    dismissWrite.pending.has(id) ||
+    dismissWrite.pending.get(id)?.takesRow === true ||
     (ownSend.landed(id) && ownSend.tookRow(id)) ||
     ownSend.reviewLanded(id);
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
@@ -1751,7 +1758,7 @@ function InboxBody({
    *  landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
     ownSend.tookRow(id) ||
-    dismissWrite.pending.has(id) ||
+    dismissWrite.pending.get(id)?.takesRow === true ||
     dismissedHere(id) ||
     snoozeTakes(id) ||
     assignsOut.has(id) ||
@@ -1908,6 +1915,31 @@ function InboxBody({
     }
     ownSend.afterSelection();
   });
+  const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
+  const absentThreadRow =
+    done ||
+    handId === undefined ||
+    threads.muteHeld === undefined ||
+    !threads.ready ||
+    threads.refused ||
+    inInbox(handId) ||
+    dismissedHere(handId) ||
+    ownSend.leaving(handId)
+      ? undefined
+      : presented.current.find(({ row }) => rowId(row) === handId)?.row;
+  const absentThread = absentThreadRow?.kind === "thread" ? absentThreadRow.thread : undefined;
+  const markKind = absentThread?.kind === "agent" ? "agent" : "reply";
+  const muteStatus = useQuery({
+    queryKey: [...myRepliesKey, "held-mute-status", markKind, absentThread?.thread_id],
+    queryFn:
+      absentThread === undefined
+        ? skipToken
+        : ({ signal }) => api.getInboxMuteStatus(markKind, absentThread.thread_id, signal),
+    staleTime: 0,
+  });
+  const handMuted = muteStatus.isSuccess && !muteStatus.isFetching && muteStatus.data.muted;
+  const canMute = threads.muteHeld === false;
+
   const mode: InboxMode = columns
     ? "columns"
     : !phonePage
@@ -2066,11 +2098,18 @@ function InboxBody({
   });
   const dismissDrawn = useRef(dismissThread);
   useLayoutEffect(() => {
-    dismissDrawn.current = dismissThread;
+    dismissDrawn.current = (row, target, mute) => {
+      if (!mute || canMute) dismissThread(row, target, mute);
+    };
   });
   const rowDismiss = useMemo<RowDismiss>(
-    () => ({ dismiss: (row) => dismissDrawn.current(row), pending: dismissWrite.pending, show }),
-    [dismissWrite.pending, show]
+    () => ({
+      dismiss: (row, mute) => dismissDrawn.current(row, undefined, mute),
+      canMute,
+      pending: dismissWrite.pending,
+      show,
+    }),
+    [canMute, dismissWrite.pending, show]
   );
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
     const current = rowAround(document.activeElement);
@@ -2456,8 +2495,9 @@ function InboxBody({
   /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
    *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
   const dismissableRow = (): InboxDismissRow | undefined => {
-    const row = handRow();
-    return row === undefined ? undefined : dismissRow(row);
+    const target = handRow();
+    const row = target === undefined ? undefined : dismissRow(target);
+    return row !== undefined && dismissWrite.canSubmitRows([row]) ? row : undefined;
   };
   /** Where the Inbox's keys act: the reading column while it is on - the Snooze in its card's
    *  head band, and Open page and Copy reference in that head's More, and the answer form of whatever it is showing - else the row holding
@@ -3238,6 +3278,27 @@ function InboxBody({
       when: () => dismissableRow() !== undefined && (!keysOnShownRow || outsideAskCard()),
     },
     {
+      effect: done ? "moves nothing" : "moves the reader",
+      id: "mute",
+      keys: "m",
+      label: `Mute the ${acted} thread`,
+      run: (event) => {
+        const named = dismissableRow();
+        if (!canMute || named === undefined || named.muted === true) return;
+        if (!done) armPaneKey();
+        dismissThread(named, done ? undefined : event.target, true);
+      },
+      when: () => {
+        const named = dismissableRow();
+        return (
+          canMute &&
+          named !== undefined &&
+          named.muted !== true &&
+          (!keysOnShownRow || outsideAskCard())
+        );
+      },
+    },
+    {
       // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
       // takes the mark off.
       effect: "moves nothing",
@@ -3622,9 +3683,7 @@ function InboxBody({
   // view - asks for another list, so across that change the hand holds a row only while the new
   // list lists it, whatever its band holds.
   //
-  // A hover left on a row of the list the reading view hides is no live hand. The list the page
-  // draws while the view has no row to show is not hidden, and its hand holds as anywhere else.
-  const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
+  // A confirmed mute also releases the passive hold. The composer keeps its own draft.
   const typed = words.join(" ");
   const heldBefore = heldUnder.current;
   const heldUnderWords =
@@ -3648,6 +3707,7 @@ function InboxBody({
   // row the reader answered is not (`ownSend.reviewLanded`).
   const seen =
     handId === undefined ||
+    handMuted ||
     ownSend.leaving(handId) ||
     ownSend.reviewLanded(handId) ||
     leavingNow(handId) ||
@@ -4221,12 +4281,14 @@ function InboxBody({
           id: "dismiss",
           draw: (close?: () => void) => (
             <button
+              aria-disabled={selectedThreads.some(({ id }) => dismissWrite.pending.has(id))}
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""
               // The reader is handed on to the item after the threads at once, and the bar's own
               // landing gives that item's row the focus once they have gone (`returnFocus`).
               onClick={() => {
+                if (!dismissWrite.canSubmitRows(selectedThreads)) return;
                 close?.();
                 barAction.current = "dismiss";
                 paneSelection.dismissFromBar(
@@ -4449,6 +4511,11 @@ function InboxBody({
           />
         </div>
       )}
+      {threads.muteStatusUnavailable ? (
+        <p className={`text-sm ${dangerText}`} role="status">
+          This server cannot show mute status.
+        </p>
+      ) : null}
       {/* A refused read of the Agree marks holds every Agree it leaves unknown
           (`DoneMarks.known`), and this line says why. */}
       {threads.marks.error === undefined ? null : (
