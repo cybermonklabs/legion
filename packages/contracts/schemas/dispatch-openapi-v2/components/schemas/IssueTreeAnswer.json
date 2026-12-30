@@ -8,6 +8,10 @@
     "by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "first_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "selected": {
       "items": {
         "type": "string"
@@ -53,6 +57,7 @@
   "required": [
     "by",
     "at",
+    "first_at",
     "selected",
     "text"
   ],

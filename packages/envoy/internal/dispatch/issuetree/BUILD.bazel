@@ -1,9 +1,10 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_CONVERSATION_SCALE = [
-    "TestConversationReadsAnIssueOf5000PersonPostsInTime",
-    "TestConversationReadsAnIssueOfAgentThreadsInTime",
-]
+_CONVERSATION_TREE_SCALE = ["TestConversationReadsATreeOf500NodesInAnIssueOf5000ItemsInTime"]
+
+_CONVERSATION_CHAIN_SCALE = ["TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"]
+
+_CONVERSATION_PLAN = ["TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue"]
 
 _FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
 
@@ -39,6 +40,7 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_scale_test.go",
         "conversation_test.go",
         "encode_test.go",
         "fixtures_test.go",
@@ -49,7 +51,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_CONVERSATION_SCALE + _FIXTURE_BOUNDS),
+        anchored(_CONVERSATION_TREE_SCALE + _CONVERSATION_CHAIN_SCALE + _CONVERSATION_PLAN + _FIXTURE_BOUNDS),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -98,13 +100,41 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "issuetree_conversation_scale_test",
+    name = "issuetree_conversation_tree_scale_test",
     size = "small",
     timeout = "short",
     of = "issuetree_test",
     args = [
         "-test.run",
-        anchored(_CONVERSATION_SCALE),
+        anchored(_CONVERSATION_TREE_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_chain_scale_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_CHAIN_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_plan_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_PLAN),
     ],
     deadline = 60,
     shared = True,
