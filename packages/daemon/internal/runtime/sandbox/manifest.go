@@ -85,7 +85,7 @@ var runtimeOwned = func() map[string]bool {
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
-		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
+		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
@@ -1215,6 +1215,10 @@ func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
 }
 
+const claudeRuntimeDir = StateDir + "/claude-run"
+
+const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
+
 const (
 	uvPythonRoot = TreeRoot + "/uv/python"
 	uvCacheDir   = TreeRoot + "/uv/cache"
@@ -1312,6 +1316,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			add(name, value)
 		}
 		add(claudelaunch.SessionVariable, l.claude.session)
+		add(claudeRuntimeVariable, claudeRuntimeDir)
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{

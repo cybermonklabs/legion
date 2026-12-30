@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -22,8 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -383,6 +382,16 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 			t.Fatalf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
 		}
 		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}
+	}
+}
+
+func requireSuccessesNameTheirCaller(t *testing.T, build string, reading versionManifest) {
+	t.Helper()
+	for _, read := range reading.reads {
+		answer := reading.answers[read.key()]
+		if callers := answer.header.Values(addedCallerHeader); answer.status < http.StatusBadRequest && (len(callers) != 1 || callers[0] == "") {
+			t.Errorf("the %s answers the signed-in read %s with %d and the callers %q, want one", build, read, answer.status, callers)
+		}
 	}
 }
 
@@ -887,6 +896,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
+	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
@@ -1366,6 +1376,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		if group.reader == previousSide {
 			previousReading, currentReading = readerReading, writerReading
 		}
+		requireSuccessesNameTheirCaller(t, currentSide.name, currentReading)
 		lines, additions := previousReading.differences(currentReading, acrossBuilds)
 		for _, line := range lines {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
@@ -2163,9 +2174,8 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 		defer install("this build's artifact_version_text again", ours)
 		var text *string
 		err := builds.database.Pool.QueryRow(ctx, `select artifact_version_text($1::uuid, 1)`, run.id).Scan(&text)
-		var refusal *pgconn.PgError
-		if !errors.As(err, &refusal) || refusal.Code != "XX001" || !strings.Contains(refusal.Message, "malformed delta metadata") {
-			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE XX001 naming malformed delta metadata", run.name, err)
+		if refusal := store.ReadSQLState(err); !refusal.Is(pgerrcode.DataCorrupted) || !strings.Contains(refusal.PgError().Message, "malformed delta metadata") {
+			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
 		}
 		path := "/api/v1/artifacts/" + run.id + "/versions/1"
 		if answer := reading.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status == http.StatusOK {

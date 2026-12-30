@@ -133,6 +133,84 @@ func TestAViewNamedSchemaVersionAheadOfATableTakesTheVersions(t *testing.T) {
 	}
 }
 
+func TestMigrateCountsOnlyNewlyRecordedVersions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		recoveryRecorded bool
+		want             int
+	}{
+		{name: "first application", want: 2},
+		{name: "recovery already recorded", recoveryRecorded: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn := testdb.Database(t, "legion_pg_migrate")
+			pool := migratorPool(t, dsn, "", "read committed")
+			base := firstMigrations(t)
+			if n, err := pool.Migrate(ctx, base); err != nil || n != len(base) {
+				t.Fatalf("migrate an empty database: applied %d, %v; want %d", n, err, len(base))
+			}
+			set := migrationsWithSatisfiedVersion()
+			if tc.recoveryRecorded {
+				if n, err := pool.Migrate(ctx, set[1:]); err != nil || n != 1 {
+					t.Fatalf("record recovery before the roll forward: applied %d, %v; want 1", n, err)
+				}
+			}
+			if n, err := pool.Migrate(ctx, set[:1]); err != nil || n != tc.want {
+				t.Fatalf("migrate: recorded %d versions, %v; want %d", n, err, tc.want)
+			}
+			wantRecorded(ctx, t, 0, pool, slices.Concat(base, set))
+			if n, err := pool.Migrate(ctx, set); err != nil || n != 0 {
+				t.Fatalf("migrate again: recorded %d versions, %v; want 0", n, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentMigratesCountBothVersionsForOneCaller(t *testing.T) {
+	t.Parallel()
+	base := firstMigrations(t)
+	set := migrationsWithSatisfiedVersion()
+	for _, isolation := range migrateIsolations {
+		t.Run(isolation, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn := testdb.Database(t, "legion_pg_migrate")
+			setup := migratorPool(t, dsn, "", isolation)
+			if n, err := setup.Migrate(ctx, base); err != nil || n != len(base) {
+				t.Fatalf("migrate an empty database: applied %d, %v; want %d", n, err, len(base))
+			}
+			if _, err := setup.ExecText(ctx, "create schema ahead"); err != nil {
+				t.Fatal(err)
+			}
+			applied := migrateCountsAtOnce(ctx, t, 0, dsn, "ahead, public", isolation, set[:1])
+			slices.Sort(applied[:])
+			if want := [migrators]int{migrators - 1: 2}; applied != want {
+				t.Errorf("versions recorded by the concurrent callers = %v, want %v", applied, want)
+			}
+			wantRecorded(ctx, t, 0, setup, slices.Concat(base, set))
+		})
+	}
+}
+
+func migrationsWithSatisfiedVersion() []migrations.Migration {
+	return []migrations.Migration{
+		{
+			Version:          2999,
+			Name:             "2999_preserve.up.sql",
+			SQL:              "create table preserving_migration (id integer)",
+			SatisfiesVersion: 29991231235959,
+		},
+		{
+			Version: 29991231235959,
+			Name:    "29991231235959_recover.up.sql",
+			SQL:     "create table recovery_migration (id integer)",
+		},
+	}
+}
+
 func firstMigrations(t *testing.T) []migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()
@@ -164,6 +242,15 @@ func migratorPool(t *testing.T, dsn, searchPath, isolation string) *Pool {
 
 func migrateAtOnce(ctx context.Context, t *testing.T, round int, dsn, searchPath, isolation string, set []migrations.Migration) int {
 	t.Helper()
+	total := 0
+	for _, count := range migrateCountsAtOnce(ctx, t, round, dsn, searchPath, isolation, set) {
+		total += count
+	}
+	return total
+}
+
+func migrateCountsAtOnce(ctx context.Context, t *testing.T, round int, dsn, searchPath, isolation string, set []migrations.Migration) [migrators]int {
+	t.Helper()
 	var pools [migrators]*Pool
 	for i := range migrators {
 		pools[i] = migratorPool(t, dsn, searchPath, isolation)
@@ -183,14 +270,12 @@ func migrateAtOnce(ctx context.Context, t *testing.T, round int, dsn, searchPath
 	for _, pool := range pools {
 		pool.Close()
 	}
-	total := 0
 	for i := range migrators {
 		if errs[i] != nil {
 			t.Errorf("round %d, process %d: %v", round, i, errs[i])
 		}
-		total += applied[i]
 	}
-	return total
+	return applied
 }
 
 func wantRecorded(ctx context.Context, t *testing.T, round int, pool *Pool, set []migrations.Migration) {
