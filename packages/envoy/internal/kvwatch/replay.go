@@ -85,15 +85,21 @@ func (b replayBoundary) check(ctx context.Context, kv bus.KeyValue, through uint
 }
 
 type replayStamp struct {
-	revision uint64
-	created  time.Time
+	revision     uint64
+	createdNanos int64
 }
+
+const unknownReplayTime = -1 << 63
 
 type replayKeys map[string]replayStamp
 
 func (keys replayKeys) note(entry Entry) {
 	if entry.Revision > keys[entry.Key].revision {
-		keys[entry.Key] = replayStamp{revision: entry.Revision, created: entry.Created}
+		created := entry.Created.UnixNano()
+		if !time.Unix(0, created).Equal(entry.Created) {
+			created = unknownReplayTime
+		}
+		keys[entry.Key] = replayStamp{revision: entry.Revision, createdNanos: created}
 	}
 }
 
@@ -171,7 +177,8 @@ func (e *replayEvidence) accountsForStoredKeys(state bus.StreamState, now time.T
 	if state.MaxAge > 0 && uint64(len(e.seen)) > state.Msgs {
 		cutoff := now.Add(-state.MaxAge)
 		for key, stamp := range e.seen {
-			if stamp.revision < state.FirstSeq && !stamp.created.IsZero() && !stamp.created.After(cutoff) {
+			if stamp.revision < state.FirstSeq && stamp.createdNanos != unknownReplayTime &&
+				!time.Unix(0, stamp.createdNanos).After(cutoff) {
 				delete(e.seen, key)
 				e.removed = append(e.removed, Entry{Key: key, Revision: stamp.revision, Op: OpDelete})
 			}
