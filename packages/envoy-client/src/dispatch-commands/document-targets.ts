@@ -536,6 +536,18 @@ export interface VersionApprovalReview {
   readonly content_sha256_source?: string | null | undefined;
 }
 
+function carriedFromLegacyReason(
+  version: number,
+  reason: string | null | undefined
+): number | undefined {
+  const namedVersion = /^Carried forward from the approval of version ([1-9][0-9]{0,8}): /.exec(
+    reason ?? ""
+  )?.[1];
+  if (namedVersion === undefined) return undefined;
+  const origin = Number(namedVersion);
+  return origin < version ? origin : undefined;
+}
+
 export function versionApprovalLine(
   version: number,
   review: VersionApprovalReview | undefined,
@@ -551,8 +563,16 @@ export function versionApprovalLine(
   }
   const approver = approverName(by, review.kind);
   const retirement = retired ? ", superseded by the document's retirement" : "";
-  const carry = review.carries_version == null ? "" : `, carried from v${review.carries_version}`;
-  return `Approval: approved v${version} by ${approver}${carry} at ${review.created_at}${retirement}${content}`;
+  const origin =
+    review.carries_version === undefined
+      ? carriedFromLegacyReason(version, review.reason)
+      : review.carries_version;
+  const approval = `Approval: approved v${version} by ${approver}`;
+  if (origin === undefined) {
+    return `${approval}, carry origin unknown (recorded at ${review.created_at})${retirement}${content}`;
+  }
+  const carry = origin === null ? "" : `, carried from v${origin}`;
+  return `${approval}${carry} at ${review.created_at}${retirement}${content}`;
 }
 
 export function approvalLine(

@@ -12482,6 +12482,7 @@ describe("executeDispatchTool", () => {
             return response([
               {
                 version: 3,
+                carries_version: null,
                 state: state === "stale" ? "approved" : state,
                 actor: { kind: "user", id: "alice" },
                 created_at: "2026-11-01T12:00:00Z",
@@ -13044,6 +13045,7 @@ describe("executeDispatchTool", () => {
             kind: "person",
             actor: { kind: "user", id: "alice" },
             created_at: "2026-10-01T12:30:00Z",
+            carries_version: null,
           },
         ]);
       }
@@ -13073,6 +13075,91 @@ describe("executeDispatchTool", () => {
       "# Approval carried forward\n\nApproval: approved v12 by alice, carried from v10 at 2026-10-03T09:00:00Z"
     );
   });
+
+  const historicalCarryReason =
+    "Carried forward from the approval of version 3: the answer to a decision block was the whole change since it.";
+
+  test.each([
+    {
+      name: "a recorded legacy reason names the carry",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "the cutoff snapshot names the same review’s carry",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 4, seq: 102, carries_version: 2 },
+      line: "Approval: approved v4 by alice, carried from v2 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a snapshot for a different review does not settle the origin",
+      payload: { reason: "Reviewed." },
+      approval: { version: 4, seq: 101, carries_version: 2 },
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "an explicit direct approval overrides the reason",
+      payload: { carries_version: null, reason: historicalCarryReason },
+      approval: undefined,
+      line: "Approval: approved v4 by alice at 2026-10-03T09:00:00.123456Z",
+    },
+  ])(
+    "doc-read preserves historical approval provenance when $name",
+    async ({ payload, approval, line }) => {
+      const cut = "2026-10-03T09:00:00.123456Z";
+      const answer = (body: unknown) =>
+        Response.json(body, { headers: { [DISPATCH_AS_OF_HEADER]: cut } });
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/api/v1/issues/DSP-42") {
+          return answer({
+            key: "DSP-42",
+            primary_artifact_id: "artifact-42",
+            open_asks: [],
+            artifacts: [
+              {
+                id: "artifact-42",
+                slug: "spec",
+                name: "spec.md",
+                primary: true,
+                kind: "doc",
+                versions: [{ number: 4 }],
+                approval,
+              },
+            ],
+          });
+        }
+        if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
+          return answer({ markdown: "# Spec", number: 4 });
+        }
+        if (pathname === "/api/v1/issues/DSP-42/events") {
+          return answer([
+            {
+              seq: 102,
+              type: "artifact.approved",
+              actor: { kind: "user", id: "alice" },
+              created_at: "2026-10-03T09:00:00.123456Z",
+              payload: { artifact_id: "artifact-42", version: 4, kind: "person", ...payload },
+            },
+          ]);
+        }
+        if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", version: 4, as_of: cut },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
+    }
+  );
 
   test("resolves a project artifact by its filename when the slug route 404s", async () => {
     const paths: string[] = [];

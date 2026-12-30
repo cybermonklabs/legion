@@ -422,6 +422,7 @@ async function recordedVersionReview(
   }
 
   const pageSize = 200;
+  const snapshotReview = artifact.approval;
   let after = 0;
   let review: VersionApprovalReview | undefined;
   while (true) {
@@ -435,8 +436,16 @@ async function recordedVersionReview(
         event.payload.artifact_id === artifact.id &&
         event.payload.version === version
       ) {
+        const snapshotCarry =
+          snapshotReview?.seq === event.seq && snapshotReview.version === version
+            ? snapshotReview.carries_version
+            : undefined;
         review = {
           ...event.payload,
+          carries_version:
+            event.payload.carries_version === undefined
+              ? snapshotCarry
+              : event.payload.carries_version,
           actor: event.actor,
           created_at: event.created_at,
           state: event.type === "artifact.approved" ? "approved" : "changes_requested",
