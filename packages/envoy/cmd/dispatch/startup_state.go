@@ -178,6 +178,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents, outboxEvents                   <-chan struct{}
+	fileText                                          api.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

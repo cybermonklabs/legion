@@ -36,10 +36,11 @@ const (
 // process while the hub had no connection are drained then. Every process whose roles include
 // worker starts it (cmd/dispatch/roles.go).
 //
-// A pass drains again at once while a batch takes every row it asked for, which the time of the one
-// before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
-// several items, which goes on with fewer rows. It drains once more after its first batch that took
-// rows and was not full, where the queue holds a row by then. Rows that a person commits
+// A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
+// took every row it asked for, which the time of the one before decides
+// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several items that a limit
+// of the server ended, which goes on with fewer rows. It drains once more after its first batch that
+// left none, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
 // pass. It is one and no more, but for one after each try of a listed item (below): each batch costs
@@ -56,7 +57,7 @@ const (
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
 // the worker of a release before the lease during a roll.
 //
-// An item that the statement_timeout ends alone (store.SearchItemEndedAloneError) goes on a list of
+// An item that a limit of the server ends alone (store.SearchItemEndedAloneError) goes on a list of
 // this process, and the pass goes on with the rows of other items. The list has one wait, and until it
 // ends no batch takes a row of a listed item, one that a new write queued included. The wait starts
 // again where the limit ends an item after the last one was over, whether the item was on the list or
@@ -165,7 +166,7 @@ func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
 		waited := !now.Before(p.listedUntil)
 		switch {
 		case ended:
-			slog.Error("dispatch: the time limit ended a search item alone; its rows wait for the retry of such items", "error", err)
+			slog.Error("dispatch: a limit of the database server ended a search item alone; its rows wait for the retry of such items", "error", err)
 			p.listed, retry = append(slices.Clip(p.listed), alone.Item), false
 			if waited {
 				p.listedUntil = now.Add(p.listedRetry.Next())

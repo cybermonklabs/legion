@@ -349,6 +349,8 @@ func (r *HubRig) IntakeOwes() string {
 		return "a read of the event log"
 	case r.Count(0, NoteIs("events seeded")) == 0:
 		return "its start"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }
@@ -583,8 +585,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }

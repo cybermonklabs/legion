@@ -52,6 +52,8 @@ func startLogWaker(t *testing.T, database *store.Store) map[string]<-chan struct
 		"the keyword fill":           state.wakes.textVersionsEvents,
 		"the push sender":            state.wakes.pushEvents,
 		"the search items' worker":   state.wakes.searchItemsEvents,
+		"the new files' text":        state.wakes.fileText.Fresh,
+		"the older files' text":      state.wakes.fileText.Backlog,
 		"the outbox":                 state.wakes.outboxEvents,
 	}
 }

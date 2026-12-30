@@ -53,7 +53,7 @@ func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
 
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
 
-func (w *TestWorker) MetHeldPage(fn func()) { w.metHeldPage = fn }
+func (w *TestWorker) BeforeHeldRetry(fn func()) { w.beforeHeldRetry = fn }
 
 func (w *TestWorker) AfterPendingBatch(fn func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
 	w.afterPendingBatch = fn

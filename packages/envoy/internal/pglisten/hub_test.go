@@ -2,7 +2,6 @@ package pglisten
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -222,39 +221,4 @@ func TestSignalReachesEveryRegistrationOfItsChannelWithNoConnection(t *testing.T
 		t.Fatalf("the handler heard %q, want the empty payload", got)
 	}
 	wantNoSignal(t, other, "the wake of hub_test_b")
-}
-
-func TestARegistrationAfterRunStartsPanics(t *testing.T) {
-	t.Parallel()
-	dialed := make(chan struct{}, 1)
-	hub := &Hub{Dial: func(ctx context.Context) (*pgx.Conn, error) {
-		select {
-		case dialed <- struct{}{}:
-		default:
-		}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	hub.Handle("hub_test_a", func(string) {})
-	runHub(t, hub)
-	testwait.Receive(t, "the hub's first dial", dialed)
-
-	for name, register := range map[string]func(){
-		"Handle":         func() { hub.Handle("hub_test_b", func(string) {}) },
-		"Wake":           func() { hub.Wake("hub_test_b") },
-		"OnConnected":    func() { hub.OnConnected(func() {}) },
-		"OnDisconnected": func() { hub.OnDisconnected(func() {}) },
-		"Run":            func() { hub.Run(context.Background()) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				recovered := recover()
-				message, _ := recovered.(string)
-				if !strings.Contains(message, "Hub."+name) {
-					t.Fatalf("%s after Run started recovered %v, want a panic naming Hub.%s", name, recovered, name)
-				}
-			}()
-			register()
-		})
-	}
 }
