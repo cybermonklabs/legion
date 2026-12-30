@@ -493,6 +493,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			p.holdOutside(t, tree)
 		}
 	}
+	p.tasksRun(t)
 	return p
 }
 
@@ -1135,20 +1136,43 @@ func (p *admittedParkRig) acknowledged(t *testing.T, last uint64, marks map[*idl
 	}
 	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool { all, _ := floors(); return all }) {
 		_, read := floors()
-		lines := []string{}
+		var stuck, keys []string
 		for _, r := range p.rigs() {
-			logged := strings.Split(r.logs.String(), "\n")
-			for _, line := range logged[min(marks[r], len(logged)):] {
-				if strings.Contains(line, `"event_id"`) || strings.Contains(line, `"consumer"`) || strings.Contains(line, "intake") {
-					lines = append(lines, r.cfg.Project+": "+line)
+			consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-dispatch")
+			if err != nil {
+				continue
+			}
+			floor := consumer.CachedInfo().AckFloor.Stream
+			for seq := floor + 1; seq <= min(floor+12, last); seq++ {
+				msg, err := stream.GetMsg(t.Context(), seq)
+				if err != nil {
+					continue
+				}
+				stuck = append(stuck, fmt.Sprintf("%s %d %s", r.cfg.Project, seq, msg.Subject))
+				for _, part := range strings.Split(msg.Subject, ".") {
+					if strings.Contains(part, "-") && slices.ContainsFunc(p.rigs(), func(rig *idleWakeRig) bool { return claim.ProjectOfKey(part) == rig.cfg.Project }) {
+						keys = append(keys, strings.ToLower(part)+`"`, strings.ToLower(part)+"-")
+					}
 				}
 			}
 		}
-		if len(lines) > 60 {
-			lines = append(lines[:20], append([]string{fmt.Sprintf("… %d lines left out …", len(lines)-60)}, lines[len(lines)-40:]...)...)
+		lines := []string{}
+		for _, r := range p.rigs() {
+			logged, own := strings.Split(r.logs.String(), "\n"), []string{}
+			for _, line := range logged[min(marks[r], len(logged)):] {
+				lower := strings.ToLower(line)
+				if strings.Contains(line, `"event_id"`) || strings.Contains(line, `"consumer"`) || strings.Contains(line, "intake") ||
+					slices.ContainsFunc(keys, func(key string) bool { return strings.Contains(lower, key) }) {
+					own = append(own, r.cfg.Project+": "+line)
+				}
+			}
+			if len(own) > 120 {
+				own = append(own[:20], append([]string{fmt.Sprintf("… %d lines left out …", len(own)-120)}, own[len(own)-100:]...)...)
+			}
+			lines = append(lines, own...)
 		}
-		t.Fatalf("the daemons have not acknowledged %s through stream message %d: %s\ntheir intake log lines since then:\n%s",
-			what, last, read, strings.Join(lines, "\n"))
+		t.Fatalf("the daemons have not acknowledged %s through stream message %d: %s\nthe first messages past each floor: %v\ntheir intake log lines and every line about those messages' issues since then:\n%s",
+			what, last, read, stuck, strings.Join(lines, "\n"))
 	}
 }
 
@@ -1690,4 +1714,32 @@ func (p *admittedParkRig) ownNotice(t *testing.T, key string, notice admittedPar
 	return notice.IssueKey == key && slices.ContainsFunc(p.events(t, key), func(event admittedParkEvent) bool {
 		return event.Type == "issue.stopped" && event.Seq == notice.Seq
 	})
+}
+
+func (p *admittedParkRig) tasksRun(t *testing.T) {
+	t.Helper()
+	var keys []string
+	for _, tree := range p.trees {
+		keys = append(keys, tree.root)
+		if tree.outside != "" {
+			keys = append(keys, tree.outside)
+		}
+	}
+	var tasks, idle []string
+	if !testwait.Holds(testwait.Bounded(t, 3*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+		tasks, idle = nil, nil
+		for _, c := range p.api.claims() {
+			if !slices.Contains(keys, c.Issue) || !strings.Contains(string(c.Token), "-task-") {
+				continue
+			}
+			tasks = append(tasks, string(c.Token))
+			if !idleRigWorking(c) || c.Locator == nil {
+				idle = append(idle, fmt.Sprintf("%s %s at generation %d, last start failure %q, round %q", c.Token, c.State, c.Generation, c.LastStartFailure, c.UpdateRound))
+			}
+		}
+		return len(tasks) > 0 && len(idle) == 0
+	}) {
+		t.Fatalf("of the %d task claims %v of the roots and outside teams, these run no process: %v", len(tasks), tasks, idle)
+	}
+	t.Logf("each of the %d task claims of the roots and outside teams runs a process in a pod built with its role: %v", len(tasks), tasks)
 }
