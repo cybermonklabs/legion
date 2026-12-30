@@ -18,6 +18,7 @@ import type {
 } from "./records";
 import {
   ConfirmedOutcomeSchema,
+  hostRecord,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -41,6 +42,10 @@ export class StartRefusedError extends Error {
   }
 }
 
+export type CompletionFacts = Pick<
+  CompletionPayload,
+  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+>;
 export type DeliveryRequest<Outcome> = {
   readonly binding: Binding;
   readonly identity: HandledIdentity;
@@ -56,6 +61,7 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly facts?: () => CompletionFacts;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
@@ -155,7 +161,7 @@ function aborted(signal: AbortSignal): Error {
   return error;
 }
 
-function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) {
     void promise.catch(() => undefined);
@@ -175,6 +181,31 @@ function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise
     }
   );
   return waiting;
+}
+
+export function savesOnce(store: HostRecords, binding: Binding, records: readonly HostRecord[]) {
+  let unsaved = records;
+  let mayBeSaved = false;
+  return async (): Promise<{ readonly kind: "committed" | "written" } | Unavailable> => {
+    if (mayBeSaved) {
+      const held = await store.read(binding);
+      if (held.kind === "unavailable") return held;
+      if (held.kind === "found") {
+        const saved = new Set(held.value.records.map(({ record }) => record?.id));
+        unsaved = unsaved.filter(({ id }) => !saved.has(id));
+      }
+      if (unsaved.length === 0) return { kind: "written" };
+    }
+    mayBeSaved = true;
+    if (store.capability !== "confirmed") return store.append(binding, unsaved);
+    const result = await store.append(binding, unsaved);
+    return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+      ? {
+          kind: "unavailable",
+          reason: "Completion append returned no matching durable receipt",
+        }
+      : result;
+  };
 }
 
 export function createDeliveryCoordinator(
@@ -292,16 +323,7 @@ export function createDeliveryCoordinator(
             : result;
         });
       const append = async (record: HostRecord) => {
-        await ask<{ readonly kind: "committed" | "written" }>(async () => {
-          if (records.capability !== "confirmed") return records.append(binding, [record]);
-          const result = await records.append(binding, [record]);
-          return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
-            ? {
-                kind: "unavailable",
-                reason: "Completion append returned no matching durable receipt",
-              }
-            : result;
-        });
+        await ask(savesOnce(records, binding, [record]));
       };
       let hasBegun = false;
       let beginning: Promise<void> | undefined;
@@ -316,15 +338,20 @@ export function createDeliveryCoordinator(
             throw new Error("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
-        await append({
-          format: 1,
-          required: true,
-          ...binding,
-          id: recordId(),
-          recordedAt: now(),
-          kind: "completion",
-          payload: { identity, confirmation: records.capability, outcome } as CompletionPayload,
-        });
+        await append(
+          hostRecord(
+            binding,
+            "completion",
+            {
+              identity,
+              confirmation: records.capability,
+              outcome,
+              ...request.facts?.(),
+            } as CompletionPayload,
+            now(),
+            recordId()
+          )
+        );
         await storeAnswers();
         return outcome;
       };
@@ -342,15 +369,15 @@ export function createDeliveryCoordinator(
           const view = answer.kind === "found" ? answer.value : undefined;
           if (wasTakenBack(view, takenBack.values(), identity)) throw new StartRefusedError(true);
           if (view !== undefined && hasStarted(view, identity)) throw new StartRefusedError(false);
-          await append({
-            format: 1,
-            required: true,
-            ...binding,
-            id: recordId(),
-            recordedAt: now(),
-            kind: "command-state",
-            payload: { identity, command: text, state: "started" },
-          });
+          await append(
+            hostRecord(
+              binding,
+              "command-state",
+              { identity, command: text, state: "started" },
+              now(),
+              recordId()
+            )
+          );
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);
@@ -413,15 +440,15 @@ export function createDeliveryCoordinator(
                       continue;
                     }
                     if (!sameRow(original, confirmed.value.row))
-                      await append({
-                        format: 1,
-                        required: true,
-                        ...binding,
-                        id: recordId(),
-                        recordedAt: now(),
-                        kind: "display-confirmed",
-                        payload: { completionId: saved.id, effect: confirmed.value },
-                      });
+                      await append(
+                        hostRecord(
+                          binding,
+                          "display-confirmed",
+                          { completionId: saved.id, effect: confirmed.value },
+                          now(),
+                          recordId()
+                        )
+                      );
                     await settle(
                       saved.outcome.kind === "conversation" ||
                         saved.outcome.kind === "legacy-unknown"
