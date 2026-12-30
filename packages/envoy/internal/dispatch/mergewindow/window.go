@@ -356,7 +356,7 @@ func (w *window) lend() {
 
 func (w *window) mayLendUnreadRank(i int) bool {
 	p := &w.prs[i]
-	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch || w.s.Bot != nil && BotRefuses(*p) != "" {
+	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
 		return false
 	}
 	if w.unreadLayer[i].Unread == "" {
@@ -371,7 +371,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 	if w.s.Bot == nil {
 		return true
 	}
-	if w.flying[i] || slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}) {
+	if w.flying[i] || BotRefuses(*p) != "" || slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}) {
 		return false
 	}
 	offer, read := w.s.Bot.Takes[p.Number]
@@ -738,10 +738,12 @@ func (w *window) rankCouldHold(source int, ranks []int) bool {
 
 func (w *window) mayOutrank(q int, ranks []int) bool {
 	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
-		return (s == q || w.priority[s] != rankExcluded) && !slices.ContainsFunc(ranks, func(r int) bool {
-			return !couldBeAbove(w.prs[s].Rank, w.prs[r].Rank)
-		})
+		return (s == q || w.priority[s] != rankExcluded) && w.mayBeAbove(s, ranks)
 	})
+}
+
+func (w *window) mayBeAbove(s int, ranks []int) bool {
+	return !slices.ContainsFunc(ranks, func(r int) bool { return !couldBeAbove(w.prs[s].Rank, w.prs[r].Rank) })
 }
 
 func couldBeAbove(a, b DeliveryRank) bool {
@@ -1233,7 +1235,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
 						fact := w.carryFact(lender)
 						unread.add(fact, "", w.prs[lender].Number)
-						if mayLand && couldBeAbove(w.prs[lender].Rank, w.prs[q.q].Rank) {
+						if mayLand && w.mayBeAbove(lender, w.sources[q.q].holds) {
 							mayHold = recordAsked(mayHold, other.Number, fact)
 						}
 					}

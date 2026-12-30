@@ -326,8 +326,9 @@ func TestAnUnreadCarryOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T)
 // conflicts with #1, and #3, the upper layer of #2, has an approval that may not carry to its head.
 // The worker has not answered whether #1 conflicts with #4, so the replay does not run. Where #3
 // has no issue, its rank can at best tie with #1's and cannot lift #2; where #3's issue ranks below
-// #2's, #2 keeps its own rank whatever #3 lends. In both, #3's carry is not a fact that decides
-// whether #2 holds #1. The control is #3 with an issue above #2.
+// #2's, #2 keeps its own rank whatever #3 lends; and where #5, a ready layer above #3, already lends
+// #2 a rank above #3's, #3's carry changes nothing. In each, #3's carry is not a fact that decides
+// whether #2 holds #1. The control is #3 with an issue above #2 and no layer above it.
 func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 	t.Parallel()
 	issue := func(board string) DeliveryRank {
@@ -344,11 +345,13 @@ func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		rank  DeliveryRank
+		top   bool
 		named bool
 	}{
-		{"a lender with an issue above the holder", issue("05"), true},
-		{"a lender with no issue", DeliveryRank{Known: true}, false},
-		{"a lender with an issue below the holder", issue("40"), false},
+		{"a lender with an issue above the holder", issue("05"), false, true},
+		{"a lender with no issue", DeliveryRank{Known: true}, false, false},
+		{"a lender with an issue below the holder", issue("40"), false, false},
+		{"a lender below a ready layer that lends a higher rank", issue("05"), true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -359,6 +362,11 @@ func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
 				holder, lender,
 				pull(4, "pending", "four", "main", issue("30"), "pending"),
 			}}
+			if row.top {
+				top := pull(5, "top", "five", "three", issue("01"), "top")
+				top.Stack = &StackPlace{Number: 7, Trunk: "main"}
+				s.PullRequests = append(s.PullRequests, top)
+			}
 			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "lender"}: rankCarryUnread}
 			w := newWindow(s)
 			answers := Answers{}

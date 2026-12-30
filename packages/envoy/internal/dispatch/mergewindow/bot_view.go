@@ -41,7 +41,8 @@ type BotTake struct {
 // BotRefusal is a refusal of the merge bot that rests on a pull request's own facts alone, which
 // no read of another fact can lift. The bot leaves a pull request it refuses out with the refusal
 // as its reason (mergebot.Ready), and while the bot decides, the window names no pull request it
-// refuses as one that may hold another, and counts none as an upper layer that may lend its rank.
+// refuses as one that may hold another, and tries no outcome in which the bot takes it. Neither
+// applies to a pull request that the merge queue holds or may hold, or that the bot has in flight.
 type BotRefusal string
 
 // The merge bot's refusals, in the order BotRefuses tries them.
