@@ -55,13 +55,8 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	return exitDone
 }
 
-// copyNull is how COPY's text writes a null field.
 const copyNull = `\N`
 
-// readRecordedCopy reads the rows of a version table from text, COPY's text of its version, name,
-// checksum and applied_checksum: a line to a row, its fields apart by tabs, copyNull for a null.
-// It refuses a line of another number of fields, a version that is no number, and any other
-// backslash escape, which no version, name or checksum the runners write holds.
 func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	if text == "" {
 		return nil, nil

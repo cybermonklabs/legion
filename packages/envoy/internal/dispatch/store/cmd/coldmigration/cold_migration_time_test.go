@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {

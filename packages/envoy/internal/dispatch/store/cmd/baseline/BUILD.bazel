@@ -89,7 +89,6 @@ go_test(
         "cpu:24",
         "resources:memory:768",
     ],  # keep
-    # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
     tools = [
         "git",
         "go",

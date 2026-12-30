@@ -53,11 +53,8 @@ const (
 	exitUnmeasured = 2
 )
 
-// urlFlag is the flag that names the server, as a refusal of its value names it.
 const urlFlag = "--database-url"
 
-// detachWait is how long blocksOf waits for the migration's backends to leave the database: each
-// adds its counts to pg_stat_database as it exits.
 const detachWait = 10 * time.Second
 
 func main() {
@@ -77,7 +74,6 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	switch {
 	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
 		_, _ = fmt.Fprintf(stderr, "cold migration: it takes no argument but its flags, and was given %d\n", flags.NArg())
 		return exitUnmeasured
 	case *serverURL == "":
@@ -158,9 +154,6 @@ func calibrated(record calibration.Record, set []pgmigrate.Migration) error {
 	return nil
 }
 
-// verdict is the two lines the command prints for a cold migration of migrations files that hit
-// or read blocks blocks, against due, the count at which the next cut is due, and bound, and whether
-// it passes: a migration of exactly the bound passes.
 func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
 	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the 12 s figure, and the bound is %d",
 		migrations, blocks, due, bound)

@@ -74,7 +74,8 @@ func needsRecorded(problem string) string {
      psql "$URL" --no-psqlrc -c "%[2]s" > "$rows/production.tsv"
    Give each file with a name that you choose:
      --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
-   Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.`, because(problem), recordedQuery)
+   Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.
+   Write down how you found each database and when you read it. The pull request must give both.`, because(problem), recordedQuery)
 }
 
 func (c *nextCut) needs(needs []string) int {
@@ -157,13 +158,11 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      gh run view --log-failed "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
    If the cause is in the checkout, correct it and commit the correction. Then do step 2 again.
 
-4. Give the three records of the run to this command:
+4. Get the three records of the run, delete the scratch branch, and give the records to this command:
      records=$(mktemp -d)
      gh run download --dir "$records" "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
-     {{.command}} --calibration "$records"
-
-5. Delete the scratch branch:
      git push origin --delete {{.branch}}
+     {{.command}} --calibration "$records"
 {{- if .isNew}}
 
 To undo this cut:
@@ -217,22 +216,25 @@ func calibratedAlone(record calibration.Record) string {
 var lastText = steps(`
 The checkout holds the new baseline and its calibration.
 In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+A new baseline changes the number of blocks only a little. But a block of it takes less time, and that raises the bound.
 {{- if .full}}
 The count is not below the 12 s figure, so this cut leaves too little room before the bound.
 Undo the cut. Wait for a deploy that runs more files of main. Then make a new cut.
 {{- end}}
-Do these steps from the root of the checkout.
+Do these steps from the root of the checkout. Run the lines of one step in one shell.
 
 1. Commit the calibration, if it is not in a commit:
      git add {{.record}}
      git commit -m "test(dispatch): the calibration of {{.name}}"
 
-2. Merge the tip of main, and then run this command again. Main can change a file that the baseline covers:
+2. Merge the tip of main:
      git fetch origin main
      git merge origin/main
+   If the merge prints "Already up to date.", read the result below and go to step 3.
+   If not, run this command again before you go on, because main can change a file that the baseline covers:
      {{.command}}
 {{- if .statements}}
-   After the source commit, main changed a statement in these files, and the new baseline covers them:
+   The result: after the source commit, main changed a statement in these files, and the new baseline covers them:
 {{- range .statements}}
      {{.}}
 {{- end}}
@@ -242,33 +244,28 @@ Do these steps from the root of the checkout.
      - It can, if the two texts give the same schema and the same rows, or if a later migration makes the difference good. Then the file needs no work.
      - If it cannot, undo this cut. Make a new cut after a deploy that holds the changed file.
 {{- else}}
-   Now, main has no change to a statement that the new baseline covers.
+   The result: main has no change to a statement that the new baseline covers.
 {{- end}}
 {{- if .comments}}
    Main changed only comments in {{.comments}} other files that the new baseline covers. They need no work.
 {{- end}}
 
-3. Add a changelog entry. Write the file packages/envoy/.changes/unreleased/<issue>-Changed-<UTC time as 20060102-150405>.yaml:
-     kind: Changed
-     body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'
-     time: <UTC time as 2006-01-02T15:04:05Z>
-     custom:
-         Issue: <issue>
-   Then commit it.
+3. Add a changelog entry, with the key of your issue in place of <issue>:
+     issue=<issue>
+     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+     entry="packages/envoy/.changes/unreleased/$issue-Changed-$(echo "$now" | tr -d ':Z-' | tr T -).yaml"
+     printf '%s\n' "kind: Changed" "body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'" "time: $now" "custom:" "  Issue: $issue" > "$entry"
+     git add "$entry"
+     git commit -m "docs(dispatch): the changelog entry of {{.name}}"
 
-4. Run these tests on the merge. CI does not run all of them before a merge:
-     bazel test \
-       //packages/envoy:edited_migrations \
-       //packages/envoy/internal/dispatch/store:store_test \
-       //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test \
-       //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test \
-       //packages/envoy/cmd/dispatch:dispatch_basebuild_test \
-       //packages/envoy/cmd/dispatch:dispatch_previous_schema_test \
-       //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test \
-       //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
-   A test of store_test that reads the whole set of migrations must leave out the baselines. A baseline is a migration whose Baseline is not nil.
-   In a Legion pod, push the merge and give each of these labels to the build service:
-     "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" --bazel <label> --bazel <label>
+4. Run these tests at the commit that you now have. CI does not run all of them before a merge:
+     bazel test{{range .tests}} \
+       {{.}}{{end}}
+   In a Legion pod, push the branch and give the tests to the build service:
+     git push origin HEAD
+     "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)"{{range .tests}} \
+       --bazel {{.}}{{end}}
+   If store_test fails in a test that reads the whole set of migrations, correct that test. It must leave out the baselines. A baseline is a migration whose Baseline is not nil.
 
 5. Open the pull request. Write in its body:
    - each database that you named, how you found it, and when you read it
@@ -279,8 +276,19 @@ To undo this cut:
 {{.undo}}
 `)
 
+var testsOfACut = []string{
+	"//packages/envoy:edited_migrations",
+	"//packages/envoy/internal/dispatch/store:store_test",
+	"//packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test",
+	"//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test",
+	"//packages/envoy/cmd/dispatch:dispatch_basebuild_test",
+	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+}
+
 func lastSteps(baseline pgmigrate.Migration, record calibration.Record, statements []string, comments int) string {
 	values := figuresOf(record)
-	values["statements"], values["comments"], values["from"], values["undo"] = statements, comments, baseline.Baseline.From, undoOf(baseline.Name)
+	values["tests"], values["statements"], values["comments"], values["from"], values["undo"] = testsOfACut, statements, comments, baseline.Baseline.From, undoOf(baseline.Name)
 	return printed(lastText, values)
 }

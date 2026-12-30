@@ -64,13 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runProve(args[1:], stdout, stderr, embeddedHead)
 		}
 	}
-	// The argument is not printed: a URL given without its flag could be it.
 	_, _ = fmt.Fprintf(stderr, "baseline: the first argument names no subcommand; give cut, inventory or prove\n%s\n", usage)
 	return exitNoAnswer
 }
 
-// parseFlags keeps the flag package's errors from quoting a value that may be a database URL,
-// including one supplied as an unknown flag's name.
 func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 	flags.SetOutput(io.Discard)
 	if err := flags.Parse(args); err != nil {
