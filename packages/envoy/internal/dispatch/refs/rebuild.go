@@ -498,43 +498,79 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+type indexStep struct {
+	kind, id string
+	lock     func(ctx context.Context, tx pgx.Tx) error
+	index    func(ctx context.Context, tx pgx.Tx) (bool, error)
+}
+
+func (step indexStep) run(ctx context.Context, pool *store.Pool) (indexed bool, err error) {
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "block-index", Subject: step.kind + " " + step.id, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return step.lock(ctx, tx) },
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			indexed, err = step.index(ctx, tx)
+			return err
+		},
+	})
+	return indexed && err == nil, err
+}
+
+type lockedSource struct {
+	found     bool
+	body      string
+	author    []byte
+	writtenAt time.Time
+}
+
+func lockSource(ctx context.Context, tx pgx.Tx, kind, id, read string) (source lockedSource, err error) {
+	source.found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &source.body, &source.author, &source.writtenAt)
+	return source, err
+}
+
+func ReindexOwed(ctx context.Context, pool *store.Pool, source Owed, origins text.Origins) (bool, error) {
+	step, err := reindexOwedStep(source, origins)
+	if err != nil {
+		return false, err
+	}
+	return step.run(ctx, pool)
+}
+
+func reindexOwedStep(source Owed, origins text.Origins) (indexStep, error) {
 	if !source.reindexable() {
-		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
+		return indexStep{}, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
 	read, err := sourceRead(source.Kind, source.ID)
 	if err != nil {
-		return false, err
+		return indexStep{}, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	var body string
-	var writtenAt time.Time
-	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
-	if err != nil {
-		return false, err
-	}
-	owes, err := StillOwed(ctx, tx, source)
-	if err != nil || !owes {
-		return false, err
-	}
-	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
-	if err != nil {
-		return false, err
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueSettleOwed(b, source)
-		plan.queue(b)
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("re-index %s %s with this build's grammar: %w", source.Kind, source.ID, err)
-	}
-	return true, tx.Commit(ctx)
+	var locked lockedSource
+	return indexStep{
+		kind: source.Kind, id: source.ID,
+		lock: func(ctx context.Context, tx pgx.Tx) (err error) {
+			locked, err = lockSource(ctx, tx, source.Kind, source.ID, read)
+			return err
+		},
+		index: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			owes, err := StillOwed(ctx, tx, source)
+			if err != nil || !owes {
+				return false, err
+			}
+			plan, err := planReindex(ctx, tx, source.Kind, source.ID, locked.body, origins, locked.author, locked.writtenAt, locked.found)
+			if err != nil {
+				return false, err
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				QueueSettleOwed(b, source)
+				plan.queue(b)
+				return nil
+			}); err != nil {
+				return false, fmt.Errorf("re-index %s %s with this build's grammar: %w", source.Kind, source.ID, err)
+			}
+			return true, nil
+		},
+	}, nil
 }
 
 type reindexPlan struct {
@@ -605,7 +641,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+func ReindexScopeSource(ctx context.Context, pool *store.Pool, kind, id string, origins text.Origins) (bool, error) {
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
 		return false, err
@@ -614,32 +650,30 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	var body string
-	var writtenAt time.Time
-	var author []byte
-	found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
-	if err != nil || !found {
-		return false, err
-	}
-	if !HoldsQuestionCandidate(body, origins) {
-		return false, nil
-	}
-	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
-	if err != nil {
-		return false, err
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		plan.queue(b)
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("re-index %s %s against the questions of its document: %w", kind, id, err)
-	}
-	return true, tx.Commit(ctx)
+	var locked lockedSource
+	return indexStep{
+		kind: kind, id: id,
+		lock: func(ctx context.Context, tx pgx.Tx) (err error) {
+			locked, err = lockSource(ctx, tx, kind, id, read)
+			return err
+		},
+		index: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if !locked.found || !HoldsQuestionCandidate(locked.body, origins) {
+				return false, nil
+			}
+			plan, err := planReindex(ctx, tx, kind, id, locked.body, origins, locked.author, locked.writtenAt, true)
+			if err != nil {
+				return false, err
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				plan.queue(b)
+				return nil
+			}); err != nil {
+				return false, fmt.Errorf("re-index %s %s against the questions of its document: %w", kind, id, err)
+			}
+			return true, nil
+		},
+	}.run(ctx, pool)
 }
 
 func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
