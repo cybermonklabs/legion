@@ -602,7 +602,11 @@ export function AskThread({
         data-testid={`thread-${ask.id}`}
         ref={quote?.ref}
       >
-        {newestReply === undefined ? null : (
+        {newestReply === undefined ? (
+          <button data-foot-line="" type="button">
+            0 replies
+          </button>
+        ) : (
           <FootConversation
             count={replies.length}
             key={ask.id}

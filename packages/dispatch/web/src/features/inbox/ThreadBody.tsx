@@ -535,7 +535,11 @@ function ThreadTurns({
             {newest === undefined ? (
               awaitsReplyBox && thread.reply.id !== threadId ? (
                 <FootLineRoom />
-              ) : null
+              ) : (
+                <button data-foot-line="" type="button">
+                  0 replies
+                </button>
+              )
             ) : (
               <FootConversation
                 count={replies.length}
