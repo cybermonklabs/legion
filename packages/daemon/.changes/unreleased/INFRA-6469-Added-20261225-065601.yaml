@@ -1,0 +1,5 @@
+kind: Added
+body: |
+  Legion releases publish a distribution image with the Legion binaries, worker plugins and their runtimes.
+  Worker images can copy those files on top of their own base without rebuilding the base for each release.
+time: 2026-12-25T06:56:01Z

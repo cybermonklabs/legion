@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func listenerEventLines(t *testing.T, output string) []map[string]any {
@@ -69,6 +73,28 @@ func requireKeys(t *testing.T, line map[string]any, keys ...string) {
 func number(line map[string]any, key string) uint64 {
 	value, _ := line[key].(float64)
 	return uint64(value)
+}
+
+func TestARoleSendUnderNoCredentialIsOfTheClassOther(t *testing.T) {
+	t.Parallel()
+	const sender = "ses_lines_open_sender"
+	r := &linesRun{ledger: &linesLedger{}}
+	_, r.uri = testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
+	r.listener = listenertest.Start(t, listenertest.Options{Binary: eventLinesBinary(t), NATSURL: r.uri, MachineID: linesMachine,
+		Env: []string{"ENVOY_INSTANCE_ID=" + linesReplica}})
+	(&listenerProcess{Process: r.listener.Process, port: r.listener.Port}).waitHealthy(t)
+	r.publish(t, func(*testing.T, *http.Request) {}, contracts.RoleTopicPrefix+linesUnheldRole, "agent", sender, "role under no credential", http.StatusAccepted,
+		&linesRoleSend{"publish", linesUnheldRole, "other", sender})
+	written := regexp.MustCompile(`"event":"envoy\.role_send"[^\n]*\n(?s:.*)"event":"envoy\.mark"[^\n]*\n`)
+	testwait.Eventually(t, "a mark after the role send's line", func() bool { return written.MatchString(r.listener.Output.String()) })
+	output := r.listener.Output.String()
+	var got []linesRoleSend
+	for _, line := range linesOf(listenerEventLines(t, output[:strings.LastIndex(output, "\n")+1]), "envoy.role_send", nil) {
+		got = append(got, linesRoleSend{line["path"].(string), line["role"].(string), line["caller_class"].(string), line["caller"].(string)})
+	}
+	if !slices.Equal(got, r.ledger.roleSends) {
+		t.Errorf("the role sends are %+v, want %+v", got, r.ledger.roleSends)
+	}
 }
 
 func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
@@ -305,9 +331,9 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		// The start reads the missing durable to refuse a wrong one and again to bind it, and the create
-		// reads it once more. Only the health's reads before the bind have no fixed number.
-		want := map[string]int{"Client.ConsumerInfoWithTime": 2, "refusalReads.AddConsumer": 1, "durableInfo": answers - 3}
+		// The bind reads the missing durable once and its create reads it once more. What is left is
+		// the start's read, which refuses a wrong durable.
+		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
 		got := map[string]int{}
 		for caller := range want {
 			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
@@ -529,9 +555,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		if !slices.Contains(linesOwnLanes, m.Family) {
-			recipients[recipientsKey{m.Family, "durable"}]++
-		}
+		recipients[recipientsKey{m.Family, "durable"}]++
 		caused := ledger.recipients[m.Seq]
 		if len(caused) == 0 && (m.Family == "agent" || m.Family == "team") && !strings.HasPrefix(m.Subject, linesUnfollowed) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%d %s", m.Seq, m.Subject))
@@ -670,9 +694,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		t.Parallel()
 		acked := map[string]int{}
 		for _, m := range stored {
-			if !slices.Contains(linesOwnLanes, m.Family) {
-				acked[m.Family]++
-			}
+			acked[m.Family]++
 		}
 		for family, n := range ledger.deletedAcked {
 			acked[family] += n

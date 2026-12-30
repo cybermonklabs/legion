@@ -12,7 +12,6 @@
 ["TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo"]	300
 ["TestALaunchedPaneIsToldTheOperatorsBlock"]	300
 ["TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered"]	300
-["TestAMemoryGroupPaneNamesTheMemoryOverlaysLast"]	300
 ["TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit"]	300
 ["TestAMissingMemoryInstructionsRefusesTheLaunch"]	300
 ["TestAPaneGetsNoURLWhosePasswordIsInItsQuery"]	300
@@ -74,7 +73,6 @@
 ["TestDescribeVerdict"]	300
 ["TestEachLauncherNamesWhereItsPaneKeepsSessions"]	300
 ["TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole"]	300
-["TestEveryRolesOhMyPiHasAsyncAndAutoBackgroundOnInAPodAndInAPane"]	300
 ["TestIncarnationRoundTrip"]	300
 ["TestInnerCommand"]	300
 ["TestKillUnrecordedNamesItsTimeoutNotAnExit"]	300
@@ -112,7 +110,6 @@
 ["TestPaneUserCutoverReportsAReplacementOnlyOnceItsProcessEnded"]	300
 ["TestPaneUserCutoverStopsARetainedDaemonUserPane"]	300
 ["TestPaneVariablesCarryTheMemoryOverlays"]	300
-["TestPaneVariablesNamesNoOverlayOfLegionsOwn"]	300
 ["TestPaneVariablesOfThePaneUsersAccountAreRefused"]	300
 ["TestParseProcStatStartTicks"]	300
 ["TestParseShellEnvironmentNamesEveryEntry"]	300

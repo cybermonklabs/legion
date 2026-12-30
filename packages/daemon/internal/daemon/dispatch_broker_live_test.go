@@ -43,11 +43,13 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -220,10 +222,38 @@ func rigListener(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func rigGitHub(w http.ResponseWriter, _ *http.Request) {
+const rigDeliveryRepository = "example-org/broker-delivery"
+
+func rigGitHub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	root := "/repos/" + rigDeliveryRepository
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == root+"/installation":
+		_, _ = io.WriteString(w, `{"id":7385,"app_slug":"dispatch-rig","permissions":{"contents":"read","pull_requests":"read","metadata":"read"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7385/access_tokens":
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": "ghs_broker_delivery", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions": map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"},
+		})
+	case r.Method == http.MethodGet && r.URL.Path == root:
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7385001, "full_name": rigDeliveryRepository, "default_branch": "main"})
+	case r.Method == http.MethodGet && (r.URL.Path == root+"/commits/main" || r.URL.Path == root+"/commits/"+rigCommit):
+		if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+			_, _ = io.WriteString(w, rigCommit)
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": rigCommit})
+		}
+	case r.Method == http.MethodGet && r.URL.Path == root+"/compare/main..."+rigCommit:
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "identical", "base_commit": map[string]string{"sha": rigCommit}, "commits": []any{},
+		})
+	case r.Method == http.MethodGet && (r.URL.Path == root+"/pulls" || r.URL.Path == root+"/commits/"+rigCommit+"/pulls"):
+		_, _ = io.WriteString(w, `[]`)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	}
 }
 
 func rigAppKey(t *testing.T) string {
@@ -888,14 +918,15 @@ func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 }
 
 type proxyRecord struct {
-	At      time.Time
-	Address string
-	Method  string
-	Route   string
-	Scheme  string
-	Token   string
-	Status  int
-	Code    string
+	At          time.Time
+	Address     string
+	Method      string
+	Route       string
+	Scheme      string
+	Token       string
+	Status      int
+	Code        string
+	HeldAttempt string
 }
 
 type recordingProxy struct {
@@ -937,6 +968,22 @@ func (p *recordingProxy) at(address string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
+			body, err := io.ReadAll(request.Body)
+			_ = request.Body.Close()
+			if err != nil {
+				http.Error(w, "read the fixture's task take", http.StatusBadGateway)
+				return
+			}
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			var take struct {
+				HeldAttempt string `json:"held_attempt"`
+			}
+			if json.Unmarshal(body, &take) == nil {
+				record.HeldAttempt = take.HeldAttempt
+			}
+		}
 		p.mu.Lock()
 		ready := p.target != nil
 		index := len(p.records)
@@ -1701,6 +1748,7 @@ type daemonRefs struct {
 	projectEvent, foreignEvent         int64
 	replier, message, comment, mention string
 	messageAttempt, mentionAttempt     int
+	tasks                              *daemonTaskRefs
 }
 
 func daemonStep(key string, started time.Time) dispatch.StepWrite {
@@ -1738,13 +1786,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
 		return err
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
-	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -1759,11 +1807,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueRow", true, readIssue)
 	call("SetStatusAtKeyed", false, func() error {
 		_, err := client.SetStatusAtKeyed(ctx, issue, "in_progress", "legion:set_status:"+issueKey+":"+uuid.NewString())
-		return err
-	})
-	call("IssueRow", true, readIssue)
-	call("SetStatusMarked", false, func() error {
-		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
 		return err
 	})
 	call("IssueRow", true, readIssue)
@@ -1815,13 +1858,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
-	call("IssueRow", true, readIssue)
-	call("SetAcceptanceStatus", false, func() error {
-		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
-			Key: "legion:sign_off:" + issueKey + ":" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq,
-		})
-		return err
-	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("ReplyOnAsk", false, func() error {
@@ -1939,6 +1975,306 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
+	writes = append(writes, r.daemonTaskScript(client, refs)...)
+	return writes
+}
+
+type daemonTaskRefs struct {
+	issue, steps, imported, delivery string
+	plan, worker, step, stepBinding  string
+	importBody, continuation         json.RawMessage
+	grants                           map[string]dispatch.TaskGrant
+	requests, bindings               map[string]string
+	receipt                          report.Receipt
+	release                          dispatch.TaskRelease
+	waitID                           string
+	started, wakeAt                  time.Time
+}
+
+func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
+	r.t.Helper()
+	refs := &daemonTaskRefs{
+		issue:    r.createIssue(rigP, "The broker's native task workflow", ""),
+		steps:    r.createIssue(rigP, "The broker's retained step reports", ""),
+		imported: r.createIssue(rigP, "The broker's imported workflow", ""),
+		delivery: r.createIssue(rigP, "The broker's verified document delivery",
+			":::requirement{#delivery}\nThe daemon requests verified close using standing evidence.\n:::\n"),
+		plan: uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
+		grants: map[string]dispatch.TaskGrant{}, requests: map[string]string{}, bindings: map[string]string{},
+		waitID: uuid.NewString(), started: time.Now().UTC().Truncate(time.Microsecond),
+		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
+	}
+	for _, issue := range []string{refs.issue, refs.steps, refs.imported} {
+		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
+			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
+	}
+	for _, task := range []string{"wait", "mismatch", "release"} {
+		refs.requests[task], refs.bindings[task] = uuid.NewString(), uuid.NewString()
+	}
+	team, imported, plan := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	encode := func(value any) json.RawMessage {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return raw
+	}
+	refs.importBody = encode(map[string]any{
+		"import_id": imported,
+		"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+			"tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "merges": false},
+				{"id": "default", "role": "tester", "type": "testing", "merges": false},
+			}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+	})
+	run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
+		[]byte(refs.imported+"/1/default/step/2/1"))
+	refs.continuation = encode(map[string]any{
+		"import_id": imported, "plan_id": plan, "generation": 1, "start": 1,
+		"attempt": map[string]any{
+			"id": run.String(), "task": "default", "team_run": team, "current": true,
+			"role": "tester", "type": "testing", "legacy_task": "default", "legacy_place": 2,
+			"started_at": refs.started,
+			"launches": []map[string]any{{
+				"number": 1, "session": worker, "agent_key": "broker-continuing-tester",
+				"binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+				"placement":  report.Placement{Workspace: "issue", PlaceKey: "legion/" + refs.imported, Revision: rigCommit},
+			}},
+		},
+	})
+	r.call(http.MethodPatch, "/api/v1/issues/"+refs.delivery, true,
+		map[string]any{"repo": rigDeliveryRepository}, http.StatusOK, nil)
+	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/artifacts", false, map[string]any{
+		"actor": rigSetupActor, "name": "verification.md",
+		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
+	}, http.StatusCreated, nil)
+	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/results", true, map[string]any{
+		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
+		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
+		"negative_control": "Removing the standing check result prevents verified close.",
+	}, http.StatusCreated, nil)
+	return refs
+}
+
+func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon *daemonRefs) []rigWrite {
+	r.t.Helper()
+	if daemon.tasks == nil {
+		daemon.tasks = r.daemonTaskFixtures(daemon.session)
+	}
+	refs, ctx := daemon.tasks, r.t.Context()
+	var writes []rigWrite
+	call := func(name string, read bool, do func() error) {
+		r.t.Helper()
+		writes = append(writes, r.daemonCall(name, read, do))
+	}
+	var issue dispatch.Issue
+	call("IssueRow", true, func() error {
+		var err error
+		issue, err = client.IssueRow(ctx, refs.issue)
+		return err
+	})
+	call("CheckIssueAdmission", false, func() error {
+		revision, err := client.CheckIssueAdmission(ctx, refs.issue, issue.LastSeq, uuid.NewString(), false)
+		if err == nil && revision != issue.LastSeq {
+			return fmt.Errorf("checked admission at revision %d, want %d", revision, issue.LastSeq)
+		}
+		return err
+	})
+	call("PutTaskPlan", false, func() error {
+		_, err := client.PutTaskPlan(ctx, refs.issue, refs.plan, dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner",
+			Tasks: []dispatch.WorkflowTask{
+				{ID: "wait", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "mismatch", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "release", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+			},
+		})
+		return err
+	})
+	slot := func(name string) dispatch.WorkflowTaskSlot {
+		r.t.Helper()
+		var snapshot dispatch.WorkflowSnapshot
+		call("WorkflowSnapshot", true, func() error {
+			var err error
+			snapshot, err = client.WorkflowSnapshot(ctx, refs.issue)
+			return err
+		})
+		for _, task := range snapshot.Tasks {
+			if task.ID == name {
+				return task
+			}
+		}
+		r.t.Fatalf("%s's workflow has no task %s: %+v", refs.issue, name, snapshot.Tasks)
+		return dispatch.WorkflowTaskSlot{}
+	}
+	team := uuid.NewSHA1(uuid.NameSpaceOID, []byte(refs.issue+"/team")).String()
+	for _, name := range []string{"wait", "mismatch", "release"} {
+		task := slot(name)
+		call("TakeTask", false, func() error {
+			grant, err := client.TakeTask(ctx, refs.issue, task.Key, dispatch.TaskTake{
+				TeamRun: team, RequestID: refs.requests[name], ReadinessRevision: task.ReadinessRevision,
+			})
+			if err == nil {
+				refs.grants[name] = grant
+			}
+			return err
+		})
+		task = slot(name)
+		grant := refs.grants[name]
+		if name == "release" {
+			call("CloseTaskRelease", false, func() error {
+				released, err := client.CloseTaskRelease(ctx, refs.issue, task.Key,
+					dispatch.TaskReleaseClose{TeamRun: team, Attempt: grant.Attempt})
+				if err == nil {
+					refs.release = released
+				}
+				return err
+			})
+			call("OpenTaskRelease", false, func() error {
+				_, err := client.OpenTaskRelease(ctx, refs.issue, task.Key, dispatch.TaskReleaseOpen{
+					TeamRun: team, ReleaseID: refs.release.ReleaseID, Ended: []dispatch.TaskLaunchEnd{},
+				})
+				return err
+			})
+			continue
+		}
+		session := refs.worker
+		if name == "mismatch" {
+			session = ""
+		}
+		call("ConfirmTaskLaunch", false, func() error {
+			_, err := client.ConfirmTaskLaunch(ctx, refs.issue, grant.Attempt, 1, report.Binding{
+				TeamRun: team, BindingID: refs.bindings[name], Session: session,
+				ReadinessRevision: task.ReadinessRevision, Revision: rigCommit,
+			})
+			return err
+		})
+		launch := claim.TaskLaunch{Issue: refs.issue, Task: task.Key, Attempt: grant.Attempt, Launch: 1}
+		proof := claim.TaskLaunchProof{TeamRun: team, BindingID: refs.bindings[name]}
+		if name == "mismatch" {
+			call("EndTaskCheckoutMismatch", false, func() error {
+				_, err := client.EndTaskCheckoutMismatch(ctx, launch, proof)
+				return err
+			})
+			continue
+		}
+		call("TaskLaunchEligible", true, func() error {
+			eligible, err := client.TaskLaunchEligible(ctx, launch, session, proof)
+			if err == nil && !eligible {
+				return fmt.Errorf("%s's exact confirmed launch is not eligible", refs.issue)
+			}
+			return err
+		})
+		call("PutTaskLaunchExecution", false, func() error {
+			return client.PutTaskLaunchExecution(ctx, refs.issue, grant.Attempt, 1, report.LaunchExecution{
+				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
+			})
+		})
+		waitProof := report.TaskWaitProof{
+			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
+		}
+		call("DeclareTaskWait", false, func() error {
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
+				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+			})
+			return err
+		})
+		call("EndTaskWait", false, func() error {
+			_, err := client.EndTaskWait(ctx, refs.issue, refs.waitID, waitProof)
+			return err
+		})
+	}
+	call("OutsideTaskGrants", true, func() error { _, err := client.OutsideTaskGrants(ctx, rigP); return err })
+	call("CheckPreparedPull", false, func() error {
+		_, err := client.CheckPreparedPull(ctx, r.pDaemon, dispatch.PreparedPullCheck{
+			Repository: rigDeliveryRepository, Branch: "legion/" + r.pDaemon, Task: "default",
+			Generation: 1, Attempt: 1, Inputs: map[string]string{"work": rigCommit},
+		})
+		return err
+	})
+	step := dispatch.StepWrite{
+		Task: "default", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "broker-report-worker", Generation: 1, StartedAt: &refs.started,
+	}
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.steps, refs.step, step) })
+	for launch := uint64(1); launch <= 3; launch++ {
+		call("BindReportLaunch", false, func() error {
+			return client.BindReportLaunch(ctx, refs.steps, refs.step, launch,
+				report.Binding{Session: refs.worker, Start: 1,
+					BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte(strconv.FormatUint(launch, 10))).String()})
+		})
+		switch launch {
+		case 1:
+			call("RetireReportLaunch", false, func() error {
+				_, err := client.RetireReportLaunch(ctx, refs.steps, refs.step, launch)
+				return err
+			})
+		case 2:
+			call("CancelReportLaunch", false, func() error { return client.CancelReportLaunch(ctx, refs.steps, refs.step, launch) })
+		}
+	}
+	submission := report.Submission{Launch: 3,
+		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
+		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
+	submit := func() error {
+		receipt, err := client.SubmitRunReport(ctx, refs.steps, refs.step, submission)
+		if err == nil {
+			refs.receipt = receipt
+		}
+		return err
+	}
+	call("SubmitRunReport", false, submit)
+	call("ReturnRunReport", false, func() error {
+		return client.ReturnRunReport(ctx, refs.steps, refs.step, refs.receipt.ID, "The worker must record the corrected summary.")
+	})
+	submission.AfterReceipt, submission.Summary = refs.receipt.ID, "The retained worker reports its corrected change."
+	call("SubmitRunReport", false, submit)
+	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, refs.steps, refs.step, refs.receipt.ID) })
+	call("RunReport", true, func() error { _, err := client.RunReport(ctx, refs.steps, refs.step); return err })
+	call("RunReportReceipt", true, func() error {
+		_, err := client.RunReportReceipt(ctx, refs.steps, refs.step, refs.receipt.ID)
+		return err
+	})
+	call("ImportTaskWorkflow", false, func() error {
+		_, err := client.ImportTaskWorkflow(ctx, refs.imported, refs.importBody)
+		return err
+	})
+	continuing := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
+		[]byte(refs.imported+"/1/default/step/2/1")).String()
+	step.Step, step.Role, step.Type, step.Agent = 2, "tester", "testing", "broker-continuing-tester"
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, step) })
+	call("ContinueTaskWorkflow", false, func() error {
+		_, err := client.ContinueTaskWorkflow(ctx, refs.imported, refs.continuation)
+		return err
+	})
+	call("IssueRow", true, func() error {
+		var err error
+		issue, err = client.IssueRow(ctx, refs.delivery)
+		return err
+	})
+	call("RequestClose", false, func() error {
+		closed, err := client.RequestClose(ctx, refs.delivery,
+			dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
+		if err == nil && closed.Outcome != "closed" {
+			return fmt.Errorf("verified close answered %+v, want a newly closed issue", closed)
+		}
+		return err
+	})
+	call("ReadCloseState", true, func() error {
+		closed, err := client.ReadCloseState(ctx, refs.delivery)
+		if err == nil && (closed.State != "closed" || closed.Disposition != "verified") {
+			return fmt.Errorf("the close state is %+v, want verified delivery", closed)
+		}
+		return err
+	})
+	call("FoldCloseSequence", true, func() error {
+		sequence, revision, err := client.FoldCloseSequence(ctx, refs.delivery)
+		if err == nil && (sequence != 0 || revision == 0) {
+			return fmt.Errorf("verified close reports fold sequence %d at revision %d", sequence, revision)
+		}
+		return err
+	})
 	return writes
 }
 
@@ -2087,11 +2423,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. The daemon's direct reply meets the router's 404 NO_ROUTE under both tokens, since this Dispatch serves no direct-reply route. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result. The direct-reply route alone is absent and answers 404 NO_ROUTE under both tokens.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
 	report.say("The control's WriteHandoff is refused 403 HANDOFF_FORBIDDEN: only the issue's own-project daemon with its broker token writes its step handoff. OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2151,9 +2488,22 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
 			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin":        {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":         {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"PostNoticeComment": {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"OutageJoin":          {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":   {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"CheckIssueAdmission": {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
+		"PutTaskPlan":         {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
+		"RequestClose":        {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
+	}
+	for _, name := range []string{
+		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
+		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
+		"CancelReportLaunch", "SubmitRunReport", "ApplyRunReport", "ReturnRunReport", "CheckPreparedPull",
+		"ImportTaskWorkflow", "ContinueTaskWorkflow",
+	} {
+		refusedRows[name] = struct{ code, rule string }{
+			"RUN_REPORT_FORBIDDEN", "the token proves neither this project's daemon nor this launch's bound worker",
+		}
 	}
 	r.assertTokensOf(other.session, scoped)
 	for _, write := range withQ {

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,16 +61,18 @@ func (r *linesRun) gap(t *testing.T, meanwhile func()) {
 	m2 := r.store(t, subject, "gap m2", sessionRecipient(id))
 	first := streamFirstSeq(t, r.publisher)
 	awaitDurableDelivered(t, r.publisher, m1)
+	durable, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(linesMachine), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the listener's durable: %v", err)
+	}
 	r.ledger.mu.Lock()
 	r.ledger.deletedAcked = map[string]int{}
 	for seq := first; seq <= m1; seq++ {
 		if seq == m0 || seq == m1 {
 			continue
 		}
-		if m, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err == nil {
-			if family := eventline.SubjectFamily(m.Subject); !slices.Contains(linesOwnLanes, family) {
-				r.ledger.deletedAcked[family]++
-			}
+		if m, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err == nil && m.Time.After(durable.Created) {
+			r.ledger.deletedAcked[eventline.SubjectFamily(m.Subject)]++
 		}
 	}
 	r.ledger.deleted = append(r.ledger.deleted, m0, m1)
@@ -342,6 +343,9 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	r.publish(t, projectedToken(r.dispatch), contracts.RoleTopicPrefix+linesRole, "agent", "", "role from dispatch", http.StatusOK,
 		&linesRoleSend{"publish", linesRole, "dispatch", linesDispatch})
 	forward("role from dispatch")
+	r.publish(t, projectedToken(r.service), contracts.RoleTopicPrefix+linesRole, "agent", "", "role from a service", http.StatusOK,
+		&linesRoleSend{"publish", linesRole, "service", linesService})
+	forward("role from a service")
 	r.publish(t, sharedToken(), contracts.RoleTopicPrefix+linesRole, "agent", shared, "role under the shared token", http.StatusOK,
 		&linesRoleSend{"publish", linesRole, "shared_token", shared})
 	forward("role under the shared token")
@@ -355,6 +359,22 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	}, http.StatusAccepted)
 	r.roleSent(linesRoleSend{"send", linesRole, "dispatch", linesDispatch})
 	forward("role marked send")
+	r.must(t, projectedToken(r.dispatch), http.MethodPost, "/v1/messages/send", map[string]any{
+		"target_session": holder, "role": linesRole, "source": "dispatch", "message": linesBody + "role marked send to its holder",
+	}, http.StatusOK)
+	forward("role marked send to its holder")
+	for _, refused := range []struct {
+		method  string
+		message any
+		want    int
+	}{
+		{http.MethodGet, linesBody + "role by a wrong method", http.StatusMethodNotAllowed},
+		{http.MethodPost, 7, http.StatusBadRequest},
+	} {
+		r.must(t, sharedToken(), refused.method, "/v1/messages/publish", map[string]any{
+			"topic": contracts.RoleTopicPrefix + linesRole, "source": "agent", "source_session": shared, "message": refused.message,
+		}, refused.want)
+	}
 	nak := r.storeRoleMarked(t, holder, linesRole, "role nak", 0)
 	nextOf(t, stand, "role nak")
 	nextOf(t, stand, "role nak")

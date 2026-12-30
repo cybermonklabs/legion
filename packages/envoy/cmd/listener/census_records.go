@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -141,8 +142,9 @@ func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 	return c.hooks.registrationRoute(func(w http.ResponseWriter, r *http.Request) {
 		note := &registrationNote{}
 		returned := false
-		defer func() { c.registration(note, returned) }()
-		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
+		record := sync.OnceFunc(func() { c.registration(note, returned) })
+		defer record()
+		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note, record: record}, r)
 		returned = true
 	}, next)
 }
@@ -189,7 +191,8 @@ type registrationNote struct {
 
 type registrationWriter struct {
 	http.ResponseWriter
-	note *registrationNote
+	note   *registrationNote
+	record func()
 }
 
 func (w *registrationWriter) WriteHeader(status int) {
@@ -214,6 +217,14 @@ func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
 		return wrapped.ResponseWriter
 	}
 	return w
+}
+
+// recordRegistrationAnswer writes the record of a registration whose answer is sent while its handler
+// still has a wait before it returns, so the record's number and time are the answer's.
+func recordRegistrationAnswer(w http.ResponseWriter) {
+	if wrapped, ok := w.(*registrationWriter); ok {
+		wrapped.record()
+	}
 }
 
 func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequest) {

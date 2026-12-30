@@ -20,8 +20,6 @@ import (
 
 const migrationLockKeyForTest int64 = 8150001
 
-const rankingMoveReason = "the BM25 indexes are being built, and this process ranks with BM25 once they are built"
-
 var rankedKeywords = url.Values{"q": {"lantern"}, "keywords_only": {"true"}}
 
 var backgroundBuild = map[string]string{
@@ -33,29 +31,6 @@ func holdKey(t *testing.T, conn *pgx.Conn, key int64) {
 	t.Helper()
 	if _, err := conn.Exec(testwait.Context(t), "select pg_advisory_lock($1)", key); err != nil {
 		t.Fatalf("hold the advisory key %d: %v", key, err)
-	}
-}
-
-func buildOneSearchIndex(t *testing.T, conn *pgx.Conn, name string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	var config string
-	if err := conn.QueryRow(ctx, `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
-		from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace where c.oid = search_items_bm25_config()`).Scan(&config); err != nil {
-		t.Fatalf("read the BM25 text configuration: %v", err)
-	}
-	indexes := store.SearchIndexes()
-	at := slices.IndexFunc(indexes, func(index store.SearchIndex) bool { return index.Name == name })
-	if _, err := conn.Exec(ctx, strings.ReplaceAll(indexes[at].Statement, "__dispatch_bm25_config__", config)); err != nil {
-		t.Fatalf("build %s: %v", name, err)
-	}
-}
-
-func requireBuiltinRecord(t *testing.T, conn *pgx.Conn, want bool, when string) {
-	t.Helper()
-	var recorded bool
-	if err := conn.QueryRow(testwait.Context(t), `select exists (select from search_builtin_ranking)`).Scan(&recorded); err != nil || recorded != want {
-		t.Errorf("%s, search_builtin_ranking holds a row: %t, %v; want %t", when, recorded, err, want)
 	}
 }
 
@@ -99,9 +74,14 @@ func (p *dispatchProcess) seedMovingItems(t *testing.T, databaseURL string) []ra
 		rankedText{"message", lanterns(4, "was lit at dusk.")}, rankedText{"comment", lanterns(2, strings.Repeat("A long entry of the harbor log. ", 160))})
 }
 
+func writePreviousReleasesRankingRecord(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	execForTest(t, conn, "insert into search_builtin_ranking default values")
+}
+
 func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 7)
+	dispatchSlots.reserve(t, 4)
 	const login = "dispatch_owner"
 	options := dispatchOptions{SigningKey: multiprocessSigningKey}
 	server := initOwnedPostgres(t, "DISPATCH_TEST_POSTGRES")
@@ -118,7 +98,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 	first.waitHealthy(t)
 	items := first.seedMovingItems(t, databaseURL)
 	builtin := first.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-	requireBuiltinRecord(t, connectEventStoreDatabase(t, databaseURL), true, "after a built-in boot")
+	writePreviousReleasesRankingRecord(t, connectEventStoreDatabase(t, databaseURL))
 	server.stop(t)
 	mayNotCreate, stepOn := server.copy(t), server.copy(t)
 
@@ -140,7 +120,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 		}, nil},
 		{"the migrate step is on", stepOn, func(t *testing.T, databaseURL string) map[string]string {
 			stepOn.start(t, "")
-			stepOn.exec(t, "dispatch_of_"+login, "alter role "+login+" superuser", "delete from search_builtin_ranking")
+			stepOn.exec(t, "dispatch_of_"+login, "alter role "+login+" superuser")
 			env := migrateEnv(t, databaseURL)
 			releaseResult(t, env, 0, "", "migrate")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
@@ -183,32 +163,32 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			holdKey(t, session, store.SearchIndexLockKey)
 			second := startDispatchProcessWith(t, databaseURL, moving)
 			second.waitHealthy(t)
-			second.requireBuiltinRanking(t, rankingMoveReason)
+			second.awaitLog(t, `msg="`+searchRanksBM25Line+`" pg_textsearch=`)
+			second.requireNoBuiltinRanking(t)
 			var installed bool
 			if err := session.QueryRow(testwait.Context(t), `select exists (select from pg_extension where extname = 'pg_textsearch')`).Scan(&installed); err != nil || !installed {
 				t.Fatalf("the boot after the server loads the library left the extension in the database: %t, %v; want true", installed, err)
 			}
-			requireReadPath(t, session, second.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "builtin")
-
-			buildOneSearchIndex(t, session, "search_items_bm25_ask")
-			third := startDispatchProcessWith(t, databaseURL, moving)
-			third.waitHealthy(t)
-			third.requireBuiltinRanking(t, rankingMoveReason)
-			requireReadPath(t, session, third.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "builtin")
-			third.stopped(t)
-			requireBuiltinRecord(t, session, true, "while the indexes are being built")
+			building := second.rankedSearch(t, "/api/v1/search", rankedKeywords)
+			if building.status != http.StatusOK || building.Degraded != contracts.SearchDegradedIndexesBuilding {
+				t.Errorf("a search while the build is held open answers %+v, want 200 marked %q", building, contracts.SearchDegradedIndexesBuilding)
+			}
+			requireReadPath(t, session, building, "wide", "narrow")
+			requireRunningAnswersAsBefore()
 
 			if _, err := session.Exec(testwait.Context(t), "select pg_advisory_unlock($1)", store.SearchIndexLockKey); err != nil {
 				t.Fatalf("let the build's key go: %v", err)
 			}
-			second.awaitLog(t, `msg="`+searchRanksBM25Line+`"`)
+			second.awaitLog(t, `msg="dispatch: built the search indexes in the background`)
 			for _, index := range store.SearchIndexes() {
 				var valid bool
 				if err := session.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, index.Name).Scan(&valid); err != nil || !valid {
 					t.Errorf("after the move, %s is a valid index: %t, %v; want true", index.Name, valid, err)
 				}
+				if strings.Contains(index.Statement, "using bm25") && !second.logged(`msg="dispatch: building a search index" index=`+index.Name+" ") {
+					t.Errorf("the boot logged no build of %s:\n%s", index.Name, second.Output)
+				}
 			}
-			requireBuiltinRecord(t, session, false, "after the move")
 			if !second.logged("until search_items is repacked") {
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)
 			}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An architect's first launch that the daemon refused because its issue held no admission slot
+  waited for its relaunch timer, 30 seconds at the default probe interval, after admission gave
+  the slot. The boot relaunch of an unfinished architect launch could be refused so a few hundred
+  milliseconds before the boot's admission pass gave its issue the slot. The grant of a slot now
+  tries such a waiting launch again at once.
+time: 2026-12-28T10:17:11Z
+custom:
+  Issue: INFRA-3570

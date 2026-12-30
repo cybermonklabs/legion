@@ -1,9 +1,23 @@
 -- The native-day flag of each candidate UTC day of the window: one row for each day, with its day
 -- (YYYY-MM-DD) and native, true where the day is flagged and so not measured.
 --
--- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
--- recorded request/response rows, including the declaration's account mapping, not a live census.
--- A response is read only where each field it holds has the type schemas.md fixes, so a malformed
+-- Parameters: window_start and window_end bound candidate UTC days; native_reads holds one
+-- row for each request of native_context_head_request.json: its raw response, or the failure that
+-- left none, with the account that asked and the declaration's account mapping, not a live census.
+-- A success names KV_envoy_context_records, has a leader and a state, and holds no error. A not-found
+-- is the API error 10059 with no cluster.
+--   - One connection: a success counts. A not-found counts only where the connection reaches the step's
+--     only store account, or the store account where the declaration places the bucket, so with two
+--     store accounts and no declared placement it never does.
+--   - A pair counts only with one row from each reader, and with one success and one not-found, or
+--     with two not-found.
+--   - Every other observation is unread. An unread ordinary one flags no day by itself.
+-- An ordinary read belongs to day D where it starts in [D - 72 hours, D + 24 hours). D's terminal read
+-- starts at or after D + 24 hours and completes within 60 seconds of that.
+-- A day is flagged by a head in any counted read, where it has not exactly one counted terminal read,
+-- or by a gap of 72 hours or more. A gap runs from D - 72 hours, or from the start of the earlier
+-- counted read, to the completion of the next one, the terminal read included.
+-- A response is read only where each field it holds has its type in the API, so a malformed
 -- success or stream-not-found answer is unread, never an answer with no head.
 -- A row leaves its whole observation unread where it lacks its start or its completion time, where
 -- its account is a declared reader's and its store account is not that reader's, or where its mode

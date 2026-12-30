@@ -14,6 +14,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { ActivityPane } from "./ActivityPane";
 import { ActivityPills } from "./ActivityPills";
 import { ranWords } from "./activity";
+import { SubagentOpener } from "./subagent-opener";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 afterEach(cleanup);
@@ -68,6 +69,63 @@ describe("the to-do list", () => {
   test("a dropped entry counts neither as done nor as work", () => {
     render(<ActivityPane id="pane" plan={PLAN} subagents={undefined} />);
     expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent("1/4 done");
+  });
+
+  test("each phase is a group named by its heading that holds a list of its own to-dos, and only to-dos are list items", () => {
+    render(<ActivityPane id="pane" plan={PLAN} subagents={undefined} />);
+    const todo = screen.getByRole("region", { name: "To-do" });
+    const groups = within(todo).getAllByRole("group");
+    const phases = [
+      ["Build", ["Write the parserIn progress", "Call the APIno key yetBlocked"]],
+      ["Ship", ["Write the guidePending"]],
+      ["Research", ["Read the notesDone", "Ask the vendorDropped"]],
+    ] as const;
+    expect(groups).toHaveLength(phases.length);
+    for (const [index, [phase, rows]] of phases.entries()) {
+      const group = groups[index];
+      if (group === undefined) throw new Error(`no group for ${phase}`);
+      expect(group).toHaveAccessibleName(phase);
+      expect(within(group).getAllByRole("list")).toHaveLength(1);
+      expect(
+        within(group)
+          .getAllByRole("listitem")
+          .map((row) => row.textContent)
+      ).toEqual([...rows]);
+    }
+    expect(within(todo).getAllByRole("listitem")).toHaveLength(PLAN.entries.length);
+  });
+
+  test("to-dos in no phase are listed outside every group", () => {
+    render(
+      <ActivityPane
+        id="pane"
+        plan={planOf([
+          { content: "Read the notes", status: "pending" },
+          { content: "Write the parser", phase: "Build", status: "pending" },
+        ])}
+      />
+    );
+    const todo = screen.getByRole("region", { name: "To-do" });
+    expect(
+      within(todo)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual(["Read the notesPending", "Write the parserPending"]);
+    expect(within(todo).getByRole("group", { name: "Build" })).toHaveTextContent(
+      "Write the parser"
+    );
+    expect(within(todo).getByText("Read the notes").closest('[role="group"]')).toBeNull();
+  });
+
+  test("a list whose every entry was dropped says so, and reads neither as done nor as 0/0", () => {
+    const dropped = planOf([
+      { content: "Ask the vendor", status: "abandoned" },
+      { content: "Read the old source", status: "abandoned" },
+    ]);
+    render(<ActivityPane id="pane" plan={dropped} subagents={undefined} />);
+    const pane = screen.getByTestId("agent-activity-pane");
+    expect(pane).toHaveTextContent(/^Activity2 dropped/u);
+    expect(pane).not.toHaveTextContent("0/0");
   });
 });
 
@@ -152,6 +210,23 @@ describe("the subagents", () => {
     expect(ranWords({ state: "running" }, 1_000)).toBeUndefined();
     expect(ranWords({ startedAt: 0, state: "incomplete" }, 9_000)).toBeUndefined();
   });
+});
+
+test("a subagent whose transcript the session can send is a button that opens it, and one it cannot send stays a plain row", async () => {
+  const open = jest.fn();
+  const frame = subagentsOf([child("A", { transcriptCursor: "child.a" }), child("B")]);
+  render(
+    <SubagentOpener.Provider value={open}>
+      <ActivityPane id="pane" subagents={frame} />
+    </SubagentOpener.Provider>
+  );
+  expect(screen.getAllByTestId("agent-subagent")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /Task B/u })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /Task A/u }));
+  expect(open.mock.calls.map(([subagent]) => subagent.id)).toEqual(["A"]);
+  cleanup();
+  render(<ActivityPane id="pane" subagents={frame} />);
+  expect(screen.queryByRole("button", { name: /Task A/u })).toBeNull();
 });
 
 test("what a frame left out is counted under its list", () => {
@@ -243,12 +318,120 @@ describe("the pills", () => {
     ["the rest blocked", ["completed", "blocked"], "1/2 done", "begun"],
     ["all done", ["completed", "completed"], "2/2 done", "done"],
     ["all done but one dropped", ["completed", "abandoned"], "1/1 done", "done"],
+    ["every one dropped", ["abandoned", "abandoned"], "2 dropped", "retracted"],
   ] as const)("the to-do pill with %s", (_name, statuses, words, mark) => {
     const entries = statuses.map((status, index) => ({ content: `Entry ${index}`, status }));
     render(pillsPage({ plan: planOf(entries) }));
     expect(pills()).toEqual([words]);
     expect(marks()).toEqual([mark]);
   });
+
+  test("the to-do pill draws a long to-do in progress cut at a word, is named by exactly what it draws, and keeps the whole to-do in its tooltip and in the list it opens", async () => {
+    const content =
+      "Write the parser for each of the formats that the old importer reads, and check it on every sample file";
+    const drawn =
+      "1/2 done · Write the parser for each of the formats that the old importer reads, and check…";
+    render(
+      pillsPage({
+        plan: planOf([
+          { content: "Read the notes", status: "completed" },
+          { content, status: "in_progress" },
+        ]),
+      })
+    );
+    expect(pills()).toEqual([drawn]);
+    const pill = screen.getByRole("button", { name: drawn });
+    expect(pill.querySelector(`[title="${content}"]`)).not.toBeNull();
+    await userEvent.click(pill);
+    const list = await screen.findByRole("dialog", { name: "To-do" });
+    expect(within(list).getAllByTestId("agent-todo")[0]).toHaveTextContent(content);
+  });
+
+  test.each([
+    [
+      "a long to-do whose 80th character is inside a word, cut before that word",
+      "Write the parser for each of the formats that the old importer reads, then compare it with every sample file",
+      "0/1 done · Write the parser for each of the formats that the old importer reads, then…",
+    ],
+    [
+      "a long to-do whose 80th character ends a word, with that word",
+      "Write the parser for each of the formats that the old importer reads, and checks it on every sample file",
+      "0/1 done · Write the parser for each of the formats that the old importer reads, and checks…",
+    ],
+    [
+      "a long to-do cut at a line break",
+      "Write the parser for each of the formats that the old importer reads, then\ncompare it with every sample file",
+      "0/1 done · Write the parser for each of the formats that the old importer reads, then…",
+    ],
+    [
+      "a long to-do cut at a space that does not break",
+      "Write the parser for each of the formats that the old importer reads, then\u00a0compare it with every sample file",
+      "0/1 done · Write the parser for each of the formats that the old importer reads, then…",
+    ],
+    [
+      "a to-do of fewer than 80 characters and spaces after them, with no cut",
+      "Write the parser for each of the formats that the old importer reads, and check   ",
+      "0/1 done · Write the parser for each of the formats that the old importer reads, and check",
+    ],
+    [
+      "a to-do after many spaces, cut in its one long word",
+      `${" ".repeat(42)}https://example.com/importer/parser/formats/third/date-field/and/the/vendor/answer/sheet`,
+      "0/1 done · https://example.com/importer/parser/formats/third/date-field/and/the/vendor/answ…",
+    ],
+    [
+      "a long word of accented letters cut without splitting a letter",
+      `x${"e\u0301".repeat(100)}`,
+      `0/1 done · x${"e\u0301".repeat(79)}…`,
+    ],
+    [
+      "a long run of family pictographs cut without splitting one",
+      `x${"\u{1F468}\u200D\u{1F469}\u200D\u{1F467}".repeat(100)}`,
+      `0/1 done · x${"\u{1F468}\u200D\u{1F469}\u200D\u{1F467}".repeat(79)}…`,
+    ],
+    [
+      "a to-do of fewer than 80 characters after spaces, with no cut",
+      `   ${"Write the parser for each of the formats that the old importer reads, and check"}`,
+      "0/1 done · Write the parser for each of the formats that the old importer reads, and check",
+    ],
+    [
+      "a long address after one short word",
+      "Fix https://example.com/importer/parser/formats/third/date-field/and/the/vendor/answer/sheet",
+      "0/1 done · Fix https://example.com/importer/parser/formats/third/date-field/and/the/vendor/…",
+    ],
+    [
+      "50 pictographs, which are fewer than 80 characters but more than 80 code units",
+      "😀".repeat(50),
+      `0/1 done · ${"😀".repeat(50)}`,
+    ],
+  ] as const)("the to-do pill draws %s", (_name, content, drawn) => {
+    render(pillsPage({ plan: planOf([{ content, status: "in_progress" }]) }));
+    expect(pills()).toEqual([drawn]);
+    expect(screen.getByRole("button")).toHaveAccessibleName(drawn);
+  });
+
+  test("a short to-do in progress is the whole of the pill's name after its count", () => {
+    render(pillsPage({ plan: PLAN, subagents: subagentsOf([child("A")]) }));
+    const [todo, subagents] = screen.getAllByRole("button");
+    expect(todo).toHaveAccessibleName("1/4 done · Write the parser");
+    expect(subagents).toHaveAccessibleName("1 subagent · 1 running");
+  });
+
+  test.each([
+    ["To-do", /1\/4 done/u],
+    ["Subagents", /1 subagent/u],
+  ] as const)(
+    "an open %s list is a Tab stop of its own that Tab from its pill comes back to",
+    async (list, pill) => {
+      render(pillsPage({ plan: PLAN, subagents: subagentsOf([child("A")]) }));
+      const popup = await openPill(pill, list);
+      await waitFor(() => expect(popup).toHaveFocus());
+      await userEvent.tab({ shift: true });
+      expect(screen.getByRole("button", { name: pill })).toHaveFocus();
+      await userEvent.tab();
+      expect(popup).toHaveFocus();
+      expect(popup).toHaveAttribute("tabindex", "0");
+    }
+  );
 
   test.each([
     ["one that runs beside one that failed", ["failed", "running"], "1 running", "turning"],

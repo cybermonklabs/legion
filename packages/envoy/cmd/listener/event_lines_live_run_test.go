@@ -34,6 +34,7 @@ const (
 	linesKeepWindow   = 10 * time.Second
 	linesProject      = "LINES"
 	linesDispatch     = "system:serviceaccount:lines:dispatch"
+	linesService      = "system:serviceaccount:lines:worker"
 	linesGitHubSecret = "lines-github-secret"
 	linesSlackSecret  = "lines-slack-secret"
 	linesHook         = "424242"
@@ -48,8 +49,6 @@ const (
 	linesKeptRole     = "lines-kept"
 	linesReleasedRole = "lines-released"
 )
-
-var linesOwnLanes = []string{"envoy_kept", "envoy_resume", "envoy_takeover"}
 
 func eventLinesBinary(t *testing.T) string {
 	t.Helper()
@@ -146,6 +145,7 @@ type linesRun struct {
 	broker    *ciphertokentest.StubBroker
 	caller    *ciphertokentest.Caller
 	dispatch  string
+	service   string
 	ledger    *linesLedger
 	started   time.Time
 	apiErrors *apiErrorAnswers
@@ -180,7 +180,8 @@ func newLinesRun(t *testing.T) *linesRun {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "lines-key")
 	r.dispatch = issuer.Mint(t, key, issuer.Claims(linesDispatch, listenerTestAudience))
-	r.ledger.secrets = []string{listenerTestToken, edgeAccountToken, r.dispatch, linesGitHubSecret, linesSlackSecret}
+	r.service = issuer.Mint(t, key, issuer.Claims(linesService, listenerTestAudience))
+	r.ledger.secrets = []string{listenerTestToken, edgeAccountToken, r.dispatch, r.service, linesGitHubSecret, linesSlackSecret}
 	r.listener = listenertest.Start(t, listenertest.Options{Binary: eventLinesBinary(t), NATSURL: r.uri, MachineID: linesMachine,
 		Token: listenerTestToken, Observe: true, Env: []string{
 			"ENVOY_INSTANCE_ID=" + linesReplica,

@@ -93,8 +93,10 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 		r.t.Fatalf("pane-backend: %s stand-in speaks %s, configured %s", token, got, want)
 	}
 	var environment []string
+	var launchSourceRoot string
 	if r.twoTree != nil {
 		pane := r.twoTree.pane(token)
+		launchSourceRoot = r.twoTree.seenPanes[token].launchSourceRoot
 		if (pane.BridgePID != 0) != (want == runtime.BackendClaude) {
 			r.t.Fatalf("pane-backend: %s bridge PID %d, want %s", token, pane.BridgePID, want)
 		}
@@ -133,9 +135,19 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 		overlays := r.overlays[token]
 		if r.twoTree != nil && len(overlays) != 0 {
 			overlays = append(slices.Clone(r.spareOverlays), r.cfg.RoleConfigFiles[role]...)
+			source := filepath.Join(launchSourceRoot, "packages", "daemon", "internal", "runtime")
+			spawn, err := os.ReadFile(filepath.Join(source, "tmux", "spawn.go"))
+			if err != nil {
+				r.t.Fatalf("pane-backend: read the selected daemon's tmux launcher: %v", err)
+			}
+			if want == runtime.BackendOmp && role != claim.RoleController && strings.Contains(string(spawn), "runtime.OMPWorkerSettingsYAML") {
+				file := runtime.SecretFilePath(r.cfg.StateDir, runtime.ClaimFile(token, runtime.OMPWorkerSettingsFile))
+				overlays = append(overlays, file)
+			}
 		}
-		if want := strings.Join(overlays, ":"); want == "" || !strings.HasSuffix(values["PI_CONFIG_FILES"], want) {
-			r.t.Fatalf("pane-backend: %s OMP overlays %q, want role overlays %q last", token, values["PI_CONFIG_FILES"], want)
+		configured := filepath.SplitList(values["PI_CONFIG_FILES"])
+		if n := len(configured) - len(overlays); len(overlays) == 0 || n < 0 || !slices.Equal(configured[n:], overlays) {
+			r.t.Fatalf("pane-backend: %s OMP overlays %q, want the final entries %q", token, configured, overlays)
 		}
 	}
 	r.note("pane backend claim=%s backend=%s role=%s model endpoint and launch environment verified", token, want, role)
