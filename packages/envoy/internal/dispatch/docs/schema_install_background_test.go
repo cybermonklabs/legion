@@ -309,8 +309,8 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			})
 		}},
 		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
-			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
-			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
+			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
 		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
