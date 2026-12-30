@@ -79,7 +79,7 @@ type ArtifactTarget struct {
 	Session  string
 }
 
-func (target ArtifactTarget) refPrefix() string {
+func (target ArtifactTarget) RefPrefix() string {
 	if target.Session != "" {
 		return agentOwnerKey(target.Session)
 	}
@@ -90,7 +90,7 @@ func (target ArtifactTarget) refPrefix() string {
 }
 
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
-	refKey := target.refPrefix() + "/" + slug
+	refKey := target.RefPrefix() + "/" + slug
 	switch {
 	case target.Session != "":
 		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
@@ -229,7 +229,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 
 func uploadKind(input artifactUploadInput, target ArtifactTarget) (kind, storedType string, err error) {
 	if input.name == "" {
-		return "", "", Errorf(apicode.InvalidArtifact, "artifact name is required")
+		return "", "", InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
 	if len(input.content) > maxArtifactBlobSize {
 		return "", "", ErrUploadTooLarge
@@ -659,7 +659,7 @@ func (s *Server) storeArtifact(
 	switch {
 	case created:
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
-			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
+			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.RefPrefix(),
 			Slug: destination.slug, Name: input.name, Kind: kind, Role: destination.role, CreatedBy: actor,
 		})
 		if err != nil {
@@ -709,9 +709,8 @@ func (s *Server) storeArtifact(
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
-	// held to it before its object is written too (refuseUploadBeforeItsObject).
-	if (created || converted) && input.precondition != nil {
-		s.WriteUploadNoTokenError(w, r, input.name)
+	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if kind == "doc" {
@@ -876,6 +875,18 @@ type uploadDestination struct {
 	role      *string
 }
 
+func (destination uploadDestination) uploaded(target ArtifactTarget, kind string) model.Artifact {
+	artifact := destination.artifact
+	if destination.created {
+		artifact = model.Artifact{IssueKey: target.IssueKey, Slug: destination.slug, Project: LegionProjectOf(target.RefPrefix())}
+	}
+	artifact.Kind = kind
+	if destination.role != nil {
+		artifact.Role = *destination.role
+	}
+	return artifact
+}
+
 func (destination uploadDestination) standing() model.Version {
 	if count := len(destination.artifact.Versions); count > 0 {
 		return destination.artifact.Versions[count-1]
@@ -936,6 +947,13 @@ func blankUploadRefusal(destination uploadDestination, name, kind string) error 
 		return artifactKindMismatch(name, destination.artifact, kind)
 	}
 	return blankWriteToADocumentThatExists(name, destination.artifact)
+}
+
+func firstUploadTokenRefusal(destination uploadDestination, name string, precondition *model.EditPrecondition) error {
+	if (destination.created || destination.converted) && precondition != nil {
+		return uploadNoTokenRefusal(name)
+	}
+	return nil
 }
 
 func (s *Server) GetArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1924,9 +1942,13 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 			slices.Sort(foreign)
 			problems = append(problems, fmt.Sprintf("carries %s, which replace does not take", strings.Join(foreign, " and ")))
 		}
-		return Errorf(apicode.ReplaceFields,
+		refusal := Errorf(apicode.ReplaceFields,
 			`operation %d: replace %s; a replace takes find, with and occurrence alone: write the new text in with, or with "" to delete the match on purpose`,
 			index, strings.Join(problems, ", and "))
+		if !withNamed && len(foreign) == 0 {
+			refusal.Input = "ops.with"
+		}
+		return refusal
 	}
 	return nil
 }
@@ -2022,8 +2044,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	if input.Precondition != nil && input.Precondition.Document == "" && len(input.Precondition.Blocks) == 0 {
-		s.WriteHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
+	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
@@ -2139,6 +2161,17 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, WithAdvice(responsePayload, advice))
+}
+
+func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
+	if precondition == nil || precondition.Document != "" || len(precondition.Blocks) != 0 {
+		return nil
+	}
+	refusal := &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	if precondition.Blocks == nil {
+		return InputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
+	}
+	return refusal
 }
 
 func artifactIssueKey(artifact model.Artifact) string {
@@ -2418,7 +2451,7 @@ func (s *Server) loadArtifactOfPath(ctx context.Context, q Queryer, r *http.Requ
 }
 
 func (s *Server) loadArtifactRowForRequest(ctx context.Context, q Queryer, r *http.Request) (model.Artifact, error) {
-	return LiveArtifact(s.artifactForRequest(ctx, q, r, loadArtifactRowAtSlug, LoadArtifactRowByID,
+	return LiveArtifact(s.artifactForRequest(ctx, q, r, LoadArtifactRowAtSlug, LoadArtifactRowByID,
 		func(matched model.Artifact) (model.Artifact, error) { return matched, nil }))
 }
 
@@ -2433,13 +2466,31 @@ func (s *Server) artifactForRequest(
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
-	key := r.PathValue("key")
-	if key == "" {
-		return byID(ctx, q, r.PathValue("id"))
-	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
+	}
+	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
+}
+
+func (s *Server) loadDocumentOfPath(ctx context.Context, q Queryer, path PathValues, owner documentOwnerKind, pattern string) (model.Artifact, error) {
+	return s.documentOfPath(ctx, q, path, owner, pattern, s.LoadArtifactAtSlug, s.LoadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
+}
+
+func (s *Server) documentOfPath(
+	ctx context.Context,
+	q Queryer,
+	path PathValues,
+	owner documentOwnerKind,
+	pattern string,
+	bySlug artifactSlugLookup,
+	byID artifactLookup,
+	onMatch func(matched model.Artifact) (model.Artifact, error),
+) (model.Artifact, error) {
+	key := path.PathValue("key")
+	if key == "" {
+		return byID(ctx, q, path.PathValue("id"))
 	}
 	var target ArtifactTarget
 	switch owner {
@@ -2448,9 +2499,9 @@ func (s *Server) artifactForRequest(
 	case DocumentOwnerProjectForAPI:
 		target = ArtifactTarget{Project: key}
 	default:
-		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
 	}
-	return ResolveDocumentReferenceMatch(ctx, s, q, target, r.PathValue("slug"),
+	return ResolveDocumentReferenceMatch(ctx, s, q, target, path.PathValue("slug"),
 		func(slug string) (model.Artifact, error) { return bySlug(ctx, q, target, slug) },
 		onMatch,
 	)
@@ -2687,7 +2738,7 @@ func (s *Server) LoadArtifactAtSlug(ctx context.Context, q Queryer, target Artif
 	return s.LoadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
-func loadArtifactRowAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
+func LoadArtifactRowAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
 	where, args := target.AtSlug(slug)
 	return ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
@@ -2752,12 +2803,12 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 	return LiveArtifact(LoadArtifactRowByID(ctx, q, id))
 }
 
-const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
+const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
 
 const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + artifactOwnerKey +
+	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + ArtifactOwnerKey +
 		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
-	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + artifactOwnerKey + ` = $1 and slug = $2)`
+	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + ArtifactOwnerKey + ` = $1 and slug = $2)`
 )
 
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
@@ -2778,7 +2829,7 @@ func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactT
 	if target.Session != "" {
 		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
 	}
-	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.refPrefix(), name))
+	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.RefPrefix(), name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
@@ -3048,13 +3099,13 @@ func NewArtifactNameRefusal(name string) error {
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {
-	key := len(target.refPrefix()) + 1 + len(slug)
+	key := len(target.RefPrefix()) + 1 + len(slug)
 	if key <= MaxNewArtifactKeyBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"the reference key `%s/<slug>` this name gives a new artifact is %d bytes, past the %d bytes a new artifact's reference key may hold; give it a shorter name",
-		target.refPrefix(), key, MaxNewArtifactKeyBytes)
+		target.RefPrefix(), key, MaxNewArtifactKeyBytes)
 }
 
 func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (string, error) {
@@ -3068,7 +3119,7 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if target.Session != "" {
 			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
 		} else {
-			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.refPrefix(), candidate)
+			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.RefPrefix(), candidate)
 		}
 		var inUse bool
 		if err := taken.Scan(&inUse); err != nil {

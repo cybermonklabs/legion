@@ -69,6 +69,8 @@ var ServerDocumentSocketStillResolvesForTest = (*server).documentSocketStillReso
 
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
 
+var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
+
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
 
 var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
@@ -76,8 +78,6 @@ var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
 var ServerLoadAskAnchorArtifactForTest = (*server).LoadAskAnchorArtifact
 
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
-
-var ServerParseIssueAssigneeForTest = (*server).ParseIssueAssignee
 
 var ServerReadForForTest = (*server).readFor
 
