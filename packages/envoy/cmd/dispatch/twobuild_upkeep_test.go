@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -1114,6 +1116,10 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 			Texts []string `json:"texts"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			// A server that the test stops while it sends its request cuts the request off.
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				return
+			}
 			t.Errorf("model request: %v", err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
@@ -1178,6 +1184,10 @@ func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel 
 			InputType embed.InputType `json:"input_type"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			// A server that the test stops while it sends its request cuts the request off.
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				return
+			}
 			t.Errorf("model request: %v", err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
