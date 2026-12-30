@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -41,6 +44,8 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 		case MarkComment:
 			id = insertAnchoredCommentWithID(t, service, artifactID, uploadCommentID(index), anchor.quote)
 			table = "comments"
+		case MarkSuggestion:
+			id, table = insertAnchoredSuggestion(t, service, artifactID, uploadCommentID(index), anchor.quote), "comments"
 		default:
 			t.Fatalf("no row anchors a %s mark", anchor.kind)
 		}
@@ -48,6 +53,17 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 	}
 	readPlacedUploadAnchors(t, service, artifactID, placed)
 	return placed
+}
+
+func insertAnchoredSuggestion(t *testing.T, service *Service, artifactID, id, quote string) string {
+	t.Helper()
+	if _, err := service.store.Pool.Exec(t.Context(), `
+		insert into comments (id, issue_key, author, body, anchor, suggestion)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored suggestion', $2, '{"replace_with":"Another wording."}')
+	`, id, markedAnchor(t, service, artifactID, MarkSuggestion, id, quote)); err != nil {
+		t.Fatalf("insert anchored suggestion: %v", err)
+	}
+	return id
 }
 
 func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
@@ -453,5 +469,90 @@ func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T)
 		if got, quote, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id); !found || got != anchor.range_ || quote != anchor.quote {
 			t.Errorf("comment %s after the uploads = %+v %q found=%t, want %+v %q", anchor.id, got, quote, found, anchor.range_, anchor.quote)
 		}
+	}
+}
+
+func versionTokens(t *testing.T, service *Service, artifactID string, number int) (stored, held string) {
+	t.Helper()
+	var head int64
+	if err := service.store.Pool.QueryRow(t.Context(), `
+		select coalesce(document_token, ''), head_version from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, number).Scan(&stored, &head); err != nil {
+		t.Fatalf("read the token of version %d: %v", number, err)
+	}
+	rows, err := service.store.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1 and version <= $2 order by version`, artifactID, head)
+	if err != nil {
+		t.Fatalf("read the document at version %d: %v", number, err)
+	}
+	updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the document at version %d: %v", number, err)
+	}
+	doc := newDocumentCopy()
+	for _, update := range updates {
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			t.Fatalf("apply an update of version %d: %v", number, err)
+		}
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		t.Fatalf("read the tree of version %d: %v", number, err)
+	}
+	if held, err = nodeToken(tree); err != nil {
+		t.Fatalf("take the token of version %d: %v", number, err)
+	}
+	return stored, held
+}
+
+func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
+	t.Parallel()
+	const seed = "The first paragraph.\n\nThe second paragraph.\n\nThe third paragraph.\n"
+	const edited = "The first paragraph.\n\nAnother paragraph.\n\nThe third paragraph.\n"
+	for _, test := range []struct {
+		name, upload string
+		anchors      []uploadAnchor
+		unchanged    bool
+	}{
+		{name: "beside a comment", upload: edited, anchors: []uploadAnchor{{MarkComment, "first"}}},
+		{name: "beside an ask", upload: edited, anchors: []uploadAnchor{{MarkAsk, "first"}}},
+		{name: "beside a suggestion", upload: edited, anchors: []uploadAnchor{{MarkSuggestion, "first"}}},
+		{name: "beside two comments, the quote of one gone", upload: edited, anchors: []uploadAnchor{{MarkComment, "second"}, {MarkComment, "third"}}},
+		{name: "with no anchor", upload: edited},
+		{name: "of the text the document holds", upload: seed, anchors: []uploadAnchor{{MarkComment, "first"}}, unchanged: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, seed)
+			placeUploadAnchors(t, service, artifactID, test.anchors)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			var written WrittenText
+			if err := joinedWrite(service, func(ctx context.Context) (err error) {
+				written, err = WriteDocumentText(ctx, service, artifactID, test.upload, alice, nil, false, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("upload: %v", err)
+			}
+			for _, when := range []string{"after the upload", "after its settlement"} {
+				stored, held := versionTokens(t, service, artifactID, written.Version.Number)
+				if test.unchanged && stored != "" {
+					t.Errorf("%s version %d holds the token %s, want none, since the upload wrote nothing", when, written.Version.Number, stored)
+				}
+				if !test.unchanged && stored != held {
+					t.Errorf("%s version %d holds the token %s, want the one of the document at that version, %s", when, written.Version.Number, stored, held)
+				}
+				markdown, token, err := service.TextWithToken(t.Context(), artifactID)
+				if err != nil || markdown != test.upload || token != held {
+					t.Errorf("%s the document reads %q under the token %s (%v), want %q under %s", when, markdown, token, err, test.upload, held)
+				}
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			_, token, err := service.TextWithToken(t.Context(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "An added paragraph."}}, alice, &model.EditPrecondition{Document: token}); err != nil {
+				t.Errorf("an edit that names the token read after the upload answered %v, want it taken", err)
+			}
+		})
 	}
 }
