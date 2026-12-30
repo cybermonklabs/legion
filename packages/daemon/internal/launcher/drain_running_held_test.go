@@ -286,7 +286,7 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 			t.Error("the case's end may kill(-1) only as PID 1 of its own namespace")
 			return
 		}
-		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
+		if err := signalEverything(syscall.SIGKILL); err != nil {
 			t.Error(err)
 		}
 		bound, stop := context.WithTimeout(context.Background(), cleanupBound(t))

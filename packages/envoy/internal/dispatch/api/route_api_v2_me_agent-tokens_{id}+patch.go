@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight:             sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:             core.SightOwnForAPI,
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
 			"hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any " +
@@ -21,16 +22,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"expires_at. Needs the person and " +
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
-		Handler:  s.updateAgentTokenV2,
-		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		Scope: scopeSession,
+		Handler:  (&server{Server: s}).updateAgentTokenV2,
+		Resource: "agent-tokens", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AgentToken{}},
+		Scope: core.ScopeSessionForAPI,
 		IDs:   v2TokenIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
+			core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -24,20 +25,20 @@ const (
 )
 
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
-	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+	person, ok := s.ActingPerson(w, r)
+	if !ok || !core.RequireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	if err := s.plainRewriteBody(r); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.serveAskRewrite(w, r, person, "", rewriteRequestedRoute)
 }
 
 func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
-	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+	person, ok := s.ActingPerson(w, r)
+	if !ok || !core.RequireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	given, err := instructedRewriteBody(r)
@@ -45,23 +46,23 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 		given, err = rewriteInstructions(given)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.serveAskRewrite(w, r, person, given, instructedRewriteRequestedRoute)
 }
 
 func (s *server) plainRewriteBody(r *http.Request) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes))
+	body, err := io.ReadAll(io.LimitReader(r.Body, core.MaxJSONRequestBytes))
 	if err != nil {
-		s.log().Warn("dispatch: the body of a plain rewrite could not be read",
-			append([]any{"operation", routeName(r.Context()), "code", apicode.InvalidJSON.Name()}, apirefusal.LogFields(err)...)...)
-		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
+		s.Log().Warn("dispatch: the body of a plain rewrite could not be read",
+			append([]any{"operation", core.RouteName(r.Context()), "code", apicode.InvalidJSON.Name()}, apirefusal.LogFields(err)...)...)
+		return core.Errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil
 	}
-	return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one holds %s", jsonHeld(body))
+	return core.Errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one holds %s", jsonHeld(body))
 }
 
 func jsonHeld(body []byte) string {
@@ -96,17 +97,17 @@ func jsonHeld(body []byte) string {
 }
 
 func instructedRewriteBody(r *http.Request) (string, error) {
-	input, body := v2Body[askRewriteInput](r), v2BodyBytes(r)
-	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
-		return "", errorf(apicode.InvalidJSON, "POST /asks/{id}/instructed-rewrites takes instructions alone, and this body also holds %s",
+	input, body := core.V2Body[askRewriteInput](r), core.V2BodyBytes(r)
+	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
+		return "", core.Errorf(apicode.InvalidJSON, "POST /asks/{id}/instructed-rewrites takes instructions alone, and this body also holds %s",
 			quotedNames(undeclared))
 	}
 	if input.Instructions == "" {
 		var named struct {
-			Instructions jsonMember `json:"instructions"`
+			Instructions core.JsonMember `json:"instructions"`
 		}
-		if json.Unmarshal(body, &named) == nil && named.Instructions.null {
-			return "", errorf(apicode.InvalidJSON,
+		if json.Unmarshal(body, &named) == nil && named.Instructions.Null {
+			return "", core.Errorf(apicode.InvalidJSON,
 				"instructions are null: a Rewrite's instructions are a string, and a Rewrite with none sends no body or {}")
 		}
 	}
@@ -122,16 +123,16 @@ func quotedNames(names []string) string {
 }
 
 func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person model.Actor, instructions, route string) {
-	if !s.readsProjectOf(w, r, s.projectOfAsk, errorf(apicode.NotFound, "no ask has the id %s", r.PathValue("id"))) {
+	if !s.ReadsProjectOf(w, r, s.projectOfAsk, core.Errorf(apicode.NotFound, "no ask has the id %s", r.PathValue("id"))) {
 		return
 	}
 	var base reviewer.Model
-	if s.deps.RewriteDefine != nil {
-		base = s.deps.RewriteDefine.config.Model
+	if s.Deps.RewriteDefine != nil {
+		base = s.Deps.RewriteDefine.Config.Model
 	}
-	chosen, err := s.requestModel(r, base)
+	chosen, err := s.RequestModel(r, base)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	start, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), instructions, chosen)
@@ -139,21 +140,21 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 		s.recordRewriteRequest(person, project, route)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := askRewriteAnswer{AskID: start.askID, Started: start.started, Rewrite: askRewriteReadOf(start.rewrite)}
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
-		answer.Rewrite.register(reader, start.rewrite.Original)
+	answer := askRewriteAnswer{AskID: start.askID, Started: start.started, Rewrite: core.AskRewriteReadOf(start.rewrite)}
+	core.ShapeBuilt(core.WantsDisplayTrees(r), func(reader *core.DisplayTreeReader) {
+		answer.Rewrite.Register(reader, start.rewrite.Original)
 	})
-	WriteJSON(w, http.StatusAccepted, answer)
+	core.WriteJSON(w, http.StatusAccepted, answer)
 }
 
 func rewriteInstructions(given string) (string, error) {
 	instructions := strings.TrimSpace(given)
 	if count := utf8.RuneCountInString(instructions); count > rewriteInstructionsMax {
-		return "", errorf(apicode.RewriteInstructionsTooLong, "%s",
-			routeDescriptionNumbers.Sprintf("a Rewrite's instructions hold at most %d characters, and these hold %d", rewriteInstructionsMax, count))
+		return "", core.Errorf(apicode.RewriteInstructionsTooLong, "%s",
+			core.RouteDescriptionNumbers.Sprintf("a Rewrite's instructions hold at most %d characters, and these hold %d", rewriteInstructionsMax, count))
 	}
 	return lineending.ToLF(instructions), nil
 }

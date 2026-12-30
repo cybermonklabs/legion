@@ -1,0 +1,29 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func DeclaredQueryOf(route core.ApiRouteForTest) []string {
+	if core.ApiRouteDecodedForTest(route) {
+		return apitest.DeclaredQueryKeys(route.Query, false)
+	}
+	return apitest.QueryTagsOf(core.ApiRouteShapeForTest(route).Params)
+}
+
+func FirstBlockOf(t *testing.T, handler http.Handler, artifactID string) string {
+	t.Helper()
+	blocks := apitest.DecodeBody[[]struct {
+		ID string `json:"id"`
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+	if len(blocks) == 0 {
+		t.Fatalf("the seeded document %s holds no block", artifactID)
+	}
+	return blocks[0].ID
+}

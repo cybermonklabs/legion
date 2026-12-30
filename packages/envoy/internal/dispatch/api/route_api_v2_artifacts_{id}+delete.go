@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Remove a document of an open issue that is still untouched: made by typing a title and never " +
 			"written in (the person scope; any other credential is 403 OAUTH_SCOPE_REQUIRED). The removal is permanent. " +
 			"It answers 204, appends artifact.removed on the issue and deletes the artifact row. " +
@@ -24,18 +25,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 " +
 			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is " +
 			"safe. 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.removeArtifact,
-		Resource: "artifacts", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusNoContent},
-		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		Handler:  (&server{Server: s}).removeArtifact,
+		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusNoContent},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
-			transactionPastBoundRefusal, commitPastBoundRefusal,
+			core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal,
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

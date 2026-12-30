@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -174,6 +175,7 @@ type lease struct {
 	giveUpTerm     uint64
 	receiveUp      func() bool
 	reopen         func(context.Context) (bus.KeyValue, error)
+	disconnect     func()
 	reopening      bool
 	runCtx         context.Context
 	stop           context.CancelFunc
@@ -402,6 +404,18 @@ func (l *lease) Drained(ctx context.Context, unbound bool) error {
 	l.drained, l.drainedUnbound = true, l.drainedUnbound || unbound
 	l.mu.Unlock()
 	return l.clearDrained(ctx)
+}
+
+// Disconnect closes the lease's own connection, and what it answers closes with that. The close
+// waits for a reopen that is still dialling, so a connection dialled across the stop is closed too,
+// and it first writes what a cut link may not take, so the caller bounds its wait.
+func (l *lease) Disconnect() <-chan struct{} {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		l.disconnect()
+	}()
+	return closed
 }
 
 func (l *lease) clearDrained(ctx context.Context) error {
@@ -723,6 +737,7 @@ func (l *lease) read(ctx context.Context, floor uint64) (entry nats.KeyValueEntr
 	checked := false
 	for try := 1; ; try++ {
 		entry, err := l.bucket().GetWithin(ctx, l.key)
+		eventline.APIError("lease.read", "DIRECT.GET", err)
 		missing := errors.Is(err, nats.ErrKeyNotFound)
 		if err != nil && !missing {
 			return entry, false, err
@@ -750,6 +765,7 @@ func (l *lease) read(ctx context.Context, floor uint64) (entry nats.KeyValueEntr
 			l.mu.Unlock()
 			if remade {
 				entry, err = l.bucket().GetWithin(ctx, l.key)
+				eventline.APIError("lease.read", "DIRECT.GET", err)
 				return entry, false, err
 			}
 		}
@@ -762,6 +778,7 @@ func (l *lease) read(ctx context.Context, floor uint64) (entry nats.KeyValueEntr
 
 func (l *lease) bucketState(ctx context.Context) (bus.StreamState, error) {
 	state, err := l.bucket().ReadStreamState(ctx)
+	eventline.APIError("lease.bucketState", "STREAM.INFO", err)
 	if err == nil && (!state.FromLeader || state.Created.IsZero()) {
 		err = errors.New("the lease bucket's stream metadata did not prove its current incarnation")
 	}

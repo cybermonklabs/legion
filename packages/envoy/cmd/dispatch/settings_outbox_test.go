@@ -18,7 +18,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			})
 		}
-		for _, raw := range []string{"0", "1001", "x"} {
+		for _, raw := range []string{"0", "1001", "x", "+1", "-1"} {
 			t.Run("refused "+raw, func(t *testing.T) {
 				refusedWith(t, map[string]string{name: raw}, name)
 			})

@@ -4,16 +4,17 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
 var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID, Code: apicode.AskIDInput}
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
@@ -39,17 +40,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:     s.rewriteAsk,
-		GoingExempt: goingWriteNoToolYet,
-		Resource:    "rewrites", Kind: kindCollection,
-		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Scope: scopeProject, ProjectOf: projectPathAsk,
-		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+		Handler:     (&server{Server: s}).rewriteAsk,
+		GoingExempt: core.GoingWriteNoToolYet,
+		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
+		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, plainRewriteBodyRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
 			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

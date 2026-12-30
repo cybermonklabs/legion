@@ -3,13 +3,14 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Caller: callerRule{Kind: callerStepWriter, Record: "a step record"}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Caller: core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Write one run of one step of the issue's workflow, a bearer naming its session in actor: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
@@ -30,13 +31,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"holds as sent answers the record and writes nothing. A value outside its form is 400 STEP_INPUT naming " +
 			"the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and a write that names no " +
 			"identity to an id no record has 404 STEP_NOT_FOUND; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Handler:  s.putIssueStepV2,
-		Resource: "steps", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: stepWriteInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs:         &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Handler:  (&server{Server: s}).putIssueStepV2,
+		Resource: "steps", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepWriteInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		IDs:         &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals:    stepWriteRefusals(),
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

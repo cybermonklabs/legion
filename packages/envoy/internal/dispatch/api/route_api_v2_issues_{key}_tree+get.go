@@ -4,14 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "Read an issue's visible tree. The root is the issue's node. branch names a visible node " +
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
 			"and each node names its visible child_count and a children_cursor where more remain. " +
@@ -30,17 +31,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the issue's selected plan names. It holds at most 50 rows per page " +
 			"and cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
-		Handler:  s.getIssueTreeV2,
-		Resource: "issues", Kind: kindItem, Key: "{key}",
+		Handler:  (&server{Server: s}).getIssueTreeV2,
+		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Query: issueTreeQuery{},
-		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

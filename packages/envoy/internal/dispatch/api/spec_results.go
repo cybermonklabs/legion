@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,75 +37,75 @@ type specCheckResults struct {
 }
 
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	if !provesResultsToken(actor.Credential) {
-		s.refuseCaller(w, r, callerRule{Kind: callerResultsToken})
+	if !core.ProvesResultsToken(actor.Credential) {
+		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
 		return
 	}
 	run := *actor.Credential.CI
 	var input specCheckResultInput
-	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
+	body, err := core.ReadJSONBody(r, &input, core.MaxJSONRequestBytes, core.ErrJSONTooLarge)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := validSpecCheckResultInput(input, body); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.Commit != run.SHA {
-		writeError(w, r, apicode.CommitNotTheRuns, fmt.Sprintf(
+		core.WriteError(w, r, apicode.CommitNotTheRuns, fmt.Sprintf(
 			"the result is for commit %s, and this token's run tested commit %s: a job writes results only for the commit that it tested",
 			input.Commit, run.SHA))
 		return
 	}
 	project := r.PathValue("key")
 	ctx := r.Context()
-	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, run.Repository)
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !isDefault {
-		writeError(w, r, apicode.RepositoryNotTheProjects, fmt.Sprintf(
+		core.WriteError(w, r, apicode.RepositoryNotTheProjects, fmt.Sprintf(
 			"%s, the repository of this token's run, is not the default repository of project %s", run.Repository, project))
 		return
 	}
 
-	reader := specresults.NewRepository(s.deps.GitHub, run.Repository)
-	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
+	reader := specresults.NewRepository(s.Deps.GitHub, run.Repository)
+	checkRun, err := s.SpecReads.CheckRun(ctx, reader, run.CheckRun)
 	if err != nil {
-		s.writeHandlerError(w, r, s.githubReadRefusal(r, err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
+		s.WriteHandlerError(w, r, s.githubReadRefusal(r, err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
 			"as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven",
 			apicode.CheckRunNotShown, apicode.CheckRunUnreadable))
 		return
 	}
 	if checkRun.HeadSHA != run.SHA {
-		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
+		core.WriteError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "this token's run", run.SHA))
 		return
 	}
-	files, err := s.specReads.FilesAt(ctx, reader, run.SHA)
+	files, err := s.SpecReads.FilesAt(ctx, reader, run.SHA)
 	if err != nil {
-		s.writeHandlerError(w, r, s.githubUnanswered(r, fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
+		s.WriteHandlerError(w, r, s.githubUnanswered(r, fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
 		return
 	}
 	if files.Problems > 0 {
-		writeError(w, r, apicode.SpecFilesRefused, files.Refusal(run.Repository, run.SHA))
+		core.WriteError(w, r, apicode.SpecFilesRefused, files.Refusal(run.Repository, run.SHA))
 		return
 	}
 	check, held := files.Checks[input.Check]
 	if !held {
-		writeError(w, r, apicode.CheckNotInFiles, fmt.Sprintf(
+		core.WriteError(w, r, apicode.CheckNotInFiles, fmt.Sprintf(
 			"the spec files of %s at %s hold no check with the id %q, and a result is for a check that the files hold", run.Repository, run.SHA, input.Check))
 		return
 	}
-	job, leg, err := s.specReads.JobOfCheckRun(ctx, reader, run, checkRun, input.Check, check)
+	job, leg, err := s.SpecReads.JobOfCheckRun(ctx, reader, run, checkRun, input.Check, check)
 	if err != nil {
-		s.writeHandlerError(w, r, s.jobRefusal(r, err))
+		s.WriteHandlerError(w, r, s.jobRefusal(r, err))
 		return
 	}
 
@@ -116,66 +117,66 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	result, err := specresults.Insert(ctx, tx, row)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("commit a spec check result: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("commit a spec check result: %w", err))
 		return
 	}
-	WriteJSON(w, http.StatusCreated, result)
+	core.WriteJSON(w, http.StatusCreated, result)
 }
 
 func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
-	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
-		return errorf(apicode.ResultInput,
+	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
+		return core.Errorf(apicode.ResultInput,
 			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
 			strings.Join(undeclared, ", "))
 	}
 	if !commitid.Valid(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitid.Words)
+		return core.Errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitid.Words)
 	}
 	if strings.TrimSpace(input.Check) == "" {
-		return errorf(apicode.ResultInput, "check names a check of the spec files at the commit")
+		return core.Errorf(apicode.ResultInput, "check names a check of the spec files at the commit")
 	}
 	switch input.Verdict {
 	case "pass", "fail", "could_not_run":
 	default:
-		return errorf(apicode.ResultInput, "verdict is pass, fail or could_not_run")
+		return core.Errorf(apicode.ResultInput, "verdict is pass, fail or could_not_run")
 	}
 	return nil
 }
 
-func (s *server) githubReadRefusal(r *http.Request, err error, what, why string, notShown, unreadable apicode.Code) *apiError {
+func (s *server) githubReadRefusal(r *http.Request, err error, what, why string, notShown, unreadable apicode.Code) *core.ApiError {
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		s.logGitHubRead(r, "dispatch: GitHub refused Dispatch a read that a result needs", notShown, what, err)
-		return errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same", what, why)
+		return core.Errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same", what, why)
 	}
 	return s.githubUnanswered(r, what, unreadable, err)
 }
 
-func (s *server) githubUnanswered(r *http.Request, what string, code apicode.Code, err error) *apiError {
+func (s *server) githubUnanswered(r *http.Request, what string, code apicode.Code, err error) *core.ApiError {
 	s.logGitHubRead(r, "dispatch: GitHub did not answer a read that a result needs", code, what, err)
-	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
+	return core.Errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
 }
 
 func (s *server) logGitHubRead(r *http.Request, message string, code apicode.Code, what string, err error) {
-	name, _, _ := apirefusal.VersionPair(requestRefusalForm(r), code)
-	s.log().Warn(message, append([]any{"code", name, "operation", routeName(r.Context()), "read", what}, apirefusal.LogFields(err)...)...)
+	name, _, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), code)
+	s.Log().Warn(message, append([]any{"code", name, "operation", core.RouteName(r.Context()), "read", what}, apirefusal.LogFields(err)...)...)
 }
 
 func (s *server) jobRefusal(r *http.Request, err error) error {
 	var notThisJob *specresults.NotThisJobError
 	if errors.As(err, &notThisJob) {
-		return errorf(apicode.CheckNotThisJobs, "%s", notThisJob.Words)
+		return core.Errorf(apicode.CheckNotThisJobs, "%s", notThisJob.Words)
 	}
 	var unread *specresults.WorkflowReadError
 	if errors.As(err, &unread) {
@@ -189,19 +190,19 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
 	if !commitid.Valid(commit) {
-		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
+		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}

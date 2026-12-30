@@ -5,17 +5,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
-			"statement on the issue's documents. It carries " + issuePriorityFields +
+			"statement on the issue's documents. It carries " + core.IssuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
@@ -67,11 +68,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
 			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
-		Handler:  s.getIssueV2,
-		Resource: "issues", Kind: kindItem, Key: "{key}",
+		Handler:  (&server{Server: s}).getIssueV2,
+		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Query:       issueReadV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: issueReadV2{}},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
-		RefusalForm: RefusalProblem,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueReadV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

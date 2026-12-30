@@ -285,16 +285,15 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newSlowCreateRig(t)
+			landed := make(chan string, 2)
+			rig.deps.consumers.afterLand = func(id string) { landed <- id }
 			lost := rig.loseWhileAway(t)
 			rig.attach(t, answerDone)
 			given := rig.comeBackSlowly(t, expiryReturn{epoch: "epoch-2", confirms: true})
 			given.requireSilent(t)
 			given.called.Release()
 			rig.fake.Set(given.began.Add(rig.deps.consumers.createBound()))
-			testwait.Until(t, "the listener to give the create up", func() (string, bool) {
-				lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": rig.sessionID})
-				return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
-			})
+			testwait.Receive(t, "the listener to give the create up", landed)
 			given.judged.Release()
 			serverMakesIt := func() {
 				t.Helper()

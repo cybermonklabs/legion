@@ -26,7 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1302,8 +1303,8 @@ func (pair *v1Pair) compareBlocks(t *testing.T, name, query string, issues int, 
 		if listed := v1WholeIssues(c.base.body); listed != issues {
 			t.Errorf("UNKNOWN: %s: the base lists %d issues, want %d", read.name, listed, issues)
 		}
-		if line := v1RequestLine(t, pair.head, c.head.agent); accesslogtest.Field(line, "stream_fetches") != fetches {
-			t.Errorf("%s: the head's request line does not read stream_fetches=%s: %s", read.name, fetches, line)
+		if line := v1RequestLine(t, pair.head, c.head.agent); !logLine(accesslog.Message, "stream_fetches", fetches).holds(line) {
+			t.Errorf("%s: the head's request line does not read stream_fetches=%s: %s", read.name, fetches, line.Raw)
 		}
 	}
 }
@@ -1422,13 +1423,11 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 }
 
 func v1StreamedAnswers(p *dispatchProcess) int {
-	streamed := 0
-	for _, line := range accesslogtest.Lines(p.Output.String()) {
-		if strings.HasPrefix(accesslogtest.Field(line, "user_agent"), "v1-compare/") && accesslogtest.Field(line, "stream_fetches") != "" {
-			streamed++
-		}
-	}
-	return streamed
+	return len(p.linesMatching(logLine(accesslog.Message).where("a streamed answer to v1-compare", func(line dispatchlog.Line) bool {
+		agent, _ := line.Field("user_agent")
+		_, streamed := line.Field("stream_fetches")
+		return strings.HasPrefix(agent, "v1-compare/") && streamed
+	})))
 }
 
 func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus issuelistseed.Corpus) {
@@ -1579,7 +1578,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 
 	cutInStream := func(p *dispatchProcess, answer v1Answer) bool {
 		line := v1RequestLine(t, p, answer.agent)
-		return answer.status == http.StatusOK && answer.cut != nil && accesslogtest.Field(line, "aborted") == "true" && accesslogtest.Field(line, "stream_end") == "database"
+		return answer.status == http.StatusOK && answer.cut != nil && logLine(accesslog.Message, "aborted", "true", "stream_end", "database").holds(line)
 	}
 	inOneBlock := len(listed) < blocks.largest
 	var cuts []v1Comparison
@@ -1587,7 +1586,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		c := pair.compareList(t, read, nil)
 		if refuses := c.base.status == http.StatusInternalServerError && c.base.cut == nil; !refuses && !cutInStream(pair.base, c.base) {
 			t.Errorf("%s: the base answered %d (%v), want its 500 for the row %s or, from a base that streams the listing, a 200 cut early: %s",
-				read.name, c.base.status, c.base.cut, refused, v1RequestLine(t, pair.base, c.base.agent))
+				read.name, c.base.status, c.base.cut, refused, v1RequestLine(t, pair.base, c.base.agent).Raw)
 		}
 		if inOneBlock {
 			if c.head.status != http.StatusInternalServerError || c.head.cut != nil {
@@ -1597,7 +1596,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		}
 		if !cutInStream(pair.head, c.head) {
 			t.Errorf("%s: the head answered %d with a body that ended %v, want a 200 whose body ends early at the row %s after its first write and whose request line reads aborted=true and stream_end=database: %s",
-				read.name, c.head.status, c.head.cut, refused, v1RequestLine(t, pair.head, c.head.agent))
+				read.name, c.head.status, c.head.cut, refused, v1RequestLine(t, pair.head, c.head.agent).Raw)
 			continue
 		}
 		cuts = append(cuts, c)
@@ -1666,15 +1665,13 @@ func compareV1RefusedByRouteStatus(t *testing.T, pair *v1Pair, database *store.S
 	}
 }
 
-func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
+func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) dispatchlog.Line {
 	t.Helper()
-	return testwait.Until(t, "the request line of "+agent, func() (string, bool) {
-		for _, line := range accesslogtest.Lines(p.Output.String()) {
-			if accesslogtest.Field(line, "user_agent") == agent {
-				return line, true
-			}
+	return testwait.Until(t, "the request line of "+agent, func() (dispatchlog.Line, bool) {
+		if lines := p.linesMatching(logLine(accesslog.Message, "user_agent", agent)); len(lines) > 0 {
+			return lines[0], true
 		}
-		return "no line yet", false
+		return dispatchlog.Line{}, false
 	})
 }
 
@@ -1820,8 +1817,8 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, pro
 		if build.name == "head" {
 			fetches := blocks.fetches(len(listed))
 			line := v1RequestLine(t, pair.head, answer.agent)
-			if accesslogtest.Field(line, "stream_fetches") != strconv.Itoa(fetches) {
-				t.Fatalf("%s: want %d streamed fetches: %s", read.name, fetches, line)
+			if !logLine(accesslog.Message, "stream_fetches", strconv.Itoa(fetches)).holds(line) {
+				t.Fatalf("%s: want %d streamed fetches: %s", read.name, fetches, line.Raw)
 			}
 		}
 	}

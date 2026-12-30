@@ -5,15 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var issueChecksAtRefusal = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/issues/{key}/results"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -90,7 +91,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
-			wholeCIJobAbsentText +
+			core.WholeCIJobAbsentText +
 			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
@@ -120,7 +121,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"as workflow_dispatch, decides nothing, unless the file's workflows member names its workflow file for " +
 			"the name: then only the runs of that workflow count for the name, at every head and whatever their " +
 			"event. A skipped run counts for nothing, so it never replaces a run of its name. A run of ci-ok's " +
-			"(named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + ", or carries no " +
+			"(named ci-ok, or ci-ok (<why>)) that started at or after " + core.CiOKEvidenceEndText + ", or carries no " +
 			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: a " +
 			"check names the job or the test target that proves it, and ci-ok, which judges every job of its " +
 			"run, names neither. Within one suite, a " +
@@ -181,11 +182,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"against the check does not change it. repo is absent where the issue resolves to no repository and where " +
 			"that resolve did not answer. " +
 			"404 ISSUE_NOT_FOUND.",
-		Handler:  s.listIssueChecksV2,
-		Resource: "checks", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listIssueChecksV2,
+		Resource: "checks", Kind: core.KindCollectionForAPI,
 		Query:       issueChecksV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    documentRefusals(listRefusals(issueMissingRefusal, issueChecksAtRefusal)...),
-		RefusalForm: RefusalProblem,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals:    core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

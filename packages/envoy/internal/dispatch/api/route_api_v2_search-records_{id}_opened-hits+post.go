@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightFiltered,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightFilteredForAPI,
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +
 			"answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row " +
@@ -23,19 +24,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"the hit's 1-based position in results plus offset. The response is 201 with {search_id, rank, kind, " +
 			"id, opened_at}. A hit belongs to the caller's search, not to a project. A project-scoped credential " +
 			"can report hits from its own searches.",
-		Handler:     s.createSearchOpenedHit,
+		Handler:     (&server{Server: s}).createSearchOpenedHit,
 		GoingExempt: "the command bar's own report of a hit a person opened from a search's answer",
-		Resource:    "opened-hits", Kind: kindCollection,
-		Body:  requestBody{Kind: bodyJSON, Type: searchOpenedHitInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
-		Scope: scopeSession,
-		IDs:   &idRoute{Reason: "a search record id: the search_id one search's answer carried"},
+		Resource:    "opened-hits", Kind: core.KindCollectionForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: searchOpenedHitInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
+		Scope: core.ScopeSessionForAPI,
+		IDs:   &core.IdRoute{Reason: "a search record id: the search_id one search's answer carried"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.SearchRecordMissing, Code: apicode.SearchRecordNotFound},
 			{Condition: apicode.SearchRecordOfAnotherCaller, Code: apicode.SearchRecordNotYours},
 			{Condition: apicode.OpenedHitNotAtItsRank, Code: apicode.OpenedHitNotAtRank},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

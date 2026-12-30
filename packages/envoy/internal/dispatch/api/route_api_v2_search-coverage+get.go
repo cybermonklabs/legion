@@ -4,14 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/search-coverage", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightFiltered,
-		Read:  s.declaredRead("GET /api/v1/search/coverage"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/search-coverage", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightFilteredForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/search/coverage"),
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +
 			"with none configured; then, in total and for each kind (issue, document_block, comment_block, " +
@@ -26,17 +27,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
-		Handler:  s.searchCoverage,
-		Resource: "search-coverage", Kind: kindReport,
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).searchCoverage,
+		Resource: "search-coverage", Kind: core.KindReportForAPI,
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.SearchCoverage{},
 			NoETag: "Its oldest_lacking_seconds, in total and in each kind, is the seconds from the oldest item that " +
 				"lacks a vector to the read's now() (embedqueue's coverageReadStatement), so it moves each second " +
 				"while any item waits.",
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, searchCoverageTimedOutRefusal,
 			searchCoverageFoldBehindRefusal,
 			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

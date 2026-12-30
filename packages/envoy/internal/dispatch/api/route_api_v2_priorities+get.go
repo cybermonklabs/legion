@@ -3,13 +3,15 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/priorities", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/priorities"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+
 			"length), owner, rank (its place in the one order), state live, and when and by whom it was made, each "+
 			"beside the work that advances it (work): by_status, the open issues in each lifecycle status, claimed, "+
@@ -27,13 +29,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with "+
 			"no by_project and no by_priority: the counts the navigation rail reads through GET "+
 			"/api/v1/priorities?summary=true.", priorityFaultRows),
-		Handler:  s.listPrioritiesV2,
-		Resource: "priorities", Kind: kindCollection, Key: "{id}",
+		Handler:  (&server{Server: s}).listPrioritiesV2,
+		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
 		CrossProject: true,
 		Query:        prioritiesV2Query{},
-		Shape:        routeShape{Status: http.StatusOK, Response: prioritiesV2{}},
-		List:         listBounds{Default: defaultListLimit, Max: maxListLimit, Counts: true},
-		Refusals:     listRefusals(),
-		RefusalForm:  RefusalProblem,
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: prioritiesV2{}},
+		List:         core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI, Counts: true},
+		Refusals:     core.ListRefusals(),
+		RefusalForm:  core.RefusalProblem,
 	}
 })

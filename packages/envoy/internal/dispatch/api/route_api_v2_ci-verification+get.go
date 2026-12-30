@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/ci-verification", Caller: callerRule{Kind: callerSignedIn},
-		Read:  readNoHistory,
-		Sight: sightFiltered,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/ci-verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Read:  core.ReadNoHistory,
+		Sight: core.SightFilteredForAPI,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
 			"pull-request number and a head commit of " + commitid.Words + ". The caller's current project " +
@@ -27,15 +28,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"a record of another head or an overflowed record is 500 INTERNAL, never an absent or zero stamp. " +
 			"Read-only credentials can call this route; it writes no CI record or request and triggers no reconcile. " +
 			"Use dispatch api --path '/api/v1/ci-verification?issue=CORE-1&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.",
-		Handler:  s.getCIVerification,
-		Resource: "ci-verification", Kind: kindSingleton,
+		Handler:  (&server{Server: s}).getCIVerification,
+		Resource: "ci-verification", Kind: core.KindSingletonForAPI,
 		Query: ciVerificationQuery{},
-		Shape: routeShape{Status: http.StatusOK, Response: ciVerificationResponse{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: ciVerificationResponse{}},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.CIVerificationNotFound, Code: apicode.NotFound},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

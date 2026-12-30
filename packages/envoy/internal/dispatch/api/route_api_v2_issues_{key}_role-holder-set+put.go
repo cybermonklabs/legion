@@ -5,12 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: callerRule{Kind: callerRoleHolderDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
@@ -49,17 +50,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+
 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
 			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
-		Handler:  s.putIssueRoleHoldersV2,
-		Resource: "role-holder-set", Kind: kindSingleton,
-		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHoldersInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler:  (&server{Server: s}).putIssueRoleHoldersV2,
+		Resource: "role-holder-set", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueRoleHoldersInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

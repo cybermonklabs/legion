@@ -5,28 +5,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Caller: callerRule{Kind: callerSignedIn},
-		Sight:       sightUntilPrivate,
-		Read:        readEntry{Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/pods", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight:       core.SightUntilPrivateForAPI,
+		Read:        core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
 		Description: agentPodsDescription,
-		Handler:     s.listAgentPods,
-		Resource:    "pods", Kind: kindCollection,
+		Handler:     (&server{Server: s}).listAgentPods,
+		Resource:    "pods", Kind: core.KindCollectionForAPI,
 		Query: agentPodsQuery{},
-		List:  listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[agentPodRow]{},
+		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.Page[agentPodRow]{},
 			NoETag: "Each read answers the pods' series as Cloud Monitoring holds them within the last minute, which move " +
 				"each minute, so a tag would almost never match.",
 		},
-		Refusals: listRefusals(envoyListenerRefusals(
+		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.PodViewNotConfigured, Code: apicode.PodViewUnavailable},
 			apicode.Refusal{Condition: apicode.PodSeriesUnreadable, Code: apicode.PodViewUnavailable},
 			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

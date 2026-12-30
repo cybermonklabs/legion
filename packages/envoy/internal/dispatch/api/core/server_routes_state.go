@@ -1,0 +1,16 @@
+package core
+
+import "net/http"
+
+type ServerRouteState struct {
+	ResultsRefusal string              `json:"-" dispatch:"private"`
+	DeploysRefusal string              `json:"-" dispatch:"private"`
+	ApproveRefusal string              `json:"-" dispatch:"private"`
+	BrokerRoutes   map[string]bool     `json:"-" dispatch:"private"`
+	RouteIndex     []RouteIndexEntry   `json:"-" dispatch:"private"`
+	RouteIndexV2   []RouteIndexV2Entry `json:"-" dispatch:"private"`
+
+	OpenAPIV2Handler http.HandlerFunc `json:"-" dispatch:"private"`
+	ReferenceReads   *http.ServeMux   `json:"-" dispatch:"private"`
+	RouteRegistries  RouteRegistries  `json:"-" dispatch:"private"`
+}

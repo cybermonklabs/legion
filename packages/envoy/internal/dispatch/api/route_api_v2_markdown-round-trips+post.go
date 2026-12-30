@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightDeployment,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
 		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
 			"as its content: the checks, the parse and the render an upload of a markdown document makes of the text "+
 			"alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer "+
@@ -39,15 +40,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past %d "+
 			"bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that "+
 			"none of these refuses is answered with the empty markdown.",
-			contracts.TextRefusalHeader, textRefusalMark, markdownRoundTripLimit),
-		Handler:  s.postMarkdownRoundTripV2,
-		Resource: "markdown-round-trips", Kind: kindComputation,
-		Body:      requestBody{Kind: bodyJSON, Type: markdownRoundTripInput{}, TextChecked: true},
-		Shape:     routeShape{Status: http.StatusOK, Response: markdownRoundTripResponse{}},
-		Scope:     scopeNoWrite,
-		BodyLimit: markdownRoundTripBodyLimit,
-		Refusals: markdownWriteRefusals(undeclaredKeyRefusal,
+			contracts.TextRefusalHeader, core.TextRefusalMark, core.MarkdownRoundTripLimit),
+		Handler:  (&server{Server: s}).postMarkdownRoundTripV2,
+		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI,
+		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
+		Scope:     core.ScopeNoWriteForAPI,
+		BodyLimit: core.MarkdownRoundTripBodyLimit,
+		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

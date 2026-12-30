@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/comments/{id}/body", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "Read a comment's body, the singleton under the comment that the dashboard editor reads and saves: " +
 			"id, the comment's id; body, the text it stores; " +
 			"indexed, whether its blocks are indexed from that body (false, with no blocks, while the comment is owed a " +
@@ -27,11 +28,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more " +
 			"do). 404 COMMENT_NOT_FOUND for an id no comment has. A process of a build that has no body route " +
 			"answers this method 404 NO_ROUTE.",
-		Handler:  s.getCommentBodyV2,
-		Resource: "body", Kind: kindSingleton,
-		Shape:       routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
+		Handler:  (&server{Server: s}).getCommentBodyV2,
+		Resource: "body", Kind: core.KindSingletonForAPI,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		IDs:         v2CommentIDs(),
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
-		RefusalForm: RefusalProblem,
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

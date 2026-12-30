@@ -5,20 +5,21 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report-returns/{receipt}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report-returns/{receipt}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Return an accepted receipt as the issue's own proven daemon. Send a nonblank reason. The receipt stays readable, " +
 			"and its launch can submit a correction only if still current. Repeating the same return is safe; it does not change the reason.",
-		Handler: s.putRunReportReturn, Resource: "report-returns", Kind: kindItem, Key: "{run}/{receipt}",
-		Body: requestBody{Kind: bodyJSON, Type: runReportReturnInput{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal,
+		Handler: (&server{Server: s}).putRunReportReturn, Resource: "report-returns", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: runReportReturnInput{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-report",
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

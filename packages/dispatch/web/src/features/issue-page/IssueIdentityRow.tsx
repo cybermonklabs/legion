@@ -1,11 +1,11 @@
+import { PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { PageShellNavigationButton } from "../shell/shell-navigation";
+import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { PageButton } from "./PageButton";
@@ -26,7 +26,9 @@ export function IssueIdentityRow({
   const details = useMarginDrawer();
   return (
     <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-      <PageShellNavigationButton className={pageHeaderControl} />
+      <PaletteScope name="page">
+        <ShellNavigationButton variant="secondary-small" />
+      </PaletteScope>
       <div
         className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >

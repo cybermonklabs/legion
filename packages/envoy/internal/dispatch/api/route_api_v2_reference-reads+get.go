@@ -6,13 +6,14 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightFiltered,
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfMemberReads,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightFilteredForAPI,
+		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfMemberReadsForAPI,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},
 		Description: fmt.Sprintf("The single reads of many records in one request, each answered as its own route "+
@@ -28,17 +29,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"read runs. A request that names no read at all is 400 INVALID_QUERY, and one that names more than %d is "+
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
-			referenceTargetsMax, strings.Join(referenceReadRoutes, ", "), referenceReadsAtOnce,
-			referenceTargetsMax, referenceTargetsMax, referenceTargetsMax) + " " + asOfMemberReadsDescription,
-		Handler:  s.listReferenceReads,
-		Resource: "reference-reads", Kind: kindCollection,
+			core.ReferenceTargetsMax, strings.Join(referenceReadRoutes, ", "), referenceReadsAtOnce,
+			core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
+		Handler:  (&server{Server: s}).listReferenceReads,
+		Resource: "reference-reads", Kind: core.KindCollectionForAPI,
 		Query: referenceReadsQuery{},
-		List:  listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape: routeShape{Status: http.StatusOK, Response: page[referenceRead]{}},
-		Refusals: listRefusals(
+		List:  core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRead]{}},
+		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
-			valuePastBoundRefusal,
+			core.ValuePastBoundRefusal,
 		),
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

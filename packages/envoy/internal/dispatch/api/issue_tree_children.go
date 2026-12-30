@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +19,7 @@ import (
 )
 
 func treeProjectScope(r *http.Request) string {
-	viewer, _ := viewerFrom(r.Context())
+	viewer, _ := core.ViewerFrom(r.Context())
 	return string(access.VisibilityArgument(viewer))
 }
 
@@ -45,10 +46,10 @@ var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.p
 func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked treeQuery) {
 	answer, err := s.issueChildBranch(r, who, key, asked)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, asked treeQuery) (displaymodel.IssueTreeRead, error) {
@@ -57,17 +58,17 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 	if branch == "" {
 		branch = key
 	}
-	viewer, _ := viewerFrom(ctx)
+	viewer, _ := core.ViewerFrom(ctx)
 	project := access.VisibilityArgument(viewer)
 	reader := refs.VisibilityArg(who)
 	after := ""
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || !c.matchesBranch(branch) || c.SourceArtifact != "" {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "cursor does not match this branch: read its first page again")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "cursor does not match this branch: read its first page again")
 		}
 		after = c.Source
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -78,7 +79,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, fmt.Errorf("read the visible children of an issue: %w", err)
 	}
 	if !admitted {
-		return displaymodel.IssueTreeRead{}, errorf(apicode.NotFound, "no visible branch of this issue")
+		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.NotFound, "no visible branch of this issue")
 	}
 	rows, err := tx.Query(ctx, treeIssueChildrenStatement, branch, reader, project, after)
 	if err != nil {
@@ -168,7 +169,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 			return result, nil
 		}
 		if len(result.Nodes) <= 1 {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
 		}
 		result.Nodes = result.Nodes[:len(result.Nodes)-1]
 	}

@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Caller: callerRule{Kind: callerProvenSession}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Caller: core.CallerRule{Kind: core.CallerProvenSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Use this route to approve a child's spec or test plan as the architect of its parent issue. " +
 			"Use it only when both issues belong to the same project. " +
 			"You can approve requirements that only divide work already approved for the parent. " +
@@ -37,17 +38,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"A parent approval leaves any open request for a person's approval unchanged. " +
 			"Use dispatch request-approval on the child issue to ask the person to approve that version. " +
 			"You can request a person's approval even after the parent approves.",
-		Handler: s.recordParentApproval, Resource: "parent-approvals", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: parentApprovalInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: parentApprovalResponse{},
-			Also:     []routeAnswer{{Status: http.StatusOK, Body: parentApprovalResponse{}}},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler: (&server{Server: s}).recordParentApproval, Resource: "parent-approvals", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: parentApprovalInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: parentApprovalResponse{},
+			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: parentApprovalResponse{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, specFormBrokenRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.SpecFormBrokenRefusal,
 			{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

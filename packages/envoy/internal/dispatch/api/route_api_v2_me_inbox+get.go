@@ -5,14 +5,15 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts " +
@@ -32,10 +33,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"gives the time of the answer. as_of reads " +
 			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
 			meInboxAtACut,
-		Handler:  s.listMyInboxV2,
-		Resource: "inbox", Kind: kindReport,
+		Handler:  (&server{Server: s}).listMyInboxV2,
+		Resource: "inbox", Kind: core.KindReportForAPI,
 		Query: meInboxQuery{},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: meInbox{},
 		},
 		AbsentFields: slices.Concat([]asof.AbsentField{
@@ -50,11 +51,11 @@ var _ = declareRow(func(s *server) routeRow {
 		}, asof.AskFields("/items/*/ask"), asof.RouteReachFields("/items/*/ask/thread"), asof.CommentFields("/items/*/ask/thread/replies/*"),
 			asof.DocumentFields("/items/*/ask/approval_gate/*")),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, assigneeNotSignedInRefusal,
+			core.UndeclaredKeyRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
 			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })
 

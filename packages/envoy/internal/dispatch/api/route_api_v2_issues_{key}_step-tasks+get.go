@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/issues/{key}/steps"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The tasks of the issue's workflow and the runs of their steps, one task an item. " +
 			"The tasks of the issue's newest plan come first, in the plan's order, " +
 			"whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes " +
@@ -26,11 +27,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			"A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Handler:  s.listIssueStepTasksV2,
-		Resource: "step-tasks", Kind: kindCollection, Key: "{task}",
+		Handler:  (&server{Server: s}).listIssueStepTasksV2,
+		Resource: "step-tasks", Kind: core.KindCollectionForAPI, Key: "{task}",
 		Query:       issueStepTasksV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[model.StepTask]{}},
-		Refusals:    listRefusals(issueMissingRefusal),
-		RefusalForm: RefusalProblem,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
+		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

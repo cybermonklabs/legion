@@ -4,26 +4,27 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/comments/{id}/history"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/comments/{id}/history"),
 		Description: "Every body an edit or a delete of this comment replaced, each with the actor that replaced it " +
 			"and the time, beside the comment's own deleted_at and deleted_by, null on " +
 			"a comment that stands. Read by whoever reads the comment, which is any authenticated caller. A comment " +
 			"nobody edited or deleted answers no item; a delete writes an item of its own, so a comment deleted with no " +
 			"edit lists one, and a deleted comment answers every body empty. " +
 			postCorrectionsText + " 404 COMMENT_NOT_FOUND for an id no comment has.",
-		Handler:  s.listCommentCorrectionsV2,
-		Resource: "corrections", Kind: kindLog, Position: correctionPosition,
+		Handler:  (&server{Server: s}).listCommentCorrectionsV2,
+		Resource: "corrections", Kind: core.KindLogForAPI, Position: correctionPosition,
 		Query:       postCorrectionsV2Query{},
-		List:        listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:       routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		List:        core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:         v2CommentIDs(),
-		Refusals:    listRefusals(positionRefusal, commentMissingRefusal),
-		RefusalForm: RefusalProblem,
+		Refusals:    core.ListRefusals(core.PositionRefusal, commentMissingRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

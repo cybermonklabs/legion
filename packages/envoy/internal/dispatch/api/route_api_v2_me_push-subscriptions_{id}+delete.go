@@ -4,23 +4,24 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: callerRule{Kind: callerBrowserSignIn},
-		Sight:       sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Caller: core.CallerRule{Kind: core.CallerBrowserSignInForAPI},
+		Sight:       core.SightOwnForAPI,
 		Description: "Turn off push for this browser's subscription. The id is the endpoint's base64url SHA-256 digest. Another person's subscription is treated as not found.",
-		Handler:     s.deletePushSubscription,
-		Resource:    "push-subscriptions", Kind: kindItem, Key: "{id}",
-		Shape:       routeShape{Status: http.StatusNoContent},
-		Scope:       scopeSession,
+		Handler:     (&server{Server: s}).deletePushSubscription,
+		Resource:    "push-subscriptions", Kind: core.KindItemForAPI, Key: "{id}",
+		Shape:       core.RouteShape{Status: http.StatusNoContent},
+		Scope:       core.ScopeSessionForAPI,
 		GoingExempt: goingWritePushDevice,
-		IDs:         &idRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID"},
+		IDs:         &core.IdRoute{Reason: "the whole SHA-256 digest of the endpoint, not a stored record's UUID"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.PushSubscriptionMissing, Code: apicode.PushSubscriptionNotFound},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

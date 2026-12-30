@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"net/http"
 	"slices"
 	"time"
@@ -13,53 +13,47 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type userIssueState struct {
-	Pinned      bool     `json:"pinned"`
-	LastReadSeq int      `json:"last_read_seq"`
-	Dismissed   []string `json:"dismissed"`
-	Seq         int64    `json:"seq"`
-}
-
-type userState map[string]userIssueState
+type userState map[string]core.UserIssueState
 
 func (s *server) getUserState(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select issue_key, pinned, last_read_seq, dismissed, seq
 		from user_issue_state where login = $1 order by issue_key
 	`, actor.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer rows.Close()
 	state := userState{}
 	for rows.Next() {
 		var key string
-		var value userIssueState
+		var value core.UserIssueState
 		var dismissed []byte
 		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &dismissed, &value.Seq); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := json.Unmarshal(dismissed, &value.Dismissed); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		state[key] = value
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, state)
+	core.WriteJSON(w, http.StatusOK, state)
 }
 
 type userIssueStateInput struct {
@@ -71,88 +65,88 @@ type userIssueStateInput struct {
 }
 
 type userStateStaleError struct {
-	Code  string         `json:"code"`
-	Error string         `json:"error"`
-	State userIssueState `json:"state"`
+	Code  string              `json:"code"`
+	Error string              `json:"error"`
+	State core.UserIssueState `json:"state"`
 }
 
 func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	var input userIssueStateInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.Dismissed != nil {
-		warnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
+		core.WarnOfALoneCR(r, "dismissed", (*input.Dismissed)...)
 	}
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
-		writeBody(w, r, apicode.StateStale, 0, func(name string) any {
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
 			return userStateStaleError{Code: name, Error: stale.Error(), State: stale.state}
 		})
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, value)
+	core.WriteJSON(w, http.StatusOK, value)
 }
 
 func lastReadSeqRefusal(seq *int) error {
-	if seq != nil && (*seq < 0 || !fitsIntegerColumn(*seq)) {
-		return errorf(apicode.InvalidState, "last_read_seq must be from 0 to %d", maxIntegerColumn)
+	if seq != nil && (*seq < 0 || !core.FitsIntegerColumn(*seq)) {
+		return core.Errorf(apicode.InvalidState, "last_read_seq must be from 0 to %d", core.MaxIntegerColumn)
 	}
 	return nil
 }
 
 type userStateStale struct {
-	state userIssueState
+	state core.UserIssueState
 }
 
 func (stale *userStateStale) Error() string { return "user state was updated by another write" }
 
-func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (userIssueState, error) {
-	tx, err := s.begin(ctx)
+func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, error) {
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		return userIssueState{}, err
+		return core.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
 	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
 	if err != nil {
-		return userIssueState{}, err
+		return core.UserIssueState{}, err
 	}
-	if event, err = s.appendEvent(ctx, tx, event); err != nil {
-		return userIssueState{}, err
+	if event, err = s.AppendEvent(ctx, tx, event); err != nil {
+		return core.UserIssueState{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return userIssueState{}, err
+		return core.UserIssueState{}, err
 	}
-	s.publish(ctx, event)
+	s.Publish(ctx, event)
 	return value, nil
 }
 
-func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
+func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, model.Event, error) {
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, errorf(apicode.NotFound, "issue %s not found", key)
+			return core.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 		}
-		return userIssueState{}, model.Event{}, err
+		return core.UserIssueState{}, model.Event{}, err
 	}
-	value := userIssueState{Dismissed: []string{}}
+	value := core.UserIssueState{Dismissed: []string{}}
 	var encodedDismissed []byte
 	err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
 		select pinned, last_read_seq, dismissed, seq
@@ -161,14 +155,14 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return userIssueState{}, model.Event{}, err
+		return core.UserIssueState{}, model.Event{}, err
 	default:
 		if err := json.Unmarshal(encodedDismissed, &value.Dismissed); err != nil {
-			return userIssueState{}, model.Event{}, err
+			return core.UserIssueState{}, model.Event{}, err
 		}
 	}
 	if input.Seq != nil && *input.Seq <= value.Seq {
-		return userIssueState{}, model.Event{}, &userStateStale{state: value}
+		return core.UserIssueState{}, model.Event{}, &userStateStale{state: value}
 	}
 	previous := value
 	if input.Pinned != nil {
@@ -183,9 +177,9 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if input.Seq != nil {
 		value.Seq = *input.Seq
 	}
-	encodedDismissed, err = encodeJSON(value.Dismissed)
+	encodedDismissed, err = core.EncodeJSON(value.Dismissed)
 	if err != nil {
-		return userIssueState{}, model.Event{}, err
+		return core.UserIssueState{}, model.Event{}, err
 	}
 	changed := []string{}
 	if previous.Pinned != value.Pinned {
@@ -204,75 +198,26 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
 			dismissed = excluded.dismissed, seq = excluded.seq
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
-		return userIssueState{}, model.Event{}, err
+		return core.UserIssueState{}, model.Event{}, err
 	}
-	return value, projectOwner(project).event(
+	return value, core.ProjectOwner(project).Event(
 		"user_state.updated", actor, map[string]any{"login": actor.ID, "state": value, "changed": changed},
 	), nil
 }
 
-type userAgentState struct {
-	ClearedBefore *string `json:"cleared_before,omitempty"`
-	ReadThrough   *string `json:"read_through,omitempty"`
-	UnreadReplies int     `json:"unread_replies"`
-	PinnedAt      *string `json:"pinned_at,omitempty"`
-}
-
-type userAgentStates map[string]userAgentState
-
 const agentStateCutoffSkew = time.Minute
 
-const userAgentStatesQuery = `
-	with recursive` + unreadDirectRepliesCTE + `,
-	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
-	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
-	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	order by 1
-`
-
-func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := userAgentStates{}
-	for rows.Next() {
-		var session string
-		var clearedBefore, readThrough, pinnedAt *time.Time
-		var state userAgentState
-		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
-			return nil, err
-		}
-		state.ClearedBefore = timestampPtr(clearedBefore)
-		state.ReadThrough = timestampPtr(readThrough)
-		state.PinnedAt = timestampPtr(pinnedAt)
-		states[session] = state
-	}
-	return states, rows.Err()
-}
-
 func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	states, err := s.loadUserAgentStates(r.Context(), actor.ID, nil)
+	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, states)
+	core.WriteJSON(w, http.StatusOK, states)
 }
 
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
@@ -281,10 +226,10 @@ func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Tim
 	}
 	parsed, err := time.Parse(time.RFC3339, *value)
 	if err != nil {
-		return nil, errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
+		return nil, core.Errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
 	}
 	if parsed.After(now.Add(agentStateCutoffSkew)) {
-		return nil, errorf(apicode.InvalidState, "%s must not be in the future", name)
+		return nil, core.Errorf(apicode.InvalidState, "%s must not be in the future", name)
 	}
 	return &parsed, nil
 }
@@ -305,58 +250,58 @@ func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 }
 
 func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input userAgentStateInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	write, err := parseUserAgentStateInput(s.clock().Now(), r.PathValue("session_id"), input)
+	write, err := parseUserAgentStateInput(s.Clock().Now(), r.PathValue("session_id"), input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	state, err := s.writeUserAgentState(r.Context(), actor, r.PathValue("session_id"), write)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, state)
+	core.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
-	tx, err := s.begin(ctx)
+func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		return userAgentState{}, err
+		return core.UserAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksAlone); err != nil {
-		return userAgentState{}, err
+	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone); err != nil {
+		return core.UserAgentState{}, err
 	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
-		return userAgentState{}, err
+		return core.UserAgentState{}, err
 	}
 	if !announce {
 		if err := tx.Rollback(ctx); err != nil {
-			return userAgentState{}, err
+			return core.UserAgentState{}, err
 		}
 	} else {
-		event, err := s.appendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
+		event, err := s.AppendEvent(ctx, tx, userAgentStateEvent(actor, sessionID))
 		if err != nil {
-			return userAgentState{}, err
+			return core.UserAgentState{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return userAgentState{}, err
+			return core.UserAgentState{}, err
 		}
-		s.publish(ctx, event)
+		s.Publish(ctx, event)
 	}
-	states, err := s.loadUserAgentStates(ctx, actor.ID, &sessionID)
+	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
 	if err != nil {
-		return userAgentState{}, err
+		return core.UserAgentState{}, err
 	}
 	return states[sessionID], nil
 }
@@ -369,7 +314,7 @@ type userAgentStateWrite struct {
 
 func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentStateInput) (userAgentStateWrite, error) {
 	if input.ClearedBefore == nil && input.ReadThrough == nil && len(input.ReadReplies) == 0 && input.Pinned == nil {
-		return userAgentStateWrite{}, errorf(apicode.InvalidState,
+		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
 	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
@@ -384,14 +329,14 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	for _, id := range input.ReadReplies {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
-			return userAgentStateWrite{}, errorf(apicode.InvalidState,
+			return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 				"read_replies: %q is not a message id", id)
 		}
 		readReplies = append(readReplies, parsed.String())
 	}
 	slices.Sort(readReplies)
 	if _, err := model.ParseRoute("session:" + sessionID); err != nil {
-		return userAgentStateWrite{}, errorf(apicode.InvalidState,
+		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"session id %q is not one Dispatch can route", sessionID)
 	}
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
@@ -444,7 +389,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			limit 1
 		`, readReplies, sessionID).Scan(&foreign)
 		if err == nil {
-			return false, errorf(apicode.InvalidState,
+			return false, core.Errorf(apicode.InvalidState,
 				"read_replies: %s is not a message session %s wrote", foreign, sessionID)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -475,28 +420,6 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	return announce, nil
-}
-
-type personMarksLock int
-
-const (
-	marksAlone personMarksLock = iota
-	marksBesideTheInbox
-)
-
-const personMarksLockNamespace int32 = 0x4D41524B
-
-func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	var err error
-	if mode == marksBesideTheInbox {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	} else {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
-	}
-	if err != nil {
-		return fmt.Errorf("take the person's marks lock: %w", err)
-	}
-	return nil
 }
 
 const pruneAgentReplies = `

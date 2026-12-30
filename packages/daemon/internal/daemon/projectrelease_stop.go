@@ -473,6 +473,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return leaves, nil
 	}
 	slices.Sort(keys)
+	acceptanceArchitects := map[claim.Token]record.Issue{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -500,6 +501,9 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					return err
 				}
 				leaves[c.Token] = left
+				if !left && record.HeldAcceptanceArchitect(issue, c.Role) {
+					acceptanceArchitects[c.Token] = issue
+				}
 			default:
 				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
 				if err != nil {
@@ -511,6 +515,13 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
+	}
+	for token, issue := range acceptanceArchitects {
+		active, err := acceptanceArchitectInWorkflow(ctx, r.dispatch, issue)
+		if err != nil {
+			return nil, err
+		}
+		leaves[token] = !active
 	}
 	return leaves, nil
 }

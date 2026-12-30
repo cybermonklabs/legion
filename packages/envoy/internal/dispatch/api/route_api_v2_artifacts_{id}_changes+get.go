@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/changes"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/changes"),
 		Description: "What changed between two stored versions of one document, version_from=<n>&version_to=<m>: " +
 			artifactChangesText + " version_from and version_to are both required, each a version number from 1 to " +
 			"2147483647 (the largest version number the store holds), and version_from below version_to (400 " +
@@ -22,20 +23,20 @@ var _ = declareRow(func(s *server) routeRow {
 			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured " +
 			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text. A version " +
 			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT.",
-		Handler:  s.getArtifactChangesV2,
-		Resource: "changes", Kind: kindReport,
+		Handler:  (&server{Server: s}).getArtifactChangesV2,
+		Resource: "changes", Kind: core.KindReportForAPI,
 		Query: artifactChangesV2Query{},
-		Shape: routeShape{Status: http.StatusOK, Response: artifactChanges{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: artifactChanges{}},
 		IDs:   v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
-			documentNewerContentRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.DocumentNewerContentRefusal,
 			{Condition: apicode.QueryVersionMissing, Code: apicode.NotFound},
 			{Condition: apicode.QueryVersionStoresFile, Code: apicode.NotDocument},
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

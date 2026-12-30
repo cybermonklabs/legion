@@ -1094,6 +1094,9 @@ What each part is for:
   implementer, the tester and the reviewer. `hooks: []` runs none.
 - **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
+- **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
+  Give it a command such as `cat /path/to/key`.
+  Claude Code runs the helper when it needs to refresh the credential.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
@@ -1368,10 +1371,10 @@ What each part is for:
   fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no redistribution.
   Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
   and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
-  or does not verify fails that launch, and the pod needs to reach the npm registry. Give that
-  role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
-  and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
-  `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
+  or does not verify fails that launch, and the pod needs to reach the npm registry.
+  Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
+  Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+  See `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md`.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 

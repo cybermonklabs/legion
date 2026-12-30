@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/members/{email}", Caller: callerRule{Kind: callerAdminApprove},
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/members/{email}", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI},
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Make the person {email} a full or a restricted member, as an administrator (DISPATCH_ADMINS) signed in " +
 			"as themselves; an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any " +
 			"other caller. A restricted member sees only the projects whose lists name them. member_kind restricted is " +
@@ -19,16 +20,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"group is not made restricted: 409 MEMBER_OWNS, naming each such project the administrator sees. An email " +
 			"nobody has signed in with is 404 MEMBER_NOT_FOUND, and an email that names nobody or another kind 400 " +
 			"MEMBER_INPUT. Answers the person as the write left them.",
-		Handler:     s.putMember,
-		GoingExempt: goingWriteProjectAccess,
-		Body:        requestBody{Kind: bodyJSON, Type: memberInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: model.Member{}},
-		Scope:       scopeDeployment,
-		Resource:    "members", Kind: kindItem, Key: "{email}",
+		Handler:     (&server{Server: s}).putMember,
+		GoingExempt: core.GoingWriteProjectAccess,
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: memberInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		Resource:    "members", Kind: core.KindItemForAPI, Key: "{email}",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
+			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +
@@ -17,12 +19,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 " +
 			"NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record " +
 			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
-		Handler:  s.dryRunIssueResultV2,
-		Resource: "dry-run", Kind: kindComputation,
-		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler:  (&server{Server: s}).dryRunIssueResultV2,
+		Resource: "dry-run", Kind: core.KindComputationForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(),
-		RefusalForm: RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

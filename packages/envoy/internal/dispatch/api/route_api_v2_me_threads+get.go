@@ -4,15 +4,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPositionOutsideDismissed, Code: apicode.InvalidQuery}
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/threads", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/me/replies"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
@@ -45,15 +46,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question.",
-		Handler:  s.listMyThreadsV2,
-		Resource: "threads", Kind: kindLog, Position: dismissedPosition,
+		Handler:  (&server{Server: s}).listMyThreadsV2,
+		Resource: "threads", Kind: core.KindLogForAPI, Position: dismissedPosition,
 		Query: myThreadsV2Query{},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: myThreadsV2{},
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals:    listRefusals(positionRefusal, myThreadsPositionRefusal),
-		RefusalForm: RefusalProblem,
+		Refusals:    core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
