@@ -863,7 +863,7 @@ type outcome struct {
 // at a recipient read that failed owes model.OwedAnySession beside its list, the sessions that read
 // would name, as planChains holds the owner's later events from every session key it does not name.
 // An event the outbox cannot read or publish - its row did not scan, its list holds a null, or its
-// actor or payload does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
+// actor does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
 // Whether the record writes the answer is the outcome's owedKnown, never whether the answer is nil.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}
@@ -1586,6 +1586,9 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		return *event.IssueKey, true, false
 	case "issue.updated":
+		if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+			return *event.IssueKey, true, false
+		}
 		changed := payloadStrings(event.Payload, "changed")
 		if !slices.Contains(changed, "status") && !slices.Contains(changed, "blocked_by") {
 			return "", false, false
@@ -1842,6 +1845,15 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}}
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		for _, subject := range ownerSubjects(event, item.item) {
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
+	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded && event.Type != model.ControllerFeedEventType {
+		return d, nil
+	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
@@ -1851,12 +1863,6 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	d.intentTargets = intentTargetsOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
 		d.commentID = payloadString(event.Payload, "id")
-	}
-	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
-		for _, subject := range ownerSubjects(event, item.item) {
-			d.add(subject, "publish owner topic", subject)
-		}
 	}
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and whose place no later attempt has, BEFORE any other copy of the event so
@@ -2481,14 +2487,9 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType {
-		sourceType := payloadString(event.Payload, "event_type")
-		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
-			sourceType = payload.EventType
-		}
-		if sourceType == model.ControllerFeedEventType {
-			return nil
-		}
+	if event.Type == model.RoleUndeliveredEventType &&
+		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
@@ -2496,17 +2497,32 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-func topicPayload(payload any) (any, error) {
-	const key = "thread_logins"
-	if fields, object := payload.(map[string]any); object {
-		if _, present := fields[key]; !present {
-			return payload, nil
+var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+
+func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+	for _, name := range unpublishedFields {
+		if _, held := fields[name]; !held {
+			continue
 		}
-		kept := maps.Clone(fields)
-		delete(kept, key)
-		return kept, nil
+		if !changed {
+			kept, changed = maps.Clone(fields), true
+		}
+		delete(kept, name)
+	}
+	return kept, changed
+}
+
+func topicPayload(payload any) (any, error) {
+	if fields, object := payload.(map[string]any); object {
+		if kept, changed := withoutUnpublished(fields); changed {
+			return kept, nil
+		}
+		return payload, nil
 	}
 	raw, encoded := payload.(json.RawMessage)
+	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
+		raw, encoded = stored.StoredJSON(), true
+	}
 	if !encoded {
 		var err error
 		raw, err = json.Marshal(payload)
@@ -2522,11 +2538,10 @@ func topicPayload(payload any) (any, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if _, present := fields[key]; !present {
-		return payload, nil
+	if kept, changed := withoutUnpublished(fields); changed {
+		return kept, nil
 	}
-	delete(fields, key)
-	return fields, nil
+	return payload, nil
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -2546,13 +2561,14 @@ func topicPayload(payload any) (any, error) {
 // (decidePostIntentCopy).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
+	if record != nil {
+		carried.IssueKey, carried.Project = &record.key, record.project
+	}
+	summary := payloadSummary(carried, slug)
 	var err error
 	carried.Payload, err = topicPayload(event.Payload)
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
-	}
-	if record != nil {
-		carried.IssueKey, carried.Project = &record.key, record.project
 	}
 	payload, err := json.Marshal(struct {
 		model.Event
@@ -2587,7 +2603,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		Topic:          topic,
 		DedupeKey:      eventID,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(carried, slug),
+		PayloadSummary: summary,
 		Payload:        string(payload),
 		TraceID:        eventID,
 	}
@@ -2644,7 +2660,9 @@ func payloadSummary(event model.Event, slug string) string {
 		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
 	}
 	detail := ""
+	_, undecoded := event.Payload.(model.UndecodedEventPayload)
 	switch {
+	case undecoded:
 	case event.Type == "ask.answered":
 		// The answer, not the question: it is the first thing the asker should read.
 		detail = text.HeadRunes(askAnswerText(event.Payload), 120)
