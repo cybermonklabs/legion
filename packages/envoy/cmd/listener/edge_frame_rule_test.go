@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -325,6 +326,30 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		requireWithheld(t, rig, 5)
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{own}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only the message to the session on %s", published, own)
+		}
+	})
+
+	t.Run("a direct message of no project whose text is left out", func(t *testing.T) {
+		rig := newScopeRig(t)
+		client, _ := registerScopeSession(t, rig, payloadSession)
+		own := contracts.LegacyAgentSubject(payloadSession)
+		body := strings.Repeat("a", model.StandInFieldBytes)
+		for name, whole := range map[string][]byte{
+			"a message": sent(t, apiEvent("", "message.created", message("", body, "session:"+payloadSession)), map[string]any{"attempt": 1, "mode": "steer"}, messageID+":steer", ""),
+			"a post":    directPost(t, payloadSet("body", body)),
+		} {
+			small := formsEnvelope(t, smallCopy(t, whole))
+			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, small)); err != nil {
+				t.Fatalf("store %s: %v", name, err)
+			}
+			after := storeScopeEvent(t, rig, own, "")
+			frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
+			if frames[0].item.EventID != small.EventID {
+				t.Fatalf("%s: the socket's next frame is %s, want %s: the small copy, stored before %s, never reached it", name, frames[0].item.EventID, small.EventID, after.EventID)
+			}
+			if frames = takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t)); frames[0].item.EventID != after.EventID {
+				t.Fatalf("%s: the frame after the small copy is %s, want %s", name, frames[0].item.EventID, after.EventID)
+			}
 		}
 	})
 
