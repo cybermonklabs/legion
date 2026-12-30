@@ -149,6 +149,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-plan-turns.e2e.ts",
             "e2e/going-plan-carry.e2e.ts",
             "e2e/going-plan-choices.e2e.ts",
+            "e2e/going-plan-edits.e2e.ts",
             "e2e/going-plan-reopen.e2e.ts",
             "e2e/going-bar-phone.e2e.ts",
             "e2e/going-plan-wait.e2e.ts",
