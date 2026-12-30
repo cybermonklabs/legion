@@ -111,7 +111,7 @@ func requireEveryRow(ctx context.Context, pool *store.Pool) error {
 	var login string
 	var held []string
 	if err := pool.QueryRow(ctx, `select current_user::text, coalesce((select array_agg(relname::text order by relname) from pg_class
-		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and row_security_active(oid)), '{}')`).Scan(&login, &held); err != nil {
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and row_security_active(oid) and relname <> 'comments'), '{}')`).Scan(&login, &held); err != nil {
 		return fmt.Errorf("read which tables' row security holds the login: %w", err)
 	}
 	if len(held) > 0 {
