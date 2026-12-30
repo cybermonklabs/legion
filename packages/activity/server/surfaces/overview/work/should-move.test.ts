@@ -8,7 +8,7 @@ import { checkinMigrations } from "../checkin";
 import { routes } from "../index";
 import { shouldMovePageSchema, workSchema } from "./contract";
 import { workMigrations, workRefresh } from "./index";
-import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
+import { workCommentsSql, workLivesKeyedSql, workLivesSql, workSnapshotsSql } from "./source";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:00Z");
@@ -94,7 +94,7 @@ const onTheCard = ["TEST-15", "TEST-2", "TEST-10", "TEST-12", "TEST-4", "TEST-3"
 async function overview(snapshots: Snapshot[]) {
   const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
   const store: StoreReader = async function* (sql, params, decode) {
-    if (sql === workLivesSql || sql === workCommentsSql) return;
+    if (sql === workLivesSql || sql === workLivesKeyedSql || sql === workCommentsSql) return;
     if (sql !== workSnapshotsSql) throw new Error("Unrecognized work source query.");
     for (const row of snapshots)
       if (row.at <= Number(params.to) && row.observedAt <= Number(params.observedAt))
@@ -104,7 +104,12 @@ async function overview(snapshots: Snapshot[]) {
     const result = await step.prepare(
       { from, to, observedAt, previous: null },
       AbortSignal.timeout(1_000),
-      { db: model.db, last: null, budgetEndsAt: Date.now() + 1_000 }
+      {
+        db: model.db,
+        generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+        last: null,
+        budgetEndsAt: Date.now() + 1_000,
+      }
     );
     const write = typeof result === "function" ? result : result.write;
     model.db.transaction(() => write(model.db, "sample"))();

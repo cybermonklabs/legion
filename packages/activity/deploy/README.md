@@ -10,17 +10,15 @@ The preview runs a built artifact of one pushed commit as a systemd user service
 | `/dev/shm/legion-activity-preview` | `read-model.sqlite` and its WAL, `tmp/` (SQLite temporary files), and a link `change-effect-mirrors` to `$state/change-effect-mirrors` | memory: kept by a restart and a rollback, lost by a reboot |
 | `$config` = `${XDG_CONFIG_HOME:-$HOME/.config}/legion-activity-preview` (systemd `%E`) | `preview.env`, the private settings, mode `0600` | persistent disk, never in a repository |
 
-The read model is in memory because a read of pages that are not in memory took 8-20 s against the 4 s request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account: logind removes an account's `/dev/shm` files when its last session ends without lingering.
+The read model stays in memory because a read from cold disk can exceed the request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account. Without lingering, logind removes the account's `/dev/shm` files when its last session ends.
 
-Measured on the preview host on 2026-12-25 with production data, the Timeline and Ask head, and the default 192-hour window:
+Measure peak memory during a first build with the intended retention window and read worker count. Allow room for the read model, its write-ahead log, SQLite temporary files, the service and its workers. Allow for the larger SQLite page cache the writer uses during a publish. The slice has no memory limit.
 
-- memory directory at rest: 2.75 GB (the read model; its write-ahead log is empty after a publish).
-- slice memory: 9.55 GB peak during the first build (the service, the writer, three read workers and the memory directory, with the write-ahead log at 2.6 GB before the commit); 5.6 GB at rest. The slice sets no memory limit, only no swap, so size the host for at least 10 GB free for it.
-- read model build after a reboot (empty memory directory to the first published generation): 14 min 52 s at a host load of about 1,000; the publish transaction took 61 s. On heads that carry the first-build warming state, `/healthz` says `warming` with the build's stage until then, and the page says the same in plain words.
+When the writer builds the first generation, `/healthz` reports `warming` and includes the build stage. The page shows the same state.
 
 ## Private settings
 
-`$config/preview.env` holds `NAME=value` lines for systemd, not a shell script. It names the store address and identity, the model gateway and its identity audience, the scope names Ask refuses, the change-effect cases, the git token file and its source, the fleet contexts, and `PATH`. Do not set `ACTIVITY_PORT`, `ACTIVITY_REVISION`, `ACTIVITY_WEB_DIST`, `ACTIVITY_DB_PATH`, `ACTIVITY_DISCOVERY_DB` or `SQLITE_TMPDIR`: the launcher sets them. Change effect needs git 2.44 or later on `PATH`.
+`$config/preview.env` holds `NAME=value` lines for systemd, not a shell script. It names the store address and identity, the model gateway and its identity audience, the scope names Ask refuses, the change-effect cases, the git token file and its source, the fleet contexts, the Experiment page's `ACTIVITY_EXPERIMENT_PROJECT`, and `PATH`. Do not set `ACTIVITY_PORT`, `ACTIVITY_REVISION`, `ACTIVITY_WEB_DIST`, `ACTIVITY_DB_PATH`, `ACTIVITY_DISCOVERY_DB` or `SQLITE_TMPDIR`: the launcher sets them. Change effect needs git 2.44 or later on `PATH`.
 
 `ACTIVITY_GIT_TOKEN_COMMAND` names a private executable that prints one token that can read the mirrored repositories. The timer `legion-activity-git-token.timer` runs `activity-preview.sh refresh-git-token` every 30 minutes. That command writes the token to `ACTIVITY_GIT_TOKEN_FILE` in one rename and keeps the last token when the source fails. Change effect, where the deployed head has it, reads the file at each git call, so a new token needs no restart. A source message that holds the token is dropped from the log.
 
@@ -69,8 +67,10 @@ A restart and a rollback change only the artifact. The read model, the candidate
 
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
 
+Replace the example keys with a root issue and a related issue that have activity in the selected window.
+
 ```bash
-bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=VLX-5003&related=VLX-5011&hours=168' 2000 result
+bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=MAPLE-3001&related=MAPLE-3002&hours=168' 2000 result
 ```
 
 It waits for the rows and the density chart's bars (`rows` for a window with no activity, `empty` for the empty result). `ACTIVITY_HOSTED_DELAY_ROWS_MS=3000` or `ACTIVITY_HOSTED_DELAY_CHART_MS=3000` delays the rows or the chart, and must make the check fail. The Bazel test `preview_api_budget` is a budget for the API read on the built artifact, not the page's speed.

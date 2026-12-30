@@ -1,8 +1,13 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
+import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
-import { pullsDetailSchema, pullsListSchema } from "./contract";
+import { withSelection } from "../../selection";
+import { type StoreReader, StoreResponseError } from "../../sources/store";
+import { pullsCoverageSources, pullsDetailSchema, pullsListSchema } from "./contract";
+import { readPullHolds } from "./holds";
 import { routes } from "./index";
+import { migrations } from "./schema";
 import { decode, queries } from "./source";
 import { historyFills, replayStates } from "./sql-fixture";
 import {
@@ -25,6 +30,7 @@ import {
   type Step,
   StoreRefusal,
 } from "./sql-fixture-store";
+import { pullsStep } from "./storage";
 import { type UnitLink, unitUrl } from "./units";
 
 const states = await replayStates();
@@ -329,6 +335,101 @@ describe("one refresh", () => {
     });
   });
 
+  test("a job linked only through a check bounds the Pulls checkpoint", async () => {
+    const steps: Step[] = storageSequences.links.map((step) => ({ ...step, history: false }));
+    await publishSteps(states, steps, (writer, kept) => {
+      expect(loadedPulls(writer.db).size).toBe(0);
+      expect({
+        newest: writer.db
+          .query("SELECT number, newest FROM pulls_newest WHERE repo = ? ORDER BY number")
+          .all(repo),
+        completeFrom: kept[0]?.completeFrom,
+      }).toEqual({
+        newest: [
+          { number: 6, newest: at(15) },
+          { number: 7, newest: at(16) },
+        ],
+        completeFrom: at(16) + 1,
+      });
+    });
+  });
+
+  test("a newest receipt saved by an older writer is read again", async () => {
+    const writer = pullsWriter(states);
+    const [step] = storageSequences.links;
+    if (!step) throw new Error("The links fixture has no refresh.");
+    try {
+      writer.db.run("INSERT INTO pulls_newest (repo, number, newest) VALUES (?, 7, ?)", [
+        repo,
+        at(13),
+      ]);
+      writer.db.run("INSERT INTO pulls_newest_cut (singleton, observed_at) VALUES (1, ?)", [
+        step.cut.observedAt ?? step.cut.to,
+      ]);
+
+      await writer.publish({ ...step, history: false });
+
+      expect(
+        writer.db.query("SELECT newest FROM pulls_newest WHERE repo = ? AND number = 7").get(repo)
+      ).toEqual({ newest: at(16) });
+      expect(writer.kept()?.completeFrom).toBe(at(16) + 1);
+    } finally {
+      await writer.close();
+    }
+  });
+
+  test("a window roll and expansion replace loaded check jobs when the newest receipt stays fixed", async () => {
+    const observedKeys: number[][] = [];
+    const observed: States = (state) => async (sql, params) => {
+      const answer = await states(state)(sql, params);
+      if (sql === queries.newestListed) {
+        observedKeys.push(
+          answer
+            .trim()
+            .split("\n")
+            .map((row) => JSON.parse(row).number)
+            .sort()
+        );
+      }
+      return answer;
+    };
+    const steps = storageSequences["same-observation window change"];
+    const writer = pullsWriter(observed, routes);
+    const captures: unknown[] = [];
+    try {
+      for (const step of steps) {
+        const generation = await writer.publish(step);
+        expect(
+          writer.db.query("SELECT window_from FROM pulls_load WHERE number = 79").get()
+        ).toEqual({ window_from: at(0) });
+        const detail = pullsDetailSchema.parse(
+          await pullsRoute(writer, "/api/pulls/detail", "DEMO-2", step.cut, {
+            repo,
+            number: "78",
+            generation: generation.id,
+          })
+        );
+        captures.push({
+          newest: writer.db.query("SELECT newest FROM pulls_newest WHERE number = 78").get(),
+          stored: events(writer.db, 78).some((row) => (row as UnitLink).id === "job:90178"),
+          jobs: detail.events.filter((row) => row.kind === "job").map((row) => row.id),
+          completed: writer.kept()?.completeFrom,
+        });
+      }
+      expect(captures).toEqual([
+        { newest: { newest: at(115) }, stored: true, jobs: ["job:90178"], completed: null },
+        { newest: { newest: at(115) }, stored: false, jobs: [], completed: null },
+        { newest: { newest: at(115) }, stored: true, jobs: ["job:90178"], completed: null },
+      ]);
+      expect(observedKeys).toEqual([
+        [73, 78],
+        [73, 78],
+      ]);
+    } finally {
+      await writer.close();
+    }
+  });
+
   test("links a job through its run or a check ID, and resolves a check once its job is known", async () => {
     await only("links", (db) => {
       expect(events(db, 6)).toEqual([
@@ -553,6 +654,56 @@ describe("the surface step contract", () => {
     });
   });
 
+  test("a Pulls retry discovers repository names from deliveries since the last kept read", async () => {
+    const reads: string[] = [];
+    const historical = repo.toUpperCase();
+    const latelyWritten = repo.replace(/^[a-z]/, (first) => first.toUpperCase());
+    const later = repo.replace(/\/[a-z]/, (prefix) => prefix.toUpperCase());
+    using lookup = new Database(":memory:");
+    lookup.exec(`
+      ATTACH DATABASE ':memory:' AS events;
+      CREATE TABLE events.github_deliveries_public (repository TEXT, received_at INTEGER, written_at INTEGER);
+      CREATE TABLE pulls (repo TEXT);
+    `);
+    lookup.run("INSERT INTO pulls VALUES (?)", [repo]);
+    const deliver = lookup.query("INSERT INTO events.github_deliveries_public VALUES (?, ?, ?)");
+    deliver.run(historical, at(30), at(31));
+    deliver.run(latelyWritten, at(30), at(123));
+    deliver.run(repo, at(124), at(125));
+    deliver.run(later, at(161), at(162));
+    const logged: States = (state) => (sql, params) => {
+      reads.push(`${state}: ${sql.match(/^\s*\/\* ([\w:-]+) \*\//)?.[1]}`);
+      if (state === "new receipt" && sql === queries.changed) {
+        const names = sql.match(
+          /github_pulls AS \([\s\S]*?repository IN \((SELECT DISTINCT repository[\s\S]*?)\)\s+AND kind/
+        )?.[1];
+        if (!names)
+          throw new Error("The changed-pulls read did not select GitHub repository names.");
+        const bound = new Map(params);
+        const selection = names
+          .replace(/fromUnixTimestamp64Milli\(\{(\w+):Int64\}, 'UTC'\)/g, (_, name: string) => {
+            const value = bound.get(name);
+            if (value === undefined || !/^\d+$/.test(value))
+              throw new Error(`The changed-pulls read did not bind ${name} to a time.`);
+            return value;
+          })
+          .replaceAll("least(", "min(")
+          .replaceAll("greatest(", "max(");
+        expect(lookup.query(selection).values().flat().toSorted()).toEqual(
+          [latelyWritten, repo].toSorted()
+        );
+        reads.push("new receipt: selected GitHub repository names");
+      }
+      return states(state)(sql, params);
+    };
+    await publishSteps(logged, storageSequences["a failed refresh"], () => undefined);
+    expect(reads).toContain("history: pulls:newest");
+    const after = reads.filter((read) => read.startsWith("new receipt: "));
+    expect(after).toContain("new receipt: selected GitHub repository names");
+    expect(after).toContain("new receipt: pulls:newest-listed");
+    expect(after).not.toContain("new receipt: pulls:newest");
+  });
+
   test("a refresh re-reads the day loaded longest ago, so a receipt the store showed too late for its refresh is repaired", async () => {
     const name = "a change lost to replica lag";
     const published = await publishSteps(states, storageSequences[name], (writer) => ({
@@ -597,7 +748,31 @@ describe("the surface step contract", () => {
     expect(filled.tables).toEqual(await fresh("a fill in history parts"));
   });
 
-  test("a history part loads the newest receipts first, and a refresh during the fill keeps its checkpoint", async () => {
+  test("Pulls history keeps its existing values and checkpoint while GitHub parts are queued", async () => {
+    const writer = pullsWriter(states, undefined, fillSizes);
+    try {
+      const generation = await writer.publish({
+        state: "history",
+        cut: historyCut,
+        history: false,
+        replicaLagging: true,
+      });
+      const before = writer.kept();
+      if (before?.completeFrom == null) throw new Error("The initial fill is not pending.");
+      expect(loadedPulls(writer.db).size).toBe(0);
+      await writer.wait(30_000);
+      expect(writer.kept()).toEqual({
+        ...before,
+        generation: generation.id,
+        historyError: expect.stringContaining("replication is behind for events.github_deliveries"),
+      });
+      expect(loadedPulls(writer.db).size).toBe(0);
+    } finally {
+      await writer.close();
+    }
+  });
+
+  test("history loads the newest receipts first and a refresh retracts coverage for newer unloaded credits", async () => {
     const { credited, receivedSince } = historyRows();
     const filled = await historyFills.keeps(states);
     const checkpoint = filled.part.completeFrom;
@@ -607,7 +782,8 @@ describe("the surface step contract", () => {
     expect(
       receivedSince(checkpoint).filter((number) => !filled.part.loaded.includes(number))
     ).toEqual([]);
-    expect(filled.refreshed).toBe(checkpoint);
+    expect(filled.refreshed).toBe(at(110) + 1);
+    expect(filled.refreshed).toBeGreaterThan(checkpoint);
     expect(filled.after).toBeNull();
     expect(filled.tables).toEqual(await fresh("new credits beyond one budget"));
   });
@@ -629,12 +805,12 @@ describe("the surface step contract", () => {
     });
   });
 
-  test("a refresh after history passed the window start keeps the fill going until every pull request is loaded", async () => {
+  test("keeps the frontier at the window edge while an earlier pull still needs to load", async () => {
     const { credited } = historyRows();
     const filled = await historyFills.pastWindow(states);
-    expect(filled.part.completeFrom).toBeLessThan(historyCut.from);
+    expect(filled.part.completeFrom).toBe(historyCut.from + 1);
     expect(filled.part.loaded.length).toBe(credited.length - 1);
-    expect(filled.refreshed.completeFrom).toBeGreaterThan(historyCut.from);
+    expect(filled.refreshed.completeFrom).toBe(filled.part.completeFrom);
     expect(filled.refreshed.loaded).toEqual(filled.part.loaded);
     expect(filled.after).toEqual({ completeFrom: null, loaded: credited });
   });
@@ -722,6 +898,13 @@ describe("the surface step contract", () => {
       };
       expect(behind.reason).toEqual(expect.any(String));
       expect(moved.receipt.surfaceData).toEqual(behind);
+      expect(moved.rows.find(({ number }) => number === 11)?.state).toBe("merged");
+      const earlier = pullsListSchema.parse(
+        await pullsRoute(writer, "/api/pulls", "DEMO-4", window, {
+          observedAt: iso(at(119)),
+        })
+      );
+      expect(earlier.rows.find(({ number }) => number === 11)?.state).toBe("open");
       const detail = pullsDetailSchema.parse(
         await pullsRoute(writer, "/api/pulls/detail", "DEMO-4", window, {
           repo,
@@ -731,6 +914,198 @@ describe("the surface step contract", () => {
       );
       expect(detail.receipt.surfaceData).toEqual(behind);
     } finally {
+      await writer.close();
+    }
+  });
+
+  test("a refused refresh cannot confirm a stored job on either Pulls route", async () => {
+    const [saved] = storageSequences["merged after the cut"];
+    const rows = storageStates["merged after the cut"]?.();
+    const credit = rows?.credits[0];
+    if (!saved || !rows || !credit) throw new Error("The fixture must include a credited pull.");
+    const future = rows.jobs.find((job) => job.received > saved.cut.to);
+    const received = rows.jobs.find((job) => job.received <= saved.cut.to);
+    if (!future || !received)
+      throw new Error("The fixture must include jobs on both sides of the cut.");
+    const { number } = credit;
+    const id = `job:${future.job}`;
+    const next = { ...saved.cut, to: future.received + 60_000 };
+    let refused = false;
+    let model: ReadModel | undefined;
+    const writer = pullsWriter(
+      (state) => (sql, params) => {
+        if (refused && sql === queries.changed) throw new StoreRefusal("241");
+        return states(state)(sql, params);
+      },
+      (deps) => {
+        model = deps.model;
+        return routes(deps);
+      }
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const previous = await writer.publish(saved);
+      const stored = events(writer.db, number);
+      expect(stored).toContainEqual(
+        expect.objectContaining({ id, kind: "job", visible: future.received })
+      );
+      refused = true;
+      await expect(writer.publish({ ...saved, cut: next })).rejects.toThrow("ClickHouse 241");
+      const core = writer.db
+        .query<{ id: string; observedAt: number }, []>(
+          "SELECT id, observed_at AS observedAt FROM generation"
+        )
+        .get();
+      if (!core) throw new Error("The core must publish independently of Pulls.");
+      expect(core.observedAt).toBe(next.to);
+      expect(core.id).not.toBe(previous.id);
+      expect(events(writer.db, number)).toEqual(stored);
+      expect(writer.kept()).toMatchObject({
+        generation: previous.id,
+        observedAt: previous.observedAt,
+        completeFrom: null,
+        failedAt: core.observedAt,
+      });
+      expect(
+        errors.mock.calls.some((call) => call.some((arg) => arg instanceof StoreResponseError))
+      ).toBe(true);
+      const surfaceData = {
+        dataFrom: iso(previous.observedAt),
+        reason: expect.stringContaining("ClickHouse 241"),
+        completeFrom: null,
+      };
+      for (const requested of [undefined, core.observedAt, previous.observedAt - 1]) {
+        const params: Record<string, string> =
+          requested === undefined ? {} : { observedAt: iso(requested) };
+        const effective = Math.min(requested ?? core.observedAt, previous.observedAt);
+        const list = pullsListSchema.parse(
+          await pullsRoute(writer, "/api/pulls", "DEMO-1", next, params)
+        );
+        const detail = pullsDetailSchema.parse(
+          await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", next, {
+            ...params,
+            generation: list.receipt.generation,
+            repo,
+            number: String(number),
+          })
+        );
+        expect([list.observedAt, detail.observedAt]).toEqual([iso(effective), iso(effective)]);
+        expect([list.receipt.generation, detail.receipt.generation]).toEqual([core.id, core.id]);
+        expect([list.receipt.surfaceData, detail.receipt.surfaceData]).toEqual([
+          surfaceData,
+          surfaceData,
+        ]);
+        expect(list.rows).toHaveLength(1);
+        expect(list.rows[0]).toMatchObject({ counts: { jobs: null }, failedJobs: null });
+        expect(detail.pull).toMatchObject({ counts: { jobs: null }, failedJobs: null });
+        expect(detail.events.find((event) => event.id === `job:${received.job}`)).toMatchObject({
+          kind: "job",
+          outcome: received.conclusion,
+        });
+        expect(detail.events.find((event) => event.id === id)).toMatchObject({
+          kind: "job_unknown",
+          outcome: null,
+        });
+      }
+      if (!model) throw new Error("The fixture must register routes with a read model.");
+      const holds = withSelection(
+        model,
+        {
+          scope: { kind: "roots", roots: ["DEMO-1"] },
+          window: { from: iso(next.from), to: iso(next.to) },
+        },
+        (read) => readPullHolds(writer.db, read, { observedAt: core.observedAt })
+      );
+      expect(
+        holds.coverage.find(({ source }) => source === pullsCoverageSources.jobs)
+      ).toMatchObject({ through: iso(received.received) });
+    } finally {
+      errors.mockRestore();
+      await writer.close();
+    }
+  });
+
+  test("a refused Pulls refresh clips expanded windows to the saved preparation on both routes", async () => {
+    const [wide, kept] = storageSequences["same-observation window change"];
+    if (!wide || !kept) throw new Error("The fixture needs a wide and a narrowed preparation.");
+    const writer = pullsWriter(states, routes);
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const initial = await writer.publish(wide);
+      const pull = { repo, number: "78" };
+      const wideDetail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", wide.cut, {
+          ...pull,
+          generation: initial.id,
+        })
+      );
+      expect(wideDetail.pull.counts.jobs).toBe(1);
+      expect(wideDetail.events).toContainEqual(expect.objectContaining({ id: "job:90178" }));
+      const saved = await writer.publish(kept);
+      const savedWindow = { from: iso(kept.cut.from), to: iso(kept.cut.to) };
+      const savedList = await pullsPage(writer, "DEMO-1", kept.cut);
+      const savedDetail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", kept.cut, {
+          ...pull,
+          generation: saved.id,
+        })
+      );
+      expect(savedList.rows.some(({ number }) => number === 78)).toBe(true);
+      expect(savedDetail.events.some(({ id }) => id === "job:90178")).toBe(false);
+      const expanded = { from: wide.cut.from, to: at(190) };
+      const core = await writer.publish({ ...kept, cut: expanded, pullsFails: true });
+      const list = await pullsPage(writer, "DEMO-1", expanded);
+      const detail = pullsDetailSchema.parse(
+        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", expanded, {
+          ...pull,
+          generation: core.id,
+        })
+      );
+      expect([list.receipt.window, detail.receipt.window]).toEqual([savedWindow, savedWindow]);
+      for (const receipt of [list.receipt, detail.receipt])
+        expect(receipt.coverage).toContainEqual(
+          expect.objectContaining({ source: "Pull request window", state: "partial" })
+        );
+      expect(list.rows).toEqual(savedList.rows);
+      expect(detail.pull).toEqual(savedDetail.pull);
+      expect(detail.events).toEqual(savedDetail.events);
+      for (const path of ["/api/pulls", "/api/pulls/detail"]) {
+        for (const outside of [
+          { from: wide.cut.from, to: kept.cut.from },
+          { from: kept.cut.to, to: expanded.to },
+        ]) {
+          const query = new URLSearchParams({
+            root: "DEMO-1",
+            from: iso(outside.from),
+            to: iso(outside.to),
+            ...(path.endsWith("/detail") ? pull : {}),
+            generation: core.id,
+          });
+          const response = await writer.fetch(
+            new Request(`http://localhost${path}?${query}`, {
+              headers: { "Tailscale-User-Login": "fixture@example.com" },
+            })
+          );
+          expect(response.status).toBe(416);
+          expect(await response.json()).toMatchObject({
+            error: {
+              code: "window_unavailable",
+              message: expect.stringContaining(savedWindow.from),
+            },
+          });
+        }
+      }
+      writer.db.run("UPDATE pulls_newest_cut SET window_from = NULL, window_to = NULL");
+      const unscoped = new URLSearchParams({ root: "DEMO-1", ...savedWindow });
+      const response = await writer.fetch(
+        new Request(`http://localhost/api/pulls?${unscoped}`, {
+          headers: { "Tailscale-User-Login": "fixture@example.com" },
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "pulls_unavailable" } });
+    } finally {
+      errors.mockRestore();
       await writer.close();
     }
   });
@@ -859,27 +1234,225 @@ describe("a failed store read", () => {
     expect(failed.kept?.reason).toEndWith(readFailureCause(decoding));
     expect(failed.kept?.reason).not.toEndWith(readFailureCause(new Error("A read failed.")));
   });
+
+  test("a truncated listed newest answer keeps the previous preparation and retries", async () => {
+    let truncate = false;
+    const writer = pullsWriter(
+      (state) => (sql, params) =>
+        truncate && sql === queries.newestListed ? "" : states(state)(sql, params)
+    );
+    try {
+      await writer.publish(filled);
+      const before = writer.kept();
+      const newest = () =>
+        writer.db.query("SELECT * FROM pulls_newest ORDER BY repo, number").all();
+      const saved = newest();
+      expect(saved.length).toBeGreaterThan(0);
+      truncate = true;
+      await writer
+        .publish({ ...changed, pullsFails: false, history: false })
+        .catch(() => undefined);
+      expect(writer.kept()).toMatchObject({
+        generation: before?.generation,
+        observedAt: before?.observedAt,
+        completeFrom: before?.completeFrom,
+        reason: expect.any(String),
+      });
+      expect(newest()).toEqual(saved);
+      truncate = false;
+      const retry = await writer.publish(changed);
+      expect(writer.kept()).toMatchObject({ generation: retry.id, reason: null });
+      expect(newest()).not.toEqual(saved);
+    } finally {
+      await writer.close();
+    }
+  });
 });
 
 test("each unit links to its GitHub page", () => {
   const site = `https://github.com/${repo}`;
-  const base = { repo, number: 7, runId: "51372070887", attempt: 2 };
+  const base = { repo, number: 7, runId: "87042063192", attempt: 2 };
   const units: UnitLink[] = [
-    { ...base, id: "review:6482745324", kind: "review" },
-    { ...base, id: "dismissal:6482745324", kind: "decision" },
-    { ...base, id: "attempt:51372070887:2", kind: "attempt" },
-    { ...base, id: "attempt:51372070887:2", kind: "attempt_unknown" },
+    { ...base, id: "review:7301", kind: "review" },
+    { ...base, id: "dismissal:7301", kind: "decision" },
+    { ...base, id: "attempt:87042063192:2", kind: "attempt" },
+    { ...base, id: "attempt:87042063192:2", kind: "attempt_unknown" },
     { ...base, id: "job:9001", kind: "job_unknown" },
     { ...base, id: "check:9005", kind: "unresolved" },
     { ...base, id: "pr-example/widgets-7-1797725100000-enqueued", kind: "queue" },
   ];
   expect(units.map(unitUrl)).toEqual([
-    `${site}/pull/7#pullrequestreview-6482745324`,
-    `${site}/pull/7#pullrequestreview-6482745324`,
-    `${site}/actions/runs/51372070887/attempts/2`,
-    `${site}/actions/runs/51372070887/attempts/2`,
-    `${site}/actions/runs/51372070887/job/9001`,
+    `${site}/pull/7#pullrequestreview-7301`,
+    `${site}/pull/7#pullrequestreview-7301`,
+    `${site}/actions/runs/87042063192/attempts/2`,
+    `${site}/actions/runs/87042063192/attempts/2`,
+    `${site}/actions/runs/87042063192/job/9001`,
     `${site}/runs/9005`,
     `${site}/pull/7`,
   ]);
 });
+
+describe("a history part's write", () => {
+  const credited = [1, 2, 3];
+  const received = at(30);
+  const cut = { from: at(-60), to: at(60), observedAt: at(60), previous: null };
+  const run = (id: number, number: number, outcome: string) => ({
+    repo,
+    id: String(id),
+    attempt: 1,
+    label: "build",
+    outcome,
+    revision: "h1",
+    at: received - 1_000,
+    start: null,
+    receivedAt: received,
+    pulls: [number],
+    linkedAt: null,
+  });
+  const pullState = (number: number, title: string) => ({
+    repo,
+    number,
+    kind: "pr",
+    id: `pr-${number}`,
+    action: "opened",
+    label: title,
+    outcome: "open",
+    revision: "h1",
+    reason: "",
+    at: received - 1_000,
+    mergedAt: null,
+    receivedAt: received,
+  });
+  function storeOf(runs: unknown[], github: unknown[] = []): StoreReader {
+    return async function* (sql, _params, decoder) {
+      const answers: Record<string, unknown[]> = {
+        [queries.credits]: credited.map((number) => ({
+          repo,
+          number,
+          issueKey: "DEMO-2",
+          project: "DEMO",
+          terminal: null,
+          terminalAt: null,
+        })),
+        [queries.newest]: credited.map((number) => ({ repo, number, newest: received })),
+        [queries.listed.github]: github,
+        [queries.listed.runs]: runs,
+        [queries.listed.checks]: [],
+        [queries.listed.jobs]: [],
+      };
+      const rows = answers[sql];
+      if (!rows) throw new Error("The test store has no answer for this Pulls read.");
+      for (const row of rows) yield decoder(row);
+    };
+  }
+  async function historyWrite(store: StoreReader, before: (db: Database) => void = () => {}) {
+    const model = openModel(":memory:", migrations);
+    const step = pullsStep(store, { historyUnits: Number.MAX_SAFE_INTEGER });
+    const context = (last: SurfacePreparation | null) => ({
+      db: model.db,
+      generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+      last,
+      budgetEndsAt: Date.now() + 120_000,
+    });
+    const first = await step.prepare(cut, AbortSignal.timeout(10_000), context(null));
+    if (typeof first === "function")
+      throw new Error("The first refresh must leave pull requests to load.");
+    first.write(model.db, "first");
+    before(model.db);
+    const last = {
+      generation: "first",
+      observedAt: cut.observedAt,
+      completeFrom: first.completeFrom,
+      failedAt: null,
+      reason: null,
+    };
+    const part = await step.prepareHistory?.(cut, AbortSignal.timeout(10_000), context(last));
+    if (!part) throw new Error("The history step read no part.");
+    const write = typeof part === "function" ? part : part.write;
+    const sql: string[] = [];
+    write(recording(model.db, sql), "first");
+    return { model, sql };
+  }
+
+  test("replaces an event row by the last unit read with its key and keeps the first snapshot with its key", async () => {
+    const { model } = await historyWrite(
+      storeOf(
+        [run(101, 1, "failure"), run(101, 1, "success"), run(102, 2, "success")],
+        [pullState(1, "First title"), pullState(1, "Second title")]
+      ),
+      (db) => {
+        for (const number of [1, 9])
+          db.run(
+            `INSERT INTO pulls_event (repo, number, undated, timeline, id, visible, received, kind, label)
+            VALUES (?, ?, 0, ?, 'attempt:999:1', ?, ?, 'attempt', 'stale')`,
+            [repo, number, at(0), at(0), at(0)]
+          );
+      }
+    );
+    try {
+      expect(
+        model.db
+          .query("SELECT number, id, outcome, label FROM pulls_event ORDER BY number, id")
+          .all()
+      ).toEqual([
+        { number: 1, id: "attempt:101:1", outcome: "success", label: "build" },
+        { number: 2, id: "attempt:102:1", outcome: "success", label: "build" },
+        { number: 9, id: "attempt:999:1", outcome: null, label: "stale" },
+      ]);
+      expect(
+        model.db.query("SELECT number, title FROM pulls_snapshot ORDER BY number").all()
+      ).toEqual([{ number: 1, title: "First title" }]);
+    } finally {
+      model.close();
+    }
+  });
+
+  test("writes its event rows in at most one statement per bounded chunk of rows, plus one delete", async () => {
+    const units = 4_373;
+    const runs = Array.from({ length: units }, (_, i) =>
+      run(1_000 + i, credited[i % credited.length] ?? 1, "success")
+    );
+    const { model, sql } = await historyWrite(storeOf(runs));
+    try {
+      expect(model.db.query("SELECT count(*) AS n FROM pulls_event").get()).toEqual({ n: units });
+      const eventWrites = sql.filter((text) =>
+        /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+pulls_event\b/i.test(text)
+      );
+      expect(eventWrites.length).toBeLessThanOrEqual(4);
+    } finally {
+      model.close();
+    }
+  });
+});
+
+function recording(db: Database, sql: string[]): Database {
+  const runs: Record<string, true> = {
+    run: true,
+    all: true,
+    get: true,
+    values: true,
+    iterate: true,
+  };
+  const statement = (prepared: object, text: string) =>
+    new Proxy(prepared, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          if (runs[String(key)]) sql.push(text);
+          return value.apply(target, args);
+        };
+      },
+    });
+  return new Proxy(db, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      return (text: string, ...rest: unknown[]) => {
+        if (key === "run" || key === "exec") sql.push(text);
+        const result = value.call(target, text, ...rest);
+        return key === "query" || key === "prepare" ? statement(result, text) : result;
+      };
+    },
+  });
+}

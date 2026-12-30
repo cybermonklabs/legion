@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { issueKeySchema } from "../../../../shared/contract";
 import type { Migration, RefreshStep } from "../../../model";
-import type { StoreReader } from "../../../sources/store";
+import { type StoreReader, visibleSince } from "../../../sources/store";
+import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources/visibility";
 
 const low = "fromUnixTimestamp64Milli({lower:Int64}, 'UTC')";
 const high = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -32,6 +33,11 @@ const dispatchReceipt = z.object({
 
 /** The longest span of comment and document issue times one store read covers. */
 export const windowSliceMs = 86_400_000;
+/**
+ * The most rows one statement of the check-in's write inserts: a `checkin_dispatch` row binds 18
+ * values, and SQLite's default limit is 32,766 bound values per statement.
+ */
+export const dispatchRowsPerStatement = Math.floor(32_766 / 18);
 const historyKinds = `type IN ('issue.created','issue.updated','issue.closed','issue.claimed','issue.released',
   '${creditKind}','issue.deployed','deploy.recorded','ask.opened','ask.edited','ask.asked_of',
   'ask.answered','ask.handed_back','ask.resolved')`;
@@ -103,6 +109,10 @@ export const checkinMigrations: readonly Migration[] = [
   {
     id: "overview.checkin.002",
     sql: "ALTER TABLE checkin_dispatch ADD COLUMN ask_id TEXT;",
+  },
+  {
+    id: "overview.checkin.003",
+    sql: "ALTER TABLE checkin_publication ADD COLUMN visible TEXT;",
   },
 ];
 
@@ -190,24 +200,32 @@ function dispatchRow(raw: unknown) {
  * time. It reads comments and documents only for the retained window, a day of issue times per
  * store read so that a full read stays inside the store's time limit. After a kept preparation
  * (`context.last`) whose retained window starts at or before this cut's, it reads only receipts
- * since that preparation was read, so a failed refresh loses nothing. `checkin_publication` keeps
+ * since that preparation was read, so a failed refresh loses nothing, unless the projects whose
+ * Dispatch rows the store shows are not those it showed to that read (`keepsRecordedVisibility`): a
+ * visibility change writes no row, so it reads all again. `checkin_publication` keeps
  * the retained window's start, which the check-in's early-checkpoint claims read.
  */
 export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal, { db, last }) {
+      async prepare(cut, signal, { db, last, generation: core }) {
         const observedAt = cut.observedAt ?? cut.to;
+        const visible = core.visibleProjects?.() ?? null;
         const retained = db
-          .query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication")
+          .query<{ retained_from: number; visible: string | null }, []>(
+            "SELECT retained_from, visible FROM checkin_publication"
+          )
           .get();
         const since =
-          last?.observedAt != null && retained !== null && retained.retained_from <= cut.from
+          last?.observedAt != null &&
+          retained !== null &&
+          retained.retained_from <= cut.from &&
+          keepsRecordedVisibility(retained.visible, visible)
             ? last.observedAt
             : null;
         const incremental = since !== null;
-        const lower = since === null ? 0 : since - 120_000;
+        const lower = since === null ? 0 : visibleSince(since);
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,
@@ -237,18 +255,31 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
               `DELETE FROM checkin_dispatch WHERE at < ? AND kind IN (${windowKinds.map(() => "?").join(",")})`
             ).run(cut.from, ...windowKinds);
           }
-          const writeDispatch =
-            db.query(`INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
+          const tuple = `(${Array(18).fill("?").join(",")})`;
+          const insert = (count: number) =>
+            `INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
             object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`);
-          for (const row of dispatch) writeDispatch.run(...row);
+          VALUES ${Array(count).fill(tuple).join(",")}
+          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`;
+          const bySeq = dispatch.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          const whole =
+            bySeq.length >= dispatchRowsPerStatement
+              ? db.query(insert(dispatchRowsPerStatement))
+              : null;
+          for (let start = 0; start < bySeq.length; start += dispatchRowsPerStatement) {
+            const part = bySeq.slice(start, start + dispatchRowsPerStatement);
+            if (whole && part.length === dispatchRowsPerStatement) whole.run(...part.flat());
+            else {
+              const rest = db.prepare(insert(part.length));
+              rest.run(...part.flat());
+              rest.finalize();
+            }
+          }
           db.run("DELETE FROM checkin_publication");
-          db.run("INSERT INTO checkin_publication VALUES (?,?,?)", [
-            generation,
-            observedAt,
-            cut.from,
-          ]);
+          db.run(
+            "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
+            [generation, observedAt, cut.from, recordVisibleProjects(visible)]
+          );
           return undefined;
         };
       },

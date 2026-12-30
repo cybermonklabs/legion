@@ -1,9 +1,10 @@
 import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
-import type { Coverage, Receipt } from "../../shared/contract";
+import { type Coverage, type Receipt, replicaStatusUnavailable } from "../../shared/contract";
 import { dataAge } from "./data-age";
 
-const receiptTime = new Intl.DateTimeFormat("en-GB", {
+/** The UTC day and minute a receipt's times are shown with, such as "27 Dec, 02:16". */
+export const receiptTime = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",
   hour: "2-digit",
@@ -66,7 +67,7 @@ export function LoadError({
 }
 
 /** The clock, read again every `intervalMs`, so an age on the page grows while it is open. */
-function useNow(intervalMs: number) {
+export function useNow(intervalMs: number) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), intervalMs);
@@ -83,6 +84,18 @@ function DataAge({ receipt }: { receipt: Receipt }) {
     <strong className="data-old">{age.text}</strong>
   ) : (
     <span className="data-age">{age.text}</span>
+  );
+}
+
+export function ReplicaStatusNotice({ coverage }: Pick<Receipt, "coverage">) {
+  const unchecked = coverage.filter(
+    ({ detail, state }) => state === "unknown" && detail === replicaStatusUnavailable
+  );
+  if (unchecked.length === 0) return null;
+  return (
+    <span>
+      {[...new Set(unchecked.map(({ source }) => source))].join(", ")}. {replicaStatusUnavailable}
+    </span>
   );
 }
 
@@ -121,6 +134,7 @@ export function CoverageNotice({
         )}
         {surface.loading && <span className="surface-loading">{surface.loading}</span>}
         <DataAge receipt={receipt} />
+        <ReplicaStatusNotice coverage={receipt.coverage} />
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (

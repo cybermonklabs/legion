@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Migration, RefreshStep } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import { type StoreReader, visibleSince } from "../../sources/store";
+import { visibleRepositories } from "../../sources/visibility";
 import { type Git, mirrorPath } from "../change-effect/mirror";
 
 /**
@@ -51,6 +52,18 @@ export const deploysMigrations: readonly Migration[] = [
     sql: "ALTER TABLE overview_deploy_change ADD COLUMN reader INTEGER NOT NULL DEFAULT 0;",
     presentWhen: "SELECT 1 FROM pragma_table_info('overview_deploy_change') WHERE name = 'reader'",
   },
+  {
+    id: "overview.deploys.003",
+    sql: `
+      CREATE TABLE overview_deploy_merged (
+        repo TEXT NOT NULL, number INTEGER NOT NULL, commit_sha TEXT NOT NULL,
+        received_at INTEGER NOT NULL, PRIMARY KEY (repo, number)
+      ) STRICT;
+      CREATE TABLE overview_deploy_read (
+        observed INTEGER NOT NULL, repositories TEXT NOT NULL
+      ) STRICT;
+    `,
+  },
 ];
 
 /**
@@ -78,6 +91,8 @@ const observedParam = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 /**
  * The running build of each program. `project_deploys_public` repeats one deploy once per Dispatch
  * project, so rows are never counted: each program keeps the commit of its newest current deploy.
+ * The view's `written_at` is Dispatch's append time, which the view computes after it groups every
+ * deploy, so a bound on it reads as much as this read does; the step reads it whole each refresh.
  */
 export const currentDeploysSql = `/* overview: current deploys */
 SELECT repo, program, argMax(commit_sha, (deployed_at, deploy_id)) AS commit,
@@ -87,10 +102,9 @@ WHERE current = 1 AND commit_sha != '' AND written_at < ${observedParam}
 GROUP BY repo, program`;
 
 /**
- * The merge commit of the credited merged pull requests named in `numbers`. The Pull requests
- * surface keeps the head commit, not the merge commit, so it comes from the delivery that closed
- * the pull request. Only the merges a check-in can show (the credited ones) are read, never every
- * merge of the window.
+ * The merge commit of each merged pull request of `repositories` that a delivery the store wrote
+ * from `lower` until the observation closed. The Pull requests surface keeps the head commit, not
+ * the merge commit, so it comes from the delivery that closed the pull request.
  */
 export const mergeCommitsSql = `/* overview: merge commits */
 SELECT lower(repository) AS repo, number,
@@ -98,9 +112,10 @@ SELECT lower(repository) AS repo, number,
   toUnixTimestamp64Milli(max(received_at)) AS receivedAt
 FROM events.github_deliveries_public
 WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged') = 'true'
-  AND lower(repository) IN {repositories:Array(String)} AND number IN {numbers:Array(Int64)}
+  AND lower(repository) IN {repositories:Array(String)}
   AND JSONExtractString(payload, 'merge_commit_sha') != ''
   AND received_at < ${observedParam}
+  AND written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC') AND written_at < ${observedParam}
 GROUP BY repo, number`;
 
 /** The credited merged pull requests the Pull requests surface prepared, which the Done lists show. */
@@ -158,9 +173,8 @@ export function inFolder(dir: string, folder: string) {
 }
 
 /**
- * The program a repository's folder stands for: the program whose name is the folder's path with
- * `-` for `/`, which is the name the deploy records carry (`monitoring/grants` is
- * `monitoring-grants`). A folder is a program's only when the store has that program.
+ * The deployment record uses the folder path with `/` replaced by `-`. For example, `tools/lantern`
+ * maps to `tools-lantern`. A folder maps to a program only if the store has that program.
  */
 export function folderProgram(folder: string) {
   return folder.replaceAll("/", "-");
@@ -264,7 +278,7 @@ export const pathReadMarginMs = 20_000;
 /**
  * Prepares, at each refresh, how far each credited merged pull request has reached the running
  * builds. The merges are the ones the Pull requests surface credits to issues, which the Done
- * lists show — tens, not every merge of the window; a merge no check-in shows is never read.
+ * lists show — tens, not every merge of the window; a merge no check-in shows is never placed.
  *
  * A merge affects the programs whose folder holds one of its changed paths; a repository whose
  * programs are not folders has every merge affecting every program. A merge is in production for a
@@ -272,6 +286,16 @@ export const pathReadMarginMs = 20_000;
  * Change effect mirror only here, never in a request, and keeps each merge's changed paths and
  * each deploy commit's program folders by commit, permanently, because neither ever changes, so a
  * later reader of the same tree pays nothing.
+ *
+ * The step keeps the merge commit of every merged pull request of the repositories with deploys,
+ * so a merge credited later needs no read. After a read it kept (`overview_deploy_read`, written
+ * with the step's kept preparation, `context.last`), a refresh reads only the merge deliveries the
+ * store wrote since for each repository that read covered and the store shows now
+ * (`visibleRepositories`), and reads whole every other repository: the store's views hide the
+ * deliveries of a repository that a project not marked public names, and write no row when that
+ * changes, so a repository made private loses its kept merges and one made public gains its older
+ * ones. A read covers only the repositories the store showed at it. A repository read whole
+ * replaces its kept merges, and one with no deploy any more drops them.
  */
 export function deploysStep({
   store,
@@ -283,34 +307,55 @@ export function deploysStep({
 }: DeploysOptions): RefreshStep {
   return {
     surface: deploysSurface,
-    async prepare(cut, signal, { db, budgetEndsAt }) {
+    needsPullCredits: true,
+    async prepare(cut, signal, { db, last, budgetEndsAt, pullCredits }) {
       const observedAt = cut.observedAt ?? cut.to;
       const deploys = await collect(
         store(currentDeploysSql, { observedAt }, (raw) => deployRow.parse(raw), signal, 30)
       );
       const repositories = [...new Set(deploys.map(({ repo }) => repo.toLowerCase()))].sort();
-      const credited = db
-        .query<{ repo: string; number: number }, []>(creditedMergesSql)
-        .all()
-        .filter(({ repo }) => repositories.includes(repo.toLowerCase()));
-      const numbers = [...new Set(credited.map(({ number }) => number))];
-      const creditedKeys = new Set(
-        credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`)
-      );
-      const merges =
-        repositories.length === 0 || numbers.length === 0
+      const visible = await visibleRepositories(store, repositories, signal);
+      const read = db
+        .query<{ observed: number; repositories: string }, []>(
+          "SELECT observed, repositories FROM overview_deploy_read"
+        )
+        .get();
+      const since =
+        last?.observedAt != null && read?.observed === last.observedAt
+          ? visibleSince(last.observedAt)
+          : null;
+      const readBefore: string[] =
+        since === null || read === null ? [] : JSON.parse(read.repositories);
+      const covered = repositories.filter((repo) => visible.has(repo) && readBefore.includes(repo));
+      const whole = repositories.filter((repo) => !covered.includes(repo));
+      const readMerges = async (repositories: string[], lower: number) =>
+        repositories.length === 0
           ? []
-          : (
-              await collect(
-                store(
-                  mergeCommitsSql,
-                  { repositories, numbers, observedAt },
-                  (raw) => mergeRow.parse(raw),
-                  signal,
-                  30
-                )
+          : collect(
+              store(
+                mergeCommitsSql,
+                { repositories, lower, observedAt },
+                (raw) => mergeRow.parse(raw),
+                signal,
+                30
               )
-            ).filter((merge) => creditedKeys.has(`${merge.repo}#${merge.number}`));
+            );
+      const freshMerges = (
+        await Promise.all([readMerges(whole, 0), readMerges(covered, since ?? 0)])
+      ).flat();
+      const merged = keptMerges(db, covered);
+      for (const merge of freshMerges) {
+        const key = `${merge.repo}#${merge.number}`;
+        if (merge.receivedAt >= (merged.get(key)?.receivedAt ?? 0)) merged.set(key, merge);
+      }
+      const credited = pullCredits
+        ? await pullCredits
+        : db.query<{ repo: string; number: number }, []>(creditedMergesSql).all();
+      signal.throwIfAborted();
+      const keys = new Set(credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+      const merges = [...keys]
+        .flatMap((key) => merged.get(key) ?? [])
+        .sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
       const known = keptPaths(db, repositories);
       const kept = keptFolders(db, repositories);
       const states = new Map<string, RepoState>();
@@ -442,6 +487,22 @@ export function deploysStep({
           Math.min(observedAt, preparedAt),
           coversFrom,
         ]);
+        db.query(
+          "DELETE FROM overview_deploy_merged WHERE repo NOT IN (SELECT value FROM json_each(?))"
+        ).run(JSON.stringify(covered));
+        const writeMerged = db.query(
+          `INSERT INTO overview_deploy_merged (repo, number, commit_sha, received_at) VALUES (?,?,?,?)
+           ON CONFLICT(repo, number) DO UPDATE SET commit_sha = excluded.commit_sha,
+             received_at = excluded.received_at
+           WHERE excluded.received_at >= overview_deploy_merged.received_at`
+        );
+        for (const merge of freshMerges)
+          writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
+        db.run("DELETE FROM overview_deploy_read");
+        db.run("INSERT INTO overview_deploy_read VALUES (?,?)", [
+          observedAt,
+          JSON.stringify(repositories.filter((repo) => visible.has(repo))),
+        ]);
         return undefined;
       };
     },
@@ -542,6 +603,19 @@ function keptPaths(db: Database, repositories: readonly string[]) {
     )
     .all(pathReaderVersion, JSON.stringify(repositories));
   for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.dirs));
+  return kept;
+}
+
+function keptMerges(db: Database, repositories: readonly string[]) {
+  const kept = new Map<string, MergeCommit>();
+  if (repositories.length === 0) return kept;
+  const rows = db
+    .query<MergeCommit, [string]>(
+      `SELECT repo, number, commit_sha AS "commit", received_at AS receivedAt
+      FROM overview_deploy_merged WHERE repo IN (SELECT value FROM json_each(?))`
+    )
+    .all(JSON.stringify(repositories));
+  for (const row of rows) kept.set(`${row.repo}#${row.number}`, row);
   return kept;
 }
 

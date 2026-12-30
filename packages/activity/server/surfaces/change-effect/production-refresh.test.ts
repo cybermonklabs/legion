@@ -7,8 +7,9 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { openModel } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { EffectInput } from "./contract";
 import { gitEnvironment, migrations, refresh } from "./index";
 import { compare } from "./method";
@@ -40,21 +41,32 @@ const empty: Sources = {
   },
 };
 
-type Answers = Record<string, unknown[]>;
+type Answers = Record<string, unknown[] | ((params: Params) => unknown[])>;
 
 function store(answers: Answers): StoreReader {
-  return async function* (sql, _params, decode) {
+  return async function* (sql, params, decode) {
+    if (sql === visibleRepositoriesSql) {
+      for (const repository of params.repositories as string[]) yield decode({ repository });
+      return;
+    }
     const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1] ?? "";
     const rows = answers[name];
     if (rows === undefined) throw new Error(`Unexpected store query: ${name}`);
-    for (const row of rows) yield decode(row);
+    for (const row of typeof rows === "function" ? rows(params) : rows) yield decode(row);
   };
 }
 
-const refreshAnswers = (heads: string[], targets: string[] = []): Answers => ({
-  heads: [{ repository: "example/project", heads }],
-  targets: [{ repository: "example/project", revisions: targets }],
-});
+const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false): Answers => {
+  const rows = (revisions: string[]) => (params: Params) =>
+    revisions.map((revision) => ({
+      repository: "example/project",
+      fact: `delivery-${revision}`,
+      revision,
+      received_ms: String(leaving ? params.recentFrom : params.to),
+      windowed: 0,
+    }));
+  return { heads: rows(heads), "run-heads": [], targets: rows(targets) };
+};
 
 async function productionRefresh(
   repo: { root: string; remote: string },
@@ -157,13 +169,15 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     const database = join(await temp(), "activity.sqlite");
-    (await productionRefresh(repo, database, refreshAnswers([repo.merged]))).close();
+    (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
     await repo.run("switch", "-q", "--orphan", "rewritten");
-    await repo.commit("new first");
-    const newSecond = await repo.commit("new second");
-    await repo.commit("new third");
-    const newTip = await repo.commit("new fourth");
+    const [, newSecond, , newTip] = await repo.commitEmptySeries(
+      "refs/heads/rewritten",
+      undefined,
+      ["new first", "new second", "new third", "new fourth"]
+    );
+    if (!newSecond || !newTip) throw new Error("The rewritten branch is missing commits");
     await repo.run("branch", "-q", "-f", "main", newTip);
     await repo.run("switch", "-q", "main");
     await repo.run("branch", "-q", "-D", "rewritten");
@@ -498,7 +512,7 @@ test(
     // minutes after that push are not placed by their base.
     const reset = { branch: "main", before: mainTip, after: repo.merged, at_ms: at(100 * minute) };
     expect(
-      (await measure(110 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
+      (await measure(111 * minute, [lacking, mainReceipt, reset], afterArrival)).containment
     ).toEqual({ contains: 0, lacks: 0, unknown: 20 });
     model.close();
   },
@@ -511,8 +525,11 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     await repo.run("switch", "-q", "-c", "release", repo.first);
-    const changes: string[] = [];
-    for (let index = 0; index < 40; index++) changes.push(await repo.commit(`release ${index}`));
+    const changes = await repo.commitEmptySeries(
+      "refs/heads/release",
+      repo.first,
+      Array.from({ length: 40 }, (_, index) => `release ${index}`)
+    );
     await repo.run("switch", "-q", "main");
     const reach = [9, 33, 39];
     const heads = [...reach.map((index) => changes[index] ?? ""), repo.merged];

@@ -132,6 +132,7 @@ async function recovers(f: Fixture) {
   const after = await read(f);
   expect(after.states).toEqual(complete);
   expect(after.values).toEqual(baseline);
+  return after;
 }
 
 test("the should-move card reads the same default checkpoint the check-in resolves, not the window start", async () => {
@@ -386,8 +387,13 @@ test("S5 missing while S3 is current: the Pulls figures are unknown with no numb
 
 test("S5 behind after a real failed Pulls refresh: the Pulls figures keep the last good rows, partial, with that data's time and the reason", () =>
   withFixture(async (f) => {
-    await f.republish({ pulls: true });
+    const nextObservation = observedAt + 30 * minute;
+    await f.republish({ pulls: true }, nextObservation);
     const failed = await read(f);
+    expect(failed.checkin.observedAt).toBe(iso(nextObservation));
+    expect(failed.checkin.pullsObservedAt).toBe(iso(observedAt));
+    const earlier = await read(f, { observedAt: iso(observedAt - minute) });
+    expect(earlier.checkin.pullsObservedAt).toBe(iso(observedAt - minute));
     expect(failed.states).toMatchObject({
       merged: "partial",
       openPulls: "partial",
@@ -397,8 +403,9 @@ test("S5 behind after a real failed Pulls refresh: the Pulls figures keep the la
     expect(failed.values.merged).toEqual(baseline.merged);
     expect(failed.values.open).toEqual(baseline.open);
     expect(failed.claims.merged.detail).toContain("its refresh failed");
-    await f.republish();
-    await recovers(f);
+    await f.republish({}, nextObservation);
+    const recovered = await recovers(f);
+    expect(recovered.checkin.pullsObservedAt).toBe(iso(nextObservation));
   }));
 
 test("S5 stamped for this generation with no prepared cut: the reader refuses, and the Pulls figures are unknown with no row", () =>

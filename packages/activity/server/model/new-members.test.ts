@@ -12,12 +12,15 @@ type Link = { startedAt: number; endedAt: number | null };
 /**
  * A store with one issue member (`old`), the issue members in `issue` and the experiment members
  * in `trials`, each with its link's start and end, on one host. A session in `loading` is hidden
- * from every read that needs its session row. Each read of activity names the sessions it asked.
+ * from every read that needs its session row. The change read names the sessions in `changed` and
+ * those in `loading`, as the store's names a session whose newest batch loads. Each read of
+ * activity names the sessions it asked.
  */
 function store(state: {
   issue: Map<string, Link>;
   trials?: Map<string, Link>;
   loading?: Set<string>;
+  changed?: Set<string>;
 }) {
   const asked: (string[] | "all")[] = [];
   const visibleAsked: string[][] = [];
@@ -45,9 +48,9 @@ function store(state: {
             evidence: ["title"],
           } satisfies MembershipRecord;
     },
-    async *experiments() {
+    async *experiments(cut) {
       for (const [sessionId, link] of state.trials ?? [])
-        if (shown(sessionId))
+        if (wanted(cut, sessionId) && shown(sessionId))
           yield {
             experimentId: "exp-1",
             host,
@@ -90,7 +93,10 @@ function store(state: {
       for (const sessionId of members())
         if (wanted(cut, sessionId)) yield { host, sessionId, revision: "1", certified: true };
     },
-    async *changedSessions() {},
+    async *changedSessions() {
+      for (const sessionId of new Set([...(state.changed ?? []), ...(state.loading ?? [])]))
+        yield { host, sessionId };
+    },
     async *markers() {},
     async coverage(cut) {
       return [{ source: "transcripts", host, through: cut.to, state: "complete", detail: null }];
@@ -117,7 +123,7 @@ const lines = (model: Model, source: string) =>
 
 test("a refresh adds at most its limit of new members, the newest work first, and says how many wait", async () => {
   const model = openModel(":memory:");
-  const state = { issue: new Map<string, Link>() };
+  const state = { issue: new Map<string, Link>(), changed: new Set<string>() };
   const { sources, asked } = store(state);
   try {
     await model.refresh(sources, c0, signal());
@@ -129,6 +135,7 @@ test("a refresh adds at most its limit of new members, the newest work first, an
       ["s4", { startedAt: 10, endedAt: 60 }],
       ["s5", { startedAt: 30, endedAt: 80 }],
     ]);
+    state.changed = new Set(state.issue.keys());
     asked.length = 0;
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 2 });
     // An open link works now; then the latest end; then the latest start.
@@ -146,7 +153,8 @@ test("a refresh adds at most its limit of new members, the newest work first, an
     expect(sessions(model, "session_work_coverage")).toEqual(["old", "s3", "s5"]);
 
     asked.length = 0;
-    await model.refresh(sources, c2, signal(), [], { newMemberLimit: 2 });
+    state.changed = new Set();
+    await model.refresh(sources, { ...c2, from: c1.from }, signal(), [], { newMemberLimit: 2 });
     expect(sessions(model, "memberships")).toEqual(["old", "s2", "s3", "s4", "s5"]);
     expect(asked).toEqual([["s2", "s4"]]);
     expect(lines(model, "sessions being added").map(({ detail }) => detail)).toEqual([
@@ -165,7 +173,11 @@ test("a refresh adds at most its limit of new members, the newest work first, an
 
 test("new experiment members count against the same limit", async () => {
   const model = openModel(":memory:");
-  const state = { issue: new Map<string, Link>(), trials: new Map<string, Link>() };
+  const state = {
+    issue: new Map<string, Link>(),
+    trials: new Map<string, Link>(),
+    changed: new Set<string>(),
+  };
   const { sources } = store(state);
   try {
     await model.refresh(sources, c0, signal());
@@ -174,6 +186,7 @@ test("new experiment members count against the same limit", async () => {
       ["t1", { startedAt: 10, endedAt: 70 }],
       ["t2", { startedAt: 10, endedAt: 30 }],
     ]);
+    state.changed = new Set(["s1", "t1", "t2"]);
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 1 });
     expect(sessions(model, "memberships")).toEqual(["old"]);
     expect(sessions(model, "experiment_memberships")).toEqual(["t1"]);
@@ -186,6 +199,7 @@ test("new experiment members count against the same limit", async () => {
       ["s1", { startedAt: 10, endedAt: 50 }],
       ["t1", { startedAt: 10, endedAt: 70 }],
     ]);
+    state.changed = new Set(["t1"]);
     await model.refresh(sources, c2, signal(), [], { newMemberLimit: 1 });
     expect(sessions(model, "memberships")).toEqual(["old", "s1", "t1"]);
     expect(sessions(model, "experiment_memberships")).toEqual(["t1"]);
@@ -199,7 +213,11 @@ test("new experiment members count against the same limit", async () => {
 
 test("a waiting new member is not held, and a held member is not new", async () => {
   const model = openModel(":memory:");
-  const state = { issue: new Map<string, Link>(), loading: new Set<string>() };
+  const state = {
+    issue: new Map<string, Link>(),
+    loading: new Set<string>(),
+    changed: new Set<string>(),
+  };
   const { sources, visibleAsked } = store(state);
   try {
     await model.refresh(sources, c0, signal());
@@ -210,6 +228,7 @@ test("a waiting new member is not held, and a held member is not new", async () 
       ["s2", { startedAt: 10, endedAt: 50 }],
       ["s3", { startedAt: 10, endedAt: 60 }],
     ]);
+    state.changed = new Set(state.issue.keys());
     await model.refresh(sources, c1, signal(), [], { newMemberLimit: 1 });
     expect(visibleAsked).toEqual([["old"]]);
     expect(sessions(model, "held_sessions")).toEqual(["old"]);

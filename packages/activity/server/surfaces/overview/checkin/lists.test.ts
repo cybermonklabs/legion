@@ -8,9 +8,8 @@ import {
   doneRows,
   type NotMergedReason,
 } from "./contract";
-import { bounds, cut, dispatch, epoch, failure, fixture, iso, origin, selection } from "./fixture";
+import { bounds, cut, dispatch, epoch, failure, fixture, iso, selection } from "./fixture";
 import type { IssueHoursReader, PullHoldsReader } from "./index";
-import { dispatchLink } from "./links";
 
 /**
  * One page of a Pulls list as readPullHolds gives it: at most `limit` rows, with a default page
@@ -45,19 +44,19 @@ test("each open pull request keeps its own hold record, else the link to its iss
   const pulls: PullHoldsReader = (_db, _read, options) => {
     calls.push(options);
     const open = [
-      { ...pull(1, "VLX-5011"), hold: review },
-      pull(2, "VLX-5011"),
-      pull(3, "VLX-5003"),
-      pull(5, "VLX-5012"),
-      pull(6, "VLX-5013"),
-      pull(7, "VLX-5014"),
+      { ...pull(1, "MAPLE-3002"), hold: review },
+      pull(2, "MAPLE-3002"),
+      pull(3, "MAPLE-3001"),
+      pull(5, "MAPLE-3003"),
+      pull(6, "MAPLE-3004"),
+      pull(7, "MAPLE-3005"),
     ];
     const merged = [
       {
         repo: "example/one",
         number: 4,
         title: "Change 4",
-        issueKeys: ["VLX-5011"],
+        issueKeys: ["MAPLE-3002"],
         mergedAt: iso(50),
         behind: false,
         url: "https://github.com/example/one/pull/4",
@@ -79,7 +78,11 @@ test("each open pull request keeps its own hold record, else the link to its iss
       { observed }
     );
   const f = await fixture(
-    [credit("1", 45, "VLX-5003"), credit("2", 48, "VLX-5500", 260), credit("3", 55, "VLX-5011")],
+    [
+      credit("1", 45, "MAPLE-3001"),
+      credit("2", 48, "MAPLE-3013", 260),
+      credit("3", 55, "MAPLE-3002"),
+    ],
     pulls
   );
   try {
@@ -105,16 +108,16 @@ test("each open pull request keeps its own hold record, else the link to its iss
       event += 1;
       snapshot.run(key, epoch + 1, event, epoch + 2, key, status, state);
     };
-    blocker("VLX-5600", "todo", "open");
-    blocker("VLX-5601", "in_progress", "open");
-    blocker("VLX-5602", "done", "done");
-    blocker("VLX-5603", "todo", "open");
-    const fourBlockers = ["VLX-5600", "VLX-5601", "VLX-5602", "VLX-5603"];
-    waiting("VLX-5011", 5, 6, "Root B", fourBlockers);
-    waiting("VLX-5011", 7, 8, "Root B renamed", fourBlockers);
-    waiting("VLX-5003", 9, 10, "Root A", ["VLX-5600", "VLX-5601"]);
-    waiting("VLX-5013", 250, 251, "Linked after the cutoff", ["VLX-5600"]);
-    waiting("VLX-5014", 50, 260, "Received late", ["VLX-5600"]);
+    blocker("MAPLE-3014", "todo", "open");
+    blocker("MAPLE-3015", "in_progress", "open");
+    blocker("MAPLE-3016", "done", "done");
+    blocker("MAPLE-3017", "todo", "open");
+    const fourBlockers = ["MAPLE-3014", "MAPLE-3015", "MAPLE-3016", "MAPLE-3017"];
+    waiting("MAPLE-3002", 5, 6, "Root B", fourBlockers);
+    waiting("MAPLE-3002", 7, 8, "Root B renamed", fourBlockers);
+    waiting("MAPLE-3001", 9, 10, "Root A", ["MAPLE-3014", "MAPLE-3015"]);
+    waiting("MAPLE-3004", 250, 251, "Linked after the cutoff", ["MAPLE-3014"]);
+    waiting("MAPLE-3005", 50, 260, "Received late", ["MAPLE-3014"]);
 
     const holds = (checkin: Checkin) =>
       new Map(
@@ -143,7 +146,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       outcome: null,
       at: iso(5),
       receivedAt: iso(6),
-      href: dispatchLink(origin, "VLX-5011"),
+      href: "https://dispatch.example.org/issues/MAPLE-3002",
     });
     const two = held.get(3);
     expect(two).toMatchObject({
@@ -151,12 +154,12 @@ test("each open pull request keeps its own hold record, else the link to its iss
       outcome: null,
       at: iso(9),
       receivedAt: iso(10),
-      href: dispatchLink(origin, "VLX-5003"),
+      href: "https://dispatch.example.org/issues/MAPLE-3001",
     });
     const threeLabel = three?.label ?? expect.unreachable();
     const twoLabel = two?.label ?? expect.unreachable();
-    expect(threeLabel.indexOf("VLX-5011")).toBeGreaterThanOrEqual(0);
-    expect(threeLabel.indexOf("VLX-5011")).toBeLessThan(threeLabel.indexOf("VLX-5600"));
+    expect(threeLabel.indexOf("MAPLE-3002")).toBeGreaterThanOrEqual(0);
+    expect(threeLabel.indexOf("MAPLE-3002")).toBeLessThan(threeLabel.indexOf("MAPLE-3014"));
     expect(threeLabel).toMatch(/\b2 more\b/);
     expect(twoLabel).toMatch(/\b1 more\b/);
     expect(threeLabel.split(" ").at(-1)).toBe(`${twoLabel.split(" ").at(-1)}s`);
@@ -167,21 +170,23 @@ test("each open pull request keeps its own hold record, else the link to its iss
       repository: "example/one",
       number: 4,
       title: "Change 4",
-      issueKeys: ["VLX-5011"],
-      creditAtMerge: "VLX-5500",
+      issueKeys: ["MAPLE-3002"],
+      creditAtMerge: "MAPLE-3013",
       mergedAt: iso(50),
       href: "https://github.com/example/one/pull/4",
       production: null,
     };
     const doneIssues = (checkin: Checkin) =>
       checkin.doneByIssue?.rows.map(({ key, pulls }) => [key, pulls]);
-    expect(doneIssues(atCut)).toEqual([["VLX-5011", [merge]]]);
+    expect(doneIssues(atCut)).toEqual([["MAPLE-3002", [merge]]]);
 
     const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
     expect(cutoffs().at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31 });
     expect(holds(earlier).get(7)).toBeNull();
     expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
-    expect(doneIssues(earlier)).toEqual([["VLX-5003", [{ ...merge, creditAtMerge: "VLX-5003" }]]]);
+    expect(doneIssues(earlier)).toEqual([
+      ["MAPLE-3001", [{ ...merge, creditAtMerge: "MAPLE-3001" }]],
+    ]);
   } finally {
     f.close();
   }
@@ -190,7 +195,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
 const openRow = (
   number: number,
   {
-    issueKey = "VLX-5003",
+    issueKey = "MAPLE-3001",
     draft = false,
     hold = null,
     decision = null,
@@ -225,8 +230,8 @@ const reasonFixtureRows: { row: OpenPull; reason: NotMergedReason }[] = [
   })),
   { row: openRow(4, { hold: pullsHold("review", 4) }), reason: "changes_requested" },
   { row: openRow(5, { hold: pullsHold("queue", 5) }), reason: "out_of_queue" },
-  { row: openRow(7, { issueKey: "VLX-5011" }), reason: "waits_for_issue" },
-  { row: openRow(8, { issueKey: "VLX-5011" }), reason: "waits_for_issue" },
+  { row: openRow(7, { issueKey: "MAPLE-3002" }), reason: "waits_for_issue" },
+  { row: openRow(8, { issueKey: "MAPLE-3002" }), reason: "waits_for_issue" },
   ...range(9, 20).map((n) => ({ row: openRow(n, { draft: true }), reason: "draft" as const })),
   { row: openRow(21, { draft: true, hold: pullsHold("check", 21) }), reason: "failing_check" },
   { row: openRow(22, {}), reason: "no_approval" },
@@ -252,10 +257,10 @@ async function reasonFixture() {
   });
   f.db.run(`INSERT INTO overview_work_snapshot
     (issue_key, at, event_id, observed_at, title, status, owner, state, created, ancestors, kind) VALUES
-    ('VLX-5600', ${epoch + 1}, 1, ${epoch + 2}, 'Blocker', 'todo', NULL, 'open', 1, '[]', NULL),
-    ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'Root B', 'todo', NULL, 'open', 1, '[]', NULL)`);
+    ('MAPLE-3014', ${epoch + 1}, 1, ${epoch + 2}, 'Blocker', 'todo', NULL, 'open', 1, '[]', NULL),
+    ('MAPLE-3002', ${epoch + 5}, 2, ${epoch + 6}, 'Root B', 'todo', NULL, 'open', 1, '[]', NULL)`);
   f.db.run(`INSERT INTO overview_work_edge (issue_key, at, event_id, observed_at, blocker)
-    VALUES ('VLX-5011', ${epoch + 5}, 2, ${epoch + 6}, 'VLX-5600')`);
+    VALUES ('MAPLE-3002', ${epoch + 5}, 2, ${epoch + 6}, 'MAPLE-3014')`);
   /** `open` is the list the reader answers with, so a test can change it between two reads. */
   return { ...f, calls, open };
 }
@@ -332,8 +337,8 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
   const f = await reasonFixture();
   try {
     const base = {
-      root: "VLX-5003",
-      related: "VLX-5011",
+      root: "MAPLE-3001",
+      related: "MAPLE-3002",
       ...bounds,
       since: iso(30),
       observedAt: iso(250),
@@ -379,7 +384,7 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
 });
 
 test("the issue rows give each issue its merges, order by merges then newest merge and key, and Show all reads the rest", async () => {
-  const keys = ["VLX-5012", "VLX-5013", "VLX-5014", "VLX-5015", "VLX-5016", "VLX-5017"];
+  const keys = ["MAPLE-3003", "MAPLE-3004", "MAPLE-3005", "MAPLE-3006", "MAPLE-3007", "MAPLE-3008"];
   const merge = (number: number, at: number, issueKey: string) => ({
     repo: "example/one",
     number,
@@ -390,24 +395,24 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     url: `https://github.com/example/one/pull/${number}`,
   });
   const merged = [
-    merge(10, 60, "VLX-5003"),
-    merge(11, 65, "VLX-5011"),
-    merge(13, 70, "VLX-5013"),
-    merge(12, 75, "VLX-5011"),
-    merge(14, 80, "VLX-5013"),
-    merge(16, 90, "VLX-5014"),
-    merge(17, 90, "VLX-5015"),
+    merge(10, 60, "MAPLE-3001"),
+    merge(11, 65, "MAPLE-3002"),
+    merge(13, 70, "MAPLE-3004"),
+    merge(12, 75, "MAPLE-3002"),
+    merge(14, 80, "MAPLE-3004"),
+    merge(16, 90, "MAPLE-3005"),
+    merge(17, 90, "MAPLE-3006"),
   ];
   const done = (id: string, n: number, issueKey: string, status = "done") =>
     dispatch(id, "issue.updated", n, { status }, { issueKey });
   const f = await fixture(
     [
-      done("1", 40, "VLX-5003"),
-      done("2", 41, "VLX-5012"),
-      done("3", 42, "VLX-5012", "todo"),
-      done("4", 44, "VLX-5012"),
-      ...["VLX-5016", "VLX-5017", "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"].map((key, i) =>
-        done(String(5 + i), 45 + i, key)
+      done("1", 40, "MAPLE-3001"),
+      done("2", 41, "MAPLE-3003"),
+      done("3", 42, "MAPLE-3003", "todo"),
+      done("4", 44, "MAPLE-3003"),
+      ...["MAPLE-3007", "MAPLE-3008", "MAPLE-3009", "MAPLE-3010", "MAPLE-3011", "MAPLE-3012"].map(
+        (key, i) => done(String(5 + i), 45 + i, key)
       ),
     ],
     (_db, _read, options) => ({
@@ -418,27 +423,35 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     })
   );
   try {
-    for (const key of [...keys, "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"])
+    for (const key of [...keys, "MAPLE-3009", "MAPLE-3010", "MAPLE-3011", "MAPLE-3012"])
       f.db.run(
-        "INSERT INTO issues (issue_key, project, title, status) VALUES (?, 'VLX', ?, 'todo')",
+        "INSERT INTO issues (issue_key, project, title, status) VALUES (?, 'MAPLE', ?, 'todo')",
         [key, `Issue ${key}`]
       );
-    const roots = ["VLX-5003", "VLX-5011", ...keys, "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"];
+    const roots = [
+      "MAPLE-3001",
+      "MAPLE-3002",
+      ...keys,
+      "MAPLE-3009",
+      "MAPLE-3010",
+      "MAPLE-3011",
+      "MAPLE-3012",
+    ];
     const chosen: Selection = { ...selection, scope: { kind: "roots", roots } };
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }, chosen));
     const order = [
-      ["VLX-5013", false, 2, iso(80), [14, 13]],
-      ["VLX-5011", false, 2, iso(75), [12, 11]],
-      ["VLX-5014", false, 1, iso(90), [16]],
-      ["VLX-5015", false, 1, iso(90), [17]],
-      ["VLX-5003", true, 1, iso(60), [10]],
-      ["VLX-5012", true, 0, null, []],
-      ["VLX-5016", true, 0, null, []],
-      ["VLX-5017", true, 0, null, []],
-      ["VLX-5018", true, 0, null, []],
-      ["VLX-5019", true, 0, null, []],
-      ["VLX-5020", true, 0, null, []],
-      ["VLX-5021", true, 0, null, []],
+      ["MAPLE-3004", false, 2, iso(80), [14, 13]],
+      ["MAPLE-3002", false, 2, iso(75), [12, 11]],
+      ["MAPLE-3005", false, 1, iso(90), [16]],
+      ["MAPLE-3006", false, 1, iso(90), [17]],
+      ["MAPLE-3001", true, 1, iso(60), [10]],
+      ["MAPLE-3003", true, 0, null, []],
+      ["MAPLE-3007", true, 0, null, []],
+      ["MAPLE-3008", true, 0, null, []],
+      ["MAPLE-3009", true, 0, null, []],
+      ["MAPLE-3010", true, 0, null, []],
+      ["MAPLE-3011", true, 0, null, []],
+      ["MAPLE-3012", true, 0, null, []],
     ];
     const rows = (list: NonNullable<Checkin["doneByIssue"]>["rows"]) =>
       list.map(({ key, done, merges, newestMerge, pulls }) => [
@@ -455,15 +468,15 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     expect(first.rows).toHaveLength(doneRows);
     expect(first.next).not.toBeNull();
     expect(first.rows[0]).toMatchObject({
-      title: "Issue VLX-5013",
-      href: dispatchLink(origin, "VLX-5013"),
+      title: "Issue MAPLE-3004",
+      href: "https://dispatch.example.org/issues/MAPLE-3004",
       agentMs: null,
       openByReason: [],
     });
     expect(checkin.counts?.finished).toBe(8);
 
     const base = {
-      root: "VLX-5003",
+      root: "MAPLE-3001",
       ...bounds,
       since: iso(30),
       observedAt: iso(250),
@@ -515,12 +528,12 @@ test("a row counts only its own open pull requests, and says when the agent hour
   });
   // Pull request 2 is credited to both rows, so only the first credited issue may count it.
   const rows = [
-    open(1, ["VLX-5011"], true),
-    open(2, ["VLX-5011", "VLX-5003"], true),
-    open(3, ["VLX-5011"], false),
-    open(4, ["VLX-5003"], true),
+    open(1, ["MAPLE-3002"], true),
+    open(2, ["MAPLE-3002", "MAPLE-3001"], true),
+    open(3, ["MAPLE-3002"], false),
+    open(4, ["MAPLE-3001"], true),
   ];
-  const merged = [merge(10, "VLX-5003"), merge(11, "VLX-5011")];
+  const merged = [merge(10, "MAPLE-3001"), merge(11, "MAPLE-3002")];
   const pulls: PullHoldsReader = () => ({
     open: { rows, next: null, total: rows.length, held: 0, unknown: 0 },
     merged: { rows: merged, next: null, total: merged.length },
@@ -532,13 +545,13 @@ test("a row counts only its own open pull requests, and says when the agent hour
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
     const shown = checkin.doneByIssue?.rows ?? expect.unreachable();
     const byKey = new Map(shown.map((row) => [row.key, row] as const));
-    expect([...byKey.keys()].toSorted()).toEqual(["VLX-5003", "VLX-5011"]);
+    expect([...byKey.keys()].toSorted()).toEqual(["MAPLE-3001", "MAPLE-3002"]);
     const counts = (key: string) =>
       Object.fromEntries(
         (byKey.get(key)?.openByReason ?? []).map(({ reason, count }) => [reason, count])
       );
-    expect(counts("VLX-5011")).toEqual({ draft: 2, no_approval: 1 });
-    expect(counts("VLX-5003")).toEqual({ draft: 1 });
+    expect(counts("MAPLE-3002")).toEqual({ draft: 2, no_approval: 1 });
+    expect(counts("MAPLE-3001")).toEqual({ draft: 1 });
     // Rule 2: a pull request credited to two rows is counted in one of them, so the rows
     // together never claim more than the card's total.
     const inRows = shown.reduce(
@@ -558,7 +571,7 @@ test("a row counts only its own open pull requests, and says when the agent hour
         expect([reason, label]).toEqual([reason, labels.get(reason) ?? expect.unreachable()]);
     // This tree has no prepared row, so it gets no number: a zero would claim that nothing was
     // worked, which the prepared data does not say.
-    expect(byKey.get("VLX-5011")?.agentMs).toBeNull();
+    expect(byKey.get("MAPLE-3002")?.agentMs).toBeNull();
     expect(checkin.claims.agentHours.state).toBe("complete");
 
     f.dropHours();
@@ -586,7 +599,7 @@ test("the rows order by agent hours when merges tie, and read the hours from the
     mergedAt: iso(at),
   });
   // One merge each, merged at the same time, so only the agent hours can order the two rows.
-  const merged = [merge(20, "VLX-5003", 60), merge(21, "VLX-5011", 60)];
+  const merged = [merge(20, "MAPLE-3001", 60), merge(21, "MAPLE-3002", 60)];
   const pulls: PullHoldsReader = () => ({
     open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
     merged: { rows: merged, next: null, total: merged.length },
@@ -597,8 +610,8 @@ test("the rows order by agent hours when merges tie, and read the hours from the
   const hours: IssueHoursReader = (_db, _read, keys, from, to) => {
     reads.push({ from, to, keys });
     return new Map([
-      ["VLX-5003", 60_000],
-      ["VLX-5011", 7_200_000],
+      ["MAPLE-3001", 60_000],
+      ["MAPLE-3002", 7_200_000],
     ]);
   };
   const f = await fixture([], pulls, hours);
@@ -607,8 +620,8 @@ test("the rows order by agent hours when merges tie, and read the hours from the
     const checkin = checkinSchema.parse(f.read({ since: checkpoint }));
     const shown = checkin.doneByIssue?.rows ?? expect.unreachable();
     expect(shown.map(({ key, merges, agentMs }) => [key, merges, agentMs])).toEqual([
-      ["VLX-5011", 1, 7_200_000],
-      ["VLX-5003", 1, 60_000],
+      ["MAPLE-3002", 1, 7_200_000],
+      ["MAPLE-3001", 1, 60_000],
     ]);
     // The hours cover the period the section states, which starts at the checkpoint, never at
     // the window start, and one read serves every tree of the list.
@@ -616,7 +629,7 @@ test("the rows order by agent hours when merges tie, and read the hours from the
     expect(reads[0]?.from).toBe(Date.parse(checkpoint));
     expect(reads[0]?.from).not.toBe(Date.parse(bounds.from));
     expect(reads[0]?.to).toBe(Date.parse(checkin.asOf));
-    expect([...(reads[0]?.keys ?? [])].toSorted()).toEqual(["VLX-5003", "VLX-5011"]);
+    expect([...(reads[0]?.keys ?? [])].toSorted()).toEqual(["MAPLE-3001", "MAPLE-3002"]);
   } finally {
     f.close();
   }
@@ -625,8 +638,8 @@ test("the rows order by agent hours when merges tie, and read the hours from the
 /** The query of a Not merged read of the fixture's selection. */
 const groupQuery = (more: Record<string, string> = {}) => {
   const params = new URLSearchParams({
-    root: "VLX-5003",
-    related: "VLX-5011",
+    root: "MAPLE-3001",
+    related: "MAPLE-3002",
     ...bounds,
     since: iso(30),
     ...more,
@@ -715,7 +728,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
       repo: "example/one",
       number: 40,
       title: "Change 40",
-      issueKeys: ["VLX-5011"],
+      issueKeys: ["MAPLE-3002"],
       mergedAt: iso(50),
       behind: false,
       url: "https://github.com/example/one/pull/40",
@@ -728,7 +741,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
         "1",
         "issue.pull_request_attribution_changed",
         45,
-        { repo: "example/one", number: 40, to: "VLX-5011" },
+        { repo: "example/one", number: 40, to: "MAPLE-3002" },
         {}
       ),
     ],
@@ -741,7 +754,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
   );
   try {
     const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
-    expect(first.doneByIssue?.rows[0]?.pulls[0]?.creditAtMerge).toBe("VLX-5011");
+    expect(first.doneByIssue?.rows[0]?.pulls[0]?.creditAtMerge).toBe("MAPLE-3002");
     const cursor =
       first.notMerged?.groups.find(({ reason }) => reason === "draft")?.next ??
       expect.unreachable();

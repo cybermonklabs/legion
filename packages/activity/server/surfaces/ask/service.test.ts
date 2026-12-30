@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
@@ -8,11 +9,14 @@ import { start } from "../../index";
 import { processRow } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { createReader } from "../../sources/store";
+import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
 
-const temp = temporaryDirectories("activity-ask-service");
+const temp = temporaryDirectories("activity-ask-service", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const issues: Sources = {
   async *issues() {
@@ -43,7 +47,12 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
   const directory = temp();
   const web = join(directory, "web");
   await Bun.write(join(web, "index.html"), "<!doctype html>");
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch });
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch: withReplicaFixture(fetch),
+  });
   mkdirSync(join(directory, "data"), { mode: 0o700 });
   const database = join(directory, "data", "model.sqlite");
   const writer = registerSurfaces(
@@ -85,7 +94,7 @@ processRow(
     const hungUp = Promise.withResolvers<number>();
     const { service, store, at, selection } = await startAsk(async (request) => {
       const query = String((await request.formData()).get("query") ?? "");
-      if (!query.includes("activity.ask.pulls")) return new Response("");
+      if (!query.includes("activity.ask.pulls")) return storeAnswer("");
       asked.resolve(new URL(request.url));
       const closed = Promise.withResolvers<void>();
       request.signal.addEventListener("abort", () => closed.resolve(), { once: true });
@@ -139,7 +148,7 @@ processRow(
 // Fails if Ask depends on a read worker: while every read worker is kept stopped, the service
 // reports itself not ready, but an Ask question runs in its own process and must still answer.
 processRow("an Ask question answers while every read worker is kept stopped", async () => {
-  const { service, store, at, selection } = await startAsk(() => new Response(""));
+  const { service, store, at, selection } = await startAsk(() => storeAnswer(""));
   const stopWorkers = () => {
     const workers = childProcesses(process.pid)
       .split("\n")

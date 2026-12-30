@@ -3,16 +3,16 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
-/** The child processes of `pid` with their command lines, one per line. Reads /proc directly:
- * `pgrep` scans every process and takes seconds on a loaded box. */
+/** Lists child commands using the kernel's per-thread lists or process parent IDs. */
 export function childProcesses(pid: number): string {
   const read = (path: string) => {
     try {
       return readFileSync(path, "utf8");
     } catch {
-      return "";
+      return null;
     }
   };
   let tasks: string[] = [];
@@ -21,13 +21,22 @@ export function childProcesses(pid: number): string {
   } catch {
     return "";
   }
+  const perTask = tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`) ?? []);
   const children = new Set(
-    tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
+    perTask.length > 0
+      ? perTask.join(" ").trim().split(/\s+/)
+      : readdirSync("/proc").filter((entry) => {
+          if (!/^\d+$/.test(entry)) return false;
+          const stat = read(`/proc/${entry}/stat`);
+          return (
+            stat !== null && stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] === String(pid)
+          );
+        })
   );
   return [...children]
     .filter(Boolean)
     .map((child) => {
-      const command = read(`/proc/${child}/cmdline`).split("\0").join(" ").trim();
+      const command = read(`/proc/${child}/cmdline`)?.split("\0").join(" ").trim();
       return command && `${child} ${command}`;
     })
     .filter(Boolean)
@@ -106,8 +115,27 @@ const probe: SurfaceModule = {
       }),
       defineRoute({
         path: "/api/probe/main",
-        schema: z.strictObject({ pid: z.int(), dependencies: z.array(z.string()) }),
-        handle: () => ({ pid: process.pid, dependencies: Object.keys(deps).sort() }),
+        parameters: [{ name: "project", required: true, description: "Project to check." }],
+        schema: z.strictObject({
+          pid: z.int(),
+          originConfigured: z.boolean(),
+          canLaunchChild: z.boolean(),
+          extraDependencies: z.array(z.string()),
+          held: z.boolean(),
+          witnessIssue: z.string().nullable(),
+        }),
+        handle({ url }) {
+          const { dispatchOrigin, spawnSurface, issueTimelineVisibility, ...extra } = deps;
+          const visibility = issueTimelineVisibility([url.searchParams.get("project") ?? ""]);
+          return {
+            pid: process.pid,
+            originConfigured: Object.hasOwn(deps, "dispatchOrigin") && dispatchOrigin === undefined,
+            canLaunchChild: typeof spawnSurface === "function",
+            extraDependencies: Object.keys(extra),
+            held: visibility.held,
+            witnessIssue: visibility.witnesses?.[0]?.issueKey ?? null,
+          };
+        },
       }),
     ];
   },
@@ -152,7 +180,11 @@ export async function serviceSettings(directory: string, store: URL) {
 
 /** Starts the service in this process, with a store that returns no rows. */
 export async function startService(directory: string, entry?: ServiceEntry) {
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: withReplicaFixture(() => storeAnswer("")),
+  });
   const settings = await serviceSettings(directory, store.url);
   const service = await start(settings, entry ?? (await serviceEntry()));
   await service.ready;

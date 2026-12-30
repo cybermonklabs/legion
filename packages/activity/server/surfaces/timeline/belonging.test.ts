@@ -9,6 +9,7 @@ import { createHandler } from "../../http";
 import { type Model, migrate, openModel } from "../../model";
 import { createSources } from "../../sources";
 import { queries } from "../../sources/queries";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, ReadCut, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
 import { timelineBucketMs } from "./prepared-density";
@@ -507,7 +508,7 @@ async function published() {
           key,
           receipt,
           roles: await Promise.all(
-            roles.map(async (role) => ({
+            roles.rows.map(async (role) => ({
               role,
               sessions: sessionsSchema.parse(
                 await get("timeline/sessions", `${detail}&role=${encodeURIComponent(role.role)}`)
@@ -1333,26 +1334,28 @@ test.each(["failed", "empty", "retry"] as const)(
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
         if (sql === queries.intervalSizes)
-          return Response.json({ host, sessionId: "kept", intervals: "0" });
+          return storeAnswer(JSON.stringify({ host, sessionId: "kept", intervals: "0" }));
         expect(sql).toBe(queries.previousIntervals);
         historicalReads++;
-        if (outcome === "empty") return new Response("");
+        if (outcome === "empty") return storeAnswer("");
         if (historicalReads === 1)
           return new Response(null, {
             status: 500,
             headers: { "X-ClickHouse-Exception-Code": "241" },
           });
-        return Response.json({
-          host,
-          sessionId: "kept",
-          from: W + 15 * M,
-          to: W + 6 * H,
-          state: "model",
-          classifier: workTimeClassification.classifierVersion,
-          revision: "10",
-          classifiedFrom: W + 15 * M,
-          classifiedTo: W + 6 * H,
-        });
+        return storeAnswer(
+          JSON.stringify({
+            host,
+            sessionId: "kept",
+            from: W + 15 * M,
+            to: W + 6 * H,
+            state: "model",
+            classifier: workTimeClassification.classifierVersion,
+            revision: "10",
+            classifiedFrom: W + 15 * M,
+            classifiedTo: W + 6 * H,
+          })
+        );
       },
     });
     try {
@@ -1504,7 +1507,7 @@ test("T15 project warning sums its fallen days without adding another project's 
   const model = openModel(":memory:", migrations);
   try {
     const before = [
-      { ...priorWork, links: ["DEMO-1", "OTHER-1"], work: [[W, W + 5 * H, "model"]] },
+      { ...priorWork, links: ["DEMO-1", "OTHER-1"], work: [[W, W + 4 * H, "model"]] },
       { ...priorWork, id: "another", work: [[t0, t0 + 5 * H, "model"]] },
     ] satisfies [WorkSession, WorkSession];
     await refreshWork(model, workSource(before, cut.to), cut);
@@ -1523,7 +1526,7 @@ test("T15 project warning sums its fallen days without adding another project's 
       );
       expect(warnings).toHaveLength(1);
       expect(warnings[0]?.detail).toContain(
-        "Working hours in DEMO fell by 8 hours across 2 closed UTC days since the last update."
+        "Working hours in DEMO fell by 7 hours across 2 closed UTC days since the last update."
       );
     }
   } finally {

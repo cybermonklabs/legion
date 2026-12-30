@@ -15,12 +15,12 @@ const timeByPart = {
   residualGap: 0,
   unknown: 0,
 };
-// The busiest rows: 2,169.8 h of work, 12.3 h of unknown time, 1,244 of 2,682 sessions incomplete.
+// The busiest rows: 3,584.6 h of work, 15.7 h of unknown time, 1,354 of 2,896 sessions incomplete.
 const busyTimeByPart = {
   ...timeByPart,
-  work: 7_811_280_000,
+  work: 12_904_560_000,
   waiting: 3_600_000,
-  unknown: 44_280_000,
+  unknown: 56_520_000,
 };
 // A root such as TEST-7… or BACKENDS-7… (any project, a number that starts with 7) answers new
 // buckets in the same generation after its first overview read, and its first roles read says
@@ -170,11 +170,11 @@ const server = Bun.serve({
                     key: issue,
                     title: "Measure browser activity",
                     status: "in_progress",
-                    sessions: 2_682,
+                    sessions: 2_896,
                     buckets,
                     ...measures,
                     timeByPart: busyTimeByPart,
-                    partialWorkSessions: 1_244,
+                    partialWorkSessions: 1_354,
                     marks: [{ bucket: 2, kind: "compaction" }],
                   },
                 ],
@@ -192,7 +192,8 @@ const server = Bun.serve({
     if (pathname === "/api/timeline/roles")
       return Response.json({
         receipt,
-        roles: [{ role, sessions: 2, buckets, ...measures }],
+        roles: { rows: [{ role, sessions: 2, buckets, ...measures }], next: null },
+        total: 1,
         issueHours: redrawn
           ? {
               own: { activeMs: 3_600_000, sessions: 1 },
@@ -204,7 +205,7 @@ const server = Bun.serve({
               subagents:
                 hours === "168"
                   ? null
-                  : { activeMs: busyTimeByPart.work - 36_000_000, sessions: 1_432 },
+                  : { activeMs: busyTimeByPart.work - 36_000_000, sessions: 1_587 },
               sharedSessionMs: 1_800_000,
             },
       });
@@ -318,7 +319,11 @@ function experimentResponse(
   if (!matches || params.get("experimentId") !== id || params.get("generation") !== generation)
     return invalid("Use the selected experiment and its generation.");
   if (pathname === "/api/timeline/roles")
-    return Response.json({ receipt, roles: [{ role, sessions: 1, buckets, ...measures }] });
+    return Response.json({
+      receipt,
+      roles: { rows: [{ role, sessions: 1, buckets, ...measures }], next: null },
+      total: 1,
+    });
   if (pathname === "/api/timeline/sessions" && params.get("role") === role)
     return Response.json({
       receipt,

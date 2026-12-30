@@ -19,7 +19,7 @@ import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from 
 export type Bindings = Record<string, number | string | null>;
 
 type Coverage = Receipt["coverage"][number];
-type CoverageRow = Omit<Coverage, "through" | "classifierVersions"> & {
+type CoverageRow = Omit<Coverage, "through" | "classifierVersions" | "code"> & {
   through: number | null;
   complete_through: number | null;
   versions: string | null;
@@ -29,9 +29,16 @@ function coverageAt(
   { through, complete_through, state, versions, detail, ...row }: CoverageRow,
   to: number
 ): Coverage {
+  const missingHostCoverage =
+    row.host === null &&
+    (row.source === "transcripts" || row.source === "intervals") &&
+    state === "unknown" &&
+    through === null &&
+    complete_through === null;
   return {
     ...row,
     through: through === null ? null : iso(through),
+    ...(missingHostCoverage ? { code: "no_coverage_record" } : {}),
     state:
       state === "unknown"
         ? state
@@ -87,6 +94,27 @@ export function idleHostDetail(newest: number) {
 }
 
 /**
+ * Whether the records that tell a session's work is not measured are of this generation: both
+ * `uncounted_work` and the work sums. While either is not, which sessions are not measured is
+ * unknown.
+ */
+export const workNotMeasuredKnownSql =
+  "(SELECT uncounted_work_generation_id IS id AND work_sums_generation_id IS id FROM generation)";
+
+/**
+ * The condition that the session `<alias>.host, <alias>.session_id` is not measured: it has an
+ * `uncounted_work` row and no `session_work_coverage` row, so `readWork` counts none of its
+ * work. It holds only while both records are of this generation (`workNotMeasuredKnownSql`).
+ */
+export function workNotMeasuredSql(alias: string): string {
+  return `(${workNotMeasuredKnownSql} AND EXISTS (
+    SELECT 1 FROM uncounted_work nm_u WHERE (nm_u.host, nm_u.session_id) = (${alias}.host, ${alias}.session_id)
+  ) AND NOT EXISTS (
+    SELECT 1 FROM session_work_coverage nm_w WHERE (nm_w.host, nm_w.session_id) = (${alias}.host, ${alias}.session_id)
+  ))`;
+}
+
+/**
  * Reads transcript and interval receipts for every host of the receipt's member sessions, and
  * counts the members whose work is not counted. `members.sql` selects the sessions that belong
  * to the selection in the window as `host, session_id` rows and may begin with WITH. The window
@@ -104,7 +132,13 @@ export function readHostCoverage(
   let notMeasured = 0;
   const coverage = db
     .query<
-      CoverageRow & UncountedWork & { known: number; not_measured: number; newest: number | null },
+      CoverageRow &
+        UncountedWork & {
+          known: number;
+          not_measured: number;
+          newest: number | null;
+          missing: number;
+        },
       Bindings
     >(`
     WITH member_hosts AS MATERIALIZED (
@@ -117,15 +151,14 @@ export function readHostCoverage(
         count(*) FILTER (WHERE u.cause = 'refused') AS refused,
         count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured,
         count(*) FILTER (WHERE u.cause = 'recovery_unavailable') AS recovery_unavailable,
-        count(*) FILTER (WHERE (SELECT work_sums_generation_id IS id FROM generation) AND NOT EXISTS (
-          SELECT 1 FROM session_work_coverage w WHERE (w.host, w.session_id) = (m.host, m.session_id)
-        )) AS not_measured
+        count(*) FILTER (WHERE ${workNotMeasuredSql("m")}) AS not_measured
       FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
       GROUP BY m.host
     ),
     host_sources(source) AS (VALUES ('intervals'), ('transcripts'))
     SELECT s.source, h.host, c.through,
       coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
+      c.source IS NULL AS missing,
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
       coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
@@ -151,10 +184,15 @@ export function readHostCoverage(
         not_measured,
         known,
         newest,
+        missing,
         ...row
       }) => {
         if (known === 1 && row.source === "intervals") notMeasured += not_measured;
         const coverage = coverageAt(row, window.to);
+        if (missing === 1) {
+          coverage.code = "no_coverage_record";
+          coverage.detail = "No coverage record for this host.";
+        }
         if (
           row.source === "transcripts" &&
           newest !== null &&
@@ -343,10 +381,45 @@ export function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
+/** When the store was read for a surface's last kept write; null when it never kept one. */
+export function keptRead(preparation: SurfacePreparation | null): number | null {
+  return preparation?.generation == null ? null : preparation.observedAt;
+}
+
+function behindReason(preparation: SurfacePreparation | null, generation: string): string | null {
+  return preparation?.generation === generation
+    ? null
+    : (preparation?.reason ?? "the last refresh did not prepare it");
+}
+
+/** A surface's data as a source of a page's numbers. */
+export interface SurfaceSource {
+  /** When the store was read for the surface's last kept write; null when it kept none. */
+  observedAt: string | null;
+  /**
+   * Why that write is not of the page's generation, or why there is none: the surface's recorded
+   * failure, or else that the last refresh did not prepare it. Null when it is of the generation.
+   */
+  reason: string | null;
+}
+
+/** A surface's last kept write as a source of the numbers of a page of `generation`. */
+export function surfaceSource(
+  preparation: SurfacePreparation | null,
+  generation: string
+): SurfaceSource {
+  const observedAt = keptRead(preparation);
+  return {
+    observedAt: observedAt === null ? null : iso(observedAt),
+    reason: behindReason(preparation, generation),
+  };
+}
+
 /**
  * Says on a surface page's receipt how its own data stands (see surface-steps.ts): from when it
- * is and why, when it was not prepared in the receipt's generation; and from which UTC time it
- * is complete, when a first fill is still loading earlier data inside the window.
+ * is and why, when it was not prepared in the receipt's generation (the reason `surfaceSource`
+ * gives); and from which UTC time it is complete, when a first fill is still loading earlier
+ * data inside the window.
  */
 export function markSurfaceAge(
   receipt: Receipt,
@@ -354,12 +427,13 @@ export function markSurfaceAge(
   windowFrom: number = Date.parse(receipt.window.from)
 ): Receipt {
   if (preparation === null) return receipt;
-  const behind = preparation.generation !== receipt.generation;
+  const reason = behindReason(preparation, receipt.generation);
+  const behind = reason !== null;
   const loading = preparation.completeFrom !== null && preparation.completeFrom > windowFrom;
   if (!behind && !loading) return receipt;
   receipt.surfaceData = {
     dataFrom: behind && preparation.observedAt !== null ? iso(preparation.observedAt) : null,
-    reason: behind ? (preparation.reason ?? "the last refresh did not prepare it") : null,
+    reason,
     completeFrom:
       loading && preparation.completeFrom !== null ? iso(preparation.completeFrom) : null,
     ...(!behind && loading && preparation.historyError
@@ -448,6 +522,12 @@ function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): Cov
   });
 }
 
+/** Experiment memberships whose belonging periods overlap the bound window. */
+export function windowedExperimentMembers(db: Database, generation: string, members: string) {
+  const periods = belongingPeriods(db, generation, members, "experiment");
+  return `SELECT * FROM (${periods}) WHERE from_at < $to AND to_at > $from`;
+}
+
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
@@ -458,12 +538,11 @@ export function experimentScopeSql(
   to: number
 ): { members: string; bindings: Bindings } {
   return {
-    members: `scoped_experiment_members AS (SELECT * FROM (${belongingPeriods(
+    members: `scoped_experiment_members AS (${windowedExperimentMembers(
       db,
       generation,
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))",
-      "experiment"
-    )}) WHERE from_at < $to AND to_at > $from)`,
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+    )})`,
     bindings: { experiments: JSON.stringify(scope.ids), from, to },
   };
 }

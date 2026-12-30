@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import type { Selection } from "../../../shared/contract";
 import { checkQuestion, configuredScopeNames, parseQuestion, type Snapshot } from "./question";
 
-const projects = new Set(["DEMO", "LAB", "NEXT", "OPS", "ROADMAP"]);
-const now = Date.parse("2026-12-23T21:00:15.895Z");
+const projects = new Set(["DEMO", "LAB", "NEXT", "WILLOW", "HYACINTH"]);
+const now = Date.parse("2026-12-23T21:00:20.000Z");
 const day: Selection["window"] = {
-  from: "2026-12-22T21:00:15.895Z",
-  to: "2026-12-23T21:00:15.895Z",
+  from: "2026-12-22T21:00:20.000Z",
+  to: "2026-12-23T21:00:20.000Z",
 };
 const roots: Selection = { scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] }, window: day };
 const selected = new Set(["DEMO-3", "DEMO-11", "DEMO-16"]);
@@ -506,7 +506,7 @@ test("refuses a period that is not the selected window", () => {
     );
   const week: Selection = {
     scope: roots.scope,
-    window: { from: "2026-12-16T21:00:15.895Z", to: "2026-12-23T21:00:15.895Z" },
+    window: { from: "2026-12-16T21:00:20.000Z", to: "2026-12-23T21:00:20.000Z" },
   };
   expect(check("How many issues are in scope? Use the last 7 days.", week)).not.toThrow();
   const yesterday: Selection = {
@@ -836,7 +836,7 @@ test("refuses the window and scope wordings the 8f6eadcf recheck found", () => {
     "How many unlinked sessions ran?",
     "How many sessions with no issue ran?",
     "How many sessions worked on lab?",
-    "How many issues are under ops?",
+    "How many issues are under willow?",
     "Count lab's open issues.",
     "How many sessions worked on DEMO-016?",
   ])
@@ -875,11 +875,11 @@ test("refuses the wordings the 80429f4b recheck found", () => {
 test("refuses project words in any case, sessions with no linked issue and unread units", () => {
   for (const question of [
     "How many issues did lab close?",
-    "How many issues has ops closed?",
+    "How many issues has willow closed?",
     "How many issues are assigned to lab?",
     "How many lab-related issues are open?",
     // A project key that is also a common word refuses too (the safe direction).
-    "Which issues have a roadmap?",
+    "Which issues mention a hyacinth?",
     "How many sessions ran with no linked issue?",
     "How many sessions ran without a linked issue?",
     "How many sessions were not linked to an issue?",

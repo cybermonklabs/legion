@@ -1,8 +1,15 @@
-import type { Database } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
+import type { HistoryPart, MergedPullCredit } from "../../model/surface-steps";
+import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { preparePulls, pullsSurface } from "./schema";
+import {
+  preparePulls,
+  pullsEligibilityVersion,
+  pullsHistoryRevision,
+  pullsSurface,
+} from "./schema";
 import {
   type CheckObservation,
   type Credit,
@@ -40,6 +47,13 @@ const historyFirstPulls = 400;
 const historyLeastPulls = 50;
 const historyLearnUnits = 10_000;
 
+/**
+ * The most rows one statement of a Pulls write inserts: a `pulls_event` row binds 15 values, and
+ * SQLite's default limit is 32,766 bound values per statement. A statement of many rows meets its
+ * conflict rule row by row in their order, so a later row replaces or yields to an earlier one.
+ */
+export const rowsPerStatement = Math.floor(32_766 / 15);
+
 type Census = { repo: string; number: number; terminal: string };
 
 interface Collected {
@@ -66,6 +80,19 @@ function census(credits: readonly Credit[], observedAt: number) {
     result.set(key, { repo, number, terminal: `${state}:${at}:${shown}` });
   }
   return result;
+}
+
+function mergedPullCredits(credits: readonly Credit[]): readonly MergedPullCredit[] {
+  const seen = new Set<string>();
+  const merged = new Map<string, MergedPullCredit>();
+  for (const { issueKey, repo, number, terminal } of credits) {
+    const pull = pullKey(repo, number);
+    const credit = `${issueKey}\u0000${pull}`;
+    if (seen.has(credit)) continue;
+    seen.add(credit);
+    if (terminal === "merged") merged.set(pull, { repo, number });
+  }
+  return [...merged.values()];
 }
 
 function interner() {
@@ -258,13 +285,26 @@ function behindPulls(db: Database) {
   return behind;
 }
 
-/** The cutoff at which the model keeps each credited pull request's newest receipt, or null. */
-function newestCut(db: Database) {
-  return (
-    db
-      .query<{ observedAt: number }, []>("SELECT observed_at AS observedAt FROM pulls_newest_cut")
-      .get()?.observedAt ?? null
-  );
+type NewestScope = { from: number; to: number; observedAt: number };
+
+function newestScope(db: Database, generation: string | null | undefined) {
+  if (generation == null) return null;
+  return db
+    .query<NewestScope, [number, string]>(
+      `SELECT window_from AS "from", window_to AS "to", observed_at AS observedAt
+      FROM pulls_newest_cut CROSS JOIN pulls_cut
+      WHERE eligibility_version = ? AND includes_checked_jobs = 1 AND generation = ?
+        AND window_from IS NOT NULL AND window_to IS NOT NULL`
+    )
+    .get(pullsEligibilityVersion, generation);
+}
+
+function requireNewestKeys(
+  newest: ReadonlyMap<string, number | null>,
+  expected: ReadonlyMap<string, Census>
+) {
+  if (newest.size !== expected.size || [...expected.keys()].some((key) => !newest.has(key)))
+    throw new Error("The activity store returned an incomplete Pulls newest receipt map.");
 }
 
 function keptNewest(db: Database) {
@@ -278,7 +318,7 @@ function keptNewest(db: Database) {
   return newest;
 }
 
-function writeNewest(db: Database, observedAt: number, newest: ReadonlyMap<string, number | null>) {
+function writeNewest(db: Database, scope: NewestScope, newest: ReadonlyMap<string, number | null>) {
   db.run("DELETE FROM pulls_newest");
   db.run("DELETE FROM pulls_newest_cut");
   const insert = db.query("INSERT INTO pulls_newest (repo, number, newest) VALUES (?, ?, ?)");
@@ -286,7 +326,12 @@ function writeNewest(db: Database, observedAt: number, newest: ReadonlyMap<strin
     const { repo, number } = keyParts(key);
     insert.run(repo, number, value);
   }
-  db.run("INSERT INTO pulls_newest_cut (singleton, observed_at) VALUES (1, ?)", [observedAt]);
+  db.run(
+    `INSERT INTO pulls_newest_cut
+      (singleton, observed_at, includes_checked_jobs, eligibility_version, window_from, window_to)
+      VALUES (1, ?, 1, ?, ?, ?)`,
+    [scope.observedAt, pullsEligibilityVersion, scope.from, scope.to]
+  );
 }
 
 function writeBehind(
@@ -307,11 +352,27 @@ function writeBehind(
   }
 }
 
+function insertRows(db: Database, insert: string, rows: readonly SQLQueryBindings[][]) {
+  const [first] = rows;
+  if (!first) return;
+  const tuple = `(${first.map(() => "?").join(", ")})`;
+  const values = (count: number) => `${insert} VALUES ${Array(count).fill(tuple).join(", ")}`;
+  const whole = rows.length >= rowsPerStatement ? db.query(values(rowsPerStatement)) : null;
+  for (let start = 0; start < rows.length; start += rowsPerStatement) {
+    const part = rows.slice(start, start + rowsPerStatement);
+    if (whole && part.length === rowsPerStatement) whole.run(...part.flat());
+    else {
+      const rest = db.prepare(values(part.length));
+      rest.run(...part.flat());
+      rest.finalize();
+    }
+  }
+}
+
 function writeLoaded(
   db: Database,
   collected: Collected,
   loaded: readonly string[],
-  marked: readonly string[],
   touched: readonly string[],
   credited: ReadonlyMap<string, Census>,
   windowFrom: number
@@ -319,18 +380,18 @@ function writeLoaded(
   collected.snapshots.sort(byReceipt);
   collected.queue.sort(byReceipt);
   const units = inEventKeyOrder(collected.units);
-  const deletes = ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"].map((table) =>
-    db.query(`DELETE FROM ${table} WHERE repo = ? AND number = ?`)
-  );
-  for (const key of touched) {
-    const { repo, number } = keyParts(key);
-    for (const remove of deletes) remove.run(repo, number);
+  if (touched.length > 0) {
+    const pulls = JSON.stringify(touched.map(keyParts).map(({ repo, number }) => [repo, number]));
+    for (const table of ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"])
+      db.query(
+        `DELETE FROM ${table} WHERE (repo, number) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))`
+      ).run(pulls);
   }
-  const snapshot = db.query(`INSERT OR IGNORE INTO pulls_snapshot
-    (repo, number, received, id, updated, merged_at, state, head_sha, title, search)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of collected.snapshots)
-    snapshot.run(
+  insertRows(
+    db,
+    `INSERT OR IGNORE INTO pulls_snapshot
+    (repo, number, received, id, updated, merged_at, state, head_sha, title, search)`,
+    collected.snapshots.map((row) => [
       row.repo,
       row.number,
       row.received,
@@ -340,18 +401,28 @@ function writeLoaded(
       row.state,
       row.head,
       row.title,
-      row.search
-    );
-  const queue = db.query(`INSERT OR IGNORE INTO pulls_queue
-    (repo, number, received, id, action, reason, native) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of collected.queue)
-    queue.run(row.repo, row.number, row.received, row.id, row.action, row.reason, row.native);
-  const event = db.query(`INSERT OR REPLACE INTO pulls_event
+      row.search,
+    ])
+  );
+  insertRows(
+    db,
+    "INSERT OR IGNORE INTO pulls_queue (repo, number, received, id, action, reason, native)",
+    collected.queue.map((row) => [
+      row.repo,
+      row.number,
+      row.received,
+      row.id,
+      row.action,
+      row.reason,
+      row.native,
+    ])
+  );
+  insertRows(
+    db,
+    `INSERT OR REPLACE INTO pulls_event
     (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind,
-      label, outcome, revision, run_id, attempt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  for (const row of units)
-    event.run(
+      label, outcome, revision, run_id, attempt)`,
+    units.map((row) => [
       row.repo,
       row.number,
       row.native === null ? 1 : 0,
@@ -366,17 +437,14 @@ function writeLoaded(
       row.outcome,
       row.revision,
       row.runId,
-      row.attempt
-    );
+      row.attempt,
+    ])
+  );
   const load = db.query(`INSERT OR REPLACE INTO pulls_load (repo, number, window_from, earliest)
     VALUES (?, ?, ?, ?)`);
   for (const key of loaded) {
     const pull = credited.get(key);
     if (pull) load.run(pull.repo, pull.number, windowFrom, collected.earliest.get(key) ?? null);
-  }
-  for (const key of marked) {
-    const pull = credited.get(key);
-    if (pull) load.run(pull.repo, pull.number, windowFrom, null);
   }
 }
 
@@ -416,52 +484,62 @@ export function pullsStep(
     decoder: (raw: unknown) => T,
     signal: AbortSignal
   ) => named(name, store(sql, params, decoder, signal, executionSeconds), signal);
-  let newestRead: { observedAt: number; newest: Map<string, number | null> } | undefined;
   let partPulls = historyPulls ?? historyFirstPulls;
   let historySlowdown = 1;
   let historyMsPerUnit = writeMsPerUnit;
 
-  /**
-   * Each credited pull request's newest receipt at `observedAt`: from this process's last read or
-   * the model's kept map when either is at that cutoff; else, given the pull requests changed since
-   * the kept map's cutoff (`update`), the kept value of each one unchanged and a read of the rest;
-   * else a read of every credited pull request.
-   */
   async function readNewest(
-    observedAt: number,
+    scope: NewestScope,
     signal: AbortSignal,
-    db: Database,
-    update?: { since: number; changed: ReadonlySet<string>; credited: ReadonlyMap<string, Census> }
+    credited: ReadonlyMap<string, Census>,
+    update?: { kept: ReadonlyMap<string, number | null>; changed: ReadonlySet<string> }
   ) {
-    if (newestRead?.observedAt === observedAt) return newestRead.newest;
-    const cut = newestCut(db);
-    let newest: Map<string, number | null>;
-    if (cut === observedAt) newest = keptNewest(db);
-    else if (update && cut === update.since) {
-      const kept = keptNewest(db);
-      newest = new Map();
+    const newest = new Map<string, number | null>();
+    const params = { observedAt: scope.observedAt, from: scope.from };
+    if (!update) {
+      for await (const row of read("newest", queries.newest, params, decode.newest, signal)) {
+        const key = pullKey(row.repo, row.number);
+        if (newest.has(key))
+          throw new Error("The activity store returned a duplicate Pulls newest receipt.");
+        newest.set(key, row.newest);
+      }
+    } else {
       const stale: string[] = [];
-      for (const key of update.credited.keys()) {
-        const value = kept.get(key);
+      for (const key of credited.keys()) {
+        const value = update.kept.get(key);
         if (value === undefined || update.changed.has(key)) stale.push(key);
         else newest.set(key, value);
       }
       for (let start = 0; start < stale.length; start += pullsPerRead) {
-        const part = stale.slice(start, start + pullsPerRead).map(keyParts);
-        const params = {
-          observedAt,
+        const batch = stale.slice(start, start + pullsPerRead);
+        const part = batch.map(keyParts);
+        const remaining = new Set(batch);
+        const bindings = {
+          ...params,
           repos: part.map(({ repo }) => repo),
           numbers: part.map(({ number }) => number),
         };
-        for await (const row of read("newest", queries.newestListed, params, decode.newest, signal))
-          newest.set(pullKey(row.repo, row.number), row.newest);
+        for await (const row of read(
+          "newest",
+          queries.newestListed,
+          bindings,
+          decode.newest,
+          signal
+        )) {
+          const key = pullKey(row.repo, row.number);
+          if (!remaining.delete(key))
+            throw new Error(
+              "The activity store returned an unexpected keyed Pulls newest receipt."
+            );
+          newest.set(key, row.newest);
+        }
+        if (remaining.size > 0)
+          throw new Error(
+            "The activity store returned an incomplete keyed Pulls newest receipt map."
+          );
       }
-    } else {
-      newest = new Map();
-      for await (const row of read("newest", queries.newest, { observedAt }, decode.newest, signal))
-        newest.set(pullKey(row.repo, row.number), row.newest);
     }
-    newestRead = { observedAt, newest };
+    requireNewestKeys(newest, credited);
     return newest;
   }
 
@@ -470,8 +548,7 @@ export function pullsStep(
     return {
       newestOf,
       newestFirst: (keys: Iterable<string>) => [...keys].sort((a, b) => newestOf(b) - newestOf(a)),
-      checkpoint: (key: string, windowFrom: number) =>
-        newestOf(key) < 0 ? windowFrom : newestOf(key) + 1,
+      checkpoint: (key: string, windowFrom: number) => Math.max(windowFrom, newestOf(key)) + 1,
     };
   };
 
@@ -618,46 +695,52 @@ export function pullsStep(
       context: SurfaceStepContext
     ): Promise<WriteGeneration | PartialWrite> {
       const observedAt = cut.observedAt ?? cut.to;
-      const since = context.last?.observedAt ?? null;
-      const kept = since !== null ? keptState(context.db, since) : null;
+      const scope = { from: cut.from, to: cut.to, observedAt };
+      const prior = newestScope(context.db, context.last?.generation);
+      const canReuse =
+        prior !== null &&
+        prior.observedAt === context.last?.observedAt &&
+        prior.observedAt <= observedAt &&
+        !context.resetCheckpoint;
+      const since = canReuse ? prior.observedAt : null;
+      const kept = since === null ? null : keptState(context.db, since);
       const credits: Credit[] = [];
-      let newest = new Map<string, number | null>();
       const changedPulls = new Set<string>();
       const changedAttempts = new Set<string>();
-      // With the model's newest receipts at the previous cutoff, the newest receipts wait for the
-      // changed pull requests and read only those again; without them, all three reads run at once.
-      const keepsNewest = kept !== null && since !== null && newestCut(context.db) === since;
       const reads = [
         async (reading: AbortSignal) => {
           for await (const row of read("credits", queries.credits, {}, decode.credits, reading))
             credits.push(row);
+          context.preparePullCredits?.(mergedPullCredits(credits));
         },
       ];
-      if (!keepsNewest)
+      if (since !== null)
         reads.push(async (reading) => {
-          newest = await readNewest(observedAt, reading, context.db);
-        });
-      if (kept && since !== null)
-        reads.push(async (reading) => {
-          const params = { since: since - overlapMs, from: cut.from, observedAt };
+          const params = {
+            since: since - overlapMs,
+            from: cut.from,
+            previousFrom: prior?.from ?? cut.from,
+            observedAt,
+          };
           for await (const row of read("changed", queries.changed, params, decode.changed, reading))
             if (row.kind === "pull") changedPulls.add(pullKey(row.repo, row.number));
             else changedAttempts.add(attemptKey(row.repo, row.id, row.attempt));
         });
       await together(signal, reads);
       const credited = census(credits, observedAt);
-      if (keepsNewest && kept && since !== null) {
-        const changed = new Set(changedPulls);
+      if (kept)
         for (const [key, attempts] of kept.attempts)
-          if (attempts.some((attempt) => changedAttempts.has(attempt))) changed.add(key);
-        newest = await readNewest(observedAt, signal, context.db, { since, changed, credited });
-      }
+          if (attempts.some((attempt) => changedAttempts.has(attempt))) changedPulls.add(key);
+      const newest = await readNewest(
+        scope,
+        signal,
+        credited,
+        kept ? { kept: keptNewest(context.db), changed: changedPulls } : undefined
+      );
       const captured = Date.now();
       const { budgetEndsAt } = context;
       const stale = new Set<string>(changedPulls);
       if (kept) {
-        for (const [key, attempts] of kept.attempts)
-          if (attempts.some((attempt) => changedAttempts.has(attempt))) stale.add(key);
         for (const [key, record] of credited)
           if (kept.census.get(key)?.terminal !== record.terminal) stale.add(key);
         for (const [key, { earliest }] of kept.loaded)
@@ -711,19 +794,17 @@ export function pullsStep(
           key,
           Math.min(wasBehind.get(key) ?? Number.POSITIVE_INFINITY, since ?? observedAt)
         );
-      if (behind.size === 0 && kept && context.last?.completeFrom === null)
+      if (since !== observedAt && behind.size === 0 && kept && context.last?.completeFrom === null)
         await readWithinBudget(
           repairDay(kept.loaded, newest, (key) => !load.has(key) && credited.has(key)),
           smallestRead
         );
       const [next] = newestFirst(
-        [...credited.keys()].filter((key) => !load.has(key) && !kept?.loaded.has(key))
+        [...credited.keys()].filter(
+          (key) => behind.has(key) || (!load.has(key) && !kept?.loaded.has(key))
+        )
       );
-      const pending = next !== undefined || behind.size > 0;
-      const completeFrom = pending
-        ? Math.max(cut.from + 1, next === undefined ? cut.from : checkpoint(next, cut.from))
-        : null;
-      const previous = context.last?.completeFrom ?? null;
+      const completeFrom = next === undefined ? cut.from : checkpoint(next, cut.from);
       const touched = [...new Set([...load, ...removed, ...recensused])];
       const write: WriteGeneration = (db, generation) => {
         db.run("DELETE FROM pulls_credit");
@@ -731,12 +812,12 @@ export function pullsStep(
           (issue_key, repo, number, project, terminal, terminal_at) VALUES (?, ?, ?, ?, ?, ?)`);
         for (const row of credits)
           credit.run(row.issueKey, row.repo, row.number, row.project, row.terminal, row.terminalAt);
-        writeNewest(db, observedAt, newest);
+        writeNewest(db, scope, newest);
         if (first)
           for (const table of ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"])
             db.run(`DELETE FROM ${table}`);
         if (first) db.run("DELETE FROM pulls_behind");
-        writeLoaded(db, collected, [...load], [], first ? [] : touched, credited, cut.from);
+        writeLoaded(db, collected, [...load], first ? [] : touched, credited, cut.from);
         writeBehind(db, [...load, ...removed], behind);
         preparePulls(
           db,
@@ -745,45 +826,42 @@ export function pullsStep(
         );
         return undefined;
       };
-      if (completeFrom === null) return write;
-      return previous !== null && previous <= cut.from
-        ? { write, completeFrom, invalidates: true }
-        : { write, completeFrom };
+      return { write, completeFrom, invalidates: true };
     },
 
-    async prepareHistory(
+    prepareHistory: withReplicaScope(async function prepareHistory(
       cut: ReadCut,
       signal: AbortSignal,
       context: SurfaceStepContext
-    ): Promise<WriteGeneration | PartialWrite | null> {
+    ): Promise<WriteGeneration | HistoryPart | null> {
       const previous = context.last?.completeFrom ?? null;
-      if (previous === null) {
-        newestRead = undefined;
-        return null;
-      }
+      if (previous === null) return null;
       const observedAt = cut.observedAt ?? cut.to;
       const size = Math.min(partPulls, pullsPerRead);
       const predicted = historySlowdown * (readMs + readMsPerPull * size) + historyWriteMs;
       if (now() + predicted > context.budgetEndsAt) return null;
+      await store.proveReplica?.(signal);
       const credited = creditCensus(context.db, observedAt);
       const loaded = loadedPulls(context.db);
-      const newest = await readNewest(observedAt, signal, context.db);
+      const scope = newestScope(context.db, context.last?.generation);
+      if (scope?.from !== cut.from || scope.to !== cut.to || scope.observedAt !== observedAt)
+        throw new Error("The saved Pulls newest receipts do not cover this history cut.");
+      const revision = pullsHistoryRevision(context.db);
+      const newest = keptNewest(context.db);
+      requireNewestKeys(newest, credited);
       const { newestOf, newestFirst, checkpoint } = byNewest(newest);
       const behindKeys = newestFirst(
         [...behindPulls(context.db).keys()].filter((key) => credited.has(key) && loaded.has(key))
       );
       const waiting = newestFirst([...credited.keys()].filter((key) => !loaded.has(key)));
-      const dated = waiting.filter((key) => newestOf(key) >= 0);
       const firstBehind = behindKeys.slice(0, size);
-      let take = Math.min(Math.max(size - firstBehind.length, 1), dated.length);
-      while (take < dated.length && newestOf(dated[take] ?? "") === newestOf(dated[take - 1] ?? ""))
-        take++;
-      const fresh = dated.slice(0, take);
-      const [next] = dated.slice(take);
-      const marked = next === undefined ? waiting.filter((key) => newestOf(key) < 0) : [];
+      const fresh = waiting.slice(0, Math.max(size - firstBehind.length, 1));
       const part = [...firstBehind, ...fresh];
+      if (part.length === 0) return null;
       const reading = loader(credited, cut, observedAt, signal);
       await reading.read(part);
+      await store.proveReplica?.(signal);
+      const unavailable = unavailableReplicaStatus();
       historySlowdown = reading.stats.slowdown;
       const end = prefixWithin(
         part,
@@ -792,35 +870,32 @@ export function pullsStep(
         historyUnits ?? historyWriteMs / historyMsPerUnit
       );
       const updated = part.slice(0, Math.min(end, firstBehind.length));
-      const firstGroup = fresh.filter((key) => newestOf(key) === newestOf(fresh[0] ?? ""));
-      const added = end > firstBehind.length ? part.slice(firstBehind.length, end) : firstGroup;
+      const added = part.slice(firstBehind.length, end);
       const kept = [...updated, ...added];
       onlyPulls(reading.collected, new Set(kept));
-      const following = added.length < fresh.length ? fresh[added.length] : next;
-      const written = following === next ? marked : [];
-      const behindLeft = behindKeys.length > updated.length;
-      const completeFrom =
-        following !== undefined
-          ? Math.min(checkpoint(following, cut.from), previous - 1)
-          : behindLeft
-            ? previous - 1
-            : null;
+      const [next] = newestFirst([
+        ...behindKeys.slice(updated.length, updated.length + 1),
+        ...waiting.slice(added.length, added.length + 1),
+      ]);
+      const completeFrom = next === undefined ? null : checkpoint(next, cut.from);
       const units = reading.collected.units.length;
       const write: WriteGeneration = (db, generation) => {
         const started = performance.now();
+        if (pullsHistoryRevision(db) !== revision)
+          throw new Error("Another Pulls history part has already published.");
         const stamp = db
           .query<{ captured: number }, [string]>(
             "SELECT captured FROM pulls_cut WHERE generation = ?"
           )
           .get(generation);
-        const touched = [...kept, ...written];
-        writeLoaded(db, reading.collected, kept, written, touched, credited, cut.from);
+        writeLoaded(db, reading.collected, kept, kept, credited, cut.from);
         writeBehind(db, updated, new Map());
         preparePulls(
           db,
           { generation, captured: stamp?.captured ?? observedAt, observedAt },
-          touched.map(keyParts)
+          kept.map(keyParts)
         );
+        db.run("UPDATE pulls_newest_cut SET history_revision = history_revision + 1");
         const elapsed = Math.max(performance.now() - started, 1);
         if (units >= historyLearnUnits)
           historyMsPerUnit = Math.max(writeMsPerUnit, (historyMsPerUnit + elapsed / units) / 2);
@@ -836,10 +911,8 @@ export function pullsStep(
         }
         return undefined;
       };
-      if (completeFrom !== null) return { write, completeFrom };
-      newestRead = undefined;
-      return write;
-    },
+      return { write, completeFrom, keepsFrontier: true, unavailableReplicaSources: unavailable };
+    }, "pullsHistory"),
   };
 }
 
