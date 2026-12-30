@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The live agent view draws a subagent start as one plain line: the subagent's title, its
+  kind, and its state as one mark and one word. A press opens its transcript. A call that
+  starts several subagents has a line of its own above theirs, with its result one press
+  away. A call whose subagents are not known keeps its tool row.
+time: 2026-12-30T10:21:14.000000000Z
+custom:
+  Issue: LINUX-2501

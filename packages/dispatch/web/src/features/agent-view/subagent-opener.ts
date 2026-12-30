@@ -17,6 +17,10 @@ export type OpenSubagent = (subagent: AgentStreamSubagent, from: HTMLElement) =>
 
 export const SubagentOpener = createContext<OpenSubagent | null>(null);
 
+export const NO_SUBAGENTS: readonly AgentStreamSubagent[] = [];
+
+export const LiveSubagents = createContext(NO_SUBAGENTS);
+
 export type OpenableSubagent = AgentStreamSubagent & { readonly transcriptCursor: string };
 
 const CHILD_MARK = "agentSubagent";
