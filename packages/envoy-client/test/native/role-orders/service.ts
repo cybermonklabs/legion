@@ -13,6 +13,13 @@ import { envelopeText } from "../envelope-text";
 
 export const ROLE = { role: "reviewer", project: "ACME" };
 export const ME = { session: "s1", process: "p1" };
+export const HOLDS_IT: RoleLeaseHolder = {
+  session: ME.session,
+  client_instance_id: ME.process,
+  holder_state: "live",
+  last_seen: 0,
+  handed_back: false,
+};
 const FIRST_EPOCH = 1_800_000_000_000_000n;
 
 const MESSAGE: RoleMailCopy = {
@@ -48,6 +55,7 @@ export class RoleService {
   #areLeasesGone = false;
   #lastRow = FIRST_EPOCH;
   #lastOfOurs: Hold | undefined;
+  granted: readonly Hold[] = [];
   caller = ME;
 
   get past(): readonly boolean[] {
@@ -56,6 +64,10 @@ export class RoleService {
 
   get lastOfOurs(): Hold | undefined {
     return this.#lastOfOurs;
+  }
+
+  get before(): Hold | undefined {
+    return this.granted.filter(({ epoch }) => epoch < this.#lastRow).at(-1);
   }
 
   get ours(): Hold | undefined {
@@ -87,6 +99,7 @@ export class RoleService {
     this.#lastRow = this.epoch;
     this.hold = { session, process, epoch: this.epoch, handedBack: false, at, isLate };
     if (this.ours !== undefined) this.#lastOfOurs = this.hold;
+    this.granted = [...this.granted.slice(-2), this.hold];
     this.#wasHeld = true;
     this.#areLeasesGone = false;
   }
