@@ -371,6 +371,7 @@ go_test(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

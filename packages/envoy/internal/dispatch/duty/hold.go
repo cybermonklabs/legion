@@ -173,6 +173,7 @@ type Hold struct {
 	db     Holds
 	name   string
 	holder uuid.UUID
+	take   uuid.UUID
 	opts   HoldOptions
 
 	// stop ends the renewal goroutine, which closes done when it returns.
@@ -229,6 +230,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 		db:       db,
 		name:     name,
 		holder:   holder,
+		take:     write,
 		opts:     opts,
 		stop:     stop,
 		done:     make(chan struct{}),
@@ -248,6 +250,12 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 // renewal found the row another's, lapsed or gone, a SetToken found it another's or recording a
 // write this hold did not make, or Release was called. It is never reopened.
 func (h *Hold) Lost() <-chan struct{} { return h.lost }
+
+// TakeID is the id this hold's take recorded in the row (duty_holds.token_write). Every later take of
+// the name through TryHold records another, one by the same holder included, and so does a SetToken.
+// A build from before token_write takes the name and leaves the id there, so a statement compares
+// the holder beside the id: a row that shows both is this take's and no other's.
+func (h *Hold) TakeID() uuid.UUID { return h.take }
 
 // Deadline is the current loss deadline: the send time of the last confirmed renewal (or the
 // take), plus TTL - Margin, or the moment Lost closed if that came first, read on the hold's clock
