@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -183,9 +182,9 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
 	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
-		for line, seen := range map[string]*dedupe.Cache[bus.MsgKey]{"listener dedupe skip": cfg.dedupeCache, "listener attempt-dedupe skip": cfg.attemptCache} {
+		for line, record := range map[string]func(bus.MsgKey, string) uint64{"listener dedupe skip": cfg.dedupeCache.Record, "listener attempt-dedupe skip": cfg.attemptCache.Record} {
 			repeated := logTextMessage(topic)
-			seen.Record(bus.MsgIDKey(repeated), sessionID)
+			record(bus.MsgIDKey(repeated), sessionID)
 			lane(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, repeated)})
 			awaitLines(line, map[string]any{"event_id": repeated.EventID, "session_id": sessionID}, 1)
 		}
