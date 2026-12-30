@@ -97,7 +97,7 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 			into[c.str(e.Args[0], file, dir)] = true
 			return
 		}
-		c.expand(types(e), e.Pos(), dir, into)
+		c.expand(exprName(e), e.Pos(), dir, into)
 	case *ast.CompositeLit:
 		for _, elt := range e.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
@@ -111,7 +111,7 @@ func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[st
 		}
 		c.t.Errorf("production's app env takes an EnvVarArgs at %s whose Name this test does not read", c.fset.Position(e.Pos()))
 	default:
-		c.expand(types(expr), expr.Pos(), dir, into)
+		c.expand(exprName(expr), expr.Pos(), dir, into)
 	}
 }
 
@@ -152,7 +152,7 @@ func (c *infraCode) function(dir, name string) (*ast.FuncDecl, *ast.File) {
 			if !isMethod && fn.Recv == nil && fn.Name.Name == name {
 				return fn, file
 			}
-			if isMethod && fn.Recv != nil && fn.Name.Name == method && types(fn.Recv.List[0].Type) == recv {
+			if isMethod && fn.Recv != nil && fn.Name.Name == method && exprName(fn.Recv.List[0].Type) == recv {
 				return fn, file
 			}
 		}
@@ -161,16 +161,16 @@ func (c *infraCode) function(dir, name string) (*ast.FuncDecl, *ast.File) {
 	return nil, nil
 }
 
-func types(expr ast.Expr) string {
+func exprName(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
 		return e.Name
 	case *ast.SelectorExpr:
-		return types(e.X) + "." + e.Sel.Name
+		return exprName(e.X) + "." + e.Sel.Name
 	case *ast.StarExpr:
-		return types(e.X)
+		return exprName(e.X)
 	case *ast.CallExpr:
-		return types(e.Fun) + "(...)"
+		return exprName(e.Fun) + "(...)"
 	}
 	return "an expression"
 }
@@ -218,7 +218,7 @@ func serverSettings(t *testing.T) map[string]bool {
 	for _, file := range c.pkg(dir) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
-			if !ok || types(call.Fun) != "declareSettingGroup" {
+			if !ok || exprName(call.Fun) != "declareSettingGroup" {
 				return true
 			}
 			group, ok := call.Args[0].(*ast.CompositeLit)
@@ -227,7 +227,7 @@ func serverSettings(t *testing.T) map[string]bool {
 			}
 			for _, field := range group.Elts {
 				kv, ok := field.(*ast.KeyValueExpr)
-				if !ok || types(kv.Key) != "Settings" {
+				if !ok || exprName(kv.Key) != "Settings" {
 					continue
 				}
 				rows, ok := kv.Value.(*ast.CompositeLit)
@@ -238,11 +238,11 @@ func serverSettings(t *testing.T) map[string]bool {
 					name, withFile := "", false
 					for _, element := range row.(*ast.CompositeLit).Elts {
 						kv := element.(*ast.KeyValueExpr)
-						switch types(kv.Key) {
+						switch exprName(kv.Key) {
 						case "Name":
 							name = c.str(kv.Value, file, dir)
 						case "File":
-							withFile = types(kv.Value) == "true"
+							withFile = exprName(kv.Value) == "true"
 						}
 					}
 					if name == "" {
