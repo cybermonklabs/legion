@@ -54,327 +54,70 @@ const lateRepo = "late"
 
 const movedAccount = "acme"
 
-// The drain of the worst outage Dispatch repairs, as a model whose inputs Dispatch's own records
-// measured. Dispatch repairs after an outage of up to 24 hours; with the reader 1 hour behind when it
-// starts, 13 hours of copies expire, and a receipt's 72 hours count from its storage, so the oldest
-// missed object has 72 - 25 = 47 hours left when Dispatch resumes and the newest 60. Objects: about
-// 110,000 missed, split as the busiest 13 hours of 18 December split the CI objects Dispatch recorded,
-// 58,580 of 66,930 workflow jobs and run attempts installation A's, so 96,275 owed to A and 13,725 to
-// B. Requests: each object is one read, plus GitHub's redirects at the rate Dispatch counted them, 21
-// of 390,055 installation and App calls on 24 and 25 December, plus for each installation a token mint
-// an hour and an installation lookup for each active repository every 10 minutes, the cache's life: 22
-// repositories of A and 4 of B had CI deliveries in the 13 hours. Receipts: 3.08 an object, 67,242
-// workflow-run deliveries for 21,834 run attempts in those hours, so the scan's 4 rows a request hold a
-// pass's reads. Every other caller spends what the callers that run while the CI lane serves spend in
-// their busiest hour (servingLoad), evenly. The passes run when production's delivery reconcile ran
-// them in seven days (testdata/repair_passes.txt), and each read takes 300 ms. Dispatch resumes at the
-// start of those days and two days in, at each quarter of the hour of each window.
+// The drain of the worst outage Dispatch repairs, as a model whose inputs GitHub's and Dispatch's own
+// records measured. Dispatch repairs after an outage of up to 24 hours; with the reader 1 hour behind
+// when it starts, 13 hours of copies expire, and a receipt's 72 hours count from its storage, so the
+// oldest missed object has 72 - 25 = 47 hours left when Dispatch resumes and the newest 60.
 //
-// The rule is the repair's own (repairRoom), asked before each request against the window as GitHub's
-// answer to the request before it names it. Each installation's objects were stored evenly over the 13
-// hours and are read in receipt order, so each has its own deadline, 47 hours after the resume plus its
-// storage's offset, and a pass's reads count as applied when the pass ends; every object must be
-// applied before its deadline. The budget, in numbers of its own: each request of the repair goes while
-// its window has fewer than 9,000 used, 60% of 15,000, and every window's total at its reset, every
-// caller's requests and the repair's, is under 10,500, 70%. The control runs one hundred requests a
-// pass, shared by both installations, through the same model, which must leave an object owed past its
-// deadline, and the test names that object.
+// Objects: all that GitHub made from 11:00Z to 24:00Z on 18 December 2026 in the repositories of two
+// installations, run by run (testdata/repair_outage.txt). A has 926,323: 28,330 workflow runs with
+// their suites, check runs and jobs on 3,679 heads, the suites of other Apps there, and 115 commit
+// statuses. B has 139,320, with 9,066 runs on 2,044 heads. A run that was started again owes each of
+// its attempts, those after the outage too. Each object is stored when GitHub made its run.
+//
+// Requests: the needs take NeedReadsPerPass places in each pass. A list takes the measured times of its
+// kind in turn (measuredTimes), and a single read 300 ms. GitHub redirects 21 of 390,055 requests, as
+// Dispatch counted them on 24 and 25 December. An installation also spends a token mint an hour and a
+// lookup for each repository that it reads every 10 minutes, the cache's life. Every other caller spends
+// what the callers that run while the CI lane serves spend in their busiest hour (servingLoad), evenly,
+// and a program outside Dispatch sends up to 3,000 requests an hour on A's REST limit (beyondDispatch).
+// The passes run when production's delivery reconcile ran them in seven days
+// (testdata/repair_passes.txt). Dispatch resumes at the start of those days and two days in, at each
+// quarter of the hour of each window.
+//
+// The rule is the repair's own (theRule), asked before each request against the count that the pass
+// knows then (testdata/repair_counts.txt). An object counts at its answer, and each must be answered
+// before its own receipt expires, 47 hours after the resume plus its storage's offset. The budget, in
+// numbers of its own: each request of the repair goes while the count that the pass knows is under 55%
+// of its limit, and every window's total at its reset, every caller's requests and the repair's, is
+// under 70%. The control runs one hundred requests a pass, shared by both installations, one for each
+// object, through the same model, which must leave an object owed past its deadline, and the test names
+// that object.
 func TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot(t *testing.T) {
 	t.Parallel()
-	const oldest, lost = 72*time.Hour - 24*time.Hour - time.Hour, 13 * time.Hour
-	recorded := productionPasses(t)
-	installations := []drainInstallation{
-		{name: "A", objects: 96275, othersPerHour: servingLoad.restA, repositories: 22},
-		{name: "B", objects: 13725, othersPerHour: servingLoad.restB, repositories: 4},
-	}
-	inside := func(name string, rule recoveryRule) (drained, underCeiling, underLine bool, late []string) {
-		drained, underCeiling, underLine = true, true, true
-		for _, resume := range []time.Duration{0, 48 * time.Hour} {
-			for _, into := range []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 45 * time.Minute} {
-				got := drainOutage(installations, rule, recordedDrain(recorded, resume), into, oldest, lost)
-				when := fmt.Sprintf("%s, resumed %s into the passes and %s into each window", name, resume, into)
-				t.Logf("%s: drained %t in %s over %d passes, the least time a receipt had left when its"+
-					" object was applied %s, %.4f requests an object; the most used at a request of the repair: %d of %s's 15,000"+
-					" and %d of %s's; busiest window at its reset: the repair %d and every caller %d of %s's 15,000, the repair %d"+
-					" and every caller %d of %s's; a request at or past 9,000 used: %t; a window at or past 10,500 at its reset: %t",
-					when, got.done, got.took, got.passes, got.leastLeft, got.requestsPerObject(),
-					got.mostAtSend[0], installations[0].name, got.mostAtSend[1], installations[1].name,
-					got.peakOwn[0], got.peakTotal[0], installations[0].name, got.peakOwn[1], got.peakTotal[1], installations[1].name,
-					got.pastCeiling, got.pastLine)
-				if got.late != "" {
-					late = append(late, when+": "+got.late)
-				}
-				drained = drained && got.done && got.late == ""
-				underCeiling = underCeiling && !got.pastCeiling
-				underLine = underLine && !got.pastLine
+	recorded, outage := productionPasses(t), outageOf(t, 1)
+	inside := func(rule recoveryRule) (drained, underStop, underLine bool, late []string) {
+		drained, underStop, underLine = true, true, true
+		starts := outageStarts(0, 15*time.Minute, 30*time.Minute, 45*time.Minute)
+		_, drains := drainFrom(outage, []recoveryRule{rule}, recorded, servingLoad, starts)
+		for i, got := range drains[0] {
+			when := fmt.Sprintf("%s, resumed %s into the passes and %s into each window", rule, starts[i].resume, starts[i].into)
+			t.Logf("%s: drained %t over %d passes, %.1f h for A and %.1f h for B, the least time a receipt had left when its object was answered %s;"+
+				" passes that ended with places left: %d; the most used at a request of the repair: %d of A's 15,000 and %d of B's; busiest window at"+
+				" its reset, every caller: %d of A's 15,000 and %d of B's; a request at or past 55%% of a limit by the count that its pass knew: %t; a window at or past 70%% at its reset: %t",
+				when, got.done, got.passes, got.all[0].Hours(), got.all[1].Hours(), got.leastLeft, got.counts.unfinished,
+				got.counts.mostUsed[0][restReads], got.counts.mostUsed[1][restReads], got.fullest[0], got.fullest[1], got.counts.atTheStop, got.pastLine)
+			if got.late != "" {
+				late = append(late, when+": "+got.late)
 			}
+			drained = drained && got.done && got.late == ""
+			underStop = underStop && !got.counts.atTheStop
+			underLine = underLine && !got.pastLine
 		}
-		return drained, underCeiling, underLine, late
+		return drained, underStop, underLine, late
 	}
-	drained, underCeiling, underLine, late := inside("the repair's rule", branchRule(oneEach))
-	if !underCeiling || !underLine {
-		t.Errorf("the repair's rule sent every request under 9,000 used: %t; left every window under 10,500 at its reset: %t",
-			underCeiling, underLine)
+	drained, underStop, underLine, late := inside(theRule())
+	if !underStop || !underLine {
+		t.Errorf("the repair's rule sent every request under 55%% of its limit by the count that its pass knew: %t; left every window under 70%% at its reset: %t",
+			underStop, underLine)
 	}
 	if !drained {
 		t.Errorf("the repair's rule left objects owed when their receipts expired: %s", strings.Join(late, "; "))
 	}
-	if drained, _, _, late := inside("control: one hundred a pass for both", mainRule()); drained || len(late) == 0 {
-		t.Errorf("control: one hundred requests a pass for both installations applied every object before its receipt expired," +
+	if drained, _, _, late := inside(mainRule()); drained || len(late) == 0 {
+		t.Errorf("control: one hundred requests a pass for both installations answered every object before its receipt expired," +
 			" so the check cannot tell the limits apart")
 	}
-}
-
-type drainInstallation struct {
-	name          string
-	objects       int
-	othersPerHour int
-	repositories  int
-}
-
-type drainPass struct {
-	at, cut, periodEnds time.Duration
-}
-
-type drainPasses struct {
-	next      func(ended time.Duration) drainPass
-	readTakes time.Duration
-}
-
-func (p drainPasses) sentAfter(form readForm, request, installations int) time.Duration {
-	switch {
-	case form.readers == readersOfTheForecast:
-		return time.Duration(max(request-readersOfTheForecast+1, 0)) * CIRepairReadPace
-	case form.wholePass:
-		return time.Duration(request*installations) * p.readTakes
-	default:
-		return time.Duration(request) * p.readTakes
-	}
-}
-
-type drainResult struct {
-	took              time.Duration
-	passes            int
-	done              bool
-	objects, requests int
-	mostAtSend        []int
-	peakOwn           []int
-	peakTotal         []int
-	pastCeiling       bool
-	pastLine          bool
-	leastLeft         time.Duration
-	late              string
-}
-
-func (r drainResult) requestsPerObject() float64 {
-	if r.objects == 0 {
-		return 0
-	}
-	return float64(r.requests) / float64(r.objects)
-}
-
-const (
-	redirectsPerRequest = 21.0 / 390055
-	receiptsPerObject   = 67242.0 / 21834
-	tokenLife           = time.Hour
-	lookupLife          = 10 * time.Minute
-)
-
-func shareByOwed(budget int, owed []int) []int {
-	total := 0
-	for _, n := range owed {
-		total += n
-	}
-	shares := make([]int, len(owed))
-	if total == 0 {
-		return shares
-	}
-	given := 0
-	for i, n := range owed {
-		shares[i] = budget * n / total
-		given += shares[i]
-	}
-	for i := range shares {
-		if given < budget && shares[i] < owed[i] {
-			shares[i]++
-			given++
-		}
-	}
-	return shares
-}
-
-func drainOutage(installations []drainInstallation, rule recoveryRule, passes drainPasses, into, oldest, lost time.Duration) drainResult {
-	const horizon = 200 * time.Hour
-	start := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
-	n := len(installations)
-	owed, own, carried := make([]int, n), make([]int, n), make([]int, n)
-	others, reset := make([]float64, n), make([]time.Time, n)
-	minted, looked := make([]time.Time, n), make([]time.Time, n)
-	result := drainResult{mostAtSend: make([]int, n), peakOwn: make([]int, n), peakTotal: make([]int, n), leastLeft: horizon}
-	stored := func(i, k int) time.Duration {
-		return time.Duration(int64(lost) * int64(k) / int64(installations[i].objects))
-	}
-	charge := func(i, total int) {
-		result.peakTotal[i] = max(result.peakTotal[i], total)
-		result.pastLine = result.pastLine || total >= 10500
-	}
-	atReset := func(i int, at time.Time) {
-		result.peakOwn[i] = max(result.peakOwn[i], own[i])
-		charge(i, int(math.Ceil(others[i]+float64(installations[i].othersPerHour)*reset[i].Sub(at).Hours()))+own[i])
-	}
-	advance := func(at, next time.Time) {
-		for i, inst := range installations {
-			if !next.Before(reset[i]) {
-				atReset(i, at)
-				others[i] = float64(inst.othersPerHour) * next.Sub(reset[i]).Hours()
-				own[i], carried[i] = carried[i], 0
-				reset[i] = reset[i].Add(gitHubRateWindow * time.Duration(1+int(next.Sub(reset[i])/gitHubRateWindow)))
-			} else {
-				others[i] += float64(inst.othersPerHour) * next.Sub(at).Hours()
-			}
-		}
-	}
-	applied := func(i, first, reads int, end time.Time) {
-		inst := installations[i]
-		deadline := start.Add(oldest + stored(i, first))
-		if reads > 0 {
-			result.leastLeft = min(result.leastLeft, deadline.Sub(end))
-		}
-		if result.late == "" && end.After(deadline) {
-			result.late = fmt.Sprintf("%s's object %d of %d, stored %s into the %s of lost copies, was still owed when its receipt"+
-				" expired %s after the resume", inst.name, first+1, inst.objects, stored(i, first), lost, deadline.Sub(start))
-		}
-	}
-	for i, inst := range installations {
-		owed[i] = inst.objects
-		reset[i] = start.Add(gitHubRateWindow - into)
-		others[i] = float64(inst.othersPerHour) * into.Hours()
-	}
-	var began []time.Time
-	pass := passes.next(0)
-	advance(start, start.Add(pass.at))
-	for pass.at <= horizon {
-		at := start.Add(pass.at)
-		sendsUntil := at.Add(reconcileInterval)
-		if pass.cut != 0 {
-			sendsUntil = earliest(sendsUntil, start.Add(pass.cut))
-		}
-		began = slices.DeleteFunc(began, func(b time.Time) bool { return at.Sub(b) >= CIRepairPassWindow })
-		shares, owing := shareByOwed(CIRepairReadsPerPass, owed), 0
-		for _, objects := range owed {
-			owing += min(objects, 1)
-		}
-		most, left, extrasEnd := 0, 0, at
-		firstRead, reads, late := make([]int, n), make([]int, n), make([]int, n)
-		for i, inst := range installations {
-			before, after := 0, 0
-			moment := func(sentAt time.Time) ruleMoment {
-				w := githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Reset: reset[i]}
-				if sentAt.Before(reset[i]) {
-					w.Used = int(math.Ceil(others[i]+float64(inst.othersPerHour)*sentAt.Sub(at).Hours())) + own[i] + before
-				} else {
-					w.Reset = reset[i].Add(gitHubRateWindow)
-					w.Used = int(math.Ceil(float64(inst.othersPerHour)*sentAt.Sub(reset[i]).Hours())) + carried[i] + after
-				}
-				w.Remaining = gitHubLimit - w.Used
-				used := min(int(math.Ceil(others[i]))+own[i], gitHubLimit)
-				return ruleMoment{
-					repairMoment: repairMoment{window: w, counted: true, sent: before + after, passesBegun: len(began)},
-					now:          sentAt, rest: true, share: shares[i], began: at,
-					found:      githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used, Remaining: gitHubLimit - used, Reset: reset[i]},
-					foundOwn:   own[i],
-					othersToGo: int(math.Ceil(float64(inst.othersPerHour) * w.Reset.Sub(sentAt).Hours())),
-					served:     rule.afterTheLease && pass.cut == 0, periodEnds: start.Add(pass.periodEnds),
-				}
-			}
-			send := func(m ruleMoment) {
-				result.mostAtSend[i] = max(result.mostAtSend[i], m.window.Used)
-				result.pastCeiling = result.pastCeiling || m.window.Used >= ceilingUsed
-				if m.now.Before(reset[i]) {
-					before++
-				} else {
-					after++
-				}
-			}
-			firstRead[i] = inst.objects - owed[i]
-			allowed := rule.room(moment(at))
-			overhead := 0
-			if owed[i] > 0 && allowed > 0 {
-				if minted[i].IsZero() || at.Sub(minted[i]) >= tokenLife {
-					overhead, minted[i] = overhead+1, at
-				}
-				if looked[i].IsZero() || at.Sub(looked[i]) >= lookupLife {
-					overhead, looked[i] = overhead+inst.repositories, at
-				}
-			}
-			budget := max(allowed-overhead, 0)
-			read := min(owed[i], budget-int(math.Ceil(float64(budget)*redirectsPerRequest)),
-				int(lossReceiptRowsPerRead*float64(allowed)/receiptsPerObject))
-			read = max(read, 0)
-			planned := min(allowed, overhead) + read + int(math.Ceil(float64(read)*redirectsPerRequest))
-			for j := range planned {
-				m := moment(at.Add(passes.sentAfter(rule.form, j, owing)))
-				if !m.now.Before(sendsUntil) || rule.room(m) <= 0 {
-					break
-				}
-				send(m)
-			}
-			sent := before + after
-			rest := sent - min(sent, allowed, overhead)
-			read = min(read, max(rest-int(math.Ceil(float64(rest)*redirectsPerRequest)), 0))
-			reads[i] = read
-			extras := 0
-			for rule.extra != nil && read+extras < owed[i] {
-				m := moment(at.Add(passes.sentAfter(rule.form, sent+extras, owing)))
-				m.extras = extras
-				if !rule.afterTheLease && !m.now.Before(sendsUntil) || rule.extra(m) <= 0 {
-					break
-				}
-				send(m)
-				extras++
-				extrasEnd = latest(extrasEnd, m.now.Add(passes.readTakes))
-			}
-			read = extras - int(math.Ceil(float64(extras)*redirectsPerRequest))
-			if rule.afterTheLease {
-				late[i] = read
-			} else {
-				reads[i], sent = reads[i]+read, sent+extras
-			}
-			owed[i] -= reads[i] + late[i]
-			own[i] += before
-			carried[i] += after
-			result.objects += reads[i] + late[i]
-			result.requests += before + after
-			most, left = max(most, sent), left+owed[i]
-		}
-		if most > 0 {
-			began = append(began, at)
-		}
-		result.passes++
-		took := passes.sentAfter(rule.form, max(most-1, 0), owing) + passes.readTakes
-		for i := range installations {
-			if reads[i] != 0 || late[i] != 0 || owed[i] != 0 {
-				applied(i, firstRead[i], reads[i], at.Add(took))
-			}
-			if late[i] != 0 {
-				applied(i, firstRead[i]+reads[i], late[i], extrasEnd)
-			}
-		}
-		if left == 0 {
-			for i, inst := range installations {
-				atReset(i, at)
-				if carried[i] > 0 {
-					charge(i, inst.othersPerHour+carried[i])
-				}
-			}
-			result.took, result.done = at.Add(took).Sub(start), true
-			return result
-		}
-		pass = passes.next(pass.at + took)
-		advance(at, start.Add(pass.at))
-	}
-	result.took = horizon
-	return result
 }
 
 type budgetAccount struct {

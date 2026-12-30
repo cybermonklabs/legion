@@ -50,15 +50,159 @@ func repairRoom(m repairMoment) int {
 type needMoment struct {
 	sent, passesBegun int
 	needs, queries    int
-	graphQL           bool
+	graphQL, lostOwed bool
+	published         int
 }
 
 func needRoom(m needMoment) int {
-	room := min(passRoom(m.sent, m.passesBegun), NeedReadsPerPass-m.needs)
+	if !mayPublishMore(m.published, needBytesPerPass) {
+		return 0
+	}
+	room := passRoom(m.sent, m.passesBegun)
+	if m.lostOwed {
+		room = min(room, NeedReadsPerPass-m.needs)
+	}
 	if m.graphQL {
 		room = min(room, NeedGraphQLReadsPerPass-m.queries)
 	}
 	return max(room, 0)
+}
+
+const (
+	objectsPerPage = 100
+	// GitHub answers a page of 100 suites with up to 7.3 MiB, and one of 30 with up to 2.2 MiB.
+	suitesPerPage = 30
+	// GitHub answered 2 of 16 pages of 100 jobs with a 502 after 10 seconds, and none of 16 pages of 30.
+	jobsPerPage             = 30
+	statusesPerQuery        = 20
+	statusQueriesPerPass    = 13
+	passesWithStatusesAlone = 4
+)
+
+type repairRequest int
+
+const (
+	readAlone repairRequest = iota
+	listRuns
+	listSuites
+	listChecks
+	listJobs
+)
+
+type owedBeside struct {
+	runs, suites, checks, jobs int
+	startedAgain               bool
+}
+
+func requestFor(kind string, beside owedBeside) repairRequest {
+	request, owed := readAlone, 0
+	switch {
+	case kind == contracts.GithubWorkflowRun && !beside.startedAgain:
+		request, owed = listRuns, beside.runs
+	case kind == contracts.GithubCheckSuite:
+		request, owed = listSuites, beside.suites
+	case kind == contracts.GithubWorkflowJob && beside.startedAgain:
+		request, owed = listJobs, beside.jobs
+	case kind == contracts.GithubCheckRun, kind == contracts.GithubWorkflowJob:
+		request, owed = listChecks, beside.checks
+	}
+	if owed < 2 {
+		return readAlone
+	}
+	return request
+}
+
+func (r repairRequest) onPage() int {
+	switch r {
+	case listSuites:
+		return suitesPerPage
+	case listJobs:
+		return jobsPerPage
+	default:
+		return objectsPerPage
+	}
+}
+
+func (r repairRequest) pageThatShows(before int) int {
+	return before/r.onPage() + 1
+}
+
+const (
+	needTurnsOfTen = 4
+	lostTurnsOfTen = 10 - needTurnsOfTen
+	openTurnsOfSix = 4
+)
+
+type repairTurn int
+
+const (
+	forOpenHead repairTurn = iota
+	forOldest
+	forNeed
+)
+
+type turnOffer struct {
+	openHead, oldest, need bool
+}
+
+type repairTurns struct {
+	lost, openHeads int
+}
+
+// A turn that its kind cannot use is lost. If it were kept, that kind would take many requests in a row
+// once it has something to send again.
+func (t repairTurns) next(has turnOffer, openOfSix int) (turn repairTurn, after repairTurns, ok bool) {
+	needsTurn := t.lost > 0
+	switch lost := has.openHead || has.oldest; {
+	case !lost && !has.need:
+		return 0, t, false
+	case has.need && (needsTurn || !lost):
+		if t.lost -= lostTurnsOfTen; !needsTurn {
+			t.lost = 0
+		}
+		return forNeed, t, true
+	case needsTurn:
+		t.lost = 0
+	default:
+		t.lost += needTurnsOfTen
+	}
+	oldestTurn := t.openHeads > 0
+	switch {
+	case has.oldest && (oldestTurn || !has.openHead):
+		if t.openHeads -= openOfSix; !oldestTurn {
+			t.openHeads = 0
+		}
+		return forOldest, t, true
+	case oldestTurn:
+		t.openHeads = 0
+	default:
+		t.openHeads += lostTurnsOfTen - openOfSix
+	}
+	return forOpenHead, t, true
+}
+
+func restGoesNext(restSends, graphQLSends, restWentLast bool) bool {
+	return restSends && !(graphQLSends && restWentLast)
+}
+
+// The bytes after which a pass asks GitHub for no further lost object, or for no further need, of an
+// installation. They count each message as it is published, with its envelope. Each is checked before a
+// request, so the last answer can go over it.
+const (
+	lostBytesPerPass = 6_000_000
+	needBytesPerPass = 4_000_000
+)
+
+func mayPublishMore(published, most int) bool {
+	return published < most
+}
+
+func mayAskTogether(queries int, oneFailedWhole bool) bool {
+	return !oneFailedWhole && queries < statusQueriesPerPass
+}
+
+func mayAskAlone(passesAlone int) bool {
+	return passesAlone < passesWithStatusesAlone
 }
 
 type gitHubLimits struct {
@@ -253,7 +397,7 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		return nil, nil, errInstallationStopped
 	}
 	moment := repairMoment{counted: true, sent: r.admitted, passesBegun: r.pass.begunBefore()}
-	need := needMoment{needs: r.admitted}
+	need := needMoment{needs: r.admitted, lostOwed: true}
 	graphQL := attempt.Resource == githubrate.GraphQL
 	if r.counts != nil {
 		moment.sent = int(r.counts.requests.Add(1)) - 1

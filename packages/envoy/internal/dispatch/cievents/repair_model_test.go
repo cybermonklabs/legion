@@ -6,17 +6,27 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
 	never           = time.Duration(math.MaxInt64)
 	anyAccount      = -1
-	anyKind         = limitKind(-1)
+	anyLimit        = limitKind(-1)
 	countRetryEvery = 10 * time.Second
 	countRetries    = 6
+	suitesInAList   = 1000
+	credential      = int32(-1)
+	need            = int32(-2)
 )
 
-var modelStart = time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+const (
+	redirectsPerRequest = 21.0 / 390055
+	tokenLife           = time.Hour
+	lookupLife          = 10 * time.Minute
+)
+
+var modelStart = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
 type limitKind int
 
@@ -25,27 +35,67 @@ const (
 	statusReads
 )
 
+type objectKind uint8
+
+const (
+	workflowRun objectKind = iota
+	checkSuite
+	checkRun
+	workflowJob
+	commitStatus
+)
+
+var kindsOfObjects = [...]string{contracts.GithubWorkflowRun, contracts.GithubCheckSuite, contracts.GithubCheckRun,
+	contracts.GithubWorkflowJob, contracts.GithubStatusKind}
+
+func (k objectKind) limit() limitKind {
+	if k == commitStatus {
+		return statusReads
+	}
+	return restReads
+}
+
+const statusQuery = listJobs + 1
+
 type lostObject struct {
-	account      int
-	kind         limitKind
-	lossRange    int
-	refusedUntil time.Duration
-	failsQuery   bool
-	expires      time.Duration
+	head, run  int32
+	place      int32
+	stored     int32
+	lossRange  int32
+	kind       objectKind
+	account    uint8
+	failsQuery bool
+	leftOut    bool
+}
+
+type lostHead struct {
+	repository int32
+	open       bool
+	tooLarge   bool
+	suites     []int32
+	checks     []int32
+}
+
+type lostRun struct {
+	number       int32
+	firstJob     int32
+	object       int32
+	startedAgain bool
+	unlisted     bool
+	jobs         []int32
 }
 
 type gitHubFault struct {
 	from, to    time.Duration
 	account     int
-	kind        limitKind
+	limit       limitKind
 	takes       time.Duration
-	onlyBatches bool
+	onlySeveral bool
 	empty       bool
 }
 
 type countFault struct {
-	from, to     time.Duration
-	otherCounter bool
+	from, to, age time.Duration
 }
 
 type callersBurst struct {
@@ -53,7 +103,25 @@ type callersBurst struct {
 	requests int
 }
 
+type timedCaller struct {
+	every, lasts time.Duration
+	requests     int
+}
+
+func (c timedCaller) sentUntil(at time.Duration) int {
+	if c.every == 0 {
+		return 0
+	}
+	at += gitHubRateWindow
+	return int(at/c.every)*c.requests + int(min(at%c.every, c.lasts)*time.Duration(c.requests)/c.lasts)
+}
+
+func (c timedCaller) inAWindow() int {
+	return c.sentUntil(gitHubRateWindow) - c.sentUntil(0)
+}
+
 type callersUse struct {
+	timed  timedCaller
 	limit  int
 	resets time.Duration
 	hourly []int
@@ -72,6 +140,7 @@ func (u *callersUse) used(at time.Duration, window int) int {
 	began := u.reset(window) - gitHubRateWindow
 	perHour := u.hourly[min(window, len(u.hourly)-1)]
 	used := int((int64(perHour)*int64(at-began) + int64(gitHubRateWindow) - 1) / int64(gitHubRateWindow))
+	used += u.timed.sentUntil(at) - u.timed.sentUntil(began)
 	for _, b := range u.bursts {
 		if b.at >= began && b.at <= at {
 			used += b.requests
@@ -81,30 +150,48 @@ func (u *callersUse) used(at time.Duration, window int) int {
 }
 
 type recoveryHistory struct {
-	passes      []leasedPass
-	objects     []lostObject
-	accounts    int
-	use         [2][2]callersUse
-	faults      []gitHubFault
-	countFaults []countFault
-	takes       [2]time.Duration
-	inOrder     [2][2][]int32
+	lostObjects
+	passes           []leasedPass
+	accounts         int
+	use              [2][2]callersUse
+	faults           []gitHubFault
+	countFaults      []countFault
+	refused          map[int32]time.Duration
+	leaves           int
+	lostAt           []time.Duration
+	slower           float64
+	answered         int
+	recorded         []leasedPass
+	clock            time.Duration
+	drawn            uint64
+	noOrdinaryAnswer bool
 }
 
-func (h *recoveryHistory) order() {
-	h.inOrder = [2][2][]int32{}
-	for i, o := range h.objects {
-		h.inOrder[o.account][o.kind] = append(h.inOrder[o.account][o.kind], int32(i))
+func (h *recoveryHistory) takes(request repairRequest, number int) time.Duration {
+	of := measuredTimes[request]
+	return time.Duration(h.slower * float64(of[number%len(of)]))
+}
+
+func (h *recoveryHistory) lostBy(object int32, at time.Duration) bool {
+	return int(object) >= len(h.lostAt) || h.lostAt[object] <= at
+}
+
+func (h *recoveryHistory) countAnswered() {
+	h.answered = 0
+	for _, o := range h.objects {
+		if !o.failsQuery {
+			h.answered++
+		}
 	}
-}
-
-func (h *recoveryHistory) ends() time.Duration {
-	return h.passes[len(h.passes)-1].at + reconcileInterval
 }
 
 type gitHubSend struct {
 	object   int32
 	pass     int32
+	objects  int32
+	account  uint8
+	limit    limitKind
+	request  repairRequest
 	at       time.Duration
 	answered time.Duration
 	applied  bool
@@ -115,31 +202,69 @@ type modelClaim struct {
 	until  time.Duration
 }
 
+type sentSinceNamed struct {
+	Requests           int `json:"requests_of_the_repair"`
+	MostByOthers       int `json:"most_by_other_callers"`
+	AfterOthers        int `json:"requests_after_any_by_other_callers"`
+	MostByEarlierPass  int `json:"most_by_earlier_passes"`
+	AfterEarlierPasses int `json:"requests_after_any_by_earlier_passes"`
+}
+
+func (s *sentSinceNamed) add(of sentSinceNamed) {
+	s.Requests, s.AfterOthers, s.AfterEarlierPasses = s.Requests+of.Requests, s.AfterOthers+of.AfterOthers, s.AfterEarlierPasses+of.AfterEarlierPasses
+	s.MostByOthers, s.MostByEarlierPass = max(s.MostByOthers, of.MostByOthers), max(s.MostByEarlierPass, of.MostByEarlierPass)
+}
+
 type recoveryCounts struct {
-	requests, queries     int
 	failed, cut           int
 	uncounted, pastTheCap int
 	leaseTaken, atCeiling int
+	unfinished            int
 	longest               time.Duration
-	pastCeiling           bool
 	uncountedSend         bool
 	mostPasses            int
+	mostUsed              [2][2]int
+	mostPublished         int
+	atTheStop             bool
+	sinceNamed            sentSinceNamed
+}
+
+type objectState uint8
+
+const (
+	owedNow objectState = iota
+	claimed
+	answered
+)
+
+type scanCursor struct {
+	next  int
+	again []int32
 }
 
 type recoveryRun struct {
 	history     *recoveryHistory
 	rule        recoveryRule
 	applied     []time.Duration
-	asked       []bool
-	lost        []int32
-	next        [2][2]int
-	again       [2][2][]int32
+	state       []objectState
+	goesAlone   []int32
+	lastAsked   []int32
+	cursors     [2][2][2]scanCursor
 	claims      []modelClaim
-	own         [2][2]struct{ window, used int }
+	own         [2][2]map[int]int
+	charged     [2][2][]time.Duration
+	redirects   float64
+	minted      [2]time.Duration
+	looked      []time.Duration
 	began       []time.Duration
-	passesAlone []time.Duration
+	passesAlone [2][]time.Duration
+	turns       [2][2]repairTurns
+	restLast    [2]bool
+	published   [2]int
+	now         time.Duration
 	servedUntil time.Duration
 	busyUntil   time.Duration
+	asked       [statusQuery + 1]int
 	news        []int32
 	newsAfter   []int
 	sends       []gitHubSend
@@ -148,20 +273,50 @@ type recoveryRun struct {
 }
 
 func newRecoveryRun(h *recoveryHistory, rule recoveryRule) *recoveryRun {
-	r := &recoveryRun{history: h, rule: rule, applied: make([]time.Duration, len(h.objects)),
-		asked: make([]bool, len(h.objects))}
+	n := len(h.objects)
+	r := &recoveryRun{history: h, rule: rule, applied: make([]time.Duration, n), state: make([]objectState, n),
+		goesAlone: make([]int32, n), lastAsked: make([]int32, n), minted: [2]time.Duration{-tokenLife, -tokenLife},
+		looked: make([]time.Duration, h.repositories)}
 	for i := range r.applied {
-		r.applied[i] = never
+		r.applied[i], r.lastAsked[i] = never, -1
+	}
+	for i := range r.looked {
+		r.looked[i] = -lookupLife
+	}
+	for account := range r.own {
+		r.own[account] = [2]map[int]int{{}, {}}
 	}
 	return r
 }
 
-func runMain(h *recoveryHistory) *recoveryRun {
-	main := newRecoveryRun(h, mainRule())
-	for i := range h.passes {
-		main.pass(i)
+func runRule(h *recoveryHistory, rule recoveryRule) *recoveryRun {
+	r := newRecoveryRun(h, rule)
+	for i := 0; i < len(h.passes) && !r.done(); i++ {
+		r.pass(i)
 	}
-	return main
+	return r
+}
+
+func (r *recoveryRun) done() bool {
+	if !r.rule.isMain {
+		return len(r.news) == r.history.answered
+	}
+	for account := range r.history.accounts {
+		if r.owes(account) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *recoveryRun) owes(account int) bool {
+	for _, limit := range bothLimits {
+		_, ok := r.oldest(account, limit, everyObject)
+		if ok || r.cursors[account][limit][everyObject].next < len(r.history.inOrder[account][limit][everyObject]) {
+			return true
+		}
+	}
+	return false
 }
 
 type modelPass struct {
@@ -170,54 +325,45 @@ type modelPass struct {
 	passesBegun int
 	total       int
 	sent        [2]int
-	extras      [2]int
+	drawn       [2][2]int
 	last        [2][2]time.Duration
-	slot        [2]time.Duration
 	ready       [2]time.Duration
-	counted     [2]bool
+	held        [2][2]heldCount
+	stale       [2]bool
 	stopped     [2][2]bool
-	found       [2]githubrate.Window
-	foundOwn    [2]int
-	served      bool
-	periodEnds  time.Duration
-	goesAlone   bool
 }
 
 func (r *recoveryRun) pass(index int) {
 	defer func() { r.newsAfter = append(r.newsAfter, len(r.news)) }()
 	leased := r.history.passes[index]
+	r.now = leased.at
 	if leased.at < r.busyUntil || leased.at < r.servedUntil {
 		r.counts.leaseTaken++
 		return
 	}
 	r.giveBack(leased.at)
-	p := &modelPass{index: index, at: leased.at, until: leased.at + reconcileInterval, periodEnds: leased.periodEnds()}
+	r.published = [2]int{}
+	p := &modelPass{index: index, at: leased.at, until: leased.at + reconcileInterval}
 	if leased.cut != 0 {
 		p.until = min(p.until, leased.cut)
 	}
-	r.began = slices.DeleteFunc(r.began, func(b time.Duration) bool { return leased.at-b >= CIRepairPassWindow })
+	r.began = passesWithin(r.began, leased.at)
 	p.passesBegun = len(r.began)
-	if !r.rule.isMain && p.passesBegun >= CIRepairPassesPerHour && r.owes() {
+	if !r.rule.isMain && p.passesBegun >= CIRepairPassesPerHour && !r.done() {
 		r.counts.pastTheCap++
 	}
 	for account := range r.history.accounts {
 		r.count(p, account)
 	}
-	ended := leased.at
-	for _, accounts := range r.groups() {
-		if r.rule.batches {
-			ended = max(ended, r.readInBatches(p, accounts))
-		} else {
-			ended = max(ended, r.read(p, accounts))
+	ended, sent := leased.at, len(r.sends)
+	if r.rule.isMain {
+		ended = r.readAsMain(p)
+	} else {
+		for account := range r.history.accounts {
+			ended = max(ended, r.scan(p, account))
 		}
 	}
-	if r.rule.extra != nil && !r.rule.afterTheLease {
-		began := ended
-		for _, accounts := range r.groups() {
-			ended = max(ended, r.readExtras(p, accounts, began))
-		}
-	}
-	if p.total > 0 {
+	if len(r.sends) > sent {
 		r.began = append(r.began, leased.at)
 		r.counts.mostPasses = max(r.counts.mostPasses, len(r.began))
 	}
@@ -227,96 +373,82 @@ func (r *recoveryRun) pass(index int) {
 		r.busyUntil = leased.cut
 		return
 	}
-	r.servedUntil = p.periodEnds
-	if r.rule.extra != nil && r.rule.afterTheLease {
-		p.served, p.until = true, never
-		for _, accounts := range r.groups() {
-			r.readExtras(p, accounts, ended)
-		}
-	}
+	r.servedUntil = leased.periodEnds()
 }
 
-func (r *recoveryRun) groups() [][]int {
-	switch {
-	case r.history.accounts == 1:
-		return [][]int{{0}}
-	case r.rule.form.wholePass:
-		return [][]int{{0, 1}}
-	default:
-		return [][]int{{0}, {1}}
-	}
+func passesWithin(began []time.Duration, at time.Duration) []time.Duration {
+	return slices.DeleteFunc(began, func(b time.Duration) bool { return at-b >= CIRepairPassWindow })
 }
 
 func (r *recoveryRun) count(p *modelPass, account int) {
-	use, at := &r.history.use[account][restReads], p.at
-	window := use.window(at)
-	used := min(use.used(at, window)+r.ownUsed(account, restReads, window), use.limit)
-	p.found[account] = githubrate.Window{Resource: githubrate.Core, Limit: use.limit, Used: used, Remaining: use.limit - used,
-		Reset: modelStart.Add(use.reset(window))}
-	p.foundOwn[account] = r.ownUsed(account, restReads, window)
-	p.ready[account], p.counted[account] = at, true
+	p.ready[account] = p.at
 	if r.rule.isMain {
 		return
 	}
 	for try := 0; ; try++ {
-		i := slices.IndexFunc(r.history.countFaults, func(f countFault) bool {
-			return p.ready[account] >= f.from && p.ready[account] < f.to
-		})
-		if i < 0 {
-			return
+		at := p.ready[account]
+		fails := slices.IndexFunc(r.history.countFaults, func(f countFault) bool { return at >= f.from && at < f.to })
+		knowsBoth := true
+		for _, limit := range bothLimits {
+			held := r.history.heldFrom(at, p.until, account, limit)
+			if fails >= 0 && held.known {
+				f := r.history.countFaults[fails]
+				held = heldCount{ownAnswersName: true, named: []time.Duration{f.from - f.age}}
+			}
+			p.held[account][limit] = held
+			_, counted := r.known(p, account, limit, at)
+			knowsBoth = knowsBoth && counted
 		}
-		if r.history.countFaults[i].otherCounter || r.rule.asksOnce || try == countRetries {
-			p.counted[account] = false
-			r.counts.uncounted++
+		if fails < 0 || knowsBoth || try == countRetries {
 			return
 		}
 		p.ready[account] += countRetryEvery
 	}
 }
 
-func (r *recoveryRun) ownUsed(account int, kind limitKind, window int) int {
-	if own := r.own[account][kind]; own.window == window {
-		return own.used
+type objectGroup int
+
+const (
+	everyObject objectGroup = iota
+	ofOpenHeads
+)
+
+var bothLimits = []limitKind{restReads, statusReads}
+
+func (r *recoveryRun) oldest(account int, limit limitKind, group objectGroup) (object int32, ok bool) {
+	c, order := &r.cursors[account][limit][group], r.history.inOrder[account][limit][group]
+	for len(c.again) != 0 && r.state[c.again[0]] != owedNow {
+		c.again = c.again[1:]
 	}
-	return 0
+	for c.next < len(order) && r.state[order[c.next]] != owedNow {
+		c.next++
+	}
+	none := c.next == len(order) || !r.history.lostBy(order[c.next], r.now)
+	switch {
+	case len(c.again) == 0 && none:
+		return 0, false
+	case len(c.again) == 0:
+		return order[c.next], true
+	case none || r.history.turnIn(group)(c.again[0], order[c.next]) < 0:
+		return c.again[0], true
+	}
+	return order[c.next], true
 }
 
-func (r *recoveryRun) owes() bool {
-	for account := range r.history.accounts {
-		for _, kind := range []limitKind{restReads, statusReads} {
-			if _, ok := r.oldest(account, kind); ok {
-				return true
-			}
+func (r *recoveryRun) oweAgain(objects ...int32) {
+	for _, object := range objects {
+		r.state[object] = owedNow
+		o := &r.history.objects[object]
+		groups := []objectGroup{everyObject, ofOpenHeads}
+		if !r.history.heads[o.head].open {
+			groups = groups[:1]
+		}
+		for _, group := range groups {
+			c := &r.cursors[o.account][o.kind.limit()][group]
+			at, _ := slices.BinarySearchFunc(c.again, object, r.history.turnIn(group))
+			c.again = slices.Insert(slices.Clone(c.again), at, object)
 		}
 	}
-	return false
-}
-
-func (r *recoveryRun) oldest(account int, kind limitKind) (object int32, ok bool) {
-	object = math.MaxInt32
-	if again := r.again[account][kind]; len(again) != 0 {
-		object = again[0]
-	}
-	if order := r.history.inOrder[account][kind]; r.next[account][kind] < len(order) {
-		object = min(object, order[r.next[account][kind]])
-	}
-	return object, object != math.MaxInt32
-}
-
-func (r *recoveryRun) take(object int32) {
-	o := r.history.objects[object]
-	if list := r.again[o.account][o.kind]; len(list) != 0 && list[0] == object {
-		r.again[o.account][o.kind] = list[1:]
-		return
-	}
-	r.next[o.account][o.kind]++
-}
-
-func (r *recoveryRun) putBack(object int32) {
-	o := r.history.objects[object]
-	list := slices.Clone(r.again[o.account][o.kind])
-	at, _ := slices.BinarySearch(list, object)
-	r.again[o.account][o.kind] = slices.Insert(list, at, object)
 }
 
 func (r *recoveryRun) giveBack(at time.Duration) {
@@ -324,232 +456,185 @@ func (r *recoveryRun) giveBack(at time.Duration) {
 		if c.until > at {
 			return false
 		}
-		r.putBack(c.object)
+		r.oweAgain(c.object)
 		return true
 	})
 }
 
-func (r *recoveryRun) hold(object int32, until time.Duration) {
-	if r.rule.isMain {
-		r.lost = append(r.lost, object)
-		return
+func (r *recoveryRun) hold(object int32, from time.Duration) {
+	r.state[object] = claimed
+	if !r.rule.isMain {
+		r.claims = append(r.claims, modelClaim{object: object, until: from + CIRepairClaimLease})
 	}
-	r.claims = append(r.claims, modelClaim{object: object, until: until})
 }
 
-func (r *recoveryRun) moment(p *modelPass, account int, kind limitKind, at time.Duration, onTheirWay int) ruleMoment {
-	use := &r.history.use[account][kind]
+func (r *recoveryRun) moment(p *modelPass, account int, limit limitKind, at time.Duration) ruleMoment {
+	use := &r.history.use[account][limit]
 	window := use.window(at)
-	others, own := use.used(at, window), r.ownUsed(account, kind, window)
-	used, reset := min(others+own, use.limit), use.reset(window)
-	m := ruleMoment{
+	used, counted := r.known(p, account, limit, at)
+	if !r.rule.isMain {
+		used += use.limit * (CIRepairUsedCeiling - r.rule.stopsAt) / 100
+	}
+	if r.history.leaves > 0 {
+		used = max(used, usedCeiling(use.limit)-max(r.history.leaves-p.drawn[account][limit], 0))
+	}
+	return ruleMoment{
 		repairMoment: repairMoment{
-			window: githubrate.Window{Limit: use.limit, Used: used - onTheirWay, Reset: modelStart.Add(reset)}, counted: p.counted[account],
-			outstanding: int64(onTheirWay), sent: p.sent[account], passesBegun: p.passesBegun,
+			window:  githubrate.Window{Limit: use.limit, Used: used, Reset: modelStart.Add(use.reset(window))},
+			counted: counted, sent: p.sent[account], passesBegun: p.passesBegun,
 		},
-		now: modelStart.Add(at), rest: kind == restReads, share: p.sent[account] + CIRepairReadsPerPass - p.total, extras: p.extras[account],
-		began: modelStart.Add(p.at), found: p.found[account], foundOwn: p.foundOwn[account], served: p.served,
-		periodEnds: modelStart.Add(p.periodEnds),
+		total: p.total,
 	}
-	if r.rule.foresees {
-		m.othersToGo = use.used(reset-1, window) - others
-	}
-	return m
 }
 
-func (r *recoveryRun) charge(p *modelPass, account int, kind limitKind, at time.Duration, places int) {
-	use := &r.history.use[account][kind]
+func (r *recoveryRun) charge(p *modelPass, account int, limit limitKind, at time.Duration) {
+	p.drawn[account][limit]++
+	use, places := &r.history.use[account][limit], 1
 	window := use.window(at)
-	if r.own[account][kind].window != window {
-		r.own[account][kind] = struct{ window, used int }{window: window}
+	if !r.rule.isMain {
+		r.judge(p, account, limit, at)
 	}
-	if (use.used(at, window)+r.own[account][kind].used)*100 >= use.limit*CIRepairUsedCeiling {
-		r.counts.pastCeiling = true
+	r.own[account][limit][window]++
+	r.charged[account][limit] = append(r.charged[account][limit], at)
+	if r.redirects += redirectsPerRequest; r.redirects >= 1 {
+		r.redirects--
+		r.own[account][limit][window]++
+		r.charged[account][limit] = append(r.charged[account][limit], at)
+		places++
 	}
-	r.counts.uncountedSend = r.counts.uncountedSend || !p.counted[account]
-	r.own[account][kind].used++
 	p.sent[account] += places
 	p.total += places
-	p.last[account][kind] = at
-	if kind == statusReads {
-		r.counts.queries++
-	} else {
-		r.counts.requests++
-	}
+	p.last[account][limit] = at
 }
 
-func (h *recoveryHistory) faultAt(at time.Duration, account int, kind limitKind, batch bool) (gitHubFault, bool) {
+func (f gitHubFault) covers(account int, limit limitKind) bool {
+	return (f.account == anyAccount || f.account == account) && (f.limit == anyLimit || f.limit == limit)
+}
+
+func (h *recoveryHistory) faultAt(at time.Duration, account int, limit limitKind, several bool) (gitHubFault, bool) {
 	for _, f := range h.faults {
-		if at >= f.from && at < f.to && (f.account == anyAccount || f.account == account) && (f.kind == anyKind || f.kind == kind) &&
-			(batch || !f.onlyBatches) {
+		if at >= f.from && at < f.to && f.covers(account, limit) && (several || !f.onlySeveral) {
 			return f, true
 		}
 	}
 	return gitHubFault{}, false
 }
 
-func (r *recoveryRun) readOne(p *modelPass, object int32, at time.Duration, places int, extra bool) (answered time.Duration, applied bool) {
-	o := r.history.objects[object]
-	r.charge(p, o.account, o.kind, at, places)
-	takes := r.history.takes[o.kind]
-	fault, failed := r.history.faultAt(at, o.account, o.kind, false)
+func (r *recoveryRun) send(p *modelPass, account int, request repairRequest, leading int32, objects []int32, at time.Duration) (ended time.Duration, fault gitHubFault, failed, cut bool) {
+	limit := restReads
+	if leading >= 0 {
+		limit = r.history.objects[leading].kind.limit()
+	}
+	if leading == credential {
+		p.sent[account]++
+		p.total++
+		p.last[account][limit] = at
+	} else {
+		r.charge(p, account, limit, at)
+	}
+	r.asked[request]++
+	takes := r.history.takes(request, r.asked[request])
+	fault, failed = r.history.faultAt(at, account, limit, len(objects) > 1)
 	if failed {
 		takes = fault.takes
 	}
-	failed = failed || at < o.refusedUntil || o.failsQuery
-	answered = at + takes
-	until := at + CIRepairClaimLease
-	if extra {
-		until = at
-	}
-	switch {
-	case answered > p.until:
+	ended = at + takes
+	if ended > p.until {
+		ended, cut = p.until, true
 		r.counts.cut++
-		answered, failed = p.until, true
-		r.hold(object, until)
-	case failed:
-		r.counts.failed++
-		r.hold(object, until)
-	default:
-		r.apply(object, answered)
 	}
-	r.record(p, object, at, answered, !failed)
-	return answered, !failed
+	for _, object := range objects {
+		if r.lastAsked[object] >= 0 {
+			r.readAgain = append(r.readAgain, object)
+		}
+		r.lastAsked[object] = int32(len(r.sends))
+	}
+	r.sends = append(r.sends, gitHubSend{object: leading, pass: int32(p.index), objects: int32(len(objects)), account: uint8(account), limit: limit,
+		request: request, at: at, answered: ended, applied: !failed && !cut})
+	return ended, fault, failed, cut
 }
 
-func (r *recoveryRun) record(p *modelPass, object int32, at, answered time.Duration, applied bool) {
-	if r.asked[object] {
-		r.readAgain = append(r.readAgain, object)
+func (r *recoveryRun) readOne(p *modelPass, object int32, at time.Duration) (ended time.Duration) {
+	o := &r.history.objects[object]
+	ended, _, failed, cut := r.send(p, int(o.account), readAloneAs(o.kind), object, []int32{object}, at)
+	if failed || cut || at < r.history.refused[object] || o.failsQuery {
+		if !cut {
+			r.counts.failed++
+		}
+		r.sends[len(r.sends)-1].applied = false
+		r.hold(object, at)
+		return ended
 	}
-	r.asked[object] = true
-	r.sends = append(r.sends, gitHubSend{object: object, pass: int32(p.index), at: at, answered: answered, applied: applied})
+	r.apply(object, ended)
+	return ended
+}
+
+func readAloneAs(kind objectKind) repairRequest {
+	if kind == commitStatus {
+		return statusQuery
+	}
+	return readAlone
 }
 
 func (r *recoveryRun) apply(object int32, at time.Duration) {
-	r.applied[object] = at
+	r.applied[object], r.state[object] = at, answered
+	o := &r.history.objects[object]
+	r.published[o.account] += messageBytes[o.kind]
+	r.counts.mostPublished = max(r.counts.mostPublished, r.published[o.account])
 	r.news = append(r.news, object)
 }
 
-func (r *recoveryRun) nextOf(p *modelPass, accounts []int, kinds []limitKind, at time.Duration) (object int32, waits time.Duration, ok bool) {
-	object, waits = math.MaxInt32, never
-	for _, account := range accounts {
-		for _, kind := range kinds {
-			if p.stopped[account][kind] {
-				continue
-			}
-			oldest, owed := r.oldest(account, kind)
-			switch {
-			case !owed:
-			case p.ready[account] > at:
-				waits = min(waits, p.ready[account])
-			default:
-				object = min(object, oldest)
-			}
-		}
+func (r *recoveryRun) credentials(p *modelPass, account int, repository int32, at time.Duration) (ended time.Duration, asked, refused bool) {
+	mints, looks := at-r.minted[account] >= tokenLife, at-r.looked[repository] >= lookupLife
+	switch {
+	case (mints || looks) && r.rule.placesLeft(p, account) <= 0:
+		return at, false, true
+	case mints:
+		r.minted[account] = at
+	case looks:
+		r.looked[repository] = at
+	default:
+		return at, false, false
 	}
-	return object, waits, object != math.MaxInt32
+	ended, _, _, _ = r.send(p, account, readAlone, credential, nil, at)
+	return ended, true, false
 }
 
-var bothKinds, restAlone = []limitKind{restReads, statusReads}, []limitKind{restReads}
-
-func (r *recoveryRun) read(p *modelPass, accounts []int) (ended time.Duration) {
-	type worker struct {
-		free    time.Duration
-		account int
-		kind    limitKind
-	}
-	workers := make([]worker, r.rule.form.readers)
-	for i := range workers {
-		workers[i].free = p.at
-	}
-	ended = p.at
-	for {
-		w := &workers[0]
-		for i := range workers[1:] {
-			if workers[i+1].free < w.free {
-				w = &workers[i+1]
+func (r *recoveryRun) readAsMain(p *modelPass) (ended time.Duration) {
+	at := p.at
+	for at < p.until {
+		object := int32(math.MaxInt32)
+		for account := range r.history.accounts {
+			for _, limit := range bothLimits {
+				if p.stopped[account][limit] {
+					continue
+				}
+				if oldest, ok := r.oldest(account, limit, everyObject); ok {
+					object = min(object, oldest)
+				}
 			}
 		}
-		if w.free >= p.until {
-			return ended
+		if object == math.MaxInt32 {
+			return at
 		}
-		object, waits, ok := r.nextOf(p, accounts, bothKinds, w.free)
-		if !ok {
-			if waits == never {
-				return ended
-			}
-			w.free = waits
+		o := &r.history.objects[object]
+		account, limit := int(o.account), o.kind.limit()
+		if r.rule.room(r.moment(p, account, limit, at)) <= 0 {
+			p.stopped[account][limit] = true
 			continue
 		}
-		o := r.history.objects[object]
-		at := r.paced(p, o.account, o.kind, w.free)
-		if !r.rule.isMain && o.kind == statusReads {
-			at = max(at, p.slot[o.account])
-		}
-		if at >= p.until {
-			w.free = never
+		if ended, asked, refused := r.credentials(p, account, r.history.heads[o.head].repository, at); asked || refused {
+			at, p.stopped[account][limit] = ended, refused
 			continue
 		}
-		onTheirWay := 0
-		for i := range workers {
-			if other := &workers[i]; other != w && other.free > at && other.free != never && other.account == o.account && other.kind == o.kind {
-				onTheirWay++
-			}
-		}
-		m := r.moment(p, o.account, o.kind, at, onTheirWay)
-		if r.rule.room(m) <= 0 {
-			if m.counted && roomUnder(m, CIRepairUsedCeiling) == 0 {
-				r.counts.atCeiling++
-			}
-			p.stopped[o.account][o.kind] = true
-			if r.rule.stopsWhole {
-				p.stopped[o.account] = [2]bool{true, true}
-			}
-			continue
-		}
-		r.take(object)
-		answered, _ := r.readOne(p, object, at, 1, false)
-		*w = worker{free: answered, account: o.account, kind: o.kind}
-		if o.kind == statusReads {
-			p.slot[o.account] = answered
-		}
-		ended = max(ended, answered)
+		at = r.readOne(p, object, at)
 	}
+	return at
 }
 
-func (r *recoveryRun) paced(p *modelPass, account int, kind limitKind, at time.Duration) time.Duration {
-	if r.rule.isMain || p.sent[account] < r.rule.form.readers {
+func (r *recoveryRun) paced(p *modelPass, account int, limit limitKind, at time.Duration) time.Duration {
+	if p.sent[account] < r.rule.readers {
 		return at
 	}
-	return max(at, p.last[account][kind]+CIRepairReadPace)
-}
-
-func (r *recoveryRun) readExtras(p *modelPass, accounts []int, from time.Duration) (ended time.Duration) {
-	at := from
-	for _, account := range accounts {
-		p.stopped[account] = [2]bool{}
-		at = max(at, p.ready[account])
-	}
-	for {
-		object, _, ok := r.nextOf(p, accounts, restAlone, at)
-		if !ok {
-			return at
-		}
-		account := r.history.objects[object].account
-		at = max(at, p.last[account][restReads]+CIRepairReadPace)
-		if at >= p.until {
-			return at
-		}
-		if r.rule.extra(r.moment(p, account, restReads, at, 0)) <= 0 {
-			p.stopped[account][restReads] = true
-			continue
-		}
-		r.take(object)
-		answered, applied := r.readOne(p, object, at, 0, true)
-		p.extras[account]++
-		at = answered
-		if !applied {
-			return at
-		}
-	}
+	return max(at, p.last[account][limit]+CIRepairReadPace)
 }

@@ -1,421 +1,642 @@
 package cievents
 
 import (
-	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 )
 
-const (
-	statusesPerQuery    = 20
-	batchQueriesPerPass = 13
-	passesThatGoAlone   = 4
-	restReadPlaces      = 11
-)
-
-type batchScan struct {
+type installationScan struct {
 	*recoveryRun
-	pass     *modelPass
-	at       time.Duration
-	gathered [2][]int32
-	alone    [2]bool
-	queries  [2]int
+	pass           *modelPass
+	account        int
+	at             time.Duration
+	free           []time.Duration
+	worker         int
+	needs, queries int
+	needQueries    int
+	needBytes      int
+	failed         bool
+	alone          bool
 }
 
-func (r *recoveryRun) readInBatches(p *modelPass, accounts []int) (ended time.Duration) {
-	s := &batchScan{recoveryRun: r, pass: p, at: p.at}
-	for s.at < p.until {
-		object, waits, ok := r.nextOf(p, accounts, bothKinds, s.at)
-		if s.flush(accounts, object, ok) {
-			continue
-		}
-		if !ok {
-			if waits == never {
-				break
+func (r *recoveryRun) scan(p *modelPass, account int) (ended time.Duration) {
+	s := &installationScan{recoveryRun: r, pass: p, account: account, free: make([]time.Duration, r.rule.readers)}
+	from := p.ready[account]
+	for i := range s.free {
+		s.free[i] = from
+	}
+	for !r.done() {
+		s.worker = 0
+		for i, free := range s.free {
+			if free < s.free[s.worker] {
+				s.worker = i
 			}
-			s.at = waits
-			continue
 		}
-		o := r.history.objects[object]
-		at, gathered := r.paced(p, o.account, o.kind, s.at), len(s.gathered[o.account])
-		if at >= p.until {
+		if s.at = s.free[s.worker]; s.at >= p.until {
+			if r.owes(account) && r.rule.room(r.moment(p, account, restReads, p.until-1)) > 0 {
+				r.counts.unfinished++
+			}
 			break
 		}
-		m := r.moment(p, o.account, o.kind, at, 0)
-		m.sent += gathered
-		places := restReadPlaces
-		if o.kind == statusReads {
-			m.outstanding += int64(gathered)
-			places = 1
+		if !s.step() {
+			break
 		}
-		room := r.rule.room(m)
-		if gathered > 0 && room < places {
-			s.sendBatch(o.account)
-			continue
-		}
-		if room <= 0 {
-			p.stopped[o.account][o.kind] = true
-			continue
-		}
-		if o.kind == statusReads {
-			if !s.alone[o.account] && s.queries[o.account] < batchQueriesPerPass {
-				r.take(object)
-				if s.gathered[o.account] = append(s.gathered[o.account], object); gathered+1 == statusesPerQuery {
-					s.sendBatch(o.account)
-				}
-				continue
-			}
-			if !s.mayGoAlone() {
-				p.stopped[o.account][statusReads] = true
-				continue
-			}
-		}
-		r.take(object)
-		s.at, _ = r.readOne(p, object, at, 1, false)
 	}
-	for _, account := range accounts {
-		s.giveBackNow(s.gathered[account])
-	}
-	return s.at
+	return min(max(slices.Max(s.free), from), p.until)
 }
 
-func (s *batchScan) flush(accounts []int, next int32, more bool) (sent bool) {
-	objects := s.history.objects
-	for _, account := range accounts {
-		if batch := s.gathered[account]; len(batch) > 0 && (!more || objects[batch[0]].lossRange != objects[next].lossRange) {
-			s.sendBatch(account)
-			return true
+func (s *installationScan) sends(ended time.Duration) {
+	s.free[s.worker] = ended
+}
+
+func (s *installationScan) lostIn(limit limitKind, group objectGroup) (object int32, ok bool) {
+	if s.pass.stopped[s.account][limit] || limit == statusReads && s.rule.batches && !s.together() && !s.mayGoAlone() {
+		return 0, false
+	}
+	return s.oldest(s.account, limit, group)
+}
+
+func (s *installationScan) offerOf(limit limitKind) (offer turnOffer, openHead, oldest int32) {
+	if s.pass.stopped[s.account][limit] {
+		return offer, 0, 0
+	}
+	oldest, offer.oldest = s.lostIn(limit, everyObject)
+	if s.rule.openOfSix > 0 {
+		openHead, offer.openHead = s.lostIn(limit, ofOpenHeads)
+	}
+	if s.rule.needs {
+		lostOwed := offer.oldest
+		if !lostOwed {
+			_, lostOwed = s.lostIn(restReads+statusReads-limit, everyObject)
 		}
+		offer.need = needRoom(needMoment{sent: s.pass.sent[s.account], passesBegun: s.pass.passesBegun, needs: s.needs, queries: s.needQueries,
+			graphQL: limit == statusReads, lostOwed: lostOwed, published: s.needBytes}) > 0
 	}
-	return false
+	if s.rule.mostPublished > 0 && !mayPublishMore(s.published[s.account], s.rule.mostPublished) {
+		offer.openHead, offer.oldest = false, false
+	}
+	return offer, openHead, oldest
 }
 
-func (s *batchScan) giveBackNow(objects []int32) {
-	for _, object := range objects {
-		s.putBack(object)
+func (s *installationScan) step() bool {
+	var offers [2]turnOffer
+	var openHeads, oldest [2]int32
+	var sends [2]bool
+	for _, of := range bothLimits {
+		offers[of], openHeads[of], oldest[of] = s.offerOf(of)
+		_, _, sends[of] = s.turns[s.account][of].next(offers[of], s.rule.openOfSix)
 	}
-}
-
-func (s *batchScan) mayGoAlone() bool {
-	if s.rule.neverAlone {
+	if !sends[restReads] && !sends[statusReads] {
 		return false
 	}
-	if s.pass.goesAlone {
+	limit := statusReads
+	if restGoesNext(sends[restReads], sends[statusReads], s.restLast[s.account]) {
+		limit = restReads
+	}
+	at := s.paced(s.pass, s.account, limit, s.at)
+	if at >= s.pass.until {
+		s.free[s.worker] = s.pass.until
 		return true
 	}
-	s.passesAlone = slices.DeleteFunc(s.passesAlone, func(b time.Duration) bool { return s.pass.at-b >= CIRepairPassWindow })
-	if len(s.passesAlone) >= passesThatGoAlone {
-		return false
+	if m := s.moment(s.pass, s.account, limit, at); s.rule.room(m) <= 0 {
+		if m.sent < CIRepairReadsPerPass && m.passesBegun < CIRepairPassesPerHour && m.counted {
+			s.counts.atCeiling++
+		}
+		s.pass.stopped[s.account][limit] = true
+		if !m.counted {
+			if !s.pass.stale[s.account] {
+				s.pass.stale[s.account] = true
+				s.counts.uncounted++
+			}
+			if s.rule.stopsBothLimits {
+				s.pass.stopped[s.account] = [2]bool{true, true}
+			}
+		}
+		return true
 	}
-	s.passesAlone = append(s.passesAlone, s.pass.at)
-	s.pass.goesAlone = true
+	turn, after, _ := s.turns[s.account][limit].next(offers[limit], s.rule.openOfSix)
+	if turn == forNeed {
+		s.take(limit, after)
+		s.readNeed(limit, at)
+		return true
+	}
+	object := oldest[limit]
+	if turn == forOpenHead {
+		object = openHeads[limit]
+	}
+	if ended, asked, refused := s.credentials(s.pass, s.account, s.history.heads[s.history.objects[object].head].repository, at); asked || refused {
+		s.pass.stopped[s.account][limit] = refused
+		s.sends(ended)
+		return true
+	}
+	s.take(limit, after)
+	switch {
+	case limit == restReads:
+		s.readREST(object, at)
+	case s.rule.batches && s.together():
+		s.sendBatch(s.queryFrom(object, turn), at)
+	default:
+		if s.rule.batches && !s.alone {
+			s.alone = true
+			s.passesAlone[s.account] = append(s.passesAlone[s.account], s.pass.at)
+		}
+		s.sends(s.readOne(s.pass, object, at))
+	}
 	return true
 }
 
-func (s *batchScan) sendBatch(account int) {
-	p, batch := s.pass, s.gathered[account]
-	s.gathered[account] = nil
-	at := s.paced(p, account, statusReads, s.at)
-	if at >= p.until || s.rule.room(s.moment(p, account, statusReads, at, 0)) <= 0 {
-		s.giveBackNow(batch)
-		p.stopped[account][statusReads] = true
-		return
+func (s *installationScan) take(limit limitKind, after repairTurns) {
+	s.turns[s.account][limit] = after
+	s.restLast[s.account] = limit == restReads
+}
+
+func (s *installationScan) readNeed(limit limitKind, at time.Duration) {
+	request := readAlone
+	if limit == statusReads {
+		request = statusQuery
+		s.needQueries++
 	}
-	s.charge(p, account, statusReads, at, len(batch))
-	s.queries[account]++
-	takes := s.history.takes[statusReads]
-	fault, failed := s.history.faultAt(at, account, statusReads, true)
-	if failed {
+	s.needs++
+	s.charge(s.pass, s.account, limit, at)
+	takes := s.history.takes(request, 0)
+	if fault, failed := s.history.faultAt(at, s.account, limit, false); failed {
 		takes = fault.takes
 	}
-	whole := failed && !fault.empty || slices.ContainsFunc(batch, func(object int32) bool { return s.history.objects[object].failsQuery })
-	s.at = at + takes
-	if s.at > p.until {
-		s.at = p.until
-		s.counts.cut++
-		for _, object := range batch {
-			s.record(p, object, at, s.at, false)
-		}
-		s.giveBackNow(batch)
-		return
+	ended := min(at+takes, s.pass.until)
+	s.needBytes += messageBytes[workflowRun]
+	s.recoveryRun.sends = append(s.recoveryRun.sends, gitHubSend{object: need, pass: int32(s.pass.index), account: uint8(s.account), limit: limit,
+		request: request, at: at, answered: ended, applied: true})
+	s.sends(ended)
+}
+
+func (s *installationScan) together() bool {
+	return mayAskTogether(s.queries, s.failed)
+}
+
+func (s *installationScan) mayGoAlone() bool {
+	if s.rule.neverAlone {
+		return false
 	}
-	if !whole {
-		for _, object := range batch {
-			answers := !failed && at >= s.history.objects[object].refusedUntil
-			if answers {
-				s.apply(object, s.at)
-			} else {
-				s.counts.failed++
-				s.hold(object, at+CIRepairClaimLease)
+	if s.alone {
+		return true
+	}
+	of := &s.passesAlone[s.account]
+	*of = passesWithin(*of, s.pass.at)
+	return mayAskAlone(len(*of))
+}
+
+func (s *installationScan) queryFrom(leading int32, turn repairTurn) []int32 {
+	groups, query := []objectGroup{ofOpenHeads, everyObject}, []int32{leading}
+	if turn == forOldest {
+		groups = groups[1:]
+	}
+	for _, group := range groups {
+		c, order := &s.cursors[s.account][statusReads][group], s.history.inOrder[s.account][statusReads][group]
+		for _, from := range [][]int32{c.again, order[c.next:]} {
+			for _, object := range from {
+				if !s.history.lostBy(object, s.now) || len(query) == statusesPerQuery {
+					break
+				}
+				if s.state[object] != owedNow || slices.Contains(query, object) {
+					continue
+				}
+				if s.history.objects[object].lossRange != s.history.objects[leading].lossRange {
+					break
+				}
+				query = append(query, object)
 			}
-			s.record(p, object, at, s.at, answers)
 		}
+	}
+	return query
+}
+
+func (s *installationScan) readREST(object int32, at time.Duration) {
+	object, request, shown := s.requestOf(object)
+	if request == readAlone && s.rule.listsForOne {
+		request, shown = listFor(s.history.objects[object].kind), []int32{object}
+	}
+	if request == readAlone {
+		s.sends(s.readOne(s.pass, object, at))
 		return
 	}
-	s.counts.failed++
-	s.alone[account] = true
-	for i, object := range batch {
-		at := s.paced(p, account, statusReads, s.at)
-		m := s.moment(p, account, statusReads, at, 0)
-		m.sent -= len(batch) - i
-		if at >= p.until || !s.mayGoAlone() || s.rule.room(m) <= 0 {
-			s.giveBackNow(batch[i:])
-			p.stopped[account][statusReads] = true
-			return
+	ended, _, failed, cut := s.send(s.pass, s.account, request, object, shown, at)
+	s.sends(ended)
+	if cut {
+		return
+	}
+	failed = failed || request == listSuites && s.history.heads[s.history.objects[object].head].tooLarge
+	if failed {
+		s.counts.failed++
+	}
+	for _, shows := range shown {
+		if failed || s.history.objects[shows].leftOut || at < s.history.refused[shows] {
+			s.goesAlone[shows] = int32(s.pass.index) + 1
+			continue
 		}
-		s.at, _ = s.readOne(p, object, at, 0, false)
+		s.apply(shows, ended)
+	}
+	if s.rule.neverAlone && failed {
+		for _, shows := range shown {
+			s.hold(shows, at-CIRepairClaimLease)
+		}
 	}
 }
 
-func inBatches(rule recoveryRule) recoveryRule {
-	rule.batches = true
-	return rule
+func (s *installationScan) requestOf(object int32) (leading int32, request repairRequest, shown []int32) {
+	h, o := s.history, &s.history.objects[object]
+	if !s.rule.lists || s.readsAlone(object) {
+		return object, readAlone, nil
+	}
+	head, beside := &h.heads[o.head], owedBeside{}
+	var run *lostRun
+	if o.run >= 0 {
+		run = &h.runs[o.run]
+		beside.startedAgain = run.startedAgain || run.unlisted && o.kind != workflowRun
+	}
+	switch {
+	case o.kind == workflowRun && !run.startedAgain:
+		shown = s.owedOn(h.runsOf[head.repository], int(run.number), int(run.number)+listRuns.onPage(), func(run int32) (int32, int32) {
+			return h.runs[run].number, h.runs[run].object
+		})
+		beside.runs = len(shown)
+	case o.kind == checkSuite && (run == nil || !run.unlisted):
+		shown = s.owedOnPage(listSuites, head.suites, int(o.place), 0)
+		beside.suites = len(shown)
+	case o.kind == workflowJob && beside.startedAgain:
+		shown = s.owedOnPage(listJobs, run.jobs, int(o.place-run.firstJob), int(run.firstJob))
+		beside.jobs = len(shown)
+	case (o.kind == checkRun || o.kind == workflowJob) && (run == nil || !run.unlisted):
+		shown = s.owedOnPage(listChecks, head.checks, int(o.place), 0)
+		unread := int32(-1)
+		shown = slices.DeleteFunc(shown, func(object int32) bool {
+			c := &h.objects[object]
+			if c.kind != workflowJob {
+				return false
+			}
+			of := &h.runs[c.run]
+			switch {
+			case of.startedAgain || of.object >= 0 && s.state[of.object] == claimed:
+				return true
+			case of.object >= 0 && s.state[of.object] == owedNow && (unread < 0 || of.object < unread):
+				unread = of.object
+			}
+			return false
+		})
+		beside.checks = len(shown)
+		if unread >= 0 && len(shown) >= 2 {
+			return s.requestOf(unread)
+		}
+	}
+	return object, requestFor(kindsOfObjects[o.kind], beside), shown
 }
 
-func neverAlone(rule recoveryRule) recoveryRule {
-	rule.batches, rule.neverAlone = true, true
-	return rule
+func (s *installationScan) readsAlone(object int32) bool {
+	return s.goesAlone[object] == int32(s.pass.index)+1
 }
 
-type batchCase struct {
-	name  string
-	works []owedWork
-	build func(h *recoveryHistory, rule recoveryRule) *recoveryHistory
+func (s *installationScan) owedOnPage(list repairRequest, listed []int32, before, first int) []int32 {
+	from := first + (list.pageThatShows(before)-1)*list.onPage()
+	return s.owedOn(listed, from, from+list.onPage(), func(object int32) (int32, int32) { return s.history.objects[object].place, object })
 }
 
-const firstBatchFails = "the first query of a pass fails"
+func (s *installationScan) owedOn(listed []int32, from, below int, at func(int32) (place, object int32)) (owed []int32) {
+	first, _ := slices.BinarySearchFunc(listed, from, func(entry int32, from int) int {
+		place, _ := at(entry)
+		return int(place) - from
+	})
+	for _, entry := range listed[first:] {
+		place, object := at(entry)
+		if int(place) >= below {
+			break
+		}
+		if s.state[object] == owedNow && !s.readsAlone(object) {
+			owed = append(owed, object)
+		}
+	}
+	return owed
+}
+
+func (s *installationScan) sendBatch(batch []int32, at time.Duration) {
+	s.queries++
+	ended, fault, failed, cut := s.send(s.pass, s.account, statusQuery, batch[0], batch, at)
+	s.sends(ended)
+	switch {
+	case cut:
+	case failed && !fault.empty || slices.ContainsFunc(batch, func(object int32) bool { return s.history.objects[object].failsQuery }):
+		s.counts.failed++
+		s.recoveryRun.sends[len(s.recoveryRun.sends)-1].applied = false
+		s.failed = true
+		if s.rule.dropsAFailedQuery {
+			for _, object := range batch {
+				s.state[object] = answered
+			}
+		}
+	default:
+		for _, object := range batch {
+			if failed || at < s.history.refused[object] {
+				s.counts.failed++
+				s.hold(object, at)
+				continue
+			}
+			s.apply(object, ended)
+		}
+	}
+}
+
+const (
+	firstBatchFails = "the first query of a pass fails"
+	listsFail       = "every list fails for a minute"
+)
 
 func passesTenSecondsIntoEachLease() []leasedPass {
-	passes := make([]leasedPass, drawnPasses)
+	passes := make([]leasedPass, passesInAHistory)
 	for i := range passes {
 		passes[i].at = leasePeriodStart(i+1) + 10*time.Second
 	}
 	return passes
 }
 
-func everyBatchFailsIn(passes int) func(*recoveryHistory, recoveryRule) *recoveryHistory {
-	return func(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
-		h.faults = []gitHubFault{{from: h.passes[0].at, to: h.passes[passes-1].at + 4*time.Minute, account: anyAccount, kind: statusReads,
-			takes: h.takes[statusReads], onlyBatches: true}}
-		return h
+func everyRequestForSeveralFailsIn(passes int, limit limitKind) func(*rand.Rand, int, *recoveryHistory) {
+	return func(_ *rand.Rand, _ int, h *recoveryHistory) {
+		h.faults = []gitHubFault{{from: h.passes[0].at, to: h.passes[passes-1].at + 4*time.Minute, account: anyAccount, limit: limit,
+			takes: h.takes(readAlone, 0), onlySeveral: true}}
 	}
 }
 
-func cutWhileABatchIsOnItsWay(h *recoveryHistory, rule recoveryRule) *recoveryHistory {
-	run := newRecoveryRun(h, inBatches(rule))
-	run.pass(0)
-	first := slices.IndexFunc(run.sends, func(s gitHubSend) bool { return h.objects[s.object].kind == statusReads })
-	if first < 0 {
-		return h
+func cutWhileSeveralAreOnTheirWay(limit limitKind) func(int, *recoveryHistory, *recoveryRun, recoveryRule) (*recoveryHistory, bool) {
+	return func(_ int, h *recoveryHistory, _ *recoveryRun, rule recoveryRule) (*recoveryHistory, bool) {
+		run := newRecoveryRun(h, rule)
+		run.pass(0)
+		first := slices.IndexFunc(run.sends, func(s gitHubSend) bool { return s.limit == limit && s.objects > 1 })
+		if first < 0 {
+			return h, false
+		}
+		aimed, cut := *h, h.passes[0]
+		cut.cut = run.sends[first].answered - 1
+		aimed.passes = append([]leasedPass{cut, {at: cut.cut + 10*time.Second}}, h.passes[1:]...)
+		return &aimed, true
 	}
-	cut := h.passes[0]
-	cut.cut = run.sends[first].answered - 1
-	h.passes = append([]leasedPass{cut, {at: cut.cut + 10*time.Second}}, h.passes[1:]...)
-	return h
 }
 
-func fourteenthBatchInEachPass(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
-	for i := range h.objects {
-		o := &h.objects[i]
-		o.kind = limitKind(i % 2)
-		o.lossRange = i/CIRepairReadsPerPass*9 + max(i%CIRepairReadsPerPass-1, 0)/11
-	}
-	h.order()
-	return h
-}
-
-func singleReadsFillTheGraphQLLimit(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
+func singleReadsFillTheGraphQLLimit(_ *rand.Rand, _ int, h *recoveryHistory) {
 	use, at := &h.use[0][statusReads], h.passes[0].at
-	fills := use.limit*CIRepairUsedCeiling/100 - use.used(at, use.window(at)) - CIRepairReadsPerPass/4
-	use.bursts = []callersBurst{{at: at, requests: fills}}
-	return h
+	window := use.window(at)
+	fills := use.limit*countStopsAt/100 - use.used(at, window) - CIRepairReadsPerPass/4
+	use.bursts = []callersBurst{{at: use.reset(window) - gitHubRateWindow, requests: fills}}
 }
 
-func batchCases() []batchCase {
-	statuses, both := []owedWork{owedWorks[1]}, []owedWork{owedWorks[2]}
-	either := []owedWork{owedWorks[1], owedWorks[2]}
+func groupHistories() []historyKind {
 	oneFailure := func(h *recoveryHistory, at time.Duration) gitHubFault {
-		return gitHubFault{from: at, to: at + h.takes[statusReads], account: anyAccount, kind: statusReads, takes: h.takes[statusReads]}
+		return gitHubFault{from: at, to: at + h.takes(statusQuery, 0), account: anyAccount, limit: statusReads, takes: h.takes(statusQuery, 0)}
 	}
-	return []batchCase{
-		{name: firstBatchFails, works: either, build: func(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
+	statuses, lists := []int{statusesAlone, mixedWork}, []int{outageSlice, mixedWork}
+	kinds := []historyKind{
+		{name: firstBatchFails, works: statuses, draw: func(_ *rand.Rand, _ int, h *recoveryHistory) {
 			fault := oneFailure(h, h.passes[0].at)
-			fault.to = h.passes[0].at + time.Minute
-			fault.onlyBatches = true
+			fault.to, fault.onlySeveral = h.passes[0].at+time.Minute, true
 			h.faults = []gitHubFault{fault}
-			return h
 		}},
-		{name: "every query for several statuses fails in 4 passes of 65 minutes", works: either, build: everyBatchFailsIn(4)},
-		{name: "every query for several statuses fails in 5 passes of 65 minutes", works: either, build: everyBatchFailsIn(5)},
-		{name: "one status makes its query fail each time", works: either, build: func(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
-			h.objects[h.inOrder[0][statusReads][6]].failsQuery = true
-			return h
+		{name: "every query for several statuses fails in 4 passes of 65 minutes", works: statuses, draw: everyRequestForSeveralFailsIn(4, statusReads)},
+		{name: "every query for several statuses fails in 5 passes of 65 minutes", works: statuses, draw: everyRequestForSeveralFailsIn(5, statusReads)},
+		{name: "one status makes its query fail each time", works: statuses, draw: func(_ *rand.Rand, _ int, h *recoveryHistory) {
+			h.objects[h.inOrder[0][statusReads][everyObject][6]].failsQuery = true
+			h.countAnswered()
 		}},
-		{name: "GitHub fails twice in a pass, the second time for a status that goes alone", works: statuses, build: func(h *recoveryHistory, _ recoveryRule) *recoveryHistory {
+		{name: "GitHub fails twice in a pass, the second time for a status that goes alone", works: []int{statusesAlone}, draw: func(_ *rand.Rand, _ int, h *recoveryHistory) {
 			at := h.passes[0].at
-			h.faults = []gitHubFault{oneFailure(h, at), oneFailure(h, at+6*h.takes[statusReads])}
-			return h
+			h.faults = []gitHubFault{oneFailure(h, at), oneFailure(h, at+6*h.takes(statusQuery, 0))}
 		}},
-		{name: "a deploy cuts the pass while a query is on its way", works: either, build: cutWhileABatchIsOnItsWay},
-		{name: "a fourteenth query is needed in each pass, a fifth pass included", works: both, build: fourteenthBatchInEachPass},
-		{name: "single reads fill the GraphQL limit in a pass", works: both, build: singleReadsFillTheGraphQLLimit},
+		{name: "a deploy cuts the pass while a query is on its way", works: statuses, aim: cutWhileSeveralAreOnTheirWay(statusReads)},
+		{name: "a fourteenth query is needed in each pass", works: []int{shortRanges}},
+		{name: "single reads fill the GraphQL limit in a pass", works: []int{mixedWork}, draw: singleReadsFillTheGraphQLLimit},
+		{name: listsFail, works: lists, draw: func(_ *rand.Rand, _ int, h *recoveryHistory) {
+			h.faults = []gitHubFault{{from: h.passes[0].at, to: h.passes[0].at + time.Minute, account: anyAccount, limit: restReads, takes: h.takes(readAlone, 0), onlySeveral: true}}
+		}},
+		{name: "every list fails in 5 passes", works: lists, draw: everyRequestForSeveralFailsIn(5, restReads)},
+		{name: "a list leaves out one object in twenty", works: lists, draw: func(rng *rand.Rand, _ int, h *recoveryHistory) {
+			for i := range h.objects {
+				h.objects[i].leftOut = rng.IntN(20) == 0
+			}
+		}},
+		{name: "one head in five has a list of suites over the client's limit", works: []int{outageSlice}, draw: func(rng *rand.Rand, _ int, h *recoveryHistory) {
+			for i := range h.heads {
+				h.heads[i].tooLarge = rng.IntN(5) == 0
+			}
+		}},
+		{name: "a deploy cuts the pass while a list is on its way", works: lists, aim: cutWhileSeveralAreOnTheirWay(restReads)},
+	}
+	for i := range kinds {
+		kinds[i].passes = passesTenSecondsIntoEachLease
+	}
+	return kinds
+}
+
+// Which request answers an owed object, by what else is owed on the page of the list that shows it: a
+// list from two owed objects on, and a single read for one. The attempts of a run that was started
+// again are read alone, because the repository's list shows only its newest one, under the time of the
+// first. Its jobs come from the run's own list: a job's receipt names no attempt, and the head's list
+// of check runs does not either.
+func TestAListAnswersWhatIsOwedOnItsPage(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		kind   objectKind
+		beside owedBeside
+		want   repairRequest
+	}{
+		{"one run", workflowRun, owedBeside{runs: 1}, readAlone},
+		{"two runs of the repository", workflowRun, owedBeside{runs: 2}, listRuns},
+		{"a run that was started again", workflowRun, owedBeside{runs: 2, startedAgain: true}, readAlone},
+		{"one suite", checkSuite, owedBeside{suites: 1, checks: 9}, readAlone},
+		{"two suites of a head", checkSuite, owedBeside{suites: 2}, listSuites},
+		{"one check run", checkRun, owedBeside{checks: 1, suites: 9}, readAlone},
+		{"a check run and its job", checkRun, owedBeside{checks: 2}, listChecks},
+		{"a job of a run with one attempt", workflowJob, owedBeside{checks: 2, jobs: 9}, listChecks},
+		{"two jobs of a run that was started again", workflowJob, owedBeside{jobs: 2, startedAgain: true}, listJobs},
+		{"one job of a run that was started again", workflowJob, owedBeside{jobs: 1, checks: 9, startedAgain: true}, readAlone},
+		{"a status", commitStatus, owedBeside{runs: 9, suites: 9, checks: 9, jobs: 9}, readAlone},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := requestFor(kindsOfObjects[c.kind], c.beside); got != c.want {
+				t.Errorf("requestFor(%s, %+v) = %d, want %d", kindsOfObjects[c.kind], c.beside, got, c.want)
+			}
+		})
 	}
 }
 
-func objectNames(h *recoveryHistory, objects []int32) string {
-	byWork := map[string][]string{}
-	var order []string
-	sorted := slices.Sorted(slices.Values(objects))
-	for i := 0; i < len(sorted); i++ {
-		o := h.objects[sorted[i]]
-		of := fmt.Sprintf("%s of %s", []string{"REST objects", "statuses"}[o.kind], []string{"A", "B"}[o.account])
-		if byWork[of] == nil {
-			order = append(order, of)
-		}
-		first := sorted[i]
-		for i+1 < len(sorted) && sorted[i+1] == sorted[i]+1 && h.objects[sorted[i+1]].account == o.account && h.objects[sorted[i+1]].kind == o.kind {
-			i++
-		}
-		if first == sorted[i] {
-			byWork[of] = append(byWork[of], fmt.Sprint(first+1))
-		} else {
-			byWork[of] = append(byWork[of], fmt.Sprintf("%d to %d", first+1, sorted[i]+1))
+// The page of a list that shows an object, by the number of the list's entries before it. A list of
+// suites or of a run's jobs has 30 on a page, the others 100.
+func TestThePageOfAListThatShowsAnObject(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		list   repairRequest
+		before int
+		want   int
+	}{
+		{listRuns, 0, 1}, {listRuns, 99, 1}, {listRuns, 100, 2},
+		{listChecks, 99, 1}, {listChecks, 100, 2}, {listChecks, 250, 3},
+		{listSuites, 29, 1}, {listSuites, 30, 2}, {listSuites, 60, 3},
+		{listJobs, 29, 1}, {listJobs, 30, 2},
+	} {
+		if got := c.list.pageThatShows(c.before); got != c.want {
+			t.Errorf("list %d shows the object after %d others on page %d, want %d", c.list, c.before, got, c.want)
 		}
 	}
-	var names []string
-	for _, of := range order {
-		names = append(names, of+": "+strings.Join(byWork[of], ", "))
-	}
-	return strings.Join(names, "; ")
 }
 
-type batchRow struct {
-	rule, history            string
-	apart                    bool
-	histories, lateHistories int
-	laterThanMain, laterThan int
-	lateAlone                int
-	by                       time.Duration
-	unread                   int
-	first                    string
-	mainLoses                int
-	mainLosesFirst           string
-	single, batched          recoveryCounts
-	pastCeiling              bool
+// The turns of one of GitHub's two limits, from pass to pass. Of ten requests four are for needs and six
+// for lost objects, and of those six openOfSix for the heads of open pull requests, the others for what
+// is owed longest. A kind that has nothing to send at its turn leaves it to the other and keeps no claim
+// to it: its counter starts again at 0.
+func TestEveryKindGetsItsTurn(t *testing.T) {
+	t.Parallel()
+	all, needsAlone, lostAlone := turnOffer{openHead: true, oldest: true, need: true}, turnOffer{need: true}, turnOffer{oldest: true}
+	for _, c := range []struct {
+		name      string
+		openOfSix int
+		offers    []turnOffer
+		want      string
+	}{
+		{"2 of 6 for open heads", 2, slices.Repeat([]turnOffer{all}, 20), "PNONOPNONOPNONOPNONO"},
+		{"4 of 6 for open heads", 4, slices.Repeat([]turnOffer{all}, 20), "PNONPPNONPPNONPPNONP"},
+		{"no open head", 2, slices.Repeat([]turnOffer{{oldest: true, need: true}}, 10), "ONONOONONO"},
+		{"nothing owed", 2, slices.Repeat([]turnOffer{{}}, 3), "---"},
+		{"a lost object after a long time of needs alone", 2, append(slices.Repeat([]turnOffer{needsAlone}, 9), all), "NNNNNNNNNP"},
+		{"needs after a long time of lost objects alone", 2, append(slices.Repeat([]turnOffer{lostAlone}, 10), all, all, all, all), "OOOOOOOOOOPNON"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var turns repairTurns
+			var got strings.Builder
+			for _, offer := range c.offers {
+				turn, after, ok := turns.next(offer, c.openOfSix)
+				if turns = after; !ok {
+					got.WriteByte('-')
+					continue
+				}
+				got.WriteByte("PON"[turn])
+			}
+			if got.String() != c.want {
+				t.Errorf("the requests go in the order %s, want %s", got.String(), c.want)
+			}
+		})
+	}
 }
 
-func (row *batchRow) add(work string, h *recoveryHistory, main *recoveryRun, rule recoveryRule) {
-	single, batched := newRecoveryRun(h, rule), newRecoveryRun(h, inBatches(rule))
-	if rule.neverAlone {
-		batched = newRecoveryRun(h, rule)
-		single = newRecoveryRun(h, branchRule(rule.form))
+// However the kinds come and go, one that has something to send waits for at most two, three or four
+// requests of the others: every state that the counters can reach is tried with every offer.
+func TestNoKindWaitsForMoreThanFourRequests(t *testing.T) {
+	t.Parallel()
+	type state struct {
+		turns  repairTurns
+		waited [3]int
 	}
-	var late, alsoAlone []int32
-	pass := -1
-	seenMain, seenSingle := 0, 0
-	seen := make([]bool, len(h.objects))
-	owes := func(object int32, i int) {
-		if seen[object] {
-			return
-		}
-		seen[object] = true
-		late = append(late, object)
-		if single.applied[object] == never {
-			alsoAlone = append(alsoAlone, object)
-		}
-		if pass < 0 {
-			pass = i
-		}
-	}
-	for i := range h.passes {
-		single.pass(i)
-		batched.pass(i)
-		for ; seenMain < main.newsAfter[i]; seenMain++ {
-			if object := main.news[seenMain]; batched.applied[object] == never {
-				row.laterThanMain++
-				owes(object, i)
+	for _, c := range []struct {
+		openOfSix int
+		want      [3]int
+	}{
+		{2, [3]int{forOpenHead: 4, forOldest: 3, forNeed: 2}},
+		{4, [3]int{forOpenHead: 3, forOldest: 4, forNeed: 2}},
+	} {
+		var most [3]int
+		states, seen := []state{{}}, map[state]bool{{}: true}
+		for i := 0; i < len(states) && slices.Max(most[:]) <= 10; i++ {
+			for offered := range 8 {
+				has := [3]bool{forOpenHead: offered&1 > 0, forOldest: offered&2 > 0, forNeed: offered&4 > 0}
+				turn, after, ok := states[i].turns.next(turnOffer{openHead: has[forOpenHead], oldest: has[forOldest], need: has[forNeed]}, c.openOfSix)
+				if ok != (offered > 0) || ok && !has[turn] {
+					t.Fatalf("offered %v at %+v, the turn is %d, %t", has, states[i].turns, turn, ok)
+				}
+				next := state{turns: after}
+				for kind := range has {
+					if has[kind] && turn != repairTurn(kind) {
+						next.waited[kind] = states[i].waited[kind] + 1
+						most[kind] = max(most[kind], next.waited[kind])
+					}
+				}
+				if !seen[next] {
+					seen[next] = true
+					states = append(states, next)
+				}
 			}
 		}
-		for ; seenSingle < single.newsAfter[i]; seenSingle++ {
-			if object := single.news[seenSingle]; batched.applied[object] == never {
-				row.laterThan++
-				owes(object, i)
+		if most != c.want {
+			t.Errorf("%d of 6 for open heads: an open head, the oldest and a need wait for at most %v requests, want %v", c.openOfSix, most, c.want)
+		}
+	}
+}
+
+// Needs take every request that they can, one lost object is owed, and the other callers leave a pass few
+// requests of GitHub's limits. Wherever the turns of the pass before stopped, the object is read in the
+// first pass where five requests are left, and in the second where one is.
+func TestNeedsLeaveALostObjectItsTurnWhenRequestsAreScarce(t *testing.T) {
+	t.Parallel()
+	outage, rule := outageOf(t, 1), theRule()
+	reached := []repairTurns{{}}
+	for i := 0; i < len(reached); i++ {
+		for offered := range 8 {
+			offer := turnOffer{openHead: offered&1 > 0, oldest: offered&2 > 0, need: offered&4 > 0}
+			if _, after, ok := reached[i].next(offer, rule.openOfSix); ok && !slices.Contains(reached, after) {
+				reached = append(reached, after)
 			}
 		}
 	}
-	latest, unread := delays(late, batched, main, single)
-	row.histories++
-	row.lateAlone += len(alsoAlone)
-	row.mainLoses += len(main.lost)
-	if row.mainLosesFirst == "" && len(main.lost) > 0 {
-		row.mainLosesFirst = objectNames(h, main.lost)
+	for _, c := range []struct{ leaves, passes int }{{5, 1}, {1, 2}} {
+		for _, work := range []int{eachAlone, statusesAlone} {
+			for n, turns := range reached {
+				for _, restLast := range []bool{false, true} {
+					h := owedWorks[work].history(outage, seededFor(105, work, n), passesTenSecondsIntoEachLease(), 1, 0, 1)
+					h.leaves = c.leaves
+					run := newRecoveryRun(h, rule)
+					run.turns[0], run.restLast[0] = [2]repairTurns{turns, turns}, restLast
+					for pass := range c.passes {
+						run.pass(pass)
+					}
+					if !run.done() {
+						t.Errorf("%s, %d requests left to a pass, turns %+v, REST last %t: the object is still owed after pass %d", owedWorks[work].name, c.leaves, turns, restLast, c.passes)
+					}
+				}
+			}
+		}
 	}
-	row.pastCeiling = row.pastCeiling || single.counts.pastCeiling || batched.counts.pastCeiling
-	row.single.requests, row.single.queries = row.single.requests+single.counts.requests, row.single.queries+single.counts.queries
-	row.batched.requests, row.batched.queries = row.batched.requests+batched.counts.requests, row.batched.queries+batched.counts.queries
-	if len(late) == 0 {
-		return
-	}
-	row.lateHistories++
-	if row.first == "" {
-		row.first = fmt.Sprintf("%s: after the pass at %s, %s", work, clockTime(h.passes[pass].at), objectNames(h, late))
-	}
-	row.by, row.unread = max(row.by, latest), max(row.unread, unread)
 }
 
-func (row *batchRow) join(other batchRow) {
-	row.histories += other.histories
-	row.lateHistories += other.lateHistories
-	row.laterThanMain += other.laterThanMain
-	row.laterThan += other.laterThan
-	row.lateAlone += other.lateAlone
-	row.mainLoses += other.mainLoses
-	row.single.requests, row.single.queries = row.single.requests+other.single.requests, row.single.queries+other.single.queries
-	row.batched.requests, row.batched.queries = row.batched.requests+other.batched.requests, row.batched.queries+other.batched.queries
-	row.pastCeiling = row.pastCeiling || other.pastCeiling
-	if row.first == "" {
-		row.first = other.first
+// The limits that a pass meets within itself. GitHub's two limits go in turn, REST first, and where one
+// of them has nothing to send the other goes on. Statuses go together in at most 13 queries, and after a
+// query that failed as a whole no more do. They then go alone in at most 4 passes of 65 minutes. Needs
+// have a share of the pass that ends them while a lost object is owed, and one of GraphQL and one of
+// bytes in any case.
+func TestThePassEndsEachKindOfAskingAtItsLimit(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		got, want bool
+	}{
+		{"REST before the first request", restGoesNext(true, true, false), true},
+		{"REST after a REST request", restGoesNext(true, true, true), false},
+		{"REST after a REST request, with nothing to send by GraphQL", restGoesNext(true, false, true), true},
+		{"REST with nothing to send", restGoesNext(false, true, false), false},
+		{"a need past its share while a lost object is owed", needRoom(needMoment{needs: NeedReadsPerPass, lostOwed: true}) > 0, false},
+		{"a need past its share with nothing lost", needRoom(needMoment{needs: NeedReadsPerPass}) > 0, true},
+		{"the last need of its share", needRoom(needMoment{needs: NeedReadsPerPass - 1, lostOwed: true}) > 0, true},
+		{"a need by GraphQL past its share with nothing lost", needRoom(needMoment{queries: NeedGraphQLReadsPerPass, graphQL: true}) > 0, false},
+		{"a need just below the most bytes of needs", needRoom(needMoment{published: needBytesPerPass - 1}) > 0, true},
+		{"a need at the most bytes of needs with nothing lost", needRoom(needMoment{published: needBytesPerPass}) > 0, false},
+		{"a need after the pass has sent all it may", needRoom(needMoment{sent: CIRepairReadsPerPass}) > 0, false},
+		{"a lost object just below the most bytes that a pass publishes", mayPublishMore(99, 100), true},
+		{"a lost object at the most bytes that a pass publishes", mayPublishMore(100, 100), false},
+		{"a thirteenth query", mayAskTogether(12, false), true},
+		{"a fourteenth query", mayAskTogether(13, false), false},
+		{"a query after one that failed as a whole", mayAskTogether(1, true), false},
+		{"statuses alone in a fourth pass", mayAskAlone(3), true},
+		{"statuses alone in a fifth pass", mayAskAlone(4), false},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %t, want %t", c.name, c.got, c.want)
+		}
 	}
-	if row.mainLosesFirst == "" {
-		row.mainLosesFirst = other.mainLosesFirst
-	}
-	row.by, row.unread = max(row.by, other.by), max(row.unread, other.unread)
-}
-
-func (row *batchRow) String() string {
-	verdict := "never later"
-	switch {
-	case row.histories == 0:
-		verdict = "no such read"
-	case row.lateHistories > 0:
-		verdict = "**later**"
-	}
-	if row.apart {
-		verdict += " (apart)"
-	}
-	first := row.first
-	if len(first) > 600 {
-		first = first[:600] + " ..."
-	}
-	loses := row.mainLosesFirst
-	if len(loses) > 200 {
-		loses = loses[:200] + " ..."
-	}
-	return fmt.Sprintf("| %s | %s | %s | %d of %d | %d | %d | %d | %s | %s | %d (%s) | %d + %d | %d + %d |", row.rule, row.history, verdict,
-		row.lateHistories, row.histories, row.laterThanMain, row.laterThan, row.lateAlone, delayText(row.by, row.unread), first, row.mainLoses, loses,
-		row.single.requests, row.single.queries, row.batched.requests, row.batched.queries)
-}
-
-const batchTableHead = "\n| Rule | History | Statuses in batches | Late histories | Objects later than main | Later than with single reads |" +
-	" Of both, late with single reads too | Latest by | First late objects | main loses | Single reads: REST + GraphQL | Batches: REST + GraphQL |\n" +
-	"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-
-func runBatchCase(c batchCase, rule recoveryRule) *batchRow {
-	row := &batchRow{rule: rule.String(), history: c.name}
-	for i, work := range c.works {
-		h := c.build(work.history(seededFor(100, i, 0), passesTenSecondsIntoEachLease(), 0.5), rule)
-		row.add(work.name, h, runMain(h), rule)
-	}
-	return row
 }

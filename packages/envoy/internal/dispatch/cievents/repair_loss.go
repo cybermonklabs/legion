@@ -166,7 +166,22 @@ const rangeReceipts = `with page as materialized (
 		and split_part(r.repo, '/', 1) = $9
 		and case when r.kind = 'status' then not $11::boolean else not $10::boolean end
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
-)
+)` + receiptsOnThePage + ` order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
+
+// One head after the other: the oldest receipts of all the heads together take a read of every receipt
+// that they owe, 0.5 seconds for 475 heads, and those of one head after the other 6 milliseconds.
+const askedReceipts = `with page as materialized (
+	select r.*, h.place from unnest($9::text[], $10::text[]) with ordinality h(repo, head_sha, place)
+	cross join lateral (select * from ci_receipt_debts r
+		where r.repo = h.repo and r.head_sha = h.head_sha and r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
+			and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
+			and (h.place > $13 or (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6))
+			and case when r.kind = 'status' then not $12::boolean else not $11::boolean end
+		order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7) r
+	where h.place >= $13 limit $7
+)` + receiptsOnThePage + ` order by p.place, p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
+
+const receiptsOnThePage = `
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
 	coalesce(p.receipt_seq,0), not exists (select 1 from ci_receipt_uncovered u where
 		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
@@ -177,7 +192,7 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
-from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
+from page p`
 
 const firstReceiptLeftOut = `select r.raw_seq, coalesce(r.receipt_seq,0) from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $7
@@ -203,10 +218,24 @@ func (s *RepairStep) pageUnderLimits(ctx context.Context, sc *accountScan, epoch
 
 func (s *RepairStep) receiptPage(ctx context.Context, account string, epoch, first, last int64, after lossPosition, limit int,
 	full gitHubLimits) ([]lossReceipt, error) {
-	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
-		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable, &r.claimed}
-	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), account, full.rest, full.graphQL)
+	return collect(ctx, s.Pool, rangeReceipts, (*lossReceipt).columns,
+		epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), account, full.rest, full.graphQL)
+}
+
+type askedPosition struct {
+	head int
+	lossPosition
+}
+
+func (s *RepairStep) askedReceiptPage(ctx context.Context, repos, shas []string, epoch, first, last int64, after askedPosition, limit int,
+	full gitHubLimits) ([]lossReceipt, error) {
+	return collect(ctx, s.Pool, askedReceipts, (*lossReceipt).columns,
+		epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), repos, shas, full.rest, full.graphQL, after.head+1)
+}
+
+func (r *lossReceipt) columns() []any {
+	return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
+		&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable, &r.claimed}
 }
 
 type rangeScan struct {

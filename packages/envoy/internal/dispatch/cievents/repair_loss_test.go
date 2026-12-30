@@ -1527,3 +1527,51 @@ func requireCIStopCauseLoggedError(t *testing.T, rig *exactCIRepairRig, objectID
 	}
 	t.Errorf("object %d has no logged error containing %v: %s", objectID, causes, rig.logs.String())
 }
+
+// The receipts of the heads that the caller names come one head after the other, in the order in which
+// it names them, and by receipt within a head. A page goes on where the last one ended. A receipt of
+// another head, one outside the range and one that is answered or set aside stay out.
+func TestTheReceiptsOfAskedHeadsComeOneHeadAfterTheOther(t *testing.T) {
+	t.Parallel()
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
+	const repo, status = "octo-org/octo-repo", int64(6)
+	sha := func(head string) string { return strings.Repeat(head, 40) }
+	for i, head := range []string{"b", "a", "c", "a", "b", "a", "a", "b", "b"} {
+		seq, kind, id, name := int64(i+1), "check_run", int64(i+1), ""
+		if seq == status {
+			kind, id, name = "status", 0, "ci/test"
+		}
+		rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at,
+			answered_through, recovery_checked) values ($1, 1, $2, $3, $4, $5, 0, $6, $7, $8, $9, now(), $10, $11)`, repo, sha(head), kind, id, name,
+			fmt.Sprintf("guid-%d", seq), awaitedStream, seq, cievidence.CopiesStream, map[int64]int64{7: 7}[seq], seq == 8)
+	}
+	for _, c := range []struct {
+		name  string
+		after askedPosition
+		limit int
+		full  gitHubLimits
+		want  []int64
+	}{
+		{"all", askedPosition{}, 10, gitHubLimits{}, []int64{2, 4, 6, 1, 5}},
+		{"the first page", askedPosition{}, 2, gitHubLimits{}, []int64{2, 4}},
+		{"the page after it", askedPosition{0, lossPosition{raw: 4, guid: "guid-4"}}, 2, gitHubLimits{}, []int64{6, 1}},
+		{"the last page", askedPosition{1, lossPosition{raw: 1, guid: "guid-1"}}, 2, gitHubLimits{}, []int64{5}},
+		{"a full GraphQL limit", askedPosition{}, 10, gitHubLimits{graphQL: true}, []int64{2, 4, 1, 5}},
+		{"a full REST limit", askedPosition{}, 10, gitHubLimits{rest: true}, []int64{6}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page, err := step.askedReceiptPage(t.Context(), []string{repo, repo}, []string{sha("a"), sha("b")}, awaitedStream, 1, 8, c.after, c.limit, c.full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			for _, r := range page {
+				got = append(got, r.rawSeq)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("the page holds the receipts %v, want %v", got, c.want)
+			}
+		})
+	}
+}
