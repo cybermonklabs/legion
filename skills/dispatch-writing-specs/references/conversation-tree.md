@@ -11,8 +11,8 @@ Write the spec as a conversation with the person in the issue's conversation tre
 | To | Run |
 | --- | --- |
 | Read the tree | `dispatch read --issue KEY --view conversation` |
-| Ask | `dispatch ask --issue KEY --under REF --question Q [--option "<label>: <description>"]...` |
-| Reply | `dispatch comment --issue KEY --under REF --body B` |
+| Ask | `dispatch ask --issue KEY --under REF [--responds-to REF] --question Q [--option "<label>: <description>"]...` |
+| Reply | `dispatch comment --issue KEY --under REF --responds-to REF --body B` |
 | Propose a requirement, with its first check | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]... [--check-text T (--check-run R \| --check-ci-check JOB) --check-surface S --check-negative-control T [--check-when W]]` |
 | Propose a further check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
 | Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
@@ -26,13 +26,13 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
 
 1. **Read where they wrote.** Read their words and the nodes above them.
 
-2. **Talk at the same level.** Reply with a plain post beside the person's words: give their parent as `--under`, and for an answer the parent of its question. A long exchange then stays at one depth, in time order.
+2. **Talk at the same level.** Reply with a plain post beside the person's words: give their parent as `--under`, for an answer the parent of its question, and the post or question you reply to as `--responds-to`. A long exchange then stays at one depth, in time order.
    Not each turn is a question, requirement or check. Post what adds something: a consequence, a doubt, a fact. Never acknowledge.
    Only a question opens a level. A requirement stands under the words that settle it, and a check under its requirement.
    Outside a check's fields, write no file path, function name or test name.
 
 3. **Ask a few questions at a time.** Keep at most three open, and ask first the ones whose answers decide the most.
-   Ask each question by itself, under the post that raised it, and the next question of that exchange beside the one before it. Put one under an answer only when it asks about that answer alone.
+   Ask each question by itself, under the post that raised it, and the next question of that exchange beside the one before it, with `--responds-to` naming that one. Put one under an answer only when it asks about that answer alone.
    Ask with one concrete case. Never ask what the person has said, even as a possibility: propose it.
    `skill://asking-well` and `skill://plain-words` bind each question. The person waits, so do their fresh reader's work yourself: search Dispatch for an earlier answer, and check that the question and each option ask one thing, in the person's words, with no list and no node address.
    When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and a reason in words ("Answered by your post about ..."), and propose the requirement under those words.
