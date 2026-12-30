@@ -20,7 +20,96 @@ import (
 
 var copyTriggerSQLNoise = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
 
+var copyTriggerWord = regexp.MustCompile(`[a-z0-9_]+`)
+
 var copyTriggerCall = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])([a-z_][a-z0-9_]*)\s*\(`)
+
+// copyKeyTouch matches an update that sets one column to itself, which has the row's own triggers fill it again.
+var copyKeyTouch = regexp.MustCompile(`(?i)update\s+(?:public\.)?([a-z0-9_]+)\s+(?:[a-z]+\s+)?set\s+"?([a-z0-9_]+)"?\s*=\s*(?:[a-z]+\.)?"?([a-z0-9_]+)"?\s+(?:from|where)\s`)
+
+// withoutKeyTouches takes out of a function's source each update that touches a column of
+// copyEmptyColumns alone, since the copy keeps that column empty.
+func withoutKeyTouches(source string) string {
+	return copyKeyTouch.ReplaceAllStringFunc(source, func(update string) string {
+		if m := copyKeyTouch.FindStringSubmatch(update); m[2] == m[3] && slices.Contains(copyEmptyOf(m[1]), m[2]) {
+			return " "
+		}
+		return update
+	})
+}
+
+// These match where a function sets columns: of the row that it runs for, by an assignment or a query's
+// into, and of another row, by an update or an insert.
+var (
+	copyRowAssigned = regexp.MustCompile(`(?i)\bnew\."?([a-z0-9_]+)"?\s*:?=`)
+	copyRowSelected = regexp.MustCompile(`(?is)\binto\s+(?:strict\s+)?(new\..*?)(?:\sfrom\s|;)`)
+	copyRowColumn   = regexp.MustCompile(`(?i)\bnew\."?([a-z0-9_]+)`)
+	copyUpdated     = regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?(?:public\.)?"?([a-z0-9_]+)"?\s+(?:(?:as\s+)?[a-z]+\s+)?set\s+(.*?)(?:\sfrom\s|\swhere\s|;)`)
+	copyUpdatedSet  = regexp.MustCompile(`(?i)"?([a-z0-9_]+)"?\s*=`)
+	copyInserted    = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?"?([a-z0-9_]+)"?(?:\s+as\s+[a-z]+)?\s*\(([^()]*)\)`)
+	copyInsertedSet = regexp.MustCompile(`(?i)([a-z0-9_]+)`)
+)
+
+// storedKeysSetBy names each column of copyEmptyColumns that a trigger's function sets for a row of
+// table or of another table. An update that sets one to itself has only the row's own triggers fill it.
+func storedKeysSetBy(table, source string) []string {
+	source = withoutKeyTouches(copyTriggerSQLNoise.ReplaceAllString(source, " "))
+	var set []string
+	add := func(table string, columns [][]string) {
+		for _, column := range columns {
+			if name := strings.ToLower(column[1]); slices.Contains(copyEmptyOf(strings.ToLower(table)), name) {
+				set = append(set, strings.ToLower(table)+"."+name)
+			}
+		}
+	}
+	add(table, copyRowAssigned.FindAllStringSubmatch(source, -1))
+	for _, into := range copyRowSelected.FindAllStringSubmatch(source, -1) {
+		add(table, copyRowColumn.FindAllStringSubmatch(into[1], -1))
+	}
+	for _, update := range copyUpdated.FindAllStringSubmatch(source, -1) {
+		add(update[1], copyUpdatedSet.FindAllStringSubmatch(update[2], -1))
+	}
+	for _, insert := range copyInserted.FindAllStringSubmatch(source, -1) {
+		add(insert[1], copyInsertedSet.FindAllStringSubmatch(insert[2], -1))
+	}
+	slices.Sort(set)
+	return slices.Compact(set)
+}
+
+// TestEachTriggerThatFillsAStoredKeyIsAKeyTrigger reads the function of each trigger of the schema. One
+// that sets a column of copyEmptyColumns is a trigger that the copy turns off (copyKeyTriggers), or the
+// copy's rows would hold what it writes. Each key trigger that runs before a write sets such a column
+// where its table has one, so the reading finds what it looks for.
+func TestEachTriggerThatFillsAStoredKeyIsAKeyTrigger(t *testing.T) {
+	t.Parallel()
+	rows, err := storetest.Open(t).Pool.Query(t.Context(), `select c.relname::text, t.tgname::text, p.prosrc, `+copyKeyTriggers+`, t.tgtype & 2 <> 0
+		from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
+		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal order by 1, 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table, trigger, source string
+	var key, before bool
+	found := 0
+	if _, err := pgx.ForEachRow(rows, []any{&table, &trigger, &source, &key, &before}, func() error {
+		set := storedKeysSetBy(table, source)
+		switch {
+		case !key && len(set) > 0:
+			t.Errorf("the trigger %s of %s sets the stored keys %v, and copyKeyTriggers does not match it", trigger, table, set)
+		case key && before && copyEmptyOf(table) != nil:
+			found++
+			if len(set) == 0 {
+				t.Errorf("the trigger %s of %s fills stored keys, and its function was read as one that sets none", trigger, table)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if found == 0 {
+		t.Fatal("the schema holds no trigger that fills stored keys, so the test reads nothing")
+	}
+}
 
 type copyTriggerUse struct {
 	Owner, Trigger, Table string
@@ -29,7 +118,7 @@ type copyTriggerUse struct {
 
 func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copyTriggerUse {
 	t.Helper()
-	sources := map[string][]string{}
+	sources, writes := map[string][]string{}, map[string][]string{}
 	rows, err := pool.Query(ctx, `select proname, prosrc from pg_proc where pronamespace = 'public'::regnamespace`)
 	if err != nil {
 		t.Fatalf("read public's functions: %v", err)
@@ -39,7 +128,9 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 		if err := rows.Scan(&name, &src); err != nil {
 			t.Fatal(err)
 		}
-		sources[name] = append(sources[name], copyTriggerSQLNoise.ReplaceAllString(src, " "))
+		src = copyTriggerSQLNoise.ReplaceAllString(src, " ")
+		sources[name] = append(sources[name], src)
+		writes[name] = append(writes[name], withoutKeyTouches(src))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -71,6 +162,29 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	// A function names few of the tables, so its words choose whose patterns read it, and it is read once
+	// for all the triggers that reach it.
+	named, calls := map[string][]copyTriggerUse{}, map[string][]string{}
+	for function := range sources {
+		for i, src := range sources[function] {
+			lower := strings.ToLower(src)
+			for _, m := range copyTriggerCall.FindAllStringSubmatch(lower, -1) {
+				if sources[m[1]] != nil {
+					calls[function] = append(calls[function], m[1])
+				}
+			}
+			words := map[string]bool{}
+			for _, word := range copyTriggerWord.FindAllString(lower, -1) {
+				words[word] = true
+			}
+			for _, table := range tables {
+				if words[table.name] && table.use.MatchString(src) {
+					named[function] = append(named[function], copyTriggerUse{Table: table.name,
+						Inserts: table.insert.MatchString(src), Changes: table.change.MatchString(writes[function][i])})
+				}
+			}
+		}
+	}
 	rows, err = pool.Query(ctx, `
 		select c.relname, t.tgname, p.proname
 		from pg_trigger t
@@ -99,31 +213,23 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 	for _, tg := range triggers {
 		reached := map[string]bool{tg.function: true}
 		for queue := []string{tg.function}; len(queue) > 0; queue = queue[1:] {
-			for _, src := range sources[queue[0]] {
-				for _, m := range copyTriggerCall.FindAllStringSubmatch(src, -1) {
-					if name := strings.ToLower(m[1]); sources[name] != nil && !reached[name] {
-						reached[name] = true
-						queue = append(queue, name)
-					}
+			for _, name := range calls[queue[0]] {
+				if !reached[name] {
+					reached[name] = true
+					queue = append(queue, name)
 				}
 			}
 		}
+		used := map[string]copyTriggerUse{}
+		for function := range reached {
+			for _, use := range named[function] {
+				held := used[use.Table]
+				used[use.Table] = copyTriggerUse{Owner: tg.owner, Trigger: tg.name, Table: use.Table,
+					Inserts: held.Inserts || use.Inserts, Changes: held.Changes || use.Changes}
+			}
+		}
 		for _, table := range tables {
-			if table.name == tg.owner {
-				continue
-			}
-			use := copyTriggerUse{Owner: tg.owner, Trigger: tg.name, Table: table.name}
-			named := false
-			for function := range reached {
-				for _, src := range sources[function] {
-					if table.use.MatchString(src) {
-						named = true
-						use.Inserts = use.Inserts || table.insert.MatchString(src)
-						use.Changes = use.Changes || table.change.MatchString(src)
-					}
-				}
-			}
-			if named {
+			if use, ok := used[table.name]; ok && table.name != tg.owner {
 				uses = append(uses, use)
 			}
 		}
@@ -403,8 +509,8 @@ func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2
 // TestEachPausedTriggerWritesRowsTheCopyWritesItself reads what each trigger that the multiply
 // pauses writes. Each table is one the copy empties or keeps as the source's, one it writes from its
 // source's rows, or one with its own statement (copyWrittenForPaused): the copy lacks no row for a
-// pause. No trigger that counts rows for search coverage is paused. It holds each of
-// copySchemas to that.
+// pause. An update that only has a stored key filled again counts as no write (withoutKeyTouches). No
+// trigger that counts rows for search coverage is paused. It holds each of copySchemas to that.
 func TestEachPausedTriggerWritesRowsTheCopyWritesItself(t *testing.T) {
 	t.Parallel()
 	for _, schema := range copySchemas {

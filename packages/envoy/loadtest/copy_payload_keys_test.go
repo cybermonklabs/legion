@@ -2,6 +2,8 @@ package main
 
 import (
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"reflect"
 	"regexp"
@@ -19,17 +21,34 @@ var (
 	sqlJSONPath      = regexp.MustCompile(`'\{([a-z_][a-z0-9_,]*)\}'`)
 	sqlJSONObjectKey = regexp.MustCompile(`'([a-z_][a-z0-9_]*)'\s*,`)
 	sqlBuildObject   = regexp.MustCompile(`jsonb?_build_object\s*\(`)
+	// An element of an array of plain strings is no key of an object that the same text builds.
+	sqlStringArray = regexp.MustCompile(`(?i)array\[\s*'[^']*'(?:\s*,\s*'[^']*')*\s*\]`)
+	sqlCreatedName = regexp.MustCompile(`(?i)create\s+(?:or\s+replace\s+)?(?:constraint\s+|unlogged\s+|materialized\s+)?(?:table|view|function|trigger)\s+(?:if\s+not\s+exists\s+)?(?:"?public"?\.)?"?([a-z_][a-z0-9_]*)`)
 )
 
 func payloadKeyCandidates(t *testing.T) map[string][]string {
 	t.Helper()
+	return payloadKeysIn(func(readFile func(serverSource), readSQL func(text, site string)) {
+		walkServerSource(t, readFile, readSQL)
+	})
+}
+
+// payloadKeysIn finds in the source that walk reads each JSON key that may hold an event's id, with the
+// places that write it. A map that a package declares, and whose every key names a table, a view, a
+// function or a trigger that the source's SQL creates, is a list of the schema and no payload.
+func payloadKeysIn(walk func(readFile func(serverSource), readSQL func(text, site string))) map[string][]string {
 	found := map[string][]string{}
 	add := func(key, site string) {
 		if payloadFieldName.MatchString(key) && payloadEventWord.MatchString(key) && !slices.Contains(found[key], site) {
 			found[key] = append(found[key], site)
 		}
 	}
+	created := map[string]bool{}
 	readSQL := func(text, site string) {
+		for _, m := range sqlCreatedName.FindAllStringSubmatch(text, -1) {
+			created[strings.ToLower(m[1])] = true
+		}
+		text = sqlStringArray.ReplaceAllString(text, " ")
 		for _, m := range sqlJSONPath.FindAllStringSubmatch(text, -1) {
 			for key := range strings.SplitSeq(m[1], ",") {
 				add(key, site)
@@ -42,10 +61,30 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 		}
 	}
 	consts := map[string]string{}
-	type keyRef struct{ name, site string }
 	var refs []keyRef
-	walkServerSource(t, func(source serverSource) {
+	declared := map[string][]keyRef{}
+	listed := map[*ast.KeyValueExpr]bool{}
+	type assigned struct {
+		list string
+		key  keyRef
+	}
+	var assignments []assigned
+	walk(func(source serverSource) {
 		source.stringConstants(consts)
+		for _, decl := range source.file.Decls {
+			general, ok := decl.(*ast.GenDecl)
+			if !ok || general.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value := spec.(*ast.ValueSpec)
+				for i, literal := range value.Values {
+					if keys := literalKeys(source, literal, listed); keys != nil {
+						declared[source.rel+"."+value.Names[i].Name] = keys
+					}
+				}
+			}
+		}
 		key := func(e ast.Expr, at ast.Node) {
 			if s, ok := stringLiteral(e); ok {
 				add(s, source.site(at))
@@ -81,10 +120,19 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 					}
 				}
 			case *ast.KeyValueExpr:
-				key(n.Key, n)
+				if !listed[n] {
+					key(n.Key, n)
+				}
 			case *ast.AssignStmt:
 				for _, lhs := range n.Lhs {
-					if index, ok := lhs.(*ast.IndexExpr); ok {
+					index, ok := lhs.(*ast.IndexExpr)
+					if !ok {
+						continue
+					}
+					name, plain := stringLiteral(index.Index)
+					if of, ok := index.X.(*ast.Ident); ok && plain {
+						assignments = append(assignments, assigned{source.rel + "." + of.Name, keyRef{name, source.site(index)}})
+					} else {
 						key(index.Index, index)
 					}
 				}
@@ -101,8 +149,51 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 			add(value, ref.site)
 		}
 	}
+	ofTheSchema := map[string]bool{}
+	for list, keys := range declared {
+		if !slices.ContainsFunc(keys, func(key keyRef) bool { return !created[key.name] }) {
+			ofTheSchema[list] = true
+			continue
+		}
+		for _, key := range keys {
+			add(key.name, key.site)
+		}
+	}
+	for _, to := range assignments {
+		if !ofTheSchema[to.list] || !created[to.key.name] {
+			add(to.key.name, to.key.site)
+		}
+	}
 	return found
 }
+
+// literalKeys answers the keys of a map or struct literal whose every key is a plain string, and marks
+// its elements as listed. It answers none for another expression.
+func literalKeys(source serverSource, e ast.Expr, listed map[*ast.KeyValueExpr]bool) []keyRef {
+	literal, ok := e.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	var keys []keyRef
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		name, ok := stringLiteral(pair.Key)
+		if !ok {
+			return nil
+		}
+		keys = append(keys, keyRef{name, source.site(pair)})
+	}
+	for _, element := range literal.Elts {
+		listed[element.(*ast.KeyValueExpr)] = true
+	}
+	return keys
+}
+
+// keyRef is a key, or the name of a constant that holds one, and the place that writes it.
+type keyRef struct{ name, site string }
 
 func integerType(e ast.Expr) bool {
 	switch e := e.(type) {
@@ -118,8 +209,6 @@ func integerType(e ast.Expr) bool {
 	}
 	return false
 }
-
-const payloadSQLFunction = "the name of a SQL function that writes, a key of the set writingSQLFunctions (store/sqlfunctions_generated.go)"
 
 var copyPayloadKeysNotEventIDs = map[string]string{
 	"AccountedSeq":                "a native context's retention watermark, a sequence of its mailbox stream (listenerwire/native)",
@@ -149,6 +238,7 @@ var copyPayloadKeysNotEventIDs = map[string]string{
 	"MailboxSeq":                  "a native context's sequence in its mailbox stream (listenerwire/native)",
 	"NamedSeq":                    "the highest sequence in the log of all messages that a mailbox copy names (listenerwire/native/fanout_generated.go)",
 	"NextSeq":                     "the stream sequence a stored read's next page starts at (listenerwire/native)",
+	"OpenedEventID":               "the id of the event that opened an ask, in the server's own form of it (asks.Ask), which refuses to be encoded; its wire form (model.Ask) writes opened_event_id, which the copy maps",
 	"OptStartSeq":                 "a NATS consumer's start sequence (internal/bus)",
 	"ReadSeq":                     "the graph census's position in the tuple log, graph_tuples.seq (graphcensus), or a native context's merged-view cursor (listenerwire/native)",
 	"ReceiptSequence":             "the stream sequence of a CI receipt, which a read of the raw stream must reach (internal/bus/sequence_presence.go)",
@@ -195,24 +285,6 @@ var copyPayloadKeysNotEventIDs = map[string]string{
 	"source_event_id":             "an envelope's identity at its source, a string in listenerwire's envelope schema, which the copy's event map, of numbers, never reads: a GitHub delivery's GUID, a runner event's run and kind (mergebot/runner) or the outbox's text of a Dispatch event's id (outbox/publisher.go)",
 	"stateSeq":                    "the Legion daemon's state sequence (legion/state.go)",
 	"team_seq":                    "the per-owner sequence, issues.last_seq, of a task's team issue when the attempt was written, which each replica's events keep as their source's (workflowstore/task_custody.go)",
-
-	"artifact_reviews_event_seq":             payloadSQLFunction,
-	"event_recipients_deleted":               payloadSQLFunction,
-	"event_recipients_truncated":             payloadSQLFunction,
-	"events_issue_last_event_delete":         payloadSQLFunction,
-	"events_issue_last_event_insert":         payloadSQLFunction,
-	"events_issue_last_event_truncate":       payloadSQLFunction,
-	"events_issue_sessions_deleted":          payloadSQLFunction,
-	"events_issue_sessions_inserted":         payloadSQLFunction,
-	"events_issue_sessions_truncated":        payloadSQLFunction,
-	"events_issue_sessions_updated":          payloadSQLFunction,
-	"events_session_title":                   payloadSQLFunction,
-	"merge_window_event_rows":                payloadSQLFunction,
-	"person_answers_event_changed":           payloadSQLFunction,
-	"person_answers_event_written":           payloadSQLFunction,
-	"person_answers_events_truncated":        payloadSQLFunction,
-	"person_answers_keep_events":             payloadSQLFunction,
-	"pull_request_event_window_checks_cause": payloadSQLFunction,
 }
 
 func derivedPayloadEventIDKeys(t *testing.T) []string {
@@ -225,6 +297,44 @@ func derivedPayloadEventIDKeys(t *testing.T) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// TestAPayloadKeyIsFoundBesideTheNamesOfTheSchema reads a source whose lists of tables and functions name
+// an event, as the store's do, with a payload's key at each place where such a name stands. The names of
+// the schema are no payload's keys, also where they are assigned to a list or stand in an array of SQL.
+// Each payload's key is found, a map with one key that the schema does not hold is read as a payload
+// whole, and so is every map inside a function, whatever its keys name.
+func TestAPayloadKeyIsFoundBesideTheNamesOfTheSchema(t *testing.T) {
+	t.Parallel()
+	const schema = `create table public.event_gaps (id bigint); create table event_parts (id bigint); create table event_kept (id bigint);
+		create or replace function public.event_gaps_stamp() returns trigger as $$ begin
+			perform jsonb_build_object('planted_built_event', new.id); return started && array['event_gaps', 'event_parts']; end $$;`
+	const code = `package store
+var classes = List{"event_gaps": {Class: 1}, "event_parts": {}}
+var functions = map[string]struct{}{"event_gaps_stamp": {}}
+var mixed = map[string]any{"event_kept": 1, "planted_mixed_event": 2}
+func init() {
+	classes["event_parts"] = other
+	classes["planted_assigned_event"] = other
+	payload := map[string]any{"event_gaps": 1, "planted_inner_event": 2}
+	payload["planted_added_event"] = 3
+}`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "planted.go", code, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := payloadKeysIn(func(readFile func(serverSource), readSQL func(text, site string)) {
+		readFile(serverSource{rel: "store", file: file, site: func(n ast.Node) string { return strconv.Itoa(fset.Position(n.Pos()).Line) }})
+		readSQL(schema, "schema")
+	})
+	want := map[string][]string{
+		"event_gaps": {"8"}, "event_kept": {"4"}, "planted_added_event": {"9"}, "planted_assigned_event": {"7"},
+		"planted_built_event": {"schema"}, "planted_inner_event": {"8"}, "planted_mixed_event": {"4"},
+	}
+	if !reflect.DeepEqual(found, want) {
+		t.Errorf("the planted source writes the keys %v, want %v", found, want)
+	}
 }
 
 // TestEveryPayloadKeyThatHoldsAnEventIDIsMapped reads from the server's code each JSON key it can

@@ -3332,7 +3332,27 @@ var copyRules = map[string]copyTableRule{
 	},
 	"agent_sessions": {
 		Table: copyRuleOmit,
-		Why:   "each agent session's project and who used it, which no server writes yet: the copy stops at a row (copyEmptyColumns)",
+		Why:   "each agent session's project and who used it; no session of production goes on in the copy, and a server writes the row of each session that the load starts itself",
+	},
+	"session_history_complete": {
+		Table: copyRuleOmit,
+		Why: "the time from which agent_sessions holds every use of a session; the copy keeps no row of agent_sessions, so the time does not hold there, " +
+			"and without it the server takes nobody for a session's reader",
+	},
+	"session_tuple_marks": {
+		Table: copyRuleOmit,
+		Why:   "the sessions whose stored keys have still to pass to their graph tuples; the copy keeps neither those keys nor the sessions, so none has",
+	},
+	"key_fills": {
+		Table: copyRuleOmit,
+		Why:   "how far the server's fill of each table's stored keys has come; the copy empties those keys (copyEmptyColumns), so there no fill has begun",
+	},
+	"question_document_removals": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		PKCols:   []string{"artifact_id"},
+		Why: "the documents that are gone, by which the server's stamps tell a revision of a removed document from one whose document they do not find; " +
+			"each replica's revisions name the replica of the document, and its removed_xid, which nothing reads, is the copy's own",
 	},
 	"artifact_version_pass_owed": {
 		OwnTimes: true,

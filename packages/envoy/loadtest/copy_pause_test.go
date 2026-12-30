@@ -84,6 +84,22 @@ func (c scrubRulesCopy) requireTriggers(modes []string) {
 	}
 }
 
+// keyTriggersIn is modes with each trigger that fills stored keys in the mode given.
+func (c scrubRulesCopy) keyTriggersIn(mode string, modes []string) []string {
+	c.Helper()
+	keys := c.lines(`select tgrelid::regclass || '.' || tgname from pg_trigger t where not tgisinternal and ` + copyKeyTriggers)
+	if len(keys) == 0 {
+		c.Fatal("the schema holds no trigger that fills stored keys")
+	}
+	changed := slices.Clone(modes)
+	for i, trigger := range changed {
+		if name, _, _ := strings.Cut(trigger, " "); slices.Contains(keys, name) {
+			changed[i] = name + " " + mode
+		}
+	}
+	return changed
+}
+
 // launches says, for each launch, which event is the newest at or below its order boundary, and none
 // for a boundary that is empty or below every event.
 func (c scrubRulesCopy) launches() []string {
@@ -134,7 +150,8 @@ func (c scrubRulesCopy) requireRefusal(opts copyOptions, says string) {
 // index builds, where they are on again. It takes one trigger of each list out of the pause, as a
 // program whose list lacks it leaves the copy: the resume names the trigger, asks for a fresh copy
 // and changes nothing. With the whole pause back, the copy runs to its end, and each trigger has the
-// mode of the source, that of the one that was off there too.
+// mode of the source, that of the one that was off there too. A start of the finished copy that is
+// refused leaves each in that mode.
 func TestAResumeRefusesAPauseThatLeftATriggerOn(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
@@ -204,13 +221,16 @@ func TestAResumeRefusesAPauseThatLeftATriggerOn(t *testing.T) {
 			}
 			c.requireTriggers(modes)
 			c.requireLaunches(replicatedLaunches(t, launches, opts.Multiple))
+			c.exec(`update public.loadtest_copy_progress set record = null where step = 'maps'`)
+			c.requireRefusal(opts, "step maps ")
+			c.requireTriggers(modes)
 		})
 	}
 }
 
 // TestACopyStoppedAtItsPauseGoesOn stops a copy before its pause is committed, which leaves every
-// trigger as the source has it, and one as soon as it is, before a replica holds a row. Each copy
-// then runs to its end.
+// trigger as the source has it but for those that fill stored keys, which are off until the copy ends,
+// and one as soon as it is, before a replica holds a row. Each copy then runs to its end.
 func TestACopyStoppedAtItsPauseGoesOn(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
@@ -240,7 +260,7 @@ func TestACopyStoppedAtItsPauseGoesOn(t *testing.T) {
 					t.Errorf("the stopped copy has the trigger %q, want it off", on)
 				}
 			} else {
-				c.requireTriggers(modes)
+				c.requireTriggers(c.keyTriggersIn("D", modes))
 			}
 			if !slices.Equal(steps, want) {
 				t.Fatalf("the stopped copy records the steps %q, want %q", steps, want)
@@ -257,14 +277,14 @@ func TestACopyStoppedAtItsPauseGoesOn(t *testing.T) {
 
 // TestAnOrderBoundaryIsMappedOrTheCopyIsRefused copies launches in schemas that hold the boundary or
 // its trigger under other names. A replica of a launch there would take its trigger's number, which
-// is 0, or its source's as it is, so the copy stops before a replica holds a row, with every trigger
-// as the source has it, and names what it does not know. A bigint boundary of another name, a boundary
-// of another type, or one whose trigger alone has another name stops it before it writes. The pause
-// stops it where the check of the schema finds nothing: at a second trigger beside the known one, and
-// at the trigger of a boundary that has both another name and another type. With the one trigger that
-// this program knows, the refused copy runs to its end. An earlier server has neither the boundary nor
-// the trigger, and its launches are copied, as are those whose boundary is above each number that the
-// events' sequence gave.
+// is 0, or its source's as it is, so the copy stops before a replica holds a row, and names what it does
+// not know. Every trigger is then as the source has it, but for those that fill stored keys, which are
+// off once the copy writes. A bigint boundary of another name, a boundary of another type, or one whose
+// trigger alone has another name stops it before it writes. The pause stops it where the check of the
+// schema finds nothing: at a second trigger beside the known one, and at the trigger of a boundary that
+// has both another name and another type. With the one trigger that this program knows, the refused copy
+// runs to its end. An earlier server has neither the boundary nor the trigger, and its launches are
+// copied, as are those whose boundary is above each number that the events' sequence gave.
 func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
@@ -303,7 +323,11 @@ func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 					t.Fatalf("the copy ended with %v, want a refusal that names %q; its launches are\n%s", err, schema.refused,
 						strings.Join(c.lines(`select to_jsonb(l)::text from workflow_run_launches l order by issue_key`), "\n"))
 				}
-				c.requireTriggers(modes)
+				if schema.unwritten {
+					c.requireTriggers(modes)
+				} else {
+					c.requireTriggers(c.keyTriggersIn("D", modes))
+				}
 				c.requireLaunches(launches)
 				steps := c.lines(`select step from public.loadtest_copy_progress where step in ('census', 'pause triggers') order by step`)
 				if want := []string{"census"}; !schema.unwritten && !slices.Equal(steps, want) || schema.unwritten && len(steps) > 0 {
@@ -313,7 +337,7 @@ func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 					return
 				}
 				c.exec(schema.repair)
-				modes, err = c.triggerModes(), c.run(opts)
+				modes, err = c.keyTriggersIn("O", c.triggerModes()), c.run(opts)
 			}
 			if err != nil {
 				t.Fatalf("the copy ended with %v", err)

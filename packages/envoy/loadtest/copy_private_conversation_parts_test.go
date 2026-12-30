@@ -534,12 +534,12 @@ func TestTheScrubReplacesABroadcastWithNoVisibleCopyThatStands(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	seedCopyBroadcasts(t, ctx, database)
-	const shown = `
-		select 'broadcasts ' || to_jsonb(t)::text from broadcasts t where right(t.id::text, 1) in ('2', '4', '5')
-		union all select 'messages ' || to_jsonb(t)::text from messages t where t.id::text ~ '^6[23].*[24]$'
-		union all select 'message_deliveries ' || to_jsonb(t)::text from message_deliveries t where t.message_id::text ~ '^6[23].*[24]$'
+	shown := `
+		select 'broadcasts ' || ` + rowBesideKeys("broadcasts") + `::text from broadcasts t where right(t.id::text, 1) in ('2', '4', '5')
+		union all select 'messages ' || ` + rowBesideKeys("messages") + `::text from messages t where t.id::text ~ '^6[23].*[24]$'
+		union all select 'message_deliveries ' || ` + rowBesideKeys("message_deliveries") + `::text from message_deliveries t where t.message_id::text ~ '^6[23].*[24]$'
 		union all select 'graph_nodes ' || to_jsonb(t)::text from graph_nodes t where t.id ~ '^6[23].*[24]$'
-		union all select 'events ' || to_jsonb(t)::text from events t where t.payload->>'id' ~ '^6[23].*[24]$'`
+		union all select 'events ' || ` + rowBesideKeys("events") + `::text from events t where t.payload->>'id' ~ '^6[23].*[24]$'`
 	before := readCopyTexts(t, ctx, database, shown)
 	if len(before) != 15 {
 		t.Fatalf("the fixture shows %d rows, want 15", len(before))
@@ -588,13 +588,13 @@ func seedCopyRoster(t *testing.T, ctx context.Context, database *store.Store) {
 	}
 }
 
-const copyRosterRows = `
-	select 'messages ' || to_jsonb(t)::text from messages t where t.id::text ~ $1
-	union all select 'message_blocks ' || to_jsonb(t)::text from message_blocks t where t.message_id::text ~ $1
-	union all select 'message_deliveries ' || to_jsonb(t)::text from message_deliveries t where t.message_id::text ~ $1
+var copyRosterRows = `
+	select 'messages ' || ` + rowBesideKeys("messages") + `::text from messages t where t.id::text ~ $1
+	union all select 'message_blocks ' || ` + rowBesideKeys("message_blocks") + `::text from message_blocks t where t.message_id::text ~ $1
+	union all select 'message_deliveries ' || ` + rowBesideKeys("message_deliveries") + `::text from message_deliveries t where t.message_id::text ~ $1
 	union all select 'graph_nodes ' || to_jsonb(t)::text from graph_nodes t where t.kind = 'message' and t.id ~ $1
-	union all select 'events ' || to_jsonb(t)::text from events t where t.payload->>'id' ~ $1
-	union all select 'embeddings ' || to_jsonb(t)::text from embeddings t where split_part(t.id, '#', 1) ~ $1`
+	union all select 'events ' || ` + rowBesideKeys("events") + `::text from events t where t.payload->>'id' ~ $1
+	union all select 'embeddings ' || ` + rowBesideKeys("embeddings") + `::text from embeddings t where split_part(t.id, '#', 1) ~ $1`
 
 func newCopyRosterCheckpoint(t *testing.T, ctx context.Context, database *store.Store, snapshot time.Time) *copyScrubCheckpoint {
 	t.Helper()

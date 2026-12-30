@@ -253,7 +253,22 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	if rec == nil {
-		filled, err := copyFilledColumns(ctx, database.Pool)
+		amiss, err := keyTriggersAmiss(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		if amiss != "" {
+			return nil, fmt.Errorf("the source has the key triggers %s off or in another mode than the normal one: the copy turns those triggers off and ends with each on in the normal mode, "+
+				"so it copies nothing until each is in that mode (alter table ... enable trigger ...)", amiss)
+		}
+		keyed, err := keyTriggerTables(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		// A table with a key trigger passes whole, though none sets error_author of comment_deliveries and
+		// message_deliveries, suggested_project_key of write_suggestions, or source_rule_required and
+		// words_unread of events: the scrub empties a value there as well.
+		filled, err := copyFilledColumns(ctx, database.Pool, keyed)
 		if err != nil {
 			return nil, err
 		}

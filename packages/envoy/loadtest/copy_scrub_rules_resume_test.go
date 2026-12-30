@@ -11,7 +11,7 @@ import (
 )
 
 // TestARestoreThatNoScrubHasWrittenTakesTheRulesFirst stops a copy at the first stage of its scrub,
-// which leaves its census and its rules recorded and no row changed. So the copy may still take
+// which leaves its census and its rules recorded and no name replaced. So the copy may still take
 // other private projects and another seed, and so may one whose older build recorded the census
 // alone: each keeps its census under its own copy id, and ends with both projects' words replaced.
 func TestARestoreThatNoScrubHasWrittenTakesTheRulesFirst(t *testing.T) {
