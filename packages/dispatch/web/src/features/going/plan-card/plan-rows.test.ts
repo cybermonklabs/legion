@@ -402,3 +402,57 @@ test("a document change gives its summary and the lines it takes out and puts in
     { kind: "added", text: "New second." },
   ]);
 });
+
+const linked = planRow(0, {
+  after: {
+    external_links: [
+      { kind: "pull_request", url: "https://example.test/held" },
+      { url: "https://example.test/new" },
+    ],
+  },
+  arguments: { external_links: ["https://example.test/new"], issue: "DEMO-15" },
+  before: { external_links: [{ kind: "pull_request", url: "https://example.test/held" }] },
+  fields: ["external_links"],
+  tool: "dispatch_issue_update",
+});
+
+test("a links row shows the link it adds, and an edited link takes its place on the row", () => {
+  expect(shown(linked)).toMatchObject({
+    changes: ["Links:  → https://example.test/new"],
+    sentence: "Link “Export the board as CSV” DEMO-15",
+  });
+  expect(
+    shown(linked, [linked], { 0: { external_links: "https://example.test/edited" } }).changes
+  ).toEqual(["Links:  → https://example.test/edited"]);
+  expect(shown(linked, [linked], { 0: { external_links: "" } })).toMatchObject({
+    changes: ["Links: https://example.test/held → "],
+    sentence: "Remove links from “Export the board as CSV” DEMO-15",
+  });
+});
+
+test("an order row says above or below which issue, and an edited place shows on the row", () => {
+  const moved = planRow(0, {
+    after: { rank: { before: "DEMO-7" } },
+    arguments: { before: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(moved)).toMatchObject({
+    changes: ["Order:  → Above DEMO-7"],
+    sentence: "Reorder “Export the board as CSV” DEMO-15",
+  });
+  expect(shown(moved, [moved], { 0: { before: "DEMO-9" } }).changes).toEqual([
+    "Order:  → Above DEMO-9",
+  ]);
+  const below = planRow(0, {
+    after: { rank: { after: "DEMO-7" } },
+    arguments: { after: "DEMO-7", issue: "DEMO-15" },
+    before: { rank: "h0" },
+    fields: ["rank"],
+    tool: "dispatch_issue_update",
+  });
+  expect(shown(below, [below], { 0: { after: "DEMO-2" } }).changes).toEqual([
+    "Order:  → Below DEMO-2",
+  ]);
+});

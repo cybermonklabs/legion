@@ -72,6 +72,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   labels: PROPERTY_LABELS.labels,
   parent: PROPERTY_LABELS.parent,
   priority: PROPERTY_LABELS.priority,
+  rank: "Order",
   repo: PROPERTY_LABELS.repository,
   route: PROPERTY_LABELS.route,
   status: PROPERTY_LABELS.status,
@@ -94,10 +95,11 @@ const NEW_ISSUE_FIELDS = [
   "advances",
 ] as const;
 
-const LIST_FIELDS: Readonly<Record<string, "issue" | "label">> = {
+const LIST_FIELDS: Readonly<Record<string, "issue" | "label" | "link">> = {
   advances: "label",
   blocked_by: "issue",
   components: "label",
+  external_links: "link",
   labels: "label",
 };
 
@@ -108,10 +110,11 @@ function valuesOf(value: unknown): Values {
 }
 
 function words(value: unknown): readonly string[] {
-  const items = Array.isArray(value) ? value : valuesOf(value).ids;
-  return Array.isArray(items)
-    ? items.filter((item): item is string => typeof item === "string")
-    : [];
+  const items: unknown = Array.isArray(value) ? value : valuesOf(value).ids;
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item: unknown) => (typeof item === "string" ? item : valuesOf(item).url))
+    .filter((item): item is string => typeof item === "string");
 }
 
 function partText(part: Part): string {
@@ -203,6 +206,12 @@ class RowReader {
           ? [{ kind: "text", text: COMPONENT_MODES[mode] ?? mode }]
           : [];
       }
+      case "rank": {
+        const { after: below, before: above } = valuesOf(value);
+        if (typeof above === "string") return [{ kind: "text", text: "Above" }, this.issue(above)];
+        if (typeof below === "string") return [{ kind: "text", text: "Below" }, this.issue(below)];
+        return [];
+      }
       default:
         return typeof value === "string" ? [{ kind: "text", text: value }] : [];
     }
@@ -224,9 +233,14 @@ class RowReader {
   }
 
   listParts(field: string, items: readonly string[]): readonly Part[] {
-    return LIST_FIELDS[field] === "issue"
-      ? items.map((item) => this.issue(item))
-      : items.map((name) => ({ kind: "label", name }));
+    switch (LIST_FIELDS[field]) {
+      case "issue":
+        return items.map((item) => this.issue(item));
+      case "link":
+        return items.map((url) => ({ kind: "text", text: url }));
+      default:
+        return items.map((name) => ({ kind: "label", name }));
+    }
   }
 
   change(field: string, before: Values | null, after: Values): ValueChange | undefined {
@@ -285,6 +299,10 @@ function fieldVerb(change: ValueChange): string {
       return "Rename";
     case "route":
       return "Change where messages go for";
+    case "rank":
+      return "Reorder";
+    case "external_links":
+      return adds ? "Link" : "Remove links from";
     default:
       return `Change the ${change.label.toLowerCase()} of`;
   }
