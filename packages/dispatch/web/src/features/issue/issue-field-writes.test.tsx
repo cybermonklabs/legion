@@ -742,7 +742,7 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
     });
     await pickPriority(user, "P0");
     await act(async () => {
-      table.reject(closed());
+      table.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours to change" }));
       await table.promise.catch(() => undefined);
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 3 }, { priority: 0 }]));

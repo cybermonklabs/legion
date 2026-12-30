@@ -10,6 +10,7 @@ export const FINAL_REFUSALS: readonly {
 }[] = [
   ...(
     [
+      [409, "ALREADY_ACTIONED"],
       [409, "ASK_ANSWER_CHANGED"],
       [409, "ASK_ANSWERED"],
       [409, "ASK_APPROVAL_REVIEW"],
@@ -25,8 +26,11 @@ export const FINAL_REFUSALS: readonly {
       [400, "INVALID_OP"],
       [409, "ISSUE_CLOSED"],
       [403, "NOT_ANSWERER"],
+      [409, "POSSIBLE_DUPLICATE"],
       [409, "PRECONDITION_FAILED"],
+      [400, "PROJECTS_REQUIRED"],
       [400, "SNOOZE_INPUT"],
+      [400, "TOKEN_PROJECTS_INPUT"],
     ] as const
   ).map(([status, code]) => ({ code, refusal: refused(status, code) })),
   { code: "SPEC_FORM", refusal: specFormRefusal },

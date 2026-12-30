@@ -134,6 +134,7 @@ function refusedByItsHandler(ending: Error): ending is ApiError {
 }
 
 const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
+  "ALREADY_ACTIONED",
   "ASK_ANSWER_CHANGED",
   "ASK_ANSWERED",
   "ASK_APPROVAL_REVIEW",
@@ -149,8 +150,11 @@ const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
   "INVALID_OP",
   "ISSUE_CLOSED",
   "NOT_ANSWERER",
+  "POSSIBLE_DUPLICATE",
+  "PROJECTS_REQUIRED",
   "SNOOZE_INPUT",
   "SPEC_FORM",
+  "TOKEN_PROJECTS_INPUT",
 ]);
 
 function refusedEveryTime(refusal: unknown): refusal is ApiError {
