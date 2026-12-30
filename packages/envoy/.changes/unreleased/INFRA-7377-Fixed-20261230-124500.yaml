@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
-  A search by meaning at a past time (`as_of`, or a token that carries one) takes less time when it
-  asks for some kinds or for one project. Before, it read every version of every kind that holds
-  its words, and dropped the other kinds and projects at the end.
+  A search by meaning at a past time (`as_of`, or a token that carries one) takes less time.
+  When it asks for some kinds or for one project, it reads only their versions. Before, it read every
+  version of every kind that holds its words, and dropped the other kinds and projects at the end.
+  It also ranks its words with 64 MB of memory. With PostgreSQL's 4 MB, a search for common words
+  could not keep the list of the texts that hold them, and tested every text on the same pages again.
   A search that names only projects its reader may not see compares no text and embeds nothing.
   Before, that held for one project, and not for several.
   The record of a search by meaning at a past time has a step `words_read`, the ranking of its words,

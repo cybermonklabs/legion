@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,6 +293,53 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				t.Errorf("after a ranking of the words that took %s of the %s of its search, the page's statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
 			}
 		})
+	}
+}
+
+type searchMemory struct {
+	*apitest.StatementCounter
+	mu    sync.Mutex
+	given []string
+}
+
+func (m *searchMemory) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	for _, statement := range []struct{ name, part string }{{"the words", "'standing', (select"}, {"the page", "::json->'standing'"}} {
+		if !strings.Contains(data.SQL, statement.part) {
+			continue
+		}
+		given := statement.name + " with "
+		results, err := conn.PgConn().Exec(ctx, "show work_mem").ReadAll()
+		if err != nil {
+			given += err.Error()
+		} else {
+			given += string(results[0].Rows[0][0])
+		}
+		m.mu.Lock()
+		m.given = append(m.given, given)
+		m.mu.Unlock()
+	}
+	return m.StatementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func TestASearchAtACutGivesItsLargerMemoryToItsWordsAlone(t *testing.T) {
+	t.Parallel()
+	memory := &searchMemory{StatementCounter: &apitest.StatementCounter{}}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: memory}, "ASMEM", "Trim the "+searchAtCutQuery, "The trimming notes.")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	target := testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}}.Encode(), cut)
+	if response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
+	}
+	var usual string
+	if err := w.database.Pool.QueryRow(t.Context(), "show work_mem").Scan(&usual); err != nil {
+		t.Fatal(err)
+	}
+	memory.mu.Lock()
+	defer memory.mu.Unlock()
+	if want := []string{"the words with 64MB", "the page with " + usual}; usual == "64MB" || !slices.Equal(memory.given, want) {
+		t.Errorf("a search at a cut ran %q on a server that gives %s, want %q", memory.given, usual, want)
 	}
 }
 
