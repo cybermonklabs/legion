@@ -204,6 +204,16 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 	member, each := p.paths.memberKinds()
 	for range 20 {
 		var unread error
+		asked := member
+		if member != nil {
+			asked = func(ctx context.Context, person string) (rights.Member, error) {
+				kind, err := member(ctx, person)
+				if err != nil && ctx.Err() != nil {
+					unread = errors.Join(unread, err)
+				}
+				return kind, err
+			}
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), budget)
 		began := time.Now()
 		decision, err := natscallout.Decide(ctx, natscallout.Deps{
@@ -220,7 +230,7 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 				unread = errors.Join(unread, err)
 				return id, differs, err
 			},
-			NativeGrant: natsgrant.Session, Member: member, EachMember: each,
+			NativeGrant: natsgrant.Session, Member: asked, EachMember: each,
 		}, nil, natscallout.Request{Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
 		took = time.Since(began)
 		cancel()

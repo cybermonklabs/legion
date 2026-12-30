@@ -14,12 +14,26 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hold gate's readReserve keeps these times free after its question to Dispatch.
+// The hold gate's readReserve keeps pathLimit and listLimit free after its question to Dispatch, beside
+// the time of the hold's row. It keeps nothing free for memberLimit (memberDeadline).
 const (
 	memberLimit = 200 * time.Millisecond
 	pathLimit   = 200 * time.Millisecond
 	listLimit   = 200 * time.Millisecond
 )
+
+// memberDeadline is when the question for a person's kind ends: after memberLimit, and before the time
+// that the path and the list need until ctx's deadline. It can have passed, and then only a kind that the
+// broker has in memory still answers.
+func memberDeadline(ctx context.Context, now time.Time) time.Time {
+	ends := now.Add(memberLimit)
+	if deadline, ok := ctx.Deadline(); ok {
+		if last := deadline.Add(-pathLimit - listLimit); last.Before(ends) {
+			return last
+		}
+	}
+	return ends
+}
 
 const contactMargin = 2 * time.Second
 
