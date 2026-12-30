@@ -580,7 +580,7 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div ref={nearRef}>
+      <div ref={ask.approval !== undefined && ask.state === "open" ? nearRef : undefined}>
         <AskCard
           approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
           approvalState={

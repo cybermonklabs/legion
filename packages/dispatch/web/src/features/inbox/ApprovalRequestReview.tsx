@@ -28,7 +28,6 @@ import {
   requestRefusalKey,
   setFormRefusal,
   settlePress,
-  useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
@@ -210,7 +209,6 @@ export function HeldApprove(): ReactNode {
 export function ApprovalRequestReview({
   artifact,
   ask,
-  cardShowsFormRefusal = false,
   documents,
   held = false,
   note,
@@ -218,7 +216,6 @@ export function ApprovalRequestReview({
 }: {
   artifact: Artifact;
   ask: InboxRow;
-  cardShowsFormRefusal?: boolean;
   documents: readonly RequestDocument[];
   held?: boolean;
   note?: () => string;
@@ -229,7 +226,6 @@ export function ApprovalRequestReview({
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
-  const formRefusal = useFormRefusal(formRefusalKey, versions);
   const approveButton = useRef<HTMLButtonElement>(null);
   const keptNotice = useRef<HTMLDivElement>(null);
   const [keptRefusal, setKeptRefusal] = useState<{
@@ -295,7 +291,7 @@ export function ApprovalRequestReview({
       : undefined;
   const keptError =
     keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
-  const refusal = ownRefusal ?? (cardShowsFormRefusal ? undefined : formRefusal) ?? keptError;
+  const refusal = ownRefusal ?? keptError;
   const ownStop =
     ownRefusal === undefined
       ? undefined

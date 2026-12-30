@@ -155,7 +155,7 @@ function KindLabel({
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap @max-[26rem]/askhead:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
       data-ask-kind={kind}
       title={compact && tooltips ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
@@ -291,6 +291,7 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
       </span>
       <span className="absolute inset-0 flex items-center">
         <span className="text-balance" data-ask-snoozed="" role="status">
+          {until === null ? null : <span className="sr-only">Snoozed: </span>}
           {until === null ? null : isIndefinite(until) ? (
             "Until you clear it"
           ) : (
@@ -429,7 +430,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
       {status === undefined ? null : (
         <span
-          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1"
           data-ask-head-status=""
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}

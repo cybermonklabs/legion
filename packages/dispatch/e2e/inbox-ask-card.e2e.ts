@@ -347,8 +347,11 @@ test("at 390 px the question stands where it stood when its ask is snoozed, and 
   const still = await questionAndFirstControl(card, "not snoozed");
   const head = await headBand(card);
   for (const [until, words] of [
-    [new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString(), /^Back in 1[23] hours$/],
-    ["9999-12-31T00:00:00.000Z", "Until you clear it"],
+    [
+      new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString(),
+      /^Snoozed: Back in 1[23] hours$/,
+    ],
+    ["9999-12-31T00:00:00.000Z", "Snoozed: Until you clear it"],
   ] as const) {
     await snoozeAsk(id, until);
     await page.goto(INBOX);
