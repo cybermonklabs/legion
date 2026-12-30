@@ -12,7 +12,9 @@ import {
   reconnect,
   STORED,
   saveAll,
+  session,
   withOptions,
+  zero,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";
 
@@ -257,5 +259,60 @@ describe("rule 14: from the host's word on a heartbeat asks for no sign-in, so t
     const count = lists(rig);
     beat(rig, { replaces_wanted: true });
     expect(lists(rig)).toBe(count + 1);
+  });
+});
+
+describe("rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its bound", () => {
+  const WORDS = [
+    { what: "a receipt", call: "receipt", word: "handled" },
+    { what: "a refusal", call: "refuse", word: "never" },
+  ] as const;
+  const paused = ({ call, word }: (typeof WORDS)[number], retry_after_ms: number): Rig => {
+    const rig = comes(idle(), copy(1));
+    rig.word("m1", word);
+    return answerTo(rig, rig.last(call), { refusal: { code: "unavailable", retry_after_ms } });
+  };
+
+  test.each(WORDS)("$what goes no more within the bound", (one) => {
+    const rig = end(paused(one, BOUND));
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+  });
+
+  test.each(WORDS)("$what goes just before it, or is out", (one) => {
+    const rig = end(paused(one, BOUND - 1));
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    const open = comes(idle(), copy(1));
+    open.word("m1", one.word);
+    open.advance(open.now + 5_000).advance(open.now + 15_000);
+    expect(open.last(one.call).call).toBeGreaterThan(0);
+    end(open);
+    expect([presences(open), ends(open)]).toEqual([0, []]);
+  });
+
+  test("what no receipt has named yet goes, though the repeat of a lower place waits beyond the bound", () => {
+    const rig = comes(comes(idle(), copy(1)), copy(2));
+    rig.word("m1", "handled");
+    const lower = { mailbox_id: "m1", log_id: "l1", places: new Map([[session, zero]]) };
+    rig.answer("receipt", lower);
+    rig.advance(rig.now + 5_000).answer("receipt", lower);
+    end(rig);
+    const receipts = rig.calls("receipt").length;
+    expect(presences(rig)).toBe(0);
+    rig.word("m2", "handled");
+    expect([rig.calls("receipt").length, presences(rig)]).toEqual([receipts + 1, 0]);
+    ack(rig);
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+  });
+
+  test("a new connection lets a repeat go at once, so the end waits for it", () => {
+    const rig = comes(idle(), copy(1));
+    rig.word("m1", "handled");
+    rig
+      .advance(rig.now + 5_000)
+      .advance(rig.now + 15_000)
+      .event({ kind: "down" })
+      .run();
+    end(rig);
+    expect(presences(rig)).toBe(0);
   });
 });

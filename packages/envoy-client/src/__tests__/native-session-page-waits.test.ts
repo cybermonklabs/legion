@@ -7,11 +7,12 @@ import {
   idle,
   known,
   page,
-  type Rig,
   reconnect,
+  type Rig,
   STORED,
+  session,
 } from "../../test/native/session-bench";
-import { heartbeatFence } from "../native/session";
+import { heartbeatFence, openCalls } from "../native/session";
 
 const LONG = 600_000;
 const beatOf = (rig: Rig, mailbox_id: string): Rig => beat(rig, { ...known(1n), mailbox_id });
@@ -109,3 +110,74 @@ test.each(WORDS)(
     expect(rig.advance(rig.now + LONG - 1).calls("mail")).toHaveLength(SENT);
   }
 );
+
+const TAKEN = { result: { status: "refused" } };
+const CONFIRMED = {
+  result: {
+    ...PLACES.result,
+    places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+  },
+};
+const LATE = [
+  { ...WORDS[0], answer: { refusal: { ...ELSEWHERE.refusal, mailbox_id: "m2" } }, done: CONFIRMED },
+  { ...WORDS[1], answer: { result: { ...PLACES.result, mailbox_id: "m2" } }, done: CONFIRMED },
+  { ...WORDS[2], answer: { refusal: { ...ELSEWHERE.refusal, mailbox_id: "m2" } }, done: TAKEN },
+] as const;
+
+test.each(LATE)(
+  "rule 2: $what names another mailbox although a newer try is answered, and that mailbox is read at once",
+  ({ call, word, answer, done }) => {
+    const rig = comes(idle(), copy(1));
+    rig.word("m1", word);
+    const older = rig.last(call);
+    rig.advance(5_000);
+    expect(rig.last(call).call).toBeGreaterThan(older.call);
+    answerTo(rig, rig.last(call), done);
+    const count = reads(rig);
+    answerTo(rig, older, answer);
+    expect(reads(rig)).toBe(count + 1);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  }
+);
+
+/** A refusal went out twice in m1, and the answer to its newer try has settled it. */
+function settledTwice(): { readonly rig: Rig; readonly older: { readonly call: number } } {
+  const rig = comes(idle(), copy(1));
+  rig.word("m1", "never");
+  const older = rig.last("refuse");
+  rig.advance(5_000);
+  return { rig: answerTo(rig, rig.last("refuse"), TAKEN), older };
+}
+
+test("rule 2: a needless try is heard for two minutes, on its own connection", () => {
+  const heard = (change: (rig: Rig) => unknown): number => {
+    const { rig, older } = settledTwice();
+    change(rig);
+    const store = rig.state.mailbox.store;
+    answerTo(rig, older, LATE[2].answer);
+    return rig.state.mailbox.store === store ? 0 : 1;
+  };
+  expect(heard(() => undefined)).toBe(1);
+  expect(heard((rig) => rig.advance(rig.now + 119_999))).toBe(1);
+  expect(heard((rig) => rig.advance(rig.now + 120_000))).toBe(0);
+  expect(heard((rig) => reconnect(rig))).toBe(0);
+  expect(openCalls(settledTwice().rig.state).has(settledTwice().older.call)).toBe(true);
+});
+
+test("rule 2: a refusal from before the present mailbox names one that is newer still, and that one is read", () => {
+  const rig = comes(idle(), copy(1));
+  rig.word("m1", "never");
+  const refusal = rig.last("refuse");
+  beatOf(rig, "m2");
+  answerTo(rig, refusal, { refusal: { code: "other_mailbox", mailbox_id: "m3" } });
+  expect(rig.state.mailbox.store).toBe("m3");
+});
+
+test("LV12: a live copy of a mailbox that was never seen ends the wait of the one before, and a read goes at once", () => {
+  const rig = idle();
+  comes(rig, copy(3)).answer("mail", page([], 1n, { retry_after_ms: LONG }));
+  const sent = reads(rig);
+  comes(rig, copy(2), "m2");
+  expect(reads(rig)).toBe(sent + 1);
+  expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+});

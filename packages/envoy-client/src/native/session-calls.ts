@@ -110,6 +110,15 @@ function receiptOf(state: Session) {
   return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
 }
 
+/** Only the repeat of a place that was answered lower has to wait, and nothing that no receipt has named yet. */
+function hasNews(state: Session): boolean {
+  const receipt = receiptOf(state);
+  return (
+    receipt !== undefined &&
+    (receipt.handled !== null || receipt.gaps.length > 0 || isPlaceNew(state.mailbox))
+  );
+}
+
 function hasReceipt(state: Session): boolean {
   const { answered, identities, reading, savedGaps, store } = state.mailbox;
   if (reading !== "none") return receiptOf(state) !== undefined;
@@ -121,8 +130,21 @@ function hasReceipt(state: Session): boolean {
   );
 }
 
+/** Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the bound. */
 function owed(state: Session): boolean {
-  return state.refusals.pending.size > 0 || hasReceipt(state);
+  const { attempts, end, lanes, refusals } = state;
+  const goes = ({ wait }: Pace): boolean =>
+    wait === undefined || wait.until < (end?.last ?? Infinity);
+  return (
+    [...refusals.pending].some(
+      ([id, pace]) =>
+        goes(pace) || attempts.some((open) => open.kind === "refuse" && open.messageId === id)
+    ) ||
+    (hasReceipt(state) &&
+      (goes(lanes.receipt) ||
+        (lanes.receipt.isRepair === true && hasNews(state)) ||
+        attempts.some(({ kind }) => kind === "receipt")))
+  );
 }
 
 export function restLanes(turn: Turn): void {

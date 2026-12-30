@@ -1,6 +1,7 @@
 import type {
   SessionCallRefusal,
   SessionListResult,
+  SessionMailCopy,
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
@@ -23,7 +24,9 @@ import { ingest, movedStore, queueGaps, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
+  drop,
   lane,
+  outdate,
   type Queued,
   remove,
   type SessionAnswer,
@@ -66,8 +69,10 @@ function settle(
   call: number,
   canClear = true
 ): void {
-  if (kind === "mail") drop(turn, call);
-  else remove(turn, kind, call);
+  if (kind === "list") remove(turn, kind, call);
+  else drop(turn, call);
+  if (kind === "receipt")
+    outdate(turn, (attempt) => attempt.kind === "receipt" && attempt.call < call);
   const pace = turn.state.lanes[kind];
   if (!canClear) return;
   if (!turn.state.attempts.some((attempt) => attempt.kind === kind && attempt.call > call))
@@ -75,19 +80,15 @@ function settle(
   else if (!isClosed(pace, turn.now)) lane(turn, kind, answered(pace, turn.now));
 }
 
-/** @internal Only mail that a read brings ends a standstill of the reads, and no other answer. */
+/** @internal Of the answers to a read only a page that goes further ends a standstill, or one with mail that the host has not been asked about. */
 function settleRead(
   turn: Turn,
   { call, read }: Extract<Attempt, { kind: "mail" }>,
-  bringsMail: boolean
+  isProgress: boolean
 ): void {
   const { mail } = turn.state.lanes;
   settle(turn, "mail", call, !isPast(turn.state.mailbox, read));
-  if (!bringsMail) lane(turn, "mail", unmoved(mail, turn.state.lanes.mail, turn.now));
-}
-
-function drop(turn: Turn, call: number): void {
-  update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });
+  if (!isProgress) lane(turn, "mail", unmoved(mail, turn.state.lanes.mail, turn.now));
 }
 
 /** @internal A read that has ended while a newer one is out. Only the newer one's answer says how the lane goes on. */
@@ -202,9 +203,20 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
   defer(turn, attempt, blocked(paceOf(turn, attempt), turn.now));
 }
 
+function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
+  const past = turn.state.past.get(call);
+  const { mailbox_id = undefined } =
+    "refusal" in answer ? answer.refusal : "mailbox_id" in answer.result ? answer.result : {};
+  if (past !== undefined && turn.now < past.until && mailbox_id !== undefined)
+    restore(turn, mailbox_id, past.pages);
+}
+
 export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
   const attempt = attemptOf(turn, call);
-  if (attempt === undefined) return;
+  if (attempt === undefined) {
+    hearPast(turn, call, answer);
+    return;
+  }
   if ("refusal" in answer) {
     refused(turn, attempt, answer.refusal);
     return;
@@ -311,8 +323,12 @@ function pageAnswered(
     return;
   }
   const from = read.after.get(name);
+  const { putAside, row: before } = turn.state;
+  const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
+    !putAside.has(id) &&
+    !before.entries.some(({ key, since }) => key === id && since !== undefined);
   const isFurther = from !== undefined && (page.through.get(name)?.seq ?? 0n) > from;
-  settleRead(turn, attempt, next.kind === "page" && (next.copies.length > 0 || isFurther));
+  settleRead(turn, attempt, next.kind === "page" && (isFurther || next.copies.some(isUnasked)));
   update(turn, {
     mailbox: next.state,
     attempts: turn.state.attempts.map((open) =>
@@ -406,12 +422,11 @@ function receiptAnswered(
 }
 
 function refusalDone(turn: Turn, attempt: Extract<Attempt, { kind: "refuse" }>): void {
+  drop(turn, attempt.call);
+  outdate(turn, (one) => one.kind === "refuse" && one.messageId === attempt.messageId);
   update(turn, {
     refusals: refusalAnswered(turn.state.refusals, attempt.messageId, attempt.store),
     mailbox: complete(turn.state.mailbox, attempt.messageId, false),
-    attempts: turn.state.attempts.filter(
-      (entry) => entry.kind !== "refuse" || entry.messageId !== attempt.messageId
-    ),
   });
   fit(turn, "refuse");
 }

@@ -117,6 +117,27 @@ const BACK: readonly Event[] = [
   "a live copy arrives",
 ];
 
+const SHOWN_AGAIN: readonly Event[] = [
+  "the read is asked",
+  "a message is stored",
+  "the last message is copied again",
+  "a copy is hidden",
+  "the read is judged by a server that is behind",
+  "a live copy arrives",
+  "the read is answered",
+  "the read is asked",
+  "a live copy arrives",
+  "the read is judged",
+  "the read is answered",
+];
+const REFUSED_AGAIN: readonly Event[] = [
+  ...SHOWN_AGAIN.slice(0, -2),
+  "the host can never take the first",
+  "the refusal goes out",
+  "the read is judged",
+  "the read is answered",
+];
+
 export const OVER: Control = {
   library: stands((_copies, end) => end),
   order: [...LATE, "the receipt is asked"],
@@ -139,6 +160,18 @@ export const LATE_CONTROLS: readonly NamedControl[] = [
     statement: "over",
     library: () => new Believer(),
     order: [...EARLIER_READ, "the receipt is asked"],
+  },
+  {
+    name: "an open message that a page shows under a higher number alone",
+    statement: "over",
+    library: stands((_copies, _end, firstEnd) => firstEnd),
+    order: [...SHOWN_AGAIN, "the receipt is asked"],
+  },
+  {
+    name: "a message with an unanswered refusal that a page shows under a higher number alone",
+    statement: "over",
+    library: stands((_copies, _end, firstEnd) => firstEnd),
+    order: [...REFUSED_AGAIN, "the receipt is asked"],
   },
 ];
 
@@ -219,6 +252,10 @@ export const LATE_RUNS: readonly Run[] = [
   {
     name: "rule 4: the page of a read from before the word does not answer it",
     order: [...EARLIER_READ, ...READ, ...RECEIPT],
+  },
+  {
+    name: "rule 4: the lower number of an open message goes with the message once it is handled",
+    order: [...SHOWN_AGAIN, "the host handles the first", ...RECEIPT],
   },
   {
     name: "rule 4: a late page after a word on a left mailbox shows a message of the present one",

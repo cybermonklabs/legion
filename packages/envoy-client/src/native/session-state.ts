@@ -17,7 +17,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
-import type { Mailbox, ReadCall, ReceiptCall } from "./mailbox";
+import { type Mailbox, type ReadCall, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
@@ -135,6 +135,12 @@ export type Attempt = { readonly call: number; readonly pages: number } & (
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
+/** A try whose answer a newer one has made needless. It can still be the first to name another mailbox. */
+interface PastTry {
+  readonly pages: number;
+  readonly until: number;
+}
+
 export interface Session {
   readonly name: string;
   readonly capabilities: readonly string[];
@@ -148,6 +154,7 @@ export interface Session {
   readonly refusals: Refusals;
   readonly calls: number;
   readonly attempts: readonly Attempt[];
+  readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
   readonly handledAnswered: SessionHandled | null;
   readonly receipts: number;
@@ -241,6 +248,19 @@ export function newestHandled(
       (old.log_id === next.log_id ? next.log_seq > old.log_seq : next.log_id === log))
     ? next
     : old;
+}
+
+export function drop(turn: Turn, call: number): void {
+  update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });
+}
+
+/** From now on only the word on the mailbox counts in the answers to these tries. */
+export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void {
+  const until = turn.now + TRY_MS;
+  const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));
+  for (const attempt of turn.state.attempts)
+    if (which(attempt)) past.set(attempt.call, { pages: attempt.pages, until });
+  update(turn, { past, attempts: turn.state.attempts.filter((attempt) => !which(attempt)) });
 }
 
 export function remove(turn: Turn, kind: Attempt["kind"], through = Infinity): void {

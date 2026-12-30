@@ -76,6 +76,7 @@ export function newSession(inputs: {
     refusals: { pending: new Map(), reasons: new Map() },
     calls: 0,
     attempts: [],
+    past: new Map(),
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
     handledAnswered: null,
     putAside: new Map(),
@@ -111,7 +112,7 @@ export function heartbeatMail(state: Session): {
 }
 
 export function openCalls(state: Session): ReadonlySet<number> {
-  return new Set(state.attempts.map(({ call }) => call));
+  return new Set([...state.attempts.map(({ call }) => call), ...state.past.keys()]);
 }
 
 export function hasEnded(state: Session, now: number): boolean {
@@ -191,6 +192,7 @@ function reset(turn: Turn, rights: boolean): void {
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
     row: forgetMail(state.row),
     attempts: [],
+    past: new Map(),
     lanes: {
       list: reconnect(state.lanes.list, turn.now),
       mail: reconnect(state.lanes.mail, turn.now),

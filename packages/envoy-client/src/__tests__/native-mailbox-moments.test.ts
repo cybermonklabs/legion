@@ -517,6 +517,20 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(run.sends()?.place).toBe(2n);
   });
 
+  test("a page that shows the message under a higher number alone does not end its hold while it is open", () => {
+    const run = new MailboxRun();
+    const first = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(first, [], 1);
+    const second = run.asks();
+    expect(run.hears({ ...copy(2, "a"), before: 1n })).toBe("give");
+    run.isAnswered(second, [copy(2, "a")], 2);
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+    run.handles("a");
+    expect(run.sends()?.place).toBe(2n);
+  });
+
   test("no read goes for a number that has come live in the meantime", () => {
     const run = new MailboxRun();
     const read = run.asks();

@@ -85,7 +85,7 @@ export interface Unfinished {
   readonly spot: Spot;
 }
 
-const TRY_MS = 120_000;
+export const TRY_MS = 120_000;
 const higher = (a: bigint, b = 0n): bigint => (a > b ? a : b);
 const isOnItsWay = (at: number, now: number): boolean => now - at < TRY_MS;
 
@@ -284,8 +284,9 @@ function goOver(
   const through = page.through.get(state.session)?.seq ?? -1n;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
+    !(open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
-      (since < read.moment && seq <= through && !(open.has(id) && isPassed(state, id))));
+      (since < read.moment && seq <= through));
   return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
 }
 

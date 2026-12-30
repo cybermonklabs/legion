@@ -33,7 +33,7 @@ import {
   takeWord,
 } from "./row";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
-import { later, type Queued, type Session, type Turn, update } from "./session-state";
+import { later, outdate, type Queued, type Session, type Turn, update } from "./session-state";
 
 export function free(state: Session): boolean {
   const open = state.row.entries.filter(({ place }) => place.kind === "open");
@@ -72,8 +72,8 @@ export function movedStore(turn: Turn): void {
     handledAnswered: null,
     gapDemand: undefined,
     hostPause: undefined,
-    attempts: turn.state.attempts.filter(({ kind }) => kind !== "refuse"),
   });
+  outdate(turn, ({ kind }) => kind === "refuse");
 }
 
 /** The answer to a call that went out after `pages` pages names the present mailbox. */
@@ -280,7 +280,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
       row: gapsFirst(forgetFrom(turn.state.row, 0, (entry) => "mail" in entry)),
     });
     later(turn, turn.now + PUT_OFF_MS);
-  }
+  } else update(turn, { row: gapsFirst(turn.state.row) });
 }
 
 export function give(turn: Turn): void {
