@@ -434,18 +434,38 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		})
 		return marker
 	}
-	passes := windowPasses()
-	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
+	endedSinceHeld := func(output string) (ended int, open bool) {
+		held := false
+		for line := range strings.Lines(output) {
+			fields := groupCancelLogFields(strings.TrimRight(line, "\n"))
+			switch fields["msg"] {
+			case "dispatch: merge window: computed the check-run plan":
+				held = held || fields["head"] == lower && fields["title"] == "Held by #1, #3"
+			case "dispatch: merge window pass":
+				open = true
+			case "dispatch duty: leased pass ran":
+				if fields["lease"] == "merge-window" {
+					open = false
+					if held {
+						ended++
+					}
+				}
+			}
+		}
+		return ended, open
+	}
 	wake()
-	testwait.Until(t, "the learned record dependencies to reach a completed judging pass", func() (withOutput[string], bool) {
+	testwait.Until(t, "the first whole window pass after the one that learned the records", func() (withOutput[string], bool) {
 		alive()
-		count := windowPasses()
-		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
-		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
+		ended, open := endedSinceHeld(h.process.Output.String())
+		var completed bool
+		err := h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
+		return readWith(fmt.Sprintf("passes ended=%d judging pass open=%t completed=%t error=%v", ended, open, completed, err), h.process.Output),
+			err == nil && ended >= 2 && !open && completed
 	})
 	judged := len(passLines())
-	before = botRecordsPasses("the pass that learned the record dependencies", judged)
-	passes = windowPasses()
+	before = botRecordsPasses("the pass that read the learned records", judged)
+	passes := windowPasses()
 	wake()
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
 		alive()
@@ -466,7 +486,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
 		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
-	steps = runtimeResultsStepsAfterFirstGroup(output, head)
+	steps := runtimeResultsStepsAfterFirstGroup(output, head)
 	var after int64
 	var changed bool
 	lastWake := steps
