@@ -58,10 +58,11 @@ func (c *mailCore) disconnect() {
 func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) isBusy() bool {
-	if c.box.count(open) > 0 || c.list.ending && !c.list.closing && len(c.list.tries) > 0 {
+	m := c.list.mail()
+	switch {
+	case c.box.count(open) > 0, m.awaitsList:
 		return true
-	}
-	if c.list.ending && c.box.reading == noReading && (c.list.owes.is || c.list.signs.is) {
+	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
 		return false
 	}
 	return c.box.owes()
@@ -75,7 +76,7 @@ func (c *mailCore) beatGoes(now time.Time) {
 func (c *mailCore) settles() {
 	m := c.list.mail()
 	c.box.slept, c.box.answerGaps, c.box.listDue = m.slept, m.answerGaps, m.listDue
-	c.box.ending = c.box.ending || c.list.ending
+	c.box.ending = c.box.ending || m.isEnding
 	if m.signedIn {
 		c.box.opens(m.sign, m.first)
 	} else {
@@ -113,6 +114,9 @@ func (c *mailCore) live(l liveCopy, whole native.SessionMailCopy, now time.Time)
 }
 
 func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) error {
+	if c.list.mail().hasEnded {
+		return nil
+	}
 	counts, err := c.box.paged(number, a, now)
 	switch {
 	case !counts:
@@ -171,13 +175,19 @@ func (c *mailCore) next(now time.Time) mailDue {
 		due.save = c.saving
 	}
 	c.settles()
-	due.box = c.box.next(now)
+	if !c.list.mail().hasEnded {
+		due.box = c.box.next(now)
+	}
 	due.lastHandled, c.lastHandled = c.lastHandled, nil
 	return due
 }
 
 func (c *mailCore) wake(now time.Time) (at time.Time) {
-	for _, t := range []time.Time{c.list.wake(now), c.box.wake(now)} {
+	wakes := []time.Time{c.list.wake(now)}
+	if !c.list.mail().hasEnded {
+		wakes = append(wakes, c.box.wake(now))
+	}
+	for _, t := range wakes {
 		if t.After(now) && (at.IsZero() || t.Before(at)) {
 			at = t
 		}

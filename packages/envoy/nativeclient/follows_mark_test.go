@@ -66,35 +66,15 @@ func TestFollows_FO5_TheLibrarySavesTheMarkBeforeEitherWayOn(t *testing.T) {
 
 func TestFollows_FO12_NoOtherSaveHoldsTheQuestionToTheHost(t *testing.T) {
 	t.Parallel()
-	t.Run("a removal is being told", func(t *testing.T) {
-		t.Parallel()
-		r := runsWith(t, savedList(10, topicC, topicB))
-		r.brings("list start, on l1:10")
-		r.beats("l1", 10, namesGone(topicC))
-		r.brings("save l1:10 [b], " + cGone)
-		r.hears(changedList("l1", 9, topicB))
-		r.brings("asks the host")
-		r.f.hostList([]followChange{hostChange(topicB, false, 40)}, true, r.now)
-		r.brings("list start, on l1:9")
-		r.saves()
-		r.brings("save l1:9 [b]")
-	})
-	t.Run("a newer list is being saved", func(t *testing.T) {
-		t.Parallel()
-		r := signedInWith(t, topicB)
-		r.beats("l1", 12)
-		r.brings("list on l1:11")
-		r.hears(changedList("l1", 12, topicB, topicC))
-		r.brings("save l1:12 [b c], on c changed_elsewhere")
-		r.wishes(topicA, false)
-		r.brings("list add a, on l1:12")
-		r.hears(changedList("l1", 9, topicB))
-		r.brings("asks the host")
-		r.f.hostList([]followChange{hostChange(topicB, false, 40)}, true, r.now)
-		r.brings("list add a b, on l1:9")
-		r.saves()
-		r.brings("save l1:9 [b], off c changed_elsewhere")
-	})
+	r := signedInWith(t, topicB, topicC)
+	r.beats("l1", 12)
+	r.brings("list on l1:11")
+	r.hears(changedList("l1", 12, topicB))
+	r.brings("save l1:12 [b], off c changed_elsewhere")
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:12")
+	r.hears(changedList("l1", 9, topicB))
+	r.brings("asks the host")
 }
 
 func TestFollows_FO4_ARemovalMeanwhileTakesTheWordNotAway(t *testing.T) {
@@ -538,7 +518,7 @@ func TestFollows_FO6_ALaterSaveHoldsUpNoSignIn(t *testing.T) {
 	r.brings("save l1:12 [], on c changed_elsewhere")
 	r.saves()
 	r.brings("list start, on l1:12")
-	r.hears(changedList("l1", 13, topicB))
+	r.isOvertaken(changedList("l1", 13, topicB), 5*time.Second)
 	r.brings("save l1:13 [b], on b changed_elsewhere", "list start, on l1:13")
 }
 
@@ -631,8 +611,8 @@ func TestFollows_FO6_AMarkedStartAsksTheHostAlsoWhileItsListWaits(t *testing.T) 
 			r.hears(changedList("l2", 15))
 			r.brings("asks the host")
 			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
+			r.now = r.now.Add(5 * time.Second)
 			if fails {
-				r.now = r.now.Add(5 * time.Second)
 				r.brings("save l1:11 [c]")
 				r.saves()
 			}
@@ -803,5 +783,65 @@ func TestFollows_LO11_AFollowAndAnEndOutliveAStopAfterEachStep(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestFollows_LO11_TheHostIsAskedOnceNoRemovalEndsItsFollow(t *testing.T) {
+	t.Parallel()
+	for _, isWished := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the agent follows it once more %t", isWished), func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.beats("l1", 11, namesGone(topicC))
+			r.brings("save l1:11 [], " + cGone)
+			r.beats("l1", 5000000)
+			r.brings("list on l1:11")
+			r.hears(changedList("l1", 5000000, topicC))
+			if isWished {
+				r.follows(topicC, true)
+			}
+			r.brings()
+			r.beats("l1", 9)
+			r.brings("list on l1:5000000")
+			r.hears(changedList("l1", 9))
+			r.brings()
+			r.saves()
+			r.brings("save l1:5000000 [c], on c changed_elsewhere")
+			r.saves()
+			r.brings("asks the host")
+			given := hostChange(topicC, false, 40)
+			given.wasFollowed = true
+			r.f.hostList([]followChange{given}, true, r.now)
+			r.brings("save l1:9 [], on c changed_elsewhere")
+			r.saves()
+			r.brings("list add c, on l1:9")
+		})
+	}
+}
+
+func TestFollows_LO11_TheHostIsAskedOnceNoSaveBringsItATopic(t *testing.T) {
+	t.Parallel()
+	for _, isWhole := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no list %t", isWhole), func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.f.listWasAsked = isWhole
+			r.beats("l1", 12)
+			r.brings("list on l1:11")
+			r.hears(changedList("l1", 12, topicC, topicB))
+			r.brings("save l1:12 [c b], on b changed_elsewhere")
+			lower := changedList("l1", 9, topicC)
+			if isWhole {
+				r.beats("l1", 0)
+				lower = noListIn(7)
+			} else {
+				r.beats("l1", 9)
+			}
+			r.brings("list on l1:12")
+			r.hears(lower)
+			r.brings()
+			r.saves()
+			r.brings("asks the host")
+		})
 	}
 }

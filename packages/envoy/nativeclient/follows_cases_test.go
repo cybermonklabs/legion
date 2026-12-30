@@ -90,11 +90,11 @@ func TestFollows_TheHostHearsWhatAnotherProgramChanged(t *testing.T) {
 			[]string{"add a, on l1:11", "add a, on l1:12"}, []string{"taken on b: changed_elsewhere", "followed a"},
 		},
 		"an end, and the topic comes back": {
-			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host saves", "another program follows C", "the list is answered", "the list is answered", "the host saves", "the host saves"},
+			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host saves", "another program follows C", "the list is answered", "time passes", "the list is answered", "the host saves", "the host saves"},
 			[]string{"add a, on l1:11", "add a, on l1:12", "add a, on l1:13"}, []string{gone, "taken on c: changed_elsewhere", "followed a"},
 		},
 		"an end, and the topic comes back before the host has saved it": {
-			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host puts it off", "another program follows C", "the list is answered", "the list is answered", "time passes", "the host saves", "the host saves"},
+			[]string{"another program ends C", "the agent follows A", "the list is answered", "the host puts it off", "another program follows C", "the list is answered", "time passes", "the list is answered", "the host saves", "the host saves"},
 			[]string{"add a, on l1:11", "add a, on l1:12", "add a, on l1:13"}, []string{gone, gone, "taken on c: changed_elsewhere", "followed a"},
 		},
 		"an end of what the agent has just followed": {
