@@ -13,13 +13,13 @@ import { pause } from "./wait";
 
 export type Spot = SessionPlace;
 
-/** @internal A number that the reading has gone over: a copy, or the end of a page behind its last visible copy. */
+/** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
 export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
 
 export interface Mailbox {
   readonly session: string;
   readonly store?: string;
-  readonly leftStores: ReadonlySet<string>;
+  readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
   readonly otherStore?: string;
   readonly reading: "none" | "stands" | "again";
   readonly version: number;
@@ -35,6 +35,8 @@ export interface Mailbox {
   readonly rest: "none" | "more" | { readonly until: number };
   readonly answered?: Spot;
   readonly ownPlace?: Spot;
+  readonly sentPlace?: bigint;
+  readonly isReadOwed?: true;
 }
 
 export interface LiveGate {
@@ -60,7 +62,7 @@ export interface Unfinished {
 export function newMailbox(session: string): Mailbox {
   return {
     session,
-    leftStores: new Set(),
+    leftStores: new Map(),
     reading: "none",
     version: 0,
     number: { seq: 0n, log_seq: 0n, log_id: "" },
@@ -88,8 +90,9 @@ export function cut(state: Mailbox): Mailbox {
   };
 }
 
+/** A recovery has begun: no page counts that was asked for before it, and one that is asked for after it has to come. */
 export function outdateReads(state: Mailbox): Mailbox {
-  return { ...state, version: state.version + 1 };
+  return { ...state, version: state.version + 1, isReadOwed: true };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -109,19 +112,35 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
   return move(state, store);
 }
 
+/** The messages that a mailbox still had open when it was left. */
+const heldBy = (leftStores: Mailbox["leftStores"]): ReadonlySet<string | undefined> =>
+  new Set([...leftStores.values()].flat().map(({ message_id }) => message_id));
+
+/**
+ * Each mailbox that was left keeps the numbers of what is unfinished there: a page can lead back to it. Until then its
+ * messages stay known too, since the present mailbox can show them again.
+ */
 function move(state: Mailbox, store: string): Mailbox {
+  const leftStores = new Map(state.leftStores);
+  if (state.store !== undefined)
+    leftStores.set(
+      state.store,
+      state.passed.filter((one) => isUnfinished(state, one))
+    );
+  const held = heldBy(leftStores);
+  leftStores.delete(store);
   return {
     ...newMailbox(state.session),
     store,
-    leftStores: new Set(
-      [...state.leftStores, ...(state.store === undefined ? [] : [state.store])].filter(
-        (left) => left !== store
-      )
-    ),
+    leftStores,
+    passed: state.leftStores.get(store) ?? [],
+    ...(state.otherStore === undefined || state.otherStore === store
+      ? {}
+      : { otherStore: state.otherStore }),
     version: state.version + 1,
     identities: new Map(
       [...state.identities]
-        .filter(([, { completed }]) => completed !== undefined)
+        .filter(([id, { completed }]) => completed !== undefined || held.has(id))
         .map(([id, known]) => [id, { ...known, highest: 0n }])
     ),
     savedGaps: state.savedGaps,
@@ -223,8 +242,8 @@ export function readWanted(
   const checkingStore = state.otherStore !== undefined;
   const fromPlace = reset || checkingStore;
   if (!reset && (!options.isFree || options.hasWaiting)) return undefined;
-  if (!fromPlace && state.rest === "none" && state.reach <= state.number.seq && !options.gaps)
-    return undefined;
+  const hasUnread = state.rest !== "none" || state.reach > state.number.seq;
+  if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
   return {
     version: state.version,
     ...(state.store === undefined ? { isFirst: true } : {}),
@@ -255,21 +274,23 @@ export function takePage(
   const isDone =
     state.reading === "stands" && after.after.size === 0 && after.otherStore === undefined;
   const isOtherStore = state.store !== undefined && state.store !== page.mailbox_id;
+  const isOld = after.version !== state.version;
+  const isUnnamed = after.mailbox_id === undefined;
   if (
-    (isDone && !(after.isFirst && isOtherStore)) ||
-    after.version !== state.version ||
-    (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
+    isOtherStore &&
+    isUnnamed &&
+    (isOld ? !state.leftStores.has(page.mailbox_id) : isDone || after.isFirst)
   )
     return {
       kind: "stale",
-      state: heldBack(numbersOf(state, page), page, now, random),
+      state: { ...state, otherStore: page.mailbox_id },
       gaps: [],
       copies: [],
     };
-  if (after.isFirst && isOtherStore)
+  if (isDone || isOld || !(isUnnamed || after.mailbox_id === page.mailbox_id))
     return {
       kind: "stale",
-      state: { ...state, otherStore: page.mailbox_id },
+      state: heldBack(numbersOf(state, page), page, now, random),
       gaps: [],
       copies: [],
     };
@@ -292,15 +313,18 @@ export function takePage(
   }
   let current = isOtherStore ? move(state, page.mailbox_id) : state;
   const { answered, ownPlace, ...unplaced } = current;
-  const stands = (place: Spot | undefined): place is Spot =>
-    place !== undefined &&
-    (from !== undefined || through.seq >= place.seq) &&
-    page.copies.every(({ seq, message_id }) => seq > place.seq || isComplete(current, message_id));
+  const isReached = (place: Spot | undefined): place is Spot =>
+    place !== undefined && (from !== undefined || through.seq >= place.seq);
   const isBack = from === undefined && page.copies.some(({ seq }) => seq <= (answered?.seq ?? 0n));
+  const isOwn = page.copies.every(
+    ({ seq, message_id }) => seq > (ownPlace?.seq ?? 0n) || isComplete(current, message_id)
+  );
   current = {
     ...unplaced,
-    ...(stands(answered) && !isBack ? { answered } : {}),
-    ...(stands(ownPlace) ? { ownPlace: ownPlace.seq === through.seq ? through : ownPlace } : {}),
+    ...(isReached(answered) && !isBack ? { answered } : {}),
+    ...(isReached(ownPlace) && isOwn
+      ? { ownPlace: ownPlace.seq === through.seq ? through : ownPlace }
+      : {}),
   };
   const lastHandled = handled(current);
   const number = from === undefined || through.seq >= current.number.seq ? through : current.number;
@@ -315,7 +339,7 @@ export function takePage(
     if (!known.has(copy.message_id)) fresh.push(copy);
     known.add(copy.message_id);
   }
-  const { otherStore, ...reading } = current;
+  const { otherStore, isReadOwed, ...reading } = current;
   const identities = new Map(hear(current, page.copies).identities);
   if (from === undefined) {
     const shown = new Set(page.copies.map(({ message_id }) => message_id));
@@ -437,6 +461,17 @@ export function place(state: Mailbox): Spot | undefined {
     : undefined;
 }
 
+/** A receipt that names this place goes out. */
+export function sendPlace(state: Mailbox, spot: Spot | undefined): Mailbox {
+  return spot === undefined ? state : { ...state, sentPlace: higher(spot.seq, state.sentPlace) };
+}
+
+/** Whether the owed place is one that no receipt has named yet. Only one that goes again has to wait. */
+export function isPlaceNew(state: Mailbox): boolean {
+  const owed = place(state);
+  return owed !== undefined && (state.sentPlace === undefined || owed.seq > state.sentPlace);
+}
+
 export function handled(state: Mailbox): SessionCopyId | null {
   let highest = state.lastHandled ?? null;
   for (const copy of state.passed) {
@@ -501,18 +536,21 @@ export function acknowledge(
   return readOpen ? next : retire(next);
 }
 
+/** Forgets what both places have passed. The last such place stays as the start of what is finished behind it. */
 function retire(state: Mailbox): Mailbox {
   const { answered, ownPlace } = state;
   if (answered === undefined || ownPlace === undefined || state.reading === "none") return state;
   const settled = ownPlace.seq > answered.seq ? answered : ownPlace;
   const lastHandled = handled(state);
   const isLeft = (seq: bigint): boolean => seq > settled.seq;
+  const held = heldBy(state.leftStores);
   return {
     ...state,
-    passed: state.passed.filter(({ seq }) => isLeft(seq)),
+    passed: [spotOf(settled), ...state.passed.filter(({ seq }) => isLeft(seq))],
     identities: new Map(
       [...state.identities].filter(
-        ([, { highest, completed }]) => completed === undefined || highest === 0n || isLeft(highest)
+        ([id, { highest, completed }]) =>
+          completed === undefined || highest === 0n || isLeft(highest) || held.has(id)
       )
     ),
     ...(lastHandled === null ? {} : { lastHandled }),
