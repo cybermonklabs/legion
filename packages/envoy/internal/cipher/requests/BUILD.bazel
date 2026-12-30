@@ -153,6 +153,7 @@ go_test(
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
         "person_pod_test.go",
+        "placement_test.go",
         "pod_person_test.go",
         "pod_project_record_test.go",
         "pod_session_reuse_test.go",

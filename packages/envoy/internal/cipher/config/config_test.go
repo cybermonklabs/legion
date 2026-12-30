@@ -4362,3 +4362,36 @@ func TestADirectoryAccountThatASecretBindsIsRefused(t *testing.T) {
 func userinfoURL(scheme, user, password, rest string) string {
 	return scheme + "://" + user + ":" + password + "@" + rest
 }
+
+func TestLoadRequesterPlacements(t *testing.T) {
+	const setting = "BROKER_REQUESTER_PLACEMENTS"
+	const box = "team-box@sample-project.iam.gserviceaccount.com"
+	const subject = "system:serviceaccount:role-space:agent-session"
+	const issuer = "https://cluster.example.com/oidc"
+	for _, value := range []string{
+		"Engineering=box=" + box,
+		"engineering=box=" + subject,
+		"engineering=pod=cluster.example.com=" + subject,
+		"engineering=pod=" + issuer + "=" + box,
+		"engineering=box=" + box + " research=box=" + box,
+		"engineering=pod=" + issuer + "=" + subject + " research=pod=" + issuer + "=" + subject,
+	} {
+		e := validEnv()
+		e[setting] = value
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("Load(%q) = %v; want a refusal naming %s", value, err, setting)
+		}
+	}
+	e := validEnv()
+	e[setting] = "engineering=box=" + box + " research=pod=" + issuer + "=" + subject
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role := cfg.BoxRequesterRoles[identity.Account{Kind: google.Kind, Address: box}]; role != "engineering" {
+		t.Errorf("box placement = %q; want engineering", role)
+	}
+	if role := cfg.PodRequesterRoles[[2]string{issuer, subject}]; role != "research" {
+		t.Errorf("Pod placement = %q; want research", role)
+	}
+}
