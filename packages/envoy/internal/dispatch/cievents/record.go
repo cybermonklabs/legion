@@ -358,9 +358,6 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
-	if isolation := lanes[0].isolation; isolation != "repeatable read" && isolation != "serializable" {
-		return nil, fmt.Errorf("cievents: read the record of %s: its statements need one snapshot, and the transaction is %s", asked, isolation)
-	}
 	rows, err := q.Query(ctx, headRows, asked.repos, asked.shas)
 	held, err := byHead(rows, err, asked, (*headRunRow).scanTargets)
 	if err != nil {
