@@ -1,8 +1,10 @@
-import { Button } from "@legion/design/ui";
+import { Button, CONTROL_TARGET } from "@legion/design/ui";
 import {
   type ComponentProps,
-  type FocusEvent,
+  type RefCallback,
   type RefObject,
+  useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -12,6 +14,7 @@ import { Link } from "react-router-dom";
 import { heldPress } from "../../components/held-press";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { buildPersonPath } from "../refs/page-routes";
+import { watchFocusLeaving } from "../shell/roving";
 import type AccountActions from "./AccountActions";
 import type { OpeningKey } from "./AccountActions";
 import { importAccountActions } from "./account-actions-loader";
@@ -19,6 +22,7 @@ import { importAccountActions } from "./account-actions-loader";
 type AccountActionsComponent = typeof AccountActions;
 
 function AccountFallback({
+  handOn,
   login,
   onClose,
   onLeave,
@@ -28,34 +32,28 @@ function AccountFallback({
 }: Pick<
   ComponentProps<AccountActionsComponent>,
   "login" | "onClose" | "onSignOut" | "pending" | "trigger"
-> & { onLeave: () => void }) {
-  const place = useRef<HTMLDivElement>(null);
+> & { handOn: RefCallback<HTMLElement>; onLeave: () => void }) {
   const profile = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => {
     if (document.activeElement === document.body) profile.current?.focus({ preventScroll: true });
   }, []);
-  function noteLeaving({ relatedTarget }: FocusEvent) {
-    if (relatedTarget !== null && place.current?.contains(relatedTarget) === false) onLeave();
-  }
+  useEffect(
+    () =>
+      watchFocusLeaving((into) => profile.current?.parentElement?.contains(into) === true, onLeave),
+    [onLeave]
+  );
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 pr-3" ref={place}>
+    <div className="flex min-w-0 flex-wrap items-center gap-2 pr-3" ref={handOn}>
       <Link
-        className="truncate text-sm"
+        className={`${CONTROL_TARGET} inline-flex min-h-9! min-w-0 items-center text-sm md:min-h-7!`}
         data-design-focus=""
-        onBlur={noteLeaving}
         onClick={onClose}
         ref={profile}
         to={buildPersonPath(login)}
       >
-        {login}
+        <span className="truncate">{login}</span>
       </Link>
-      <Button
-        {...heldPress(pending, onSignOut)}
-        onBlur={noteLeaving}
-        pending={pending}
-        ref={trigger}
-        variant="plain"
-      >
+      <Button {...heldPress(pending, onSignOut)} pending={pending} ref={trigger} variant="plain">
         {pending ? "Signing out…" : "Sign out"}
       </Button>
     </div>
@@ -89,6 +87,12 @@ export function AccountMenu({
     replay: OpeningKey | undefined;
   }>();
   const handOn = useFocusHandOff(() => trigger.current);
+  const closeFallback = useCallback(() => setOpened(undefined), []);
+  const [shownRefusal, setShownRefusal] = useState(refusal);
+  if (shownRefusal !== refusal) {
+    setShownRefusal(refusal);
+    if (refusal !== undefined && opened?.Actions === undefined) closeFallback();
+  }
 
   function leaveOpening() {
     opening.current = false;
@@ -123,9 +127,10 @@ export function AccountMenu({
         </span>
         {opened && opened.Actions === undefined ? (
           <AccountFallback
+            handOn={handOn}
             login={login}
             onClose={onClose}
-            onLeave={() => setOpened(undefined)}
+            onLeave={closeFallback}
             onSignOut={onSignOut}
             pending={pending}
             trigger={trigger}

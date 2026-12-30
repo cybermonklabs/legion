@@ -589,6 +589,45 @@ test("a Pinned list that empties while the focus is in it hands the focus to the
   }
 });
 
+test.each([
+  { fold: "Hide pinned", folded: false },
+  { fold: "Show pinned", folded: true },
+])(
+  "a Pinned list that empties while the focus is on $fold hands the focus to the fold button of Projects",
+  async ({ fold, folded }) => {
+    const sidebar = renderSidebar();
+    railSpies.push(
+      sidebar.getCredentialPending,
+      sidebar.getIssue,
+      sidebar.listIssues,
+      sidebar.listProjects
+    );
+
+    try {
+      await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "dispatch.sidebar.fold.pinned:alice",
+            newValue: String(folded),
+          })
+        );
+      });
+      const button = screen.getByRole("button", { name: fold });
+      await act(async () => {
+        button.focus();
+        await frameAndTasks();
+      });
+      sidebar.listIssues.mockResolvedValue([]);
+      await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+    } finally {
+      sidebar.view.unmount();
+    }
+  }
+);
+
 test("a first read of Projects that fails stands in place of the list", async () => {
   const sidebar = renderSidebar();
   railSpies.push(
@@ -632,16 +671,20 @@ test("a project's row shows its name alone, with its key in the tooltip, and sho
       project({ key: "OLD", name: " operations ", open_asks: 0 }),
       project({ key: "NONE", name: " ", open_asks: 0 }),
       project({ key: "WEB", name: "web", open_asks: 0 }),
+      project({ key: "NOTE", name: "Field notes", open_asks: 0 }),
+      project({ key: "PAD", name: "Field  notes", open_asks: 0 }),
     ]);
     await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
     const region = screen.getByRole("region", { name: "Projects" });
-    expect(within(region).getAllByRole("link")).toHaveLength(5);
+    expect(within(region).getAllByRole("link")).toHaveLength(7);
     for (const { key, name, tooltip } of [
       { key: "ACME", name: "Acme tools", tooltip: "Acme tools · ACME" },
       { key: "OPS", name: "Operations OPS", tooltip: "Operations · OPS" },
       { key: "OLD", name: "operations OLD", tooltip: "operations · OLD" },
       { key: "NONE", name: "NONE", tooltip: "NONE" },
       { key: "WEB", name: "web", tooltip: "web" },
+      { key: "NOTE", name: "Field notes NOTE", tooltip: "Field notes · NOTE" },
+      { key: "PAD", name: "Field notes PAD", tooltip: "Field notes · PAD" },
     ]) {
       const link = within(region).getByRole("link", { name });
       expect(link).toHaveAttribute("href", `/projects/${key}`);

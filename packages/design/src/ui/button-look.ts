@@ -27,6 +27,8 @@ export const PLAIN_LOOK = `${BARE} whitespace-nowrap text-sm text-text`;
 
 export const HEADING_LOOK = `${BARE} max-w-full text-left text-xs text-text-muted`;
 
+export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
+
 export function buttonLook(
   variant: StandardButtonVariant,
   square: boolean,

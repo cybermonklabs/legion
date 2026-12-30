@@ -39,10 +39,11 @@ const LIST = `flex min-w-0 flex-col ${CONTROL_GAP}`;
 
 function projectWords(projects: readonly Project[]) {
   const named = new Map<string, number>();
-  const same = (words: string) => words.trim().toLowerCase();
+  const tidy = (words: string) => words.trim().replace(/\s+/gu, " ");
+  const same = (words: string) => tidy(words).toLowerCase();
   for (const { name } of projects) named.set(same(name), (named.get(same(name)) ?? 0) + 1);
   return ({ key, name }: Project) => {
-    const label = name.trim();
+    const label = tidy(name);
     if (label === "") return { label: key };
     return {
       detail: (named.get(same(name)) ?? 0) > 1 ? key : "",
@@ -69,9 +70,7 @@ function PinnedAgentRow({
 }) {
   const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   return (
-    <li
-      className={`flex min-w-0 flex-wrap items-center ${CONTROL_GAP} [&>a]:basis-24 any-pointer-coarse:[&>button]:min-w-11`}
-    >
+    <li className={`flex min-w-0 flex-wrap items-center ${CONTROL_GAP}`}>
       <NavRow
         active={selected}
         agent={sessionId}

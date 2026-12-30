@@ -32,8 +32,9 @@ export function NavSection({
   next?: RefObject<HTMLElement | null>;
 }) {
   const [stored, store] = useUserPreference(`sidebar.fold.${name}`, folded, String);
-  const [unstored, setUnstored] = useState<boolean>();
-  const closed = unstored ?? stored;
+  const [unstored, setUnstored] = useState<{ closed: boolean; over: boolean }>();
+  if (unstored !== undefined && unstored.over !== stored) setUnstored(undefined);
+  const closed = unstored?.closed ?? stored;
   const local = useRef<HTMLElement>(null);
   const section = region ?? local;
   const [retrying, setRetrying] = useState(false);
@@ -47,7 +48,7 @@ export function NavSection({
       store(next);
       setUnstored(undefined);
     } catch {
-      setUnstored(next);
+      setUnstored({ closed: next, over: stored });
     }
   }
 
@@ -94,6 +95,7 @@ export function NavSection({
         label={label}
         onOpenChange={(open) => fold(!open)}
         open={!closed}
+        ref={handOn}
         variant="navigation"
         triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
       >

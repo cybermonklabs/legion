@@ -177,6 +177,47 @@ test("a menu whose code could not load is asked for again once the focus has lef
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+test("a refused sign-out from the links of a menu whose code could not load puts Dispatch back with the focus, and shows the reason", async () => {
+  spyOn(loader, "importAccountActions").mockRejectedValue(new Error("the chunk is gone"));
+  const onSignOut = jest.fn();
+  const view = render(<Menu onSignOut={onSignOut} />);
+  await pressDispatch();
+  await screen.findByRole("link", { name: "alice" });
+  act(() => screen.getByRole("button", { name: "Sign out" }).focus());
+  await userEvent.setup().keyboard("{Enter}");
+  expect(onSignOut).toHaveBeenCalledTimes(1);
+
+  view.rerender(<Menu onSignOut={onSignOut} refusal={REFUSED} />);
+
+  expect(screen.queryByRole("link", { name: "alice" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dispatch" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
+
+  await pressDispatch();
+  await screen.findByRole("link", { name: "alice" });
+});
+
+test("a press on an empty place puts Dispatch back for a menu whose code could not load, and a press on Sign out there signs out", async () => {
+  spyOn(loader, "importAccountActions").mockRejectedValue(new Error("the chunk is gone"));
+  const onSignOut = jest.fn();
+  render(<Menu onSignOut={onSignOut} page={<p>An empty place</p>} />);
+  await pressDispatch();
+  const profile = await screen.findByRole("link", { name: "alice" });
+  await waitFor(() => expect(document.activeElement).toBe(profile));
+
+  const signOut = screen.getByRole("button", { name: "Sign out" });
+  act(() => {
+    signOut.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  });
+  act(() => profile.blur());
+  act(() => signOut.click());
+  expect(onSignOut).toHaveBeenCalledTimes(1);
+
+  await userEvent.setup().click(screen.getByText("An empty place"));
+  expect(screen.queryByRole("link", { name: "alice" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Dispatch" })).toBeVisible();
+});
+
 test.each([
   { compact: false, place: "the column" },
   { compact: true, place: "the drawer, with Close beside it" },

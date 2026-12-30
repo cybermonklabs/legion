@@ -130,7 +130,6 @@ for (const width of [1440, 1024, 390]) {
           y: rect.y + rect.height / 2,
         };
       });
-      console.log("NAV_TARGET", width, href, JSON.stringify({ ...size, detail }));
       expect(size.coarse).toBe(true);
       expect(size.fine).toBe(!phone);
       expect
@@ -147,7 +146,6 @@ for (const width of [1440, 1024, 390]) {
       await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect.poll(() => new URL(page.url()).pathname).toBe(href);
       await touch.detach();
-      console.log("NAV_EDGE", width, href, new URL(page.url()).pathname);
       if (href !== `/issues/${issue.key}` && width < 1280) {
         await page.getByRole("button", { name: "Open navigation" }).click();
         await expect(nav).toBeVisible();
@@ -155,6 +153,58 @@ for (const width of [1440, 1024, 390]) {
     }
   });
 }
+
+// SLOW(>=2s): a sign-in, a pinned agent's row, and an account menu whose code is refused.
+test("by touch at 1440 px, Unpin is square, and it and both links of an account menu whose code cannot load are 28 px high and take a press 44 px wide and high", async ({
+  browserName,
+  page,
+}) => {
+  test.skip(browserName !== "chromium", "Chromium supplies the hybrid pointer profile");
+  await page.addInitScript(() => {
+    const now = Date.now();
+    sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify([now, now, now]));
+  });
+  await page.route(/\/assets\/AccountActions-[\w-]+\.js$/, (route) => route.abort());
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await setLiveSessions(
+    workspaceSessions.filter((agent) => agent.session_id === sessionIds.planner)
+  );
+  await api.putAgentState(sessionIds.planner, { pinned: true });
+  await page.goto("/");
+  const unpin = page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("button", { name: /^Unpin .* from the sidebar$/u });
+  await expect(unpin).toBeVisible();
+  await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+  const profile = page.getByRole("link", { name: "alice", exact: true });
+  await expect(profile).toBeFocused();
+  const measured = [];
+  for (const control of [unpin, profile, page.getByRole("button", { name: "Sign out" })]) {
+    measured.push(
+      await control.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        const misses = [-21, 0, 21].flatMap((dx) =>
+          [-21, 0, 21].filter(
+            (dy) =>
+              !node.contains(
+                document.elementFromPoint(
+                  rect.x + rect.width / 2 + dx,
+                  rect.y + rect.height / 2 + dy
+                )
+              )
+          )
+        );
+        return { height: rect.height, misses, square: rect.width === rect.height };
+      })
+    );
+  }
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+  expect(measured).toEqual([
+    { height: 28, misses: [], square: true },
+    { height: 28, misses: [], square: false },
+    { height: 28, misses: [], square: false },
+  ]);
+});
 
 // SLOW(>=2s): a pin write whose refresh fails, then a Retry and the recovered list.
 test("an empty Pinned list offers Retry when pinning an issue fails to refresh it", async ({

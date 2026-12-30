@@ -68,7 +68,6 @@ async function expectTooltip(
       message: `${name}: missing description link`,
     })
     .toContain(id);
-  console.log("TOOLTIP", name, action, id);
   await page.keyboard.press("Escape");
   await expect(popup).toHaveCount(0);
 }
@@ -258,5 +257,4 @@ test("issue claim keeps its full date visible without a hover surface", async ({
   expect(box?.width ?? 0, visibleTime).toBeGreaterThan(1);
   expect(box?.height ?? 0, visibleTime).toBeGreaterThan(1);
   await expect(time, visibleTime).toContainText(full, { useInnerText: true });
-  console.log("TOOLTIP_SUPPRESSED", "issue claim", full);
 });

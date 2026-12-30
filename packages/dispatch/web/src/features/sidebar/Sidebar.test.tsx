@@ -317,6 +317,24 @@ test("a list folds and opens when the browser refuses to store the choice", asyn
   expect(rowTexts()).toHaveLength(3);
 });
 
+test("a list whose fold could not be stored follows what another tab stores later", async () => {
+  const user = userEvent.setup();
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  const storage = installCountingStorage();
+  spies.push({ mockRestore: storage.restore });
+  window.localStorage.setItem = () => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  };
+
+  await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  foldInAnotherTab("agents", true);
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  foldInAnotherTab("agents", false);
+  expect(rowTexts()).toHaveLength(3);
+});
+
 test("an unread number is drawn as the other muted numbers, and still says what it counts", async () => {
   renderRail({ agentState: pins });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));

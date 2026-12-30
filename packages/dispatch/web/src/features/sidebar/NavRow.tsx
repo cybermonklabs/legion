@@ -1,5 +1,5 @@
 import { IssueStatus } from "@legion/design/forms";
-import { CONTROL_GAP, CONTROL_TARGET } from "@legion/design/ui";
+import { CONTROL_GAP, LINK_ROW_LOOK } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -60,7 +60,7 @@ export function NavRow({
     <Tooltip label={words} shortcut={keyTokens(shortcut).join(" ")}>
       <RowLink
         aria-current={active ? "page" : undefined}
-        className={`${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`}
+        className={`${LINK_ROW_LOOK} ${agent ? "basis-24" : ""}`}
         data-design-focus=""
         data-inbox-count-pending={pending || undefined}
         data-slot="nav-row"
