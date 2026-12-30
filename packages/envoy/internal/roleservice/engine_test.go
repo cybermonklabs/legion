@@ -135,7 +135,7 @@ func newEngineRig(t *testing.T) *engineRig {
 }
 func (r *engineRig) key(t *testing.T) string {
 	t.Helper()
-	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.SendKeyHash(rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession}, r.request.PublicationID)})
+	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: r.gen.state.Copy.Body.Generation, IDHash: rolelease.SendKeyHash(rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession}, r.request.PublicationID)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func admitEngineSend(t *testing.T, bucket rolelease.Bucket, send rolelease.Canon
 	}
 	caller := rolelease.VerifiedCaller{Kind: send.Caller.Kind, Identity: send.Caller.Identity, Session: send.Caller.Session, Projects: []string{send.Project}}
 	lookup, err := rolelease.LookUpSend(t.Context(), bucket, lease, rolelease.SendIdentity{
-		Sender: rolelease.VerifiedSender{Caller: caller}, PublicationID: send.PublicationID, StatedSender: send.StatedSender,
+		Sender: rolelease.VerifiedSender{Caller: caller}, PublicationID: send.PublicationID, StatedSender: send.StatedSender, At: send.CreatedAt,
 	})
 	if err != nil {
 		t.Fatal(err)

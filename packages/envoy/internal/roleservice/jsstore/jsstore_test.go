@@ -501,6 +501,35 @@ func TestStoreFullRefusesTheWholeAtomicBatch(t *testing.T) {
 	}
 }
 
+func TestListingNamesItsFiltersAndTheLeadersLastSequence(t *testing.T) {
+	t.Parallel()
+	bucket, _ := testBucket(t)
+	apply(t, bucket, rolelease.PutOp("adm.1.a", []byte("a")), rolelease.PutOp("adm.2.b", []byte("b")), rolelease.PutOp("lease.1.c", []byte("c")))
+	last := apply(t, bucket, rolelease.PutOp("other", []byte("d"))).Revisions[0]
+	for _, row := range []struct {
+		filters []string
+		keys    []string
+	}{
+		{nil, []string{"adm.1.a", "adm.2.b", "lease.1.c", "other"}},
+		{[]string{"adm.1.*", "adm.>", "lease.1.>"}, []string{"adm.1.a", "adm.2.b", "lease.1.c"}},
+		{[]string{"fwd.1"}, nil},
+	} {
+		asked := slices.Clone(row.filters)
+		listing, err := bucket.List(t.Context(), asked...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(asked)
+		var keys []string
+		for _, entry := range listing.Entries {
+			keys = append(keys, entry.Key)
+		}
+		if !slices.Equal(listing.Filters, row.filters) || !slices.Equal(keys, row.keys) || listing.LastSequence != last || listing.Tail != last {
+			t.Fatalf("listing of %q = keys %q, filters %q, last %d, tail %d; want keys %q at %d", row.filters, keys, listing.Filters, listing.LastSequence, listing.Tail, row.keys, last)
+		}
+	}
+}
+
 func TestLeaderAbsenceRetries404AndPreservesUnreadable(t *testing.T) {
 	t.Parallel()
 	bucket, _ := testBucket(t)

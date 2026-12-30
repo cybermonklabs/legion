@@ -110,8 +110,12 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 				return answer("refused")
 			}
 			if binding.Copy != nil {
-				if _, err := e.verifyBoundCopy(ctx, request.Action, *binding.Copy); err != nil {
+				if _, err := verifyBoundCopy(ctx, e.cfg.Notifications, request.Action, *binding.Copy); err != nil {
 					return answer("unavailable")
+				}
+				if a.Kind == rolelease.ActionForward && settlement.DuplicateAt == nil {
+					observed := e.cfg.Clock.Now()
+					settlement.DuplicateAt = &observed
 				}
 			}
 			if binding.Kind == rolelease.BindingRefused {
@@ -211,8 +215,8 @@ func (e *Engine) verifyOwnCopy(ctx context.Context, action native.RoleExecuteReq
 	}, nil
 }
 
-func (e *Engine) verifyBoundCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) (rolelease.EvidenceCopy, error) {
-	stored, err := e.cfg.Notifications.Get(ctx, copy.Sequence)
+func verifyBoundCopy(ctx context.Context, notifications Mailbox, action native.RoleExecuteRequest, copy rolelease.StoredCopy) (rolelease.EvidenceCopy, error) {
+	stored, err := notifications.Get(ctx, copy.Sequence)
 	if err != nil {
 		return rolelease.EvidenceCopy{}, err
 	}

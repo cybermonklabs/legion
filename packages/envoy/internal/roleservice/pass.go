@@ -164,7 +164,7 @@ func (e *Engine) passSends(ctx context.Context, started generation.Result) error
 			if err := e.settle(workCtx, started, entry.Key); err != nil {
 				failures = append(failures, err)
 			}
-		case send.State == rolelease.SendSettled || send.State == rolelease.SendRefused || send.State == rolelease.SendEnded:
+		case send.State == rolelease.SendSettled || send.State == rolelease.SendRefused || send.State == rolelease.SendEnded || send.State == rolelease.SendBound:
 			if err := e.purge(workCtx, started, entry.Key); err != nil {
 				failures = append(failures, err)
 			}
@@ -269,6 +269,16 @@ func (e *Engine) settle(ctx context.Context, started generation.Result, key stri
 
 func (e *Engine) purge(ctx context.Context, started generation.Result, key string) error {
 	ctx = e.retryAdmission(ctx, started, key, false)
+	var err error
+	for range 4 {
+		if err = e.purgeRead(ctx, started, key); !errors.Is(err, rolelease.ErrConditionFailed) && !errors.Is(err, rolelease.ErrReadBehind) {
+			return err
+		}
+	}
+	return err
+}
+
+func (e *Engine) purgeRead(ctx context.Context, started generation.Result, key string) error {
 	read, found, err := e.get(ctx, key)
 	if err != nil {
 		return err
@@ -291,21 +301,12 @@ func (e *Engine) purge(ctx context.Context, started generation.Result, key strin
 	if err != nil {
 		return err
 	}
-	var index *rolelease.Entry
-	if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
-		write, err := rolelease.IndexWrite(key, record, *record.Copy)
-		if err != nil {
-			return err
-		}
-		entry, found, err := e.get(ctx, write.Ops[0].Key)
-		if err != nil {
-			return err
-		}
-		if found {
-			index = &entry
-		}
+	var batch rolelease.Batch
+	if record.State == rolelease.SendBound {
+		batch, err = e.boundPurge(ctx, key, read, lease)
+	} else {
+		batch, err = e.sendPurge(ctx, key, read, record, lease)
 	}
-	batch, err := rolelease.PurgeSendRecord(key, read, index, lease, e.cfg.Clock.Now())
 	if errors.Is(err, rolelease.ErrRecordState) {
 		return nil
 	}
@@ -313,6 +314,50 @@ func (e *Engine) purge(ctx context.Context, started generation.Result, key strin
 		return err
 	}
 	return e.apply(ctx, started, batch)
+}
+
+func (e *Engine) boundPurge(ctx context.Context, key string, read rolelease.Entry, lease rolelease.LeaseRead) (rolelease.Batch, error) {
+	held, err := lease.Record()
+	if err != nil {
+		return rolelease.Batch{}, err
+	}
+	owner, err := rolelease.ReadOwner(ctx, e.cfg.Store, held, key, read)
+	if err != nil {
+		return rolelease.Batch{}, err
+	}
+	return rolelease.PurgeBoundRecord(key, read, owner, e.cfg.Clock.Now())
+}
+
+func (e *Engine) sendPurge(ctx context.Context, key string, read rolelease.Entry, record rolelease.SendRecord, lease rolelease.LeaseRead) (rolelease.Batch, error) {
+	var index *rolelease.Entry
+	if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
+		write, err := rolelease.IndexWrite(key, record, *record.Copy)
+		if err != nil {
+			return rolelease.Batch{}, err
+		}
+		entry, found, err := e.get(ctx, write.Ops[0].Key)
+		if err != nil {
+			return rolelease.Batch{}, err
+		}
+		if found {
+			index = &entry
+		}
+	}
+	group, err := rolelease.ReadTargetGroup(ctx, e.cfg.Store, lease, key, read)
+	if err != nil {
+		return rolelease.Batch{}, err
+	}
+	return rolelease.PurgeSendRecord(key, read, index, group, lease, e.cfg.Clock.Now())
+}
+
+func (e *Engine) scanPrefix(ctx context.Context, lease rolelease.RoleRecord, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+	var err error
+	for range 4 {
+		if scan, err = rolelease.ScanPrefix(ctx, e.cfg.Store, lease, e.cfg.Mailbox, scan, scanPage); !errors.Is(err, rolelease.ErrReadBehind) {
+			return scan, err
+		}
+	}
+	return scan, err
 }
 
 func (e *Engine) finishOwed(ctx context.Context, started generation.Result, key string, startOf func(context.Context, string) pendingAdmissionStart) (bool, error) {
@@ -355,7 +400,7 @@ func (e *Engine) finishOwed(ctx context.Context, started generation.Result, key 
 		}
 		switch decision.Step {
 		case rolelease.OwedScan:
-			scan, err = rolelease.ScanPrefix(ctx, e.cfg.Mailbox, decision.Scan, scanPage)
+			scan, err = e.scanPrefix(ctx, held, decision.Scan)
 			if err != nil {
 				return progressed, err
 			}

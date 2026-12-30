@@ -53,6 +53,8 @@ const (
 	leaseSubjects         = "$KV." + rolelease.LeaseBucket + "."
 )
 
+var streams = rolelease.StreamIdentities{Lease: leaseStreamID, Mailbox: mailboxStreamID}
+
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 type admissionRig struct {
@@ -144,7 +146,7 @@ func (r *admissionRig) link(t *testing.T, generation, from uint64) {
 	t.Helper()
 	key, err := rolelease.CompleteKey(generation)
 	require.NoError(t, err)
-	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from})
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: generation, From: from, StreamID: leaseStreamID, MailboxStreamID: mailboxStreamID})
 	require.NoError(t, err)
 	r.apply(t, rolelease.PutOp(key, value))
 }
@@ -200,7 +202,7 @@ func (r *admissionRig) lookUp(t *testing.T, lease rolelease.RoleRecord) roleleas
 	t.Helper()
 	lookup, err := rolelease.LookUpSend(testnats.Context(t), r.bucket, lease, rolelease.SendIdentity{
 		Sender:        rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerSession, Identity: sender, Session: sender}},
-		PublicationID: publication, StatedSender: sender,
+		PublicationID: publication, StatedSender: sender, At: r.created,
 	})
 	require.NoError(t, err)
 	return lookup
@@ -236,7 +238,7 @@ func (r *admissionRig) chain(t *testing.T) {
 	}
 	r.link(t, 1, 0)
 	r.link(t, 3, 1)
-	r.stamp(t, rolelease.ServingStamp(3, "token-3", servingNonce))
+	r.stamp(t, rolelease.ServingStamp(3, "token-3", servingNonce, streams))
 }
 
 func (r *admissionRig) settled(t *testing.T) (string, rolelease.StoredCopy) {
@@ -249,7 +251,12 @@ func (r *admissionRig) settled(t *testing.T) (string, rolelease.StoredCopy) {
 	}, rolelease.ActionSettlement{WakeID: servingNonce})
 	require.NoError(t, err)
 	r.apply(t, settle.Ops...)
-	answer, err := rolelease.AnswerSendRetry(key, r.read(t, key), rolelease.SendRetry{Projects: []string{"INFRA"}}, r.created.Add(time.Second))
+	read := r.read(t, key)
+	lease, err := rolelease.ReadRoleRecord(testnats.Context(t), r.bucket, 1, roleClaim)
+	require.NoError(t, err)
+	owner, err := rolelease.ReadOwner(testnats.Context(t), r.bucket, lease, key, read)
+	require.NoError(t, err)
+	answer, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{"INFRA"}, Lease: lease, Owner: owner}, r.created.Add(time.Second))
 	require.NoError(t, err)
 	require.Equal(t, rolelease.RetryPersistAnswer, answer.Step)
 	r.apply(t, answer.Write.Ops...)
@@ -320,7 +327,7 @@ func TestAdmissionShowFollowsTheServingGenerationAndOnlyReads(t *testing.T) {
 	require.Equal(t, 1, strings.Count(stdout, "\n"))
 	require.JSONEq(t, fmt.Sprintf(`{
 		"serving_generation": 3,
-		"serving_stamp": "serving:3:token-3:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		"serving_stamp": "serving:3:token-3:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:%s:%s",
 		"key": %q,
 		"generation": 1,
 		"revision": %d,
@@ -353,7 +360,7 @@ func TestAdmissionShowFollowsTheServingGenerationAndOnlyReads(t *testing.T) {
 			"present": true,
 			"relation": "own"
 		}
-	}`, key, revision, r.digest, origin, r.created.Format(storedTime), r.created.Add(time.Second).Format(storedTime), copy.Sequence, copy.StoredAt.UTC().Format(storedTime)), stdout)
+	}`, leaseStreamID, mailboxStreamID, key, revision, r.digest, origin, r.created.Format(storedTime), r.created.Add(time.Second).Format(storedTime), copy.Sequence, copy.StoredAt.UTC().Format(storedTime)), stdout)
 }
 
 func TestAdmissionShowPrintsARefusalWithItsHolderAndNoCopy(t *testing.T) {
@@ -503,7 +510,7 @@ func TestAdmissionShowRefusesARelationItCannotProve(t *testing.T) {
 		change func(t *testing.T, key string)
 	}{
 		{"a move holds the generation", func(t *testing.T, _ string) {
-			r.stamp(t, rolelease.MovingStamp(4, "token-4"))
+			r.stamp(t, rolelease.MovingStamp(4, "token-4", streams))
 		}},
 		{"the stamp is gone", func(t *testing.T, _ string) {
 			r.remove(t, rolelease.StampKey)
@@ -541,6 +548,9 @@ func TestAdmissionShowRefusesARelationItCannotProve(t *testing.T) {
 			}})
 			require.NoError(t, err)
 			r.apply(t, rolelease.PutOp(key, value))
+		}},
+		{"the source generation's record had no first answer", func(t *testing.T, key string) {
+			r.rewrite(t, key, func(record *rolelease.SendRecord) { record.AnsweredAt = time.Time{} })
 		}},
 		{"the copy is of another history of the stream", func(t *testing.T, key string) {
 			r.rewrite(t, key, func(record *rolelease.SendRecord) { record.Copy.StreamID = mailboxStreamID })

@@ -395,25 +395,31 @@ func TestSendAdmissionDecidesAgainAfterAMoveTakesTheRole(t *testing.T) {
 	}
 }
 
+func sendKeepAgain(t *testing.T, r *engineRig) contracts.Envelope {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(r.request.Envelope, &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Source, item.EventID, item.SourceEventID = rolelease.KeepAgainSource, "dispatch-42", "42"
+	item.SourceSession, item.Sender, item.Role = "", nil, testRole
+	var err error
+	if r.request.Envelope, err = json.Marshal(item); err != nil {
+		t.Fatal(err)
+	}
+	scope := native.CanonicalScope{Scope: native.RoleScopeAll}
+	r.caller = Caller{Outer: native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch"},
+		Effective: native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch", Scope: scope}}
+	r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
+	return item
+}
+
 func TestDispatchKeepAgainObeysItsImportGroup(t *testing.T) {
 	for _, tc := range []struct{ group, want string }{{"none", "stored"}, {"bound", "unavailable"}, {"mismatch", "unavailable"}} {
 		t.Run(tc.group, func(t *testing.T) {
 			r := newEngineRig(t)
 			putEngineLease(t, r, mutationLease(r, false))
-			var item contracts.Envelope
-			if err := json.Unmarshal(r.request.Envelope, &item); err != nil {
-				t.Fatal(err)
-			}
-			item.Source, item.EventID, item.SourceEventID = rolelease.KeepAgainSource, "dispatch-42", "42"
-			item.SourceSession, item.Sender, item.Role = "", nil, testRole
-			var err error
-			if r.request.Envelope, err = json.Marshal(item); err != nil {
-				t.Fatal(err)
-			}
-			scope := native.CanonicalScope{Scope: native.RoleScopeAll}
-			r.caller = Caller{Outer: native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch"},
-				Effective: native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch", Scope: scope}}
-			r.request.Authority = native.RoleRequestAuthority{Scope: &scope}
+			item := sendKeepAgain(t, r)
 			if tc.group != "none" {
 				identity := item.DedupeKey
 				if tc.group == "mismatch" {

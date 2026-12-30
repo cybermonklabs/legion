@@ -169,7 +169,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 	if err != nil {
 		return native.RoleSendAnswer{}, &RequestError{Status: 400, Message: err.Error()}
 	}
-	identity := rolelease.SendIdentity{Sender: sender(caller, allowed), PublicationID: request.PublicationID, StatedSender: stated}
+	identity := rolelease.SendIdentity{Sender: sender(caller, allowed), PublicationID: request.PublicationID, StatedSender: stated, At: e.cfg.Clock.Now()}
 	for range 4 {
 		lease, err := e.leaseRead(ctx, started.Copy.Body.Generation, role)
 		if err != nil {
@@ -210,14 +210,41 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		default:
 			return pending(), nil
 		}
-		lookup, err = e.joinKeepAgain(ctx, lookup, identity.Sender, role, item)
+		verified, via, _ := rolelease.SendingCallerOf(identity.Sender)
+		source := rolelease.SendingCaller{Kind: verified.Kind, Identity: verified.Identity, Session: verified.Session}
+		lookup, err = e.joinKeepAgain(ctx, lookup, source, role, item)
 		if admissionRaced(err) {
 			continue
 		}
-		if err != nil || !lookup.Join.Ordinary() {
+		if err != nil || lookup.Join.Unavailable() {
 			return pending(), nil
 		}
+		origin, err := native.RoleSendSubject(caller.Outer.Kind, caller.Outer.Identity, caller.Outer.ContextID)
+		if err != nil {
+			return native.RoleSendAnswer{}, &RequestError{Status: 400, Message: err.Error()}
+		}
 		now := e.cfg.Clock.Now()
+		send := rolelease.CanonicalSend{PublicationID: request.PublicationID, OriginSubject: origin, StatedSender: stated, SenderKind: source.Kind, Route: via, Caller: &source, Role: role, Project: request.Project, Envelope: request.Envelope, CreatedAt: now}
+		if send.SenderKind == rolelease.CallerDaemon {
+			send.Notice = &rolelease.DaemonNotice{Topic: item.Topic, Summary: item.PayloadSummary, Payload: item.Payload, DedupeKey: item.DedupeKey}
+		}
+		if lookup.Join.Case == rolelease.JoinBound {
+			scope, err := (rolelease.ReadCaller{Projects: allowed}).Scope()
+			if err != nil {
+				return pending(), nil
+			}
+			if !scope.Sees(request.Project) {
+				return refused(request.PublicationID, rolelease.ReasonForbiddenCaller), nil
+			}
+			answer, err := e.sendJoined(ctx, started, caller, send, lookup)
+			if admissionRaced(err) || errors.Is(err, rolelease.ErrConditionFailed) {
+				continue
+			}
+			if err != nil {
+				return pending(), nil
+			}
+			return answer, nil
+		}
 		in := rolelease.SendAdmissionInput{Sender: identity.Sender, Project: request.Project, SourceSession: item.SourceSession, Mode: rolelease.SendMode(request.DeliveryMode), Authority: rolelease.AuthorityMoving}
 		switch record.Mutation() {
 		case rolelease.MutationNoLease:
@@ -237,14 +264,6 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		}
 		if decision.Choice == rolelease.ChooseUnavailable {
 			return pending(), nil
-		}
-		origin, err := native.RoleSendSubject(caller.Outer.Kind, caller.Outer.Identity, caller.Outer.ContextID)
-		if err != nil {
-			return native.RoleSendAnswer{}, &RequestError{Status: 400, Message: err.Error()}
-		}
-		send := rolelease.CanonicalSend{PublicationID: request.PublicationID, OriginSubject: origin, StatedSender: stated, SenderKind: decision.Caller.Kind, Route: decision.Route, Caller: &decision.Caller, Role: role, Project: request.Project, Envelope: request.Envelope, CreatedAt: now}
-		if send.SenderKind == rolelease.CallerDaemon {
-			send.Notice = &rolelease.DaemonNotice{Topic: item.Topic, Summary: item.PayloadSummary, Payload: item.Payload, DedupeKey: item.DedupeKey}
 		}
 		if mismatch && (decision.Choice != rolelease.ChooseRefusal || decision.Answer == nil || decision.Answer.Reason != rolelease.ReasonForbiddenCaller) {
 			decision.Choice = rolelease.ChooseRefusal
@@ -320,36 +339,47 @@ func admissionRaced(err error) bool {
 		errors.Is(err, rolelease.ErrRoleLeased) || errors.Is(err, rolelease.ErrConflictingPreparation)
 }
 
-// joinKeepAgain takes the keep-again join of a send that lookup shows new. Only an ordinary join
-// admits the send: the core has no write that gives a record the copy, deadline and outcome of the
-// group that a bound join names, and a copy of its own would deliver the imported message twice.
-func (e *Engine) joinKeepAgain(ctx context.Context, lookup rolelease.SendLookup, verified rolelease.VerifiedSender, role string, item contracts.Envelope) (rolelease.SendLookup, error) {
-	caller, _, _ := rolelease.SendingCallerOf(verified)
-	return rolelease.JoinKeepAgain(ctx, e.cfg.Store, lookup, rolelease.KeepAgainSend{
-		Caller: rolelease.SendingCaller{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session}, Role: role,
+func (e *Engine) joinKeepAgain(ctx context.Context, lookup rolelease.SendLookup, caller rolelease.SendingCaller, role string, item contracts.Envelope) (rolelease.SendLookup, error) {
+	lookup, err := rolelease.JoinKeepAgain(ctx, e.cfg.Store, lookup, rolelease.KeepAgainSend{
+		Caller: caller, Role: role,
 		Source: item.Source, EventID: item.EventID, SourceEventID: item.SourceEventID, IssuedAt: item.IssuedAt,
 		Payload: item.Payload, Summary: item.PayloadSummary, DedupeKey: item.DedupeKey,
 	})
+	if err != nil {
+		return rolelease.SendLookup{}, err
+	}
+	lookup.Owner.Notice = e.lossNotice(ctx, lookup.Owner)
+	return lookup, nil
 }
 
-// lossNotice returns the stored sender notice of a loss that a recovery decided and record still
-// owes: the one under the decision's nonce, or else one that states the send's own copy, which an
-// earlier recovery can have sent under another nonce. A failed read is nil as a missing notice is,
-// so the retry stays unavailable.
-func (e *Engine) lossNotice(ctx context.Context, record rolelease.SendRecord) *rolelease.SentNotice {
-	d := record.Decision
-	if d == nil || !d.Owed || d.Origin != rolelease.LossRecovery || record.Unaddressed() {
+func (e *Engine) sendJoined(ctx context.Context, started generation.Result, caller Caller, send rolelease.CanonicalSend, lookup rolelease.SendLookup) (native.RoleSendAnswer, error) {
+	decision, err := rolelease.AdmitJoined(send, lookup, send.CreatedAt)
+	if err != nil {
+		return native.RoleSendAnswer{}, err
+	}
+	if decision.Step == rolelease.RetryAnswer {
+		return retryAnswer(send.PublicationID, decision), nil
+	}
+	if err := e.apply(ctx, started, *decision.Write); err != nil {
+		return native.RoleSendAnswer{}, err
+	}
+	return e.answer(ctx, started, caller, lookup.Key, send.PublicationID)
+}
+
+func (e *Engine) lossNotice(ctx context.Context, owner rolelease.OwnerRead) *rolelease.SentNotice {
+	record := owner.OwedLoss()
+	if record == nil {
 		return nil
 	}
-	subject, err := pendingNoticeSubject(record)
+	subject, err := pendingNoticeSubject(*record)
 	if err != nil {
 		return nil
 	}
-	digest, err := rolelease.RecordDigest(record)
+	digest, err := rolelease.RecordDigest(*record)
 	if err != nil {
 		return nil
 	}
-	exact, original := rolelease.NoticeMsgID(record.PublicationID, d.Nonce), record.OriginalCopy()
+	exact, original := rolelease.NoticeMsgID(record.PublicationID, record.Decision.Nonce), record.OriginalCopy()
 	var told *rolelease.SentNotice
 	_, _, err = pendingFind(ctx, e.cfg.Notifications, subject, func(c rolelease.MailboxCopy) (bool, error) {
 		sent, ok := generation.SentNotice(c)
@@ -384,15 +414,21 @@ func (e *Engine) answer(ctx context.Context, started generation.Result, caller C
 		if err != nil {
 			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 		}
-		retry := rolelease.SendRetry{Projects: allowed, Waiting: waiting, LegacyRoleRoute: e.cfg.LegacyRoleRoute, Notice: e.lossNotice(ctx, record)}
-		if record.StagedBy != "" {
-			leaseRecord, leaseErr := rolelease.ReadRoleRecord(ctx, e.cfg.Store, started.Copy.Body.Generation, record.Role)
-			if leaseErr != nil {
-				return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
-			}
-			retry.Lease = leaseRecord
+		lease, err := rolelease.ReadRoleRecord(ctx, e.cfg.Store, started.Copy.Body.Generation, record.Role)
+		if err != nil {
+			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 		}
-		decision, err := rolelease.AnswerSendRetry(key, read, retry, e.cfg.Clock.Now())
+		owner, err := rolelease.ReadOwner(ctx, e.cfg.Store, lease, key, read)
+		if errors.Is(err, rolelease.ErrReadBehind) {
+			continue
+		}
+		if err != nil {
+			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
+		}
+		owner.Notice = e.lossNotice(ctx, owner)
+		decision, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{
+			Projects: allowed, Waiting: waiting, LegacyRoleRoute: e.cfg.LegacyRoleRoute, Lease: lease, Owner: owner,
+		}, e.cfg.Clock.Now())
 		if err != nil {
 			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 		}
@@ -421,31 +457,33 @@ func (e *Engine) answer(ctx context.Context, started generation.Result, caller C
 		case rolelease.RetryComplete:
 			waiting = e.completeCanonical(ctx, started, key, read, record)
 		case rolelease.RetryAnswer:
-			answer := native.RoleSendAnswer{PublicationID: id, Outcome: string(decision.Answer.Outcome), Reason: decision.Answer.Reason, RetryAfterMS: decision.Answer.RetryAfterMS}
-			if answer.Outcome == "stored" || answer.Outcome == "delivered" {
-				if record.Copy == nil {
-					return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
-				}
-				answer.Sequence = record.Copy.Sequence
-			}
-			if h := decision.Answer.Holder; h != nil {
-				state := string(h.State)
-				if h.State == rolelease.HolderStopped {
-					state = string(native.HolderGone)
-				}
-				answer.Holder = &native.RoleSendHolder{
-					Session:          h.Session,
-					Process:          h.Process,
-					HolderGeneration: h.Pair.Generation,
-					HolderEpoch:      h.Pair.Count,
-					HolderState:      state,
-				}
-			}
-			if err := e.right(ctx, started, read.Revision); err != nil {
+			if err := e.right(ctx, started, max(read.Revision, owner.Read.Revision)); err != nil {
 				return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 			}
-			return answer, nil
+			return retryAnswer(id, decision), nil
 		}
 	}
 	return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
+}
+
+func retryAnswer(id string, decision rolelease.RetryDecision) native.RoleSendAnswer {
+	a := decision.Answer
+	answer := native.RoleSendAnswer{PublicationID: id, Outcome: string(a.Outcome), Reason: a.Reason, RetryAfterMS: a.RetryAfterMS}
+	if decision.Copy != nil {
+		answer.Sequence = decision.Copy.Sequence
+	}
+	if h := a.Holder; h != nil {
+		state := string(h.State)
+		if h.State == rolelease.HolderStopped {
+			state = string(native.HolderGone)
+		}
+		answer.Holder = &native.RoleSendHolder{
+			Session:          h.Session,
+			Process:          h.Process,
+			HolderGeneration: h.Pair.Generation,
+			HolderEpoch:      h.Pair.Count,
+			HolderState:      state,
+		}
+	}
+	return answer
 }

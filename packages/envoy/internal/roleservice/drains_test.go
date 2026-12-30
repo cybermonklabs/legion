@@ -67,7 +67,7 @@ func (m pendingTestMailbox) Get(ctx context.Context, sequence uint64) (rolelease
 
 func pendingTestLease(t *testing.T, r *engineRig) rolelease.Lease {
 	t.Helper()
-	key, err := rolelease.LeaseKey(1, testRole)
+	key, err := rolelease.LeaseKey(r.gen.state.Copy.Body.Generation, testRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,11 @@ func pendingTestExpiry(t *testing.T, r *engineRig, read rolelease.LeaseRead, cop
 		if decision.Outcome != rolelease.ExpiryScan {
 			return decision
 		}
-		if scan, err = rolelease.ScanPrefix(t.Context(), r.mail, decision.Scan, scanPage); err != nil {
+		lease, err := read.Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scan, err = rolelease.ScanPrefix(t.Context(), r.store, lease, r.mail, decision.Scan, scanPage); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,6 +222,116 @@ func pendingTestEvidence(t *testing.T, r *engineRig) ([]rolelease.MailboxCopy, [
 		}
 	}
 	return letters, notices
+}
+
+func pendingTestRecover(t *testing.T, r *engineRig) []rolelease.RecoveryAction {
+	t.Helper()
+	from, leaseStream := r.gen.state.Copy.Body.Generation, strings.Repeat("e", 32)
+	completeKey, err := rolelease.CompleteKey(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: from, StreamID: leaseStream, MailboxStreamID: testStream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store.Put(completeKey, value)
+	complete, err := r.store.Get(t.Context(), completeKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := r.mail.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := rolelease.GenerationCopy{Body: rolelease.GenerationBody{
+		Generation: from + 1, RecoveryID: "mailbox-recovery", State: rolelease.GenerationMoving, From: &from,
+	}, Token: "version-two"}
+	basis, err := rolelease.CaptureRecovery(copy, info, rolelease.RecoveryEvidence{
+		Complete: rolelease.KeyRead{Entry: complete, Found: true}, LeaseStreamID: leaseStream, MailboxRecord: info.StreamID,
+	}, r.clock.now)
+	if err != nil || basis.Lossy {
+		t.Fatalf("recovery basis=%+v err=%v", basis, err)
+	}
+	stamp, err := rolelease.EncodeStamp(rolelease.MovingStamp(from+1, copy.Token, rolelease.StreamIdentities{Lease: leaseStream, Mailbox: info.StreamID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store.Put(rolelease.StampKey, stamp)
+	keys, err := r.store.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := rolelease.MoveCopy(copy, keys.LastSequence, keys, basis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan, err = rolelease.ReconcileCopy(plan, basis, r.mail.Stored()); err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range plan.Batches {
+		if _, err := r.store.Apply(t.Context(), batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinned, err := r.store.Get(t.Context(), rolelease.StampKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := rolelease.PinRecovery(basis, rolelease.KeyRead{Entry: pinned, Found: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actions []rolelease.RecoveryAction
+	for {
+		keys, err := r.store.List(t.Context(), rolelease.RecoveryFilters(basis.Generation, testRole)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := r.e.leaseRead(t.Context(), basis.Generation, testRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := r.mail.Info(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadLetters, notices := pendingTestEvidence(t, r)
+		step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
+			Basis: basis, Role: testRole, Pin: pin, Lease: lease, Keys: keys,
+			Mailbox: rolelease.StreamPosition{StreamID: info.StreamID, Sequence: info.LastSequence}, Copies: r.mail.Stored(),
+			DeadLetters: deadLetters, Notices: notices, Read: true, Activation: strings.Repeat("a", 32), Now: r.clock.now,
+		})
+		if err != nil {
+			t.Fatalf("recovery after %v: %v", actions, err)
+		}
+		actions = append(actions, step.Action)
+		switch {
+		case step.Action == rolelease.RecoverReady:
+			copy.Body.State = rolelease.GenerationServing
+			r.gen.state.Copy = copy
+			return actions
+		case step.Publish != nil:
+			publish, err := rolelease.BindRoleGapPredecessor(*step.Publish, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.mail.NextStoredAt(r.clock.now)
+			if _, err := r.mail.Publish(t.Context(), publish); err != nil {
+				t.Fatal(err)
+			}
+		case step.Write != nil:
+			applied, err := r.store.Apply(t.Context(), *step.Write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pin, err = pin.Advance(*step.Write, applied); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("recovery asks for %s after %v", step.Action, actions)
+		}
+	}
 }
 
 func pendingTestDecision(slot rolelease.PendingSlot) *rolelease.SendDecision {
@@ -1340,50 +1454,9 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 				if _, err := r.mail.Publish(t.Context(), rolelease.NewPublish(rolelease.WriteExpiryMarker, "notifications.agent.ses_other", "another-copy", nil, []byte(`{"other":true}`))); err != nil {
 					t.Fatal(err)
 				}
-				info, err := r.mail.Info(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				basis, err := rolelease.CaptureRecovery(1, info, true, r.clock.now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				lease := pendingTestLease(t, r)
-				state := lease.Active.Projects["INFRA"]
-				state.StreamID = newStream
-				lease.Active.Projects["INFRA"] = state
-				putEngineLease(t, r, lease)
-				for _, action := range []rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot, rolelease.RecoverReady} {
-					read, err := r.e.leaseRead(t.Context(), 1, testRole)
-					if err != nil {
-						t.Fatal(err)
-					}
-					keys, err := r.store.List(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					deadLetters, notices := pendingTestEvidence(t, r)
-					step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
-						Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), DeadLetters: deadLetters, Notices: notices, Read: true,
-					})
-					if err != nil || step.Action != action {
-						t.Fatalf("recovery action=%s want=%s err=%v", step.Action, action, err)
-					}
-					if step.Publish != nil {
-						publish, err := rolelease.BindRoleGapPredecessor(*step.Publish, 0)
-						if err != nil {
-							t.Fatal(err)
-						}
-						r.mail.NextStoredAt(r.clock.now)
-						if _, err := r.mail.Publish(t.Context(), publish); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if step.Write != nil {
-						if _, err := r.store.Apply(t.Context(), *step.Write); err != nil {
-							t.Fatal(err)
-						}
-					}
+				actions := pendingTestRecover(t, r)
+				if want := []rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot, rolelease.RecoverReady}; !slices.Equal(actions, want) {
+					t.Fatalf("recovery actions=%v want=%v", actions, want)
 				}
 				evidence := pendingTestLease(t, r).Active.Projects["INFRA"].Pending.Refusal
 				want := refusal
@@ -1531,73 +1604,13 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 			}
 			newStream := strings.Repeat("f", 32)
 			r.mail.Restore(r.mail.Cut(), newStream)
-			info, err := r.mail.Info(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			basis, err := rolelease.CaptureRecovery(2, info, true, r.clock.now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			keys, err := r.store.List(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			from := uint64(1)
-			moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{
-				Generation: 2, RecoveryID: "mailbox-recovery", State: rolelease.GenerationMoving, From: &from,
-			}, Token: "version-two"}
-			plan, err := rolelease.MoveCopy(moving, keys.LastSequence, keys, basis)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan, err = rolelease.ReconcileCopy(plan, basis, r.mail.Stored())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, batch := range plan.Batches {
-				if _, err := r.store.Apply(t.Context(), batch); err != nil {
-					t.Fatal(err)
-				}
-			}
-			actions := []rolelease.RecoveryAction{rolelease.RecoverReady}
+			want := []rolelease.RecoveryAction{rolelease.RecoverReady}
 			if tc.originalMissing {
-				actions = []rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot, rolelease.RecoverReady}
+				want = []rolelease.RecoveryAction{rolelease.RecoverEvidence, rolelease.RecoverEvidenceSlot, rolelease.RecoverReady}
 			}
-			for _, action := range actions {
-				read, err := r.e.leaseRead(t.Context(), 2, testRole)
-				if err != nil {
-					t.Fatal(err)
-				}
-				keys, err := r.store.List(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				deadLetters, notices := pendingTestEvidence(t, r)
-				step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
-					Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), DeadLetters: deadLetters, Notices: notices, Read: true,
-				})
-				if err != nil || step.Action != action {
-					t.Fatalf("recovery action=%s want=%s err=%v", step.Action, action, err)
-				}
-				if step.Publish != nil {
-					publish, err := rolelease.BindRoleGapPredecessor(*step.Publish, 0)
-					if err != nil {
-						t.Fatal(err)
-					}
-					r.mail.NextStoredAt(r.clock.now)
-					if _, err := r.mail.Publish(t.Context(), publish); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if step.Write != nil {
-					if _, err := r.store.Apply(t.Context(), *step.Write); err != nil {
-						t.Fatal(err)
-					}
-				}
+			if actions := pendingTestRecover(t, r); !slices.Equal(actions, want) {
+				t.Fatalf("recovery actions=%v want=%v", actions, want)
 			}
-			moving.Body.State = rolelease.GenerationServing
-			r.gen.state.Copy = moving
 			keyInfo, err := rolelease.ParseKey(key)
 			if err != nil {
 				t.Fatal(err)
@@ -1654,7 +1667,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 			if tc.originalMissing {
 				wantCopy = &rolelease.StoredCopy{StreamID: newStream, Sequence: marker.Sequence, StoredAt: marker.StoredAt}
 			}
-			if before.State != rolelease.SendStored || !before.ReadUnknown || !reflect.DeepEqual(before.Copy, wantCopy) {
+			if before.State != rolelease.SendStored || before.ReadUnknown || !reflect.DeepEqual(before.Copy, wantCopy) {
 				t.Fatalf("recovered admission=%+v want copy=%+v", before, wantCopy)
 			}
 			mailBefore := r.mail.Stored()
@@ -1810,6 +1823,43 @@ func TestPendingDrainFullMailboxKeepsMarkerAheadOfNotice(t *testing.T) {
 	pendingTestComplete(t, r, false, original)
 }
 
+func pendingTestImport(t *testing.T, r *engineRig, key string, record rolelease.SendRecord) rolelease.SendRecord {
+	t.Helper()
+	decision := rolelease.ImportDecision{
+		OriginSubject: record.OriginSubject,
+		Anchor:        rolelease.ImportAnchor{StreamID: testStream, Sequence: 9, StoredAt: r.clock.now.Add(-time.Hour)},
+	}
+	publish, err := decision.Copy(record, strings.Repeat("a", 32), testStream, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := r.mail.Publish(t.Context(), publish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := r.mail.Get(t.Context(), ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := record
+	accepted.Anchor = &decision.Anchor
+	if decision.Group.Target, err = rolelease.VerifyRoleCopy(accepted, ack, copy); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := decision.ImportedRecord(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := rolelease.IndexWrite(key, imported, decision.Group.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.Apply(t.Context(), index); err != nil {
+		t.Fatal(err)
+	}
+	return imported
+}
+
 func TestPendingDrainRoutesRetainedSourceWithoutWholeEnvelope(t *testing.T) {
 	for _, imported := range []bool{false, true} {
 		t.Run(fmt.Sprintf("imported=%t", imported), func(t *testing.T) {
@@ -1825,13 +1875,13 @@ func TestPendingDrainRoutesRetainedSourceWithoutWholeEnvelope(t *testing.T) {
 				SenderKind: rolelease.CallerOperator, Route: rolelease.RouteDirect, Caller: &caller, Role: testRole, Project: "INFRA",
 				Envelope: r.request.Envelope, CreatedAt: r.clock.now,
 			}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+			r.mail.NextStoredAt(r.clock.now)
 			if imported {
 				key, err = rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.ImportedKeyHash(record.PublicationID)})
 				if err != nil {
 					t.Fatal(err)
 				}
-				record.Caller = nil
-				record.Anchor = &rolelease.ImportAnchor{StreamID: testStream, Sequence: 9, StoredAt: r.clock.now.Add(-time.Hour)}
+				record = pendingTestImport(t, r, key, record)
 			}
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
 			if err != nil {
@@ -1839,9 +1889,10 @@ func TestPendingDrainRoutesRetainedSourceWithoutWholeEnvelope(t *testing.T) {
 			}
 			r.store.Put(key, value)
 			entry, _ := r.store.Peek(key)
-			r.mail.NextStoredAt(r.clock.now)
-			if condition := r.e.completeCanonical(t.Context(), r.gen.state, key, entry, record); condition != "" {
-				t.Fatalf("complete retained-source record=%s", condition)
+			if !imported {
+				if condition := r.e.completeCanonical(t.Context(), r.gen.state, key, entry, record); condition != "" {
+					t.Fatalf("complete retained-source record=%s", condition)
+				}
 			}
 			entry, _ = r.store.Peek(key)
 			record, err = admission(entry)

@@ -45,6 +45,7 @@ go_test(
         "drains_nats_test.go",
         "drains_test.go",
         "engine_test.go",
+        "joined_send_nats_test.go",
         "legacy_lifecycle_test.go",
         "marks_reconcile_nats_test.go",
         "marks_reconcile_test.go",
@@ -59,6 +60,7 @@ go_test(
         "retry_test.go",
         "retry_uncertain_test.go",
         "send_boundaries_test.go",
+        "silent_leader_nats_test.go",
     ],
     embed = [":roleservice"],
     deps = [

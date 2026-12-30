@@ -270,7 +270,7 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 	}
 	identity := rolelease.SendIdentity{
 		Sender:        rolelease.VerifiedSender{Caller: rolelease.VerifiedCaller{Kind: rolelease.CallerSession, Identity: session, Session: session}},
-		PublicationID: publication, StatedSender: session,
+		PublicationID: publication, StatedSender: session, At: time.Now(),
 	}
 	role, found, err := admissionRole(ctx, leases, stamp.Generation, session, publication)
 	if err != nil {
@@ -295,7 +295,7 @@ func readAdmission(ctx context.Context, conn *nats.Conn, session, publication st
 	case err != nil:
 		return shownAdmission{}, err
 	case lookup.Step == rolelease.LookupNew:
-		return shownAdmission{}, fmt.Errorf("generation %d and the generations it was copied from hold no admission of this session and publication", stamp.Generation)
+		return shownAdmission{}, fmt.Errorf("no retry is answered from the admission of this session and publication: it lies in a generation before %d and has no first answer within %s, or it was purged during the read", stamp.Generation, rolelease.AnswerWindow)
 	case lookup.Step != rolelease.LookupOwn:
 		return shownAdmission{}, errors.New("only an imported record holds this publication, and nothing in the store shows that the session's projects reach it")
 	}
