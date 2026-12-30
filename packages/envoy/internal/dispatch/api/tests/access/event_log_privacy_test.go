@@ -229,17 +229,24 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 	}
 }
 
-func completeSessionHistory(t *testing.T, database *store.Store) {
+func keyRowsAsTheyAreWritten(t *testing.T, database *store.Store) {
 	t.Helper()
+	endSessionFill(t, database)
 	apitest.SeedExec(t, database, "a complete record of who used each session", `insert into session_history_complete (complete_from) values ('-infinity')`)
+	var tables []string
+	for name, class := range store.RowSecurityClasses {
+		if class.Writer {
+			tables = append(tables, name)
+		}
+	}
+	apitest.SeedExec(t, database, "the begun fill of each table of written rows", `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, tables)
 }
 
 func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
-	endSessionFill(t, rig.Database)
-	completeSessionHistory(t, rig.Database)
+	keyRowsAsTheyAreWritten(t, rig.Database)
 	const recipient = "event-party-recipient"
 	const words = "An unplaced conversation's party-owned words."
 	apitest.SeedExec(t, rig.Database, "an unplaced shared recipient", `insert into agent_sessions (id, person) values ($1, null)`, recipient)
@@ -286,8 +293,7 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
-	endSessionFill(t, rig.Database)
-	completeSessionHistory(t, rig.Database)
+	keyRowsAsTheyAreWritten(t, rig.Database)
 	const othersAgent = "agent-of-another-person"
 	apitest.SeedExec(t, rig.Database, "the other person's agent", `insert into agent_sessions (id, person) values ($1, 'erin')`, othersAgent)
 	apitest.SeedExec(t, rig.Database, "for whom the other agent acts", `insert into session_owners (session_id, login) values ($1, 'erin')`, othersAgent)

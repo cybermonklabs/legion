@@ -12,15 +12,18 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestAnEventNamesOnlyWhatItsReaderSees stores one event for each thing that an event of a visible issue or project can name and
 // that its reader does not see. The reader gets each event in the log without the name, and with the words beside it. The control
 // reader gets the same event with the name: the person outside while every project is public, and for a limited member the full
-// member.
+// member. The page of events is also judged as it stands before the answer is written, since the writer of a list answer leaves
+// hidden agents and posts out too, and the socket has no such writer.
 func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	const outside, limited = "bob", "dave"
@@ -111,8 +114,27 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 			store("project.updated", map[string]any{"kind": "user", "id": strangerOfTheProject}, map[string]any{"key": apitest.BrokerTestProject, "name": words}, apitest.BrokerTestProject)},
 	}
 
+	const page = "the page before its answer"
 	log := func(route, login string) map[int64]string {
 		t.Helper()
+		if route == page {
+			request := testserver.WithAdmittedCaller(t, rig.Served, apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/events/log", nil, "", ""), login))
+			reader := rig.Served.RequestReader(request)
+			ctx := core.WithRequestViewer(api.ServerRequestContextForTest(rig.Served, request.Context()), reader)
+			events, err := api.ServerReadEventsAfterIDForTest(rig.Served, ctx, reader, after, apitest.EventHead(t, rig.Database), core.MaxEventReplayForTest)
+			if err != nil {
+				t.Fatalf("read the page of %s: %v", login, err)
+			}
+			served := make(map[int64]string, len(events))
+			for _, event := range events {
+				encoded, err := json.Marshal(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				served[event.ID] = string(encoded)
+			}
+			return served
+		}
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, fmt.Sprintf("%s?after=%d&limit=1000", route, after), nil, login)
 		apitest.RequireTaken(t, "read "+route+" as "+login, response, http.StatusOK)
 		var rows []json.RawMessage
@@ -141,7 +163,7 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 			t.Errorf("%s for %s, %s: want the event with its words, and the name %q in it: %t; got %s", route, login, event.name, event.named, names, row)
 		}
 	}
-	routes := []string{"/api/v1/events/log", "/api/v2/events"}
+	routes := []string{"/api/v1/events/log", "/api/v2/events", page}
 	testserver.SettleServed(t, rig.Served)
 	for _, route := range routes {
 		served := log(route, outside)
