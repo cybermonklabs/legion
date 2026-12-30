@@ -565,6 +565,10 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7":
+		window, answer = false, `{"id":7,"number":7,"title":"ACME-1: Window test","body":"Dispatch: ACME-1","state":"open","user":{"login":"octocat"},"head":{"ref":"feature","sha":"`+windowOffHead+`","repo":{"id":1,"full_name":"`+windowOffRepo+`"}},"base":{"ref":"main","sha":"`+windowOffBase+`","repo":{"id":1,"full_name":"`+windowOffRepo+`"}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7/commits":
+		window, answer = false, `[]`
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
