@@ -256,7 +256,9 @@ func main() {
 	}
 	st, err := openStore(ctx, cfg)
 	fatal(err)
-	fatal(refuseDatabaseBeforePostgres17(ctx, st))
+	if len(cfg.ManagedPersonPods) > 0 {
+		fatal(refuseDatabaseBeforePostgres17(ctx, st))
+	}
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
