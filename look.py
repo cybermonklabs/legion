@@ -1,6 +1,6 @@
 """look.py take <port> <rows.json> <places.json> <out.jsonl> <state> | sum <out.jsonl>: the searches by words alone at a past time, one at a time, with the vectors of the replaced issue versions whole or narrowed."""
 import collections, hashlib, json, re, sys, urllib.parse as u, urllib.request as r
-if sys.argv[1] == 'take':
+if sys.argv[1] in ('take', 'pair'):
     port, rows, places, out, state = sys.argv[2], json.load(open(sys.argv[3])), json.load(open(sys.argv[4])), open(sys.argv[5], 'a'), sys.argv[6]; asked = []
     for row in rows:
         if row['kinds'] not in ('all', 'issue') and 'issue' not in row['kinds'].split(','): continue
@@ -11,6 +11,25 @@ if sys.argv[1] == 'take':
         for name in ('early', 'middle', 'recent'):
             for kind in ('', '&kind=issue'): asked.append((f"real words, {name}, {'issues alone' if kind else 'every kind'}", q, '/api/v1/search/results?keywords_only=true&limit=50&q=' + u.quote(q) + kind, places['times'][name]))
     if state == 'show': print(json.dumps(asked)); sys.exit(0)
+    if sys.argv[1] == 'pair':  # pair <port of the whole> <rows> <places> <out> <port of the narrowed>: each search of both in turns, and of the whole a second time, which shows the noise
+        took, total, unlike, mid = collections.defaultdict(lambda: collections.defaultdict(list)), {}, set(), lambda v: sorted(v)[len(v) // 2]
+        for turn in range(9):
+            for one in asked:
+                group, n, target, at = one; key = (group, n, at); names = ['whole', 'narrowed', 'whole again']; names = names[turn % 3:] + names[:turn % 3]; shas = set()
+                for name in names:
+                    with r.urlopen(f"http://127.0.0.1:{state if name == 'narrowed' else port}{target}&" + u.urlencode({'as_of': at}), timeout=60) as a: body, ms = a.read().decode(), float(a.headers['Z-Elapsed'])
+                    shas.add(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body)); total[key] = json.loads(body).get('total') or 0
+                    if turn: took[key][name].append(ms)
+                    out.write(json.dumps(dict(turn=turn, group=group, n=n, at=at, name=name, ms=ms, total=total[key])) + '\n')
+                if len(shas) > 1: unlike.add(key)
+        print(f'PAIR {len(took)} searches, 8 turns counted, {len(unlike)} answer otherwise once narrowed')
+        more = lambda k, name: mid(took[k][name]) - mid(took[k]['whole'])
+        for group in [g for g in dict.fromkeys(k[0] for k in took)] + ['']:
+            held = [k for k in took if k[0] == group or not group]; s = lambda name: sum(mid(took[k][name]) for k in held); print(f"PAIR {group or 'all'}, {len(held)} searches, texts found median {mid([total[k] for k in held])} most {max(total[k] for k in held)}: whole {s('whole'):.0f} ms, narrowed {s('narrowed'):.0f} ms ({100 * (s('narrowed') / s('whole') - 1):+.1f}%), whole again {s('whole again'):.0f} ms ({100 * (s('whole again') / s('whole') - 1):+.1f}%); slower narrowed in {sum(more(k, 'narrowed') > 0 for k in held)}, slower whole again in {sum(more(k, 'whole again') > 0 for k in held)}")
+        for name in ('narrowed', 'whole again'):
+            some = [(total[k], more(k, name)) for k in took if 'issues alone' in k[0]]; c = len(some); mx, my = sum(x for x, _ in some) / c, sum(y for _, y in some) / c; vx = sum((x - mx) ** 2 for x, _ in some); print(f"PAIR issues alone, {name}: {my:+.2f} ms on average, {1000 * sum((x - mx) * (y - my) for x, y in some) / vx if vx else 0:+.2f} ms for each 1,000 issues found")
+        for k in sorted(took, key=lambda k: -more(k, 'narrowed'))[:6]: print(f"PAIR most added: {k[0]}, {k[1]}: {more(k, 'narrowed'):+.1f} ms, whole again {more(k, 'whole again'):+.1f} ms, {total[k]} texts, whole {mid(took[k]['whole']):.0f} ms")
+        sys.exit(bool(unlike))
     bad = 0
     for turn in range(6):
         for group, n, target, at in asked:
