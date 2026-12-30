@@ -72,6 +72,7 @@ test("a later insert cannot stand in for a held deletion dependency", () => {
   const author = new Y.Doc();
   const writer = new Y.Doc();
   const editor = new Y.Doc();
+  const lagging = new Y.Doc();
   author.clientID = 1;
   writer.clientID = 2;
   try {
@@ -79,22 +80,36 @@ test("a later insert cannot stand in for a held deletion dependency", () => {
     const dependency = Y.encodeStateAsUpdate(author);
     Y.applyUpdate(writer, dependency);
     const before = Y.encodeStateVector(writer);
-    writer.transact(() => {
-      writer.getText("decision").delete(0, 8);
-      writer.getMap("witness").set("rewrite", true);
-    });
-    const update = Y.encodeStateAsUpdate(writer, before);
-    // V1 snapshot: delete client 1's clocks 0–7, and require clients 1 and 2 through clocks 8 and 1.
+    writer.getMap("witness").set("rewrite", true);
+    const inserted = Y.encodeStateAsUpdate(writer, before);
+    writer.getText("decision").delete(0, 8);
+    const deletion = Y.encodeStateAsUpdate(writer, Y.encodeStateVector(writer));
+    const update = Y.mergeUpdates([inserted, deletion]);
     const witness = Uint8Array.of(1, 1, 1, 0, 8, 2, 2, 1, 1, 8).toBase64();
-    Y.applyUpdate(editor, update);
-    expect(editor.getMap("witness").get("rewrite")).toBe(true);
-    expect(documentContainsSnapshot(editor, witness)).toBe(false);
+    Y.applyUpdate(lagging, update);
+    expect(lagging.getMap("witness").get("rewrite")).toBe(true);
+    expect(documentContainsSnapshot(lagging, witness)).toBe(false);
+    Y.applyUpdate(lagging, dependency);
+    expect(lagging.getText("decision").toString()).toBe("");
+    expect(documentContainsSnapshot(lagging, witness)).toBe(true);
+
     Y.applyUpdate(editor, dependency);
+    Y.applyUpdate(editor, inserted);
+    expect(Y.decodeStateVector(Y.encodeStateVector(editor))).toEqual(
+      new Map([
+        [1, 8],
+        [2, 1],
+      ])
+    );
+    expect(editor.getText("decision").toString()).toBe("obsolete");
+    expect(documentContainsSnapshot(editor, witness)).toBe(false);
+    Y.applyUpdate(editor, deletion);
     expect(editor.getText("decision").toString()).toBe("");
     expect(documentContainsSnapshot(editor, witness)).toBe(true);
     editor.getText("decision").insert(0, "newer wording");
     expect(documentContainsSnapshot(editor, witness)).toBe(true);
   } finally {
+    lagging.destroy();
     editor.destroy();
     writer.destroy();
     author.destroy();

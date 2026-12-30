@@ -368,7 +368,7 @@ export function AskBody({
             aria-busy={growing || undefined}
             aria-live="polite"
             data-ask-question=""
-            data-ask-wording="shown"
+            data-ask-wording={placement.saved ? "saved" : "shown"}
             ref={placement.ref}
           >
             <div className="flow-root">
@@ -382,11 +382,7 @@ export function AskBody({
           </div>,
           questionSlot
         );
-  const savedBlock = displayedAsk.rewrite?.block_receipt;
-  const savedQuestion =
-    savedBlock?.block_id === displayedAsk.block_id ? savedBlock?.saved : undefined;
-  const blockQuestion =
-    useBlockQuestion(inBlock || savedQuestion !== undefined ? {} : displayedAsk) ?? savedQuestion;
+  const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,

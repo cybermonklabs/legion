@@ -1,6 +1,6 @@
 /** @stack real */
 
-import type { AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
 import { createIssue, getArtifactText, resolveAsk } from "./api";
 import {
   askNow,
@@ -23,10 +23,11 @@ import {
   seedProject,
   seedSurface,
 } from "./ask-card";
-import { indexedBlockAsk } from "./editor";
+import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
+import { holdRequests } from "./held-press";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const PARAGRAPHS = [
@@ -175,6 +176,7 @@ interface Sample {
   readonly t: number;
   readonly options: number | null;
   readonly optionsHeight?: number;
+  readonly optionWords?: string;
   readonly rich?: boolean;
   readonly answer: number | null;
   readonly scrollY: number;
@@ -253,6 +255,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           height: box === undefined ? null : tenths(box.height),
           holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
+          optionWords: options?.textContent ?? "",
           options: topOf(options),
           optionsHeight:
             options === undefined ? undefined : tenths(options.getBoundingClientRect().height),
@@ -332,11 +335,11 @@ function largestMove(
   return largest;
 }
 
-function gapMove(samples: readonly Sample[], index: number): number {
+function gapMove(samples: readonly Sample[], index: number, measure: "options" | "answer"): number {
   const gap = (sample: Sample | undefined): number | null =>
-    sample === undefined || sample.options === null || sample.question === null
+    sample === undefined || sample[measure] === null || sample.question === null
       ? null
-      : sample.options - sample.question + sample.scrollY + (sample.pane ?? 0);
+      : sample[measure] - sample.question + sample.scrollY + (sample.pane ?? 0);
   const from = gap(samples[index - 1]);
   const to = gap(samples[index]);
   return from === null || to === null ? 0 : Math.round((to - from) * 10) / 10;
@@ -405,10 +408,7 @@ function heightChanges(samples: readonly Sample[], last: number): HeightChange[]
   };
   for (let index = 1; index <= last; index += 1) {
     const [move] = movesInto(samples, index, ["height"]);
-    const retargeted = [index, index - 1].some(
-      (at) => at >= 1 && samples[at]?.content !== samples[at - 1]?.content
-    );
-    if (retargeted) close();
+    if (samples[index]?.content !== samples[index - 1]?.content) close();
     if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
     else close();
   }
@@ -422,12 +422,72 @@ function easesOut(steps: readonly number[]): boolean {
   );
 }
 
-test("the ease check refuses a change whose steps grow", () => {
-  expect(easesOut([8, 1, 16, 2])).toBe(false);
-  expect(easesOut([1, 16, 12, 8, 4])).toBe(false);
-  expect(easesOut([16, 12, 8, 4, 1])).toBe(true);
-  expect(easesOut([7, 6, 4, 2, 1])).toBe(true);
+test("the ease check rejects growth after the first changed natural-height frame", () => {
+  const expected: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
+  const frames = (heights: readonly number[], retargeted: boolean) =>
+    drawnSamples(0).map((sample, index) => ({
+      ...sample,
+      content: retargeted && index >= 122 ? 270 : 300,
+      height: heights[Math.max(0, index - 120)] ?? heights.at(-1) ?? 300,
+    }));
+  expect(() => expectNoJump(frames([300, 292, 286, 282, 280], true), 500, expected)).not.toThrow();
+  expect(() => expectNoJump(frames([300, 292, 291, 275, 273], false), 500, expected)).toThrow(
+    /never grow/
+  );
+  expect(() => expectNoJump(frames([300, 292, 291, 275, 273, 272], true), 500, expected)).toThrow(
+    /never grow/
+  );
 });
+
+test("the reduced-motion check catches later movement of Answer alone", () => {
+  const expected: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: true };
+  const still = drawnSamples(0).map((sample) => ({ ...sample, height: 300, reduced: true }));
+  expect(() => expectNoJump(still, 500, expected)).not.toThrow();
+  const shifted = still.map((sample, index) =>
+    index < 161 ? sample : { ...sample, answer: (sample.answer ?? 0) + 5 }
+  );
+  expect(largestMove(shifted, 161, 161, ALL)).toMatchObject({ measure: "answer", px: 5 });
+  expect(() => expectNoJump(shifted, 500, expected)).toThrow(/below the question/);
+});
+
+async function holdDraftAt(page: Page, askId: string, marker: string): Promise<void> {
+  await page.addInitScript(
+    ({ id, through }) => {
+      const networkFetch = window.fetch.bind(window);
+      window.fetch = async (...request) => {
+        const response = await networkFetch(...request);
+        if (
+          response.body === null ||
+          new URL(response.url, location.href).pathname !== `/api/v1/asks/${id}/rewrites/stream`
+        ) {
+          return response;
+        }
+        let pending = "";
+        let shown = false;
+        const stream = response.body
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(
+            new TransformStream<string, string>({
+              transform(chunk, controller) {
+                const events = (pending + chunk).split("\n\n");
+                pending = events.pop() ?? "";
+                for (const event of events) {
+                  if (event.startsWith("event: draft\n")) {
+                    if (shown) continue;
+                    shown = event.includes(through);
+                  }
+                  controller.enqueue(`${event}\n\n`);
+                }
+              },
+            })
+          )
+          .pipeThrough(new TextEncoderStream());
+        return new Response(stream, { headers: response.headers, status: response.status });
+      };
+    },
+    { id: askId, through: marker }
+  );
+}
 
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
@@ -486,6 +546,35 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
   ).toStrictEqual([]);
 }
 
+function expectReducedReflow(
+  samples: readonly Sample[],
+  ended: number,
+  last: number,
+  replaced: number,
+  movesOnce = false
+): void {
+  const moved: number[] = [];
+  for (let index = ended; index <= last; index += 1) {
+    const options = gapMove(samples, index, "options");
+    const answer = gapMove(samples, index, "answer");
+    if (Math.abs(options) <= STILL_PX && Math.abs(answer) <= STILL_PX) continue;
+    moved.push(index);
+    test.info().annotations.push({
+      description: `frame ${index}, Options ${options} px, Answer ${answer} px`,
+      type: "move below the question",
+    });
+  }
+  expect(
+    moved.filter((index) => index !== replaced),
+    `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
+  ).toStrictEqual([]);
+  if (movesOnce) {
+    expect(moved, "what is below the question moves once in the saved frame").toStrictEqual([
+      replaced,
+    ]);
+  }
+}
+
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
   expectMeasured(samples, last);
   expect(
@@ -513,8 +602,14 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     Math.abs(first.px),
     `the frame of the first draft words moves ${first.measure} by ${first.px} px`
   ).toBeLessThanOrEqual(STILL_PX);
+  const receiptPaint =
+    expected.inBlock && expected.reduced
+      ? samples.findIndex((sample, index) => index >= ended && sample.wording === "saved")
+      : -1;
   const replaced = expected.inBlock
-    ? handBackAt(samples, firstWords)
+    ? receiptPaint >= 0
+      ? receiptPaint
+      : handBackAt(samples, firstWords)
     : savedWordingAt(samples, firstWords);
   expect(replaced).toBeLessThan(last);
   expect(samples[replaced]?.visible, "the saved question is drawn at hand-back").not.toBe("");
@@ -538,30 +633,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
         1
       );
     }
-    const moved = samples
-      .map((_, index) => index)
-      .filter(
-        (index) => index >= ended && index <= last && Math.abs(gapMove(samples, index)) > STILL_PX
-      );
-    test.info().annotations.push({
-      description: moved
-        .map(
-          (index) =>
-            `${gapMove(samples, index)} px at ${Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0))} ms`
-        )
-        .join(", "),
-      type: "frames that move what is below the question",
-    });
-    expect(
-      moved.filter((index) => index !== replaced),
-      `from the end, what is below the question moves in the frames ${moved.join(", ")}, and the saved wording is drawn in frame ${replaced}`
-    ).toStrictEqual([]);
-    if (expected.movesOnce) {
-      expect(
-        moved,
-        `a saved wording shorter than the draft moves what is below once, in frame ${replaced}`
-      ).toStrictEqual([replaced]);
-    }
+    expectReducedReflow(samples, ended, last, replaced, expected.movesOnce);
   } else {
     const replace = noted(
       "move in the frame of the saved wording",
@@ -994,7 +1066,8 @@ for (const scenario of [
     const before = await askNow(seeded.askId);
     const [first, second] = before.options ?? [];
     if (first === undefined || second === undefined) throw new Error("the question has no options");
-    const shorter = `${FIRST_LINE}\n${MARKER}, check the mirror.\n${details}\n${REF_LINE}\n${PICTURE_LINE}\n${FAILED_PICTURE}`;
+    const savedWords = "The mirror must match the current export.";
+    const shorter = `${FIRST_LINE}\n${MARKER}, check the mirror. ${savedWords}\n${details}\n${REF_LINE}\n${PICTURE_LINE}\n${FAILED_PICTURE}`;
     const long = `${second.description ?? ""}${LONGER.repeat(4)}`;
     const saved = optionsOnly
       ? await recordedBody(seeded.askId)
@@ -1022,6 +1095,8 @@ for (const scenario of [
             await route.continue().catch(() => undefined);
           }
         );
+      } else {
+        await holdDraftAt(page, seeded.askId, marker);
       }
       if (!switchMotion) await page.emulateMedia({ reducedMotion: "reduce" });
       const opened = await openPlace(page, "document page", seeded);
@@ -1031,6 +1106,9 @@ for (const scenario of [
         RUN_LINK
       );
       await expect(opened.question.locator("code")).toHaveText("flip-audit");
+      const answer = opened.card.locator("[data-ask-answer]");
+      await answer.fill("Keep these notes while the question is rewritten.");
+      const composer = await answer.elementHandle();
       await placeBeforePress(page, opened, "document page");
       await startSampler(page, opened, seeded.askId);
       editor.hold();
@@ -1067,32 +1145,50 @@ for (const scenario of [
         await expect(scope.locator("code")).toHaveText("flip-audit");
       };
       await assertRich(slot);
-      await page.keyboard.press("w");
-      await expect(badgeOf(opened.frame)).toHaveText("Original");
-      await expect(slot).toContainText(PARAGRAPHS[0]);
-      await assertRich(slot);
-      await page.keyboard.press("w");
-      await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
-      await expect(slot).toContainText(marker);
-      await assertRich(slot);
-      await expect(opened.question).toBeHidden();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            ({ optionsOnly, long, savedWords }) =>
+              window.__placeSamples?.some((sample) =>
+                optionsOnly
+                  ? sample.optionWords?.includes(long)
+                  : sample.visible.includes(savedWords)
+              ) ?? false,
+            { long, optionsOnly, savedWords }
+          )
+        )
+        .toBe(true);
+      expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
+      const heldFrames = (await samplesOf(page)).length;
       editor.release();
       await expect(slot).toHaveCount(0);
       await expect(opened.question).toContainText(marker);
       await assertRich(opened.question);
       await expect(opened.card.getByText(long)).toBeVisible();
+      expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
+      await expect(answer).toHaveValue("Keep these notes while the question is rewritten.");
 
+      await page.waitForTimeout(1_200);
       const samples = await samplesOf(page);
       const rewritten = samples.findIndex((sample) => sample.badge === "Rewritten");
       expect(rewritten).toBeGreaterThan(1);
-      const handedBack = handBackAt(samples, rewritten);
-      expectMeasured(samples, handedBack);
-      const waiting = samples.slice(rewritten, handedBack + 1);
+      const replaced = samples.findIndex((sample) =>
+        optionsOnly ? sample.optionWords?.includes(long) : sample.visible.includes(savedWords)
+      );
       expect(
-        waiting.map((sample, index) => (sample.rich ? -1 : index)).filter((index) => index >= 0)
-      ).toStrictEqual([]);
-      const after = samples[handedBack];
-      const preceding = samples[handedBack - 1];
+        replaced,
+        "the distinct saved wording first appears at settlement"
+      ).toBeGreaterThanOrEqual(rewritten);
+      expect(replaced, "the saved words are sampled while the room update is held").toBeLessThan(
+        heldFrames
+      );
+      const handedBack = handBackAt(samples, rewritten);
+      expect(handedBack).toBeGreaterThanOrEqual(heldFrames);
+      const last = lastIndexBy(samples, (samples[handedBack]?.t ?? 0) + 1_000);
+      expectMeasured(samples, last);
+      expectReducedReflow(samples, rewritten, last, replaced, true);
+      const after = samples[replaced];
+      const preceding = samples[replaced - 1];
       expect(after?.reduced).toBe(true);
       if (!optionsOnly) {
         const delta = (after?.height ?? 0) - (preceding?.height ?? 0);
@@ -1102,13 +1198,26 @@ for (const scenario of [
         16
       );
       expect(Math.abs((after?.answer ?? 0) - (preceding?.answer ?? 0))).toBeGreaterThan(STILL_PX);
-      const reflows = waiting.flatMap((sample, index) => {
-        const previous = samples[rewritten + index - 1];
+      const reflows = samples.slice(rewritten, last + 1).flatMap((sample, index) => {
+        const at = rewritten + index;
+        const previous = samples[at - 1];
         return Math.abs((sample.optionsHeight ?? 0) - (previous?.optionsHeight ?? 0)) > STILL_PX
-          ? [rewritten + index]
+          ? [at]
           : [];
       });
-      expect(reflows, "option reflow is in the editor hand-back frame").toStrictEqual([handedBack]);
+      expect(reflows, "options reflow only when the saved wording first appears").toStrictEqual([
+        replaced,
+      ]);
+      expect(
+        samples.slice(replaced + 1, last + 1).every((sample) => {
+          const height = sample.height;
+          return (
+            height !== null && after?.height != null && Math.abs(height - after.height) <= STILL_PX
+          );
+        }),
+        "question height stays fixed through hand-back and after it"
+      ).toBe(true);
+      for (const sample of samples.slice(replaced, last + 1)) expect(sample.rich).toBe(true);
       if (!switchMotion && !optionsOnly && !noDraft) {
         await page.reload();
         const reopened = await openPlace(page, "document page", seeded);
@@ -1127,6 +1236,139 @@ for (const scenario of [
     }
   });
 }
+
+// SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
+test("a mounted decision draws the later settled Rewrite while its room update is held", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const room = await holdEditorMessages(page, seeded.artifactId);
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    const first = await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewriting…");
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+    await expect(opened.question).toContainText(MARKER);
+    await expect(opened.question).toBeVisible();
+    await expect(slot).toHaveCount(0);
+
+    const later = "The later audit uses the export's closing tally.";
+    await setModelRules([
+      rewriteRule(await keptRewrite(seeded.askId, (body) => body.replace(MARKER, later)), {
+        chunkMs: 50,
+      }),
+    ]);
+    const secondPage = await alice.newPage();
+    const other = await openPlace(secondPage, "document page", seeded);
+    await placeBeforePress(secondPage, other, "document page");
+    const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
+    const reads = await holdRequests(page, "GET", asksUrl);
+    let second: string;
+    let settledRead: Promise<Response>;
+    room.hold();
+    try {
+      second = await pressRewrite(secondPage, seeded.askId);
+      expect(second).not.toBe(first);
+      await expect.poll(reads.count).toBeGreaterThan(0);
+      await expect
+        .poll(async () => (await askNow(seeded.askId)).rewrite?.block_receipt?.run_at)
+        .toBe(second);
+      await expect.poll(room.queued).toBeGreaterThan(0);
+      await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
+      await expect(opened.question).toContainText(MARKER);
+      await expect(slot).toHaveCount(0);
+      settledRead = page.waitForResponse(
+        (response) =>
+          response.ok() && response.request().method() === "GET" && asksUrl.test(response.url())
+      );
+    } finally {
+      await reads.release();
+    }
+
+    const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };
+    const rows = Array.isArray(read) ? read : (read.threads ?? []);
+    const settled = rows.find((ask) => ask.id === seeded.askId);
+    expect(settled?.rewrite?.block_receipt?.run_at).toBe(second);
+
+    await expect(
+      slot,
+      "the held room is covered by the later accepted run's receipt"
+    ).toContainText(later);
+    await expect(opened.question).toBeHidden();
+    await expect(opened.question).toContainText(MARKER);
+    room.release();
+    await expect(opened.question).toContainText(later);
+    await expect(opened.question).toBeVisible();
+    await expect(slot).toHaveCount(0);
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Rewrite, edit a link through the live editor, then reopen the document.
+test("a margin question follows a same-label link edit after Rewrite and reopen", async ({
+  browser,
+}) => {
+  await seedProject();
+  const label = "audit report";
+  const originalUrl = "https://example.com/audit/original";
+  const rewriteUrl = "https://example.com/audit/rewritten";
+  const editedUrl = "https://example.com/audit/edited";
+  const seeded = await seedBlock(`${questionOf(PARAGRAPHS)}\nRead the [${label}](${originalUrl}).`);
+  await setModelRules([
+    rewriteRule(
+      await keptRewrite(seeded.askId, (body) => rewritten(body).replace(originalUrl, rewriteUrl))
+    ),
+  ]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    const margin = page.locator(`[data-margin-item="${seeded.askId}"] [data-ask-question]`);
+    const editorLink = opened.question.getByRole("link", { exact: true, name: label });
+    const marginLink = margin.getByRole("link", { exact: true, name: label });
+    await placeBeforePress(page, opened, "document page");
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect(editorLink).toBeVisible();
+    await expect(editorLink).toHaveAttribute("href", rewriteUrl);
+    await expect(marginLink).toHaveAttribute("href", rewriteUrl);
+    const before = await askNow(seeded.askId);
+    expect(before.rewrite?.block_receipt?.saved).toContain(rewriteUrl);
+
+    await selectEditorQuote(page, label);
+    await page.keyboard.press("ControlOrMeta+k");
+    const linkBox = page.getByRole("dialog", { name: "Link address", exact: true });
+    const address = linkBox.getByLabel("Address", { exact: true });
+    await expect(address).toHaveValue(rewriteUrl);
+    await address.fill(editedUrl);
+    await linkBox.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(editorLink).toHaveAttribute("href", editedUrl);
+    await expect
+      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown)
+      .toContain(`[${label}](${editedUrl})`);
+    const after = await askNow(seeded.askId);
+    expect(after.rewrite?.at).toBe(before.rewrite?.at);
+    expect(after.question).toBe(before.question);
+    await expect(marginLink).toHaveAttribute("href", editedUrl);
+
+    const reopened = await openSurface(page, "margin", seeded);
+    await expect(reopened.question.getByRole("link", { exact: true, name: label })).toHaveAttribute(
+      "href",
+      editedUrl
+    );
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
 
 for (const refused of [false, true]) {
   // SLOW(>=2s): two model responses, with the second held while the reader types.

@@ -208,7 +208,7 @@ interface Placement {
 interface HeldRun {
   readonly askId: string;
   readonly slot: HTMLElement;
-  readonly at: string | undefined;
+  readonly at: string;
   readonly options: TextWording;
   readonly draft: string | null | undefined;
 }
@@ -242,11 +242,17 @@ export function useBlockQuestionPlacement({
 }: Placement): {
   readonly wording: string | undefined;
   readonly optionWording: TextWording | undefined;
+  readonly saved: boolean;
   readonly ref: (box: HTMLElement | null) => void;
 } {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const [held, setHeld] = useState<HeldRun>();
-  const [released, setReleased] = useState<{ slot: HTMLElement; at: string | undefined }>();
+  const [released, setReleased] = useState<{
+    askId: string;
+    slot: HTMLElement;
+    at: string | undefined;
+  }>();
+  const [prepared, setPrepared] = useState<string>();
   const lastRead = useRef<
     | {
         askId: string;
@@ -260,7 +266,7 @@ export function useBlockQuestionPlacement({
   const previousOptionStep = useRef(0);
   const own = held?.askId === ask.id && held.slot === slot ? held : undefined;
   const at = rewrite?.at ?? ask.edited_at ?? undefined;
-  const handedBack = released?.slot === slot && released?.at === at;
+  const handedBack = released?.askId === ask.id && released.slot === slot && released.at === at;
   const received =
     growing && runAt !== undefined
       ? draft === undefined && own?.at === runAt
@@ -272,52 +278,66 @@ export function useBlockQuestionPlacement({
     lastRead.current?.askId === ask.id && lastRead.current.slot === slot
       ? lastRead.current
       : undefined;
-  const newRead = previous !== undefined && previous.at !== at;
-  const acceptedAt = own?.at ?? (newRead ? receipt?.run_at : undefined);
-  const runMatches =
+  const newRead =
+    previous !== undefined &&
+    at !== undefined &&
+    (previous.at === undefined || compareTimestamps(at, previous.at) > 0);
+  const ownReceipt =
+    receipt !== undefined && own !== undefined && compareTimestamps(receipt.run_at, own.at) === 0;
+  const savedReceipt =
+    !handedBack &&
     receipt !== undefined &&
-    acceptedAt !== undefined &&
-    compareTimestamps(receipt.run_at, acceptedAt) === 0;
+    receipt.block_id === ask.block_id &&
+    receipt.block_id === editor?.blockId &&
+    (ownReceipt || newRead)
+      ? receipt
+      : undefined;
   const returning = !growing && original === undefined;
   const frame = slot?.parentElement ?? null;
   const legacy = returning && rewrite?.state === "rewritten" && receipt === undefined;
   const legacyDrawn = useBlockDraws(legacy ? frame : null, ask.question, editor?.text);
-  const receiptDrawn = useBlockReceiptDrawn(
-    ask,
-    editor,
-    !handedBack ? receipt : undefined,
-    acceptedAt
-  );
+  const receiptDrawn = useBlockReceiptDrawn(ask, editor, savedReceipt, savedReceipt?.run_at);
   const ready =
-    receipt !== undefined && runMatches
+    savedReceipt !== undefined
       ? receiptDrawn
       : !legacy || (legacyDrawn && optionsMatch(editor, ask, comparable));
+  const prepare = returning && reducedMotion && !ready ? savedReceipt?.saved : undefined;
+  const preparing = prepare !== undefined && prepared !== prepare;
+  useLayoutEffect(() => {
+    if (prepare === undefined) return undefined;
+    return renderWithEngine(prepare, undefined, "space", "text", ({ pending }) => {
+      if (!pending) setPrepared(prepare);
+    });
+  }, [prepare]);
+  const paintSaved = returning && reducedMotion && savedReceipt !== undefined && !preparing;
   const holding =
     slot !== null &&
     (original !== undefined ||
       (growing
         ? (received !== undefined && received !== null) || box !== null
-        : !handedBack && (box !== null || ((own !== undefined || newRead) && !ready))));
+        : !handedBack && (box !== null || ((newRead || ownReceipt) && !ready && !preparing))));
+  const draftStillShown = growing ? received : preparing && ownReceipt ? own?.draft : undefined;
   const fallback = useEditorWording(
-    holding && growing && received === undefined ? editor?.document : undefined,
+    holding && draftStillShown === undefined && (growing || preparing)
+      ? editor?.document
+      : undefined,
     undefined
   );
-  const saved = receipt !== undefined && runMatches ? receipt.saved : ask.question;
   const wording = !holding
     ? undefined
     : (original?.body ??
-      (growing
-        ? received === undefined
-          ? (fallback?.live ?? ask.question)
-          : (received ?? "")
+      (growing || preparing
+        ? draftStillShown === undefined
+          ? (fallback?.live ?? previous?.options.body ?? ask.question)
+          : (draftStillShown ?? "")
         : ready && rewrite?.state !== "rewritten"
           ? (own?.draft ?? ask.question)
-          : saved));
+          : (savedReceipt?.saved ?? ask.question)));
 
   useLayoutEffect(() => {
     if (slot === null) {
       lastRead.current = undefined;
-    } else if (!growing && !holding) {
+    } else if (!growing && !holding && !preparing) {
       lastRead.current = {
         askId: ask.id,
         slot,
@@ -325,37 +345,48 @@ export function useBlockQuestionPlacement({
         options: { body: ask.question, options: ask.options ?? [] },
       };
     }
-  }, [ask.id, ask.options, ask.question, at, growing, holding, slot]);
+  }, [ask.id, ask.options, ask.question, at, growing, holding, preparing, slot]);
 
   useLayoutEffect(() => {
     if (slot === null) {
       setHeld(undefined);
+      setPrepared(undefined);
       setReleased(undefined);
     } else if (growing) {
       setReleased(undefined);
       setHeld((last) => {
-        const prior = last?.askId === ask.id && last.slot === slot ? last : undefined;
-        if (
-          prior !== undefined &&
-          prior.at === runAt &&
-          (draft === undefined || prior.draft === draft)
-        )
-          return prior;
+        if (runAt === undefined) return undefined;
+        const prior =
+          last?.askId === ask.id && last.slot === slot && last.at === runAt ? last : undefined;
+        if (prior !== undefined && (draft === undefined || prior.draft === draft)) return prior;
         return {
           askId: ask.id,
           slot,
           at: runAt,
           draft,
-          options:
-            prior !== undefined && prior.at === undefined
-              ? prior.options
-              : (previous?.options ?? { body: ask.question, options: ask.options ?? [] }),
+          options: prior?.options ??
+            previous?.options ?? { body: ask.question, options: ask.options ?? [] },
         };
       });
     } else if (original !== undefined) {
       setReleased(undefined);
+    } else if (!holding && !preparing) {
+      setHeld(undefined);
+      setPrepared(undefined);
     }
-  }, [ask.id, ask.options, ask.question, draft, growing, original, previous?.options, runAt, slot]);
+  }, [
+    ask.id,
+    ask.options,
+    ask.question,
+    draft,
+    growing,
+    holding,
+    original,
+    preparing,
+    previous?.options,
+    runAt,
+    slot,
+  ]);
 
   const options = root?.querySelector<HTMLElement>("fieldset:has([data-ask-option])") ?? null;
   const optionBox = options?.parentElement ?? null;
@@ -390,7 +421,12 @@ export function useBlockQuestionPlacement({
     if (box === null || frame === null || slot === null || !box.isConnected) return undefined;
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
-    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (reducedMotion && handingBack) {
+      setHeld(undefined);
+      setReleased({ askId: ask.id, slot, at });
+      return undefined;
+    }
+    if (paintSaved) optionBox?.style.removeProperty("height");
     let pending = 0;
     const draw = (): void => {
       pending = 0;
@@ -398,24 +434,16 @@ export function useBlockQuestionPlacement({
       const current = box.getBoundingClientRect();
       const editor = frame.querySelector(":scope > [data-proof-block-content]");
       if (editor === null) return;
-      const reduced = motion?.matches === true;
-      if (handingBack && reduced) {
-        flushSync(() => setReleased({ slot, at }));
-        return;
-      }
-      const natural = drawing.getBoundingClientRect().height;
       const height = handingBack
         ? drawnHeight(editor, current.width)
-        : growing
-          ? Math.max(current.height, natural)
-          : returning && reduced
-            ? current.height
-            : returning
-              ? Math.max(current.height, natural)
-              : natural;
+        : growing || (returning && !reducedMotion)
+          ? Math.max(current.height, drawing.getBoundingClientRect().height)
+          : paintSaved || !returning
+            ? drawing.getBoundingClientRect().height
+            : current.height;
       if (height > 0) {
         box.style.setProperty("--ask-question-target", `${height}px`);
-        if (reduced) {
+        if (reducedMotion) {
           box.style.setProperty("--ask-question-height", `${height}px`);
           previousQuestionStep.current = 0;
         } else {
@@ -430,8 +458,8 @@ export function useBlockQuestionPlacement({
       }
       if (optionBox !== null && options !== null) {
         const wanted = options.getBoundingClientRect().height;
-        if (reduced) {
-          optionBox.style.height = `${wanted}px`;
+        if (reducedMotion) {
+          if (!paintSaved) optionBox.style.height = `${wanted}px`;
           previousOptionStep.current = 0;
         } else {
           previousOptionStep.current = resizeToward(
@@ -446,7 +474,10 @@ export function useBlockQuestionPlacement({
       if (previousQuestionStep.current > 0 || previousOptionStep.current > 0) {
         schedule();
       } else if (handingBack) {
-        flushSync(() => setReleased({ slot, at }));
+        flushSync(() => {
+          setHeld(undefined);
+          setReleased({ askId: ask.id, slot, at });
+        });
       }
     };
     function schedule(): void {
@@ -456,19 +487,31 @@ export function useBlockQuestionPlacement({
     resize.observe(drawing);
     resize.observe(frame);
     if (options !== null) resize.observe(options);
-    motion?.addEventListener("change", schedule);
     schedule();
     return () => {
       cancelAnimationFrame(pending);
       resize.disconnect();
-      motion?.removeEventListener("change", schedule);
     };
-  }, [at, box, frame, growing, handingBack, optionBox, options, returning, slot]);
+  }, [
+    ask.id,
+    at,
+    box,
+    frame,
+    growing,
+    handingBack,
+    optionBox,
+    options,
+    paintSaved,
+    reducedMotion,
+    returning,
+    slot,
+  ]);
 
-  const holdOptions = growing || (holding && (!ready || reducedMotion));
+  const holdOptions = growing || (holding && !paintSaved && (!ready || reducedMotion));
   return {
     ref: setBox,
     wording,
     optionWording: original ?? (holdOptions ? (previous?.options ?? own?.options) : undefined),
+    saved: paintSaved,
   };
 }
