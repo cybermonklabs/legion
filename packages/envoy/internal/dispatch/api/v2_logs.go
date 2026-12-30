@@ -161,11 +161,12 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	read.Agents = basis.agents
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
-		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept = basis.listKey(r, eventFeedV2Route, key)
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

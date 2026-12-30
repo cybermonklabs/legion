@@ -29,11 +29,12 @@ const (
 	memberAttempt
 	memberDelivery
 	memberMessage
+	memberTitle
 	attemptMemberCount
 )
 
 var attemptMemberNames = [attemptMemberCount]string{
-	"target", "session_id", "envelope_id", "error", "resolve_error", "attempt", "delivery", "message_id",
+	"target", "session_id", "envelope_id", "error", "resolve_error", "attempt", "delivery", "message_id", "title",
 }
 
 type textSpan struct{ start, end int }
@@ -53,7 +54,8 @@ type attemptPlace struct {
 
 type attemptReader struct {
 	*jsontext.Decoder
-	found []attemptPlace
+	ofEvent bool
+	found   []attemptPlace
 }
 
 var (
@@ -65,9 +67,13 @@ func attemptsIn(encoded []byte) ([]attemptPlace, error) {
 	if !bytes.Contains(encoded, envelopeMember) && !bytes.Contains(encoded, mentionsMember) {
 		return nil, nil
 	}
-	reader := attemptReader{Decoder: jsontext.NewDecoder(bytes.NewReader(encoded), jsontext.AllowDuplicateNames(true))}
+	return readAttempts(encoded, false)
+}
+
+func readAttempts(encoded []byte, ofEvent bool) ([]attemptPlace, error) {
+	reader := attemptReader{Decoder: jsontext.NewDecoder(bytes.NewReader(encoded), jsontext.AllowDuplicateNames(true)), ofEvent: ofEvent}
 	if err := reader.value(); err != nil {
-		return nil, fmt.Errorf("read the delivery attempts of an answer: %w", err)
+		return nil, fmt.Errorf("read delivery attempts: %w", err)
 	}
 	return reader.found, nil
 }
@@ -116,7 +122,7 @@ func (r *attemptReader) members() error {
 			return err
 		}
 	}
-	attempt := members[memberEnvelope].held() && members[memberAttempt].held()
+	attempt := members[memberAttempt].held() && (r.ofEvent || members[memberEnvelope].held())
 	mention := members[memberTarget].held() && members[memberDelivery].held() && !members[memberAttempt].held()
 	if !members[memberSession].held() || !attempt && !mention {
 		return nil
@@ -208,7 +214,7 @@ func withChanges(encoded []byte, changes []textChange) []byte {
 	return append(shown, encoded[at:]...)
 }
 
-func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight AgentSight) []byte {
+func attemptsShown(encoded []byte, attempts []attemptPlace, sight AgentSight, viaService bool) []byte {
 	if sight.everyone {
 		return encoded
 	}
@@ -224,7 +230,7 @@ func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight Ag
 		changes = append(changes, textChange{member.textSpan, text})
 	}
 	for _, attempt := range attempts {
-		shown := attempt.shownTo(sight, s.Deps.RoleSender != nil)
+		shown := attempt.shownTo(sight, viaService)
 		session, noSession := shown.session, "null"
 		if attempt.message != "" {
 			noSession = `""`
@@ -236,6 +242,9 @@ func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight Ag
 		change(attempt.members[memberEnvelope], shown.envelope, "null")
 		change(attempt.members[memberError], shown.failure, "null")
 		change(attempt.members[memberResolveError], shown.resolution, "null")
+		if title := attempt.members[memberTitle]; Deref(title.text) != "" && sight.HidesConversation(Deref(attempt.session)) {
+			change(title, new(""), "")
+		}
 	}
 	if len(changes) == 0 {
 		return encoded
@@ -275,7 +284,7 @@ func (s *Server) AnswerShown(r *http.Request, status int, encoded []byte) []byte
 	if err := readMessageTargets(r.Context(), s.Deps.Store.Pool, attempts, sight); err != nil {
 		slog.Warn("dispatch: an answer names no role that its messages went to, since it was not read", "error", err)
 	}
-	return s.attemptsShown(encoded, attempts, sight)
+	return attemptsShown(encoded, attempts, sight, s.Deps.RoleSender != nil)
 }
 
 // ListAttemptsShown is AnswerShown for a list answer that is encoded before it is kept, with the
@@ -288,7 +297,7 @@ func (s *Server) ListAttemptsShown(encoded ListAnswerBytes, basis CommentListBas
 	if err != nil {
 		return unreadAnswer(err)
 	}
-	return s.attemptsShown(encoded, attempts, basis.agents)
+	return attemptsShown(encoded, attempts, basis.agents, s.Deps.RoleSender != nil)
 }
 
 func unreadAnswer(err error) []byte {

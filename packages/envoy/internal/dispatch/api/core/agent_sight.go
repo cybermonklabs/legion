@@ -50,7 +50,8 @@ func (sight AgentSight) HidesActor(actor model.Actor) bool {
 	return sight.Hides(actor.ID) && !(actsForViewer && sight.unplaced[actor.ID])
 }
 
-func (sight AgentSight) digest() string {
+// Digest is a name of what sight tells of agents, for the key of an answer that is kept.
+func (sight AgentSight) Digest() string {
 	hash := sha256.New()
 	for _, session := range slices.Sorted(maps.Keys(sight.reads)) {
 		_, _ = fmt.Fprintf(hash, "%q %t\n", session, sight.reads[session])

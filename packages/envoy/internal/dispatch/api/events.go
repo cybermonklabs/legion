@@ -64,7 +64,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept, options.Agents = basis.listKey(r, eventFeedRoute, key), basis.agents
 		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return
@@ -125,6 +125,15 @@ type eventFeedBasis struct {
 	createdAt time.Time
 	scopes    string
 	held      bool
+	agents    *core.AgentSight
+}
+
+func (basis eventFeedBasis) listKey(r *http.Request, route, issue string) core.ListAnswerKey {
+	key := core.ListAnswerKeyFor(r, route, issue, "")
+	if basis.agents != nil {
+		key.Sight += basis.agents.Digest()
+	}
+	return key
 }
 
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
@@ -141,6 +150,11 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 		return eventFeedBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
 	}
 	basis.held = true
+	if page != "" && core.ViewerHidesRows(ctx) {
+		if basis.agents, err = s.EventPageAgents(ctx, page, arguments); err != nil {
+			return eventFeedBasis{}, err
+		}
+	}
 	return basis, nil
 }
 

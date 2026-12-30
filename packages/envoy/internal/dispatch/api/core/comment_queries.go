@@ -161,7 +161,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	if basis.agents, err = s.readCommentListAgents(ctx, owner); err != nil {
 		return CommentListBasis{}, err
 	}
-	basis.Sight = listAnswerSight(ctx) + basis.agents.digest()
+	basis.Sight = listAnswerSight(ctx) + basis.agents.Digest()
 	return basis, nil
 }
 

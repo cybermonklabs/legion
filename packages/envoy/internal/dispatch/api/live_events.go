@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -195,6 +196,7 @@ type socketEventDelivery struct {
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {
 	var hidden []int64
 	var viewer model.Viewer
+	var agents core.AgentSight
 	var seesUnknownReplySource func() bool
 	var judgedEpoch <-chan struct{}
 	var judged, resolved bool
@@ -221,7 +223,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if liveEventNeedsProjection(event.Event.Type) {
 			if !resolved {
 				var err error
-				viewer, seesUnknownReplySource, err = d.eventProjection()
+				viewer, agents, seesUnknownReplySource, err = d.eventProjection(eventsOf(events[index:]))
 				if err != nil {
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
 					return false
@@ -229,7 +231,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				resolved = true
 			}
 			if seesUnknownReplySource != nil {
-				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
+				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, agents, seesUnknownReplySource)
 				if err == nil && changed {
 					event.Encoded, err = core.EncodeLiveEvent(event.Event)
 				}
@@ -248,7 +250,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.ProjectableDispatchRelationships(kind).Needed()
+	return contracts.ProjectableDispatchRelationships(kind).Needed() || core.EventNamesAgents(kind)
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
@@ -349,7 +351,7 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees
 	return !known || viewer.Reads(second), known
 }
 
-func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
+func (d *socketEventDelivery) eventProjection(events iter.Seq[model.Event]) (model.Viewer, core.AgentSight, func() bool, error) {
 	viewer, held := core.ViewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
 	if socket {
@@ -360,19 +362,30 @@ func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, erro
 		caller = request.Caller
 	}
 	if !held || viewer.All {
-		return viewer, nil, nil
+		return viewer, core.AgentSight{}, nil, nil
 	}
 	if caller.Credential != nil {
 		var err error
 		viewer, err = d.server.ViewerOf(d.ctx, caller)
 		if err != nil {
-			return model.Viewer{}, nil, err
+			return model.Viewer{}, core.AgentSight{}, nil, err
 		}
 	}
 	if access.SeesEveryRow(viewer) {
-		return viewer, nil, nil
+		return viewer, core.AgentSight{}, nil, nil
 	}
-	return viewer, d.server.EventSeesUnknownReplySource(d.ctx, viewer), nil
+	agents, err := d.server.EventAgentSight(d.ctx, viewer, events)
+	return viewer, agents, d.server.EventSeesUnknownReplySource(d.ctx, viewer), err
+}
+
+func eventsOf(page []core.RelayedEvent) iter.Seq[model.Event] {
+	return func(yield func(model.Event) bool) {
+		for _, relayed := range page {
+			if !yield(relayed.Event) {
+				return
+			}
+		}
+	}
 }
 
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
@@ -451,6 +464,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 		return err
 	}
 	var viewer model.Viewer
+	var agents core.AgentSight
 	var seesUnknownReplySource func() bool
 	var resolved bool
 	for i, event := range rows {
@@ -462,14 +476,14 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			continue
 		}
 		if !resolved {
-			viewer, seesUnknownReplySource, err = d.eventProjection()
+			viewer, agents, seesUnknownReplySource, err = d.eventProjection(slices.Values(rows[i:]))
 			if err != nil {
 				return err
 			}
 			resolved = true
 		}
 		if seesUnknownReplySource != nil {
-			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
+			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, agents, seesUnknownReplySource); err != nil {
 				return err
 			}
 		}

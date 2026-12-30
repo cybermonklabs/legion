@@ -99,6 +99,8 @@ type EventListOptions struct {
 	Ids          []int64  `json:"-" dispatch:"private"`
 	Limit        int      `json:"-" dispatch:"private"`
 	ExcludeTypes []string `json:"-" dispatch:"private"`
+	// Agents is what the reader may be told of the page's agents, or nil for the read to ask.
+	Agents *AgentSight `json:"-" dispatch:"private"`
 }
 
 func (options EventListOptions) excludeTypesCondition(arguments ...any) (string, []any) {
@@ -174,7 +176,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, options.Agents, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -221,13 +223,13 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
+	return s.readEventPage(ctx, who, plainEventRows, nil, query, arguments...)
 }
 
 // ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
 // the page's recorded plans also decides what their reader sees of them.
 func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+	return s.readEventPage(ctx, who, eventLogRows, nil, query, arguments...)
 }
 
 type eventRows int
@@ -238,7 +240,7 @@ const (
 	eventLogRows
 )
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, agents *AgentSight, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -313,7 +315,7 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 		if planViewer == nil {
 			planViewer = &viewer
 		}
-		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer, agents); err != nil {
 			return nil, err
 		}
 	}

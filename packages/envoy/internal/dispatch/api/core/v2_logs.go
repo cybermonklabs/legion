@@ -124,6 +124,8 @@ type OwnerEventsRead struct {
 	Ids  []int64   `json:"-" dispatch:"private"`
 	Sort QuerySort `json:"-" dispatch:"private"`
 	Page PageQuery `json:"-" dispatch:"private"`
+	// Agents is what the reader may be told of the page's agents, or nil for the read to ask.
+	Agents *AgentSight `json:"-" dispatch:"private"`
 }
 
 func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (OwnerEventsRead, error) {
@@ -194,7 +196,7 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, read.Agents, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

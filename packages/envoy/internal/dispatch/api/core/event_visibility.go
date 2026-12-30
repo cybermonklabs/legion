@@ -23,9 +23,16 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer, agents *AgentSight) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
 	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
+	if hides && agents == nil {
+		sight, err := s.EventAgentSight(ctx, viewer, slices.Values(events))
+		if err != nil {
+			return err
+		}
+		agents = &sight
+	}
 	var plans []recordedPlan
 	for i := range events {
 		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
@@ -37,7 +44,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 			}
 			plans = append(plans, plan)
 		case !isPlan && hides:
-			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, *agents, seesUnknownReplySource); err != nil {
 				return err
 			}
 		}
@@ -46,7 +53,10 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	return err
 }
 
-func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+// ProjectEventRelationships leaves out of event what viewer may not be told of the projects, issues
+// and agents that it names, and reports whether that was anything. agents is viewer's sight of the
+// agents that the event names.
+func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, agents AgentSight, seesUnknownReplySource func() bool) (bool, error) {
 	actorHidden := hideWorkflowEventActor(event, viewer)
 	if event.Type == model.PlanRecordedEventType {
 		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
@@ -56,7 +66,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 		return projectChildEventParent(event, viewer), nil
 	}
 	projection := contracts.ProjectableDispatchRelationships(event.Type)
-	if !projection.NeedsPayload() {
+	if !projection.NeedsPayload() && !EventNamesAgents(event.Type) {
 		return actorHidden, nil
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -66,19 +76,28 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return actorHidden, nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &fields); err != nil {
-		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
-	}
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
+	shown, err := EventPayloadShown(event.Type, payload, agents, s.Deps.RoleSender != nil)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
-	if projected == nil {
+	if projection.NeedsPayload() {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(shown, &fields); err != nil {
+			return false, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
+		projected, err := projection.Apply(shown, fields, event.Project, sees, seesUnknownReplySource)
+		if err != nil {
+			return false, fmt.Errorf("project event %d: %w", event.ID, err)
+		}
+		if projected != nil {
+			shown = projected
+		}
+	}
+	if bytes.Equal(shown, payload) {
 		return actorHidden, nil
 	}
-	event.Payload = projected
+	event.Payload = shown
 	return true, nil
 }
 
