@@ -370,6 +370,9 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 }
 
 func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivate []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]string, *copyPrivateIDs, error) {
+	if err := setKeyTriggers(ctx, database.Pool, false); err != nil {
+		return nil, nil, err
+	}
 	if renamed, resumed, err := checkpoint.resume(ctx, database); err != nil {
 		return nil, nil, err
 	} else if resumed {
@@ -383,16 +386,20 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		return nil, nil, err
 	}
 
+	colTypes, err := loadColumnTypes(ctx, database.Pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := emptyStoredKeys(ctx, database.Pool, colTypes, checkpoint); err != nil {
+		return nil, nil, err
+	}
+
 	if checkpoint != nil {
 		if err := keepRosterOfSnapshot(ctx, database.Pool, checkpoint.record.Source.SnapshotTime); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	colTypes, err := loadColumnTypes(ctx, database.Pool)
-	if err != nil {
-		return nil, nil, err
-	}
 	if err := scrubPrivatePaths(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}

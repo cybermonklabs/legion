@@ -100,8 +100,19 @@ func limitedCopyLogin(t *testing.T, database *store.Store) (login, dsn string) {
 	return login, dsnWithSetting(database.Pool.Config().ConnString(), "role="+login)
 }
 
-func limitedLoginRefusal(login string) string {
-	return "refusing the login " + login + ": row security can hide rows of comments, issues from it"
+// limitedLoginRefusal is the refusal of login, which names each table that has row security on: those
+// that limitedCopyLogin closes, comments and issues, and those that the server's own schema closes.
+func limitedLoginRefusal(t *testing.T, database *store.Store, login string) string {
+	t.Helper()
+	var closed []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(relname::text order by relname) from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relrowsecurity`).Scan(&closed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(closed, "comments") || !slices.Contains(closed, "issues") {
+		t.Fatalf("row security is on for %v, want comments and issues among them", closed)
+	}
+	return "refusing the login " + login + ": row security can hide rows of " + strings.Join(closed, ", ") + " from it"
 }
 
 // TestTheCopyRefusesALoginThatRowSecurityHolds counts a source as a login that row security holds. The
@@ -142,7 +153,7 @@ func TestTheCopyRefusesALoginThatRowSecurityHolds(t *testing.T) {
 	_, err = copyDatabase(ctx, newStoreTestCopyTarget(t, limited), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	})
-	if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(login)) {
+	if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(t, database, login)) {
 		t.Errorf("the copy as the limited login answered %v, want a refusal that names the login, comments and issues", err)
 	}
 	var wrote bool
@@ -212,7 +223,7 @@ func TestEachCommandOnTheCopyOpensSessionsThatHideNoRow(t *testing.T) {
 		t.Run(command.name, func(t *testing.T) {
 			var rowSecurity, searchWrites string
 			err := command.run(openedCopyTarget{dsn: dsn, rowSecurity: &rowSecurity, searchWrites: &searchWrites})
-			if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(login)) {
+			if err == nil || !strings.Contains(err.Error(), limitedLoginRefusal(t, database, login)) {
 				t.Errorf("%s as the limited login answered %v, want a refusal that names the login, comments and issues", command.name, err)
 			}
 			if rowSecurity != "off" {

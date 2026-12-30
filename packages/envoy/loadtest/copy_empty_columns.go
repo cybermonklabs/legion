@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -15,6 +17,11 @@ var (
 	copyEmptyWriter  = []string{"writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project"}
 )
 
+// copyEmptyColumns are the columns that hold what the server's row security needs to know of a row. Its
+// triggers compute most of them from the rows that the row names, and a server fills them again on
+// what it writes to the copy. One can hold a private project's key or a person's login, so the scrub
+// empties them (emptyStoredKeys), and no rule of a table names one. In a table without such a trigger
+// no server writes them yet, so there the copy stops at a value (copyFilledColumns).
 var copyEmptyColumns = []struct{ columns, tables []string }{
 	{[]string{"project_key"}, []string{
 		"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_state_serials",
@@ -56,9 +63,10 @@ var copyEmptyColumns = []struct{ columns, tables []string }{
 	{slices.Concat(copyEmptyReaders, []string{"subject_project", "owner", "parties"}), []string{"embeddings", "search_items", "user_threads", "word_questions"}},
 	{slices.Concat(copyEmptyReaders, copyEmptyWriter, []string{"project_key", "owner", "parties"}), []string{"broadcasts", "going_requests", "going_runs"}},
 	{[]string{"project_key", "target_project_key", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties"}, []string{"check_state_sets", "check_states", "issue_links"}},
-	{slices.Concat(copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"artifacts", "definitions"}},
+	{slices.Concat(copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"artifacts"}},
+	{slices.Concat(copyEmptyReaders, copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"definitions"}},
 	{copyEmptyReaders, []string{"issue_facts", "issue_filings"}},
-	{[]string{"id", "project_key", "placed_by_broker", "person", "target_project_keys", "used_without_list_by", "first_at", "owner", "parties"}, []string{"agent_sessions"}},
+	{[]string{"id", "project_key", "placed_by_broker", "person", "target_project_keys", "used_without_list_by", "first_at", "owner", "parties", "seen_before"}, []string{"agent_sessions"}},
 	{[]string{"subject_project", "owner", "parties"}, []string{"artifact_deletions"}},
 	{slices.Concat(copyEmptyReaders, []string{"project_key", "error_author"}), []string{"comment_deliveries"}},
 	{slices.Concat(copyEmptyReaders, []string{"project_key", "owner", "parties", "writer_projects"}), []string{"delivery_intents"}},
@@ -86,13 +94,63 @@ func copyEmptyOf(table string) []string {
 	return nil
 }
 
-func copyFilledColumns(ctx context.Context, pool *store.Pool) ([]string, error) {
+// copyKeyTriggers holds for a trigger t that only fills columns of copyEmptyColumns.
+const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%' or t.tgname = 'session_titles_writer_source')`
+
+// copyKeyTriggersSQL lists the key triggers. One that runs before the write fills columns of its own table.
+const copyKeyTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled, t.tgtype & 2 <> 0 as fills
+	from pg_trigger t join pg_class c on c.oid = t.tgrelid
+	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and ` + copyKeyTriggers
+
+// setKeyTriggers turns each key trigger that the schema holds now off for every session, or on in the
+// normal mode. The copy records no mode: a source has each in the normal one (keyTriggersAmiss), and a
+// migration between a stop and the next start can add a key trigger or drop one.
+func setKeyTriggers(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, on bool) error {
+	action, set := "disable", "D"
+	if on {
+		action, set = "enable", "O"
+	}
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if err := eachPausedTrigger(ctx, tx, "("+copyKeyTriggersSQL+") t where enabled <> '"+set+"'", func(pausedTrigger) string { return action }); err != nil {
+			return fmt.Errorf("%s the triggers that fill stored keys: %w", action, err)
+		}
+		return nil
+	})
+}
+
+// keyTriggersAmiss names each key trigger that is off or in another mode than the normal one.
+func keyTriggersAmiss(ctx context.Context, pool *store.Pool) (string, error) {
+	var amiss string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(table_name || '.' || name, ', ' order by table_name, name), '')
+		from (`+copyKeyTriggersSQL+`) t where enabled <> 'O'`).Scan(&amiss); err != nil {
+		return "", fmt.Errorf("read the modes of the triggers that fill stored keys: %w", err)
+	}
+	return amiss, nil
+}
+
+// keyTriggerTables names each table whose own key triggers fill its columns of copyEmptyColumns.
+func keyTriggerTables(ctx context.Context, pool *store.Pool) ([]string, error) {
+	var tables []string
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(distinct table_name), '{}') from (`+copyKeyTriggersSQL+`) t where fills`).Scan(&tables); err != nil {
+		return nil, fmt.Errorf("read which tables have a trigger that fills stored keys: %w", err)
+	}
+	return tables, nil
+}
+
+// copyFilledColumns names each column of copyEmptyColumns that holds a value, in the tables that except
+// does not name.
+func copyFilledColumns(ctx context.Context, pool *store.Pool, except []string) ([]string, error) {
 	meta, err := loadCopyTableMeta(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
 	var filled []string
 	for _, table := range slices.Sorted(maps.Keys(meta)) {
+		if slices.Contains(except, table) {
+			continue
+		}
 		var held, values []string
 		for _, column := range copyEmptyOf(table) {
 			if meta[table].column(column).Name != "" {
@@ -114,4 +172,62 @@ func copyFilledColumns(ctx context.Context, pool *store.Pool) ([]string, error) 
 		}
 	}
 	return filled, nil
+}
+
+// emptyStoredKeys empties the columns of copyEmptyColumns in each table that has a key trigger and
+// whose rows the copy keeps, and writes nothing to a table where they are empty. The key triggers are
+// off by then, and stay off until multiplyCopy ends, since the scrub, the multiply and the steps after
+// it write these tables too.
+func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]map[string]colTypeInfo, checkpoint *copyScrubCheckpoint) error {
+	const stage = "stored keys"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
+	tables, err := keyTriggerTables(ctx, pool)
+	if err != nil {
+		return err
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return copyRules[table].Table == copyRuleOmit })
+	if err := inParallel(ctx, copyWriteWorkers, tables, func(ctx context.Context, table string) error {
+		if err := emptyKeysOf(ctx, pool, table, colTypes[table]); err != nil {
+			return fmt.Errorf("empty the stored keys of %s: %w", table, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return checkpoint.commitStage(ctx, tx, stage, nil)
+}
+
+func emptyKeysOf(ctx context.Context, pool *store.Pool, table string, columns map[string]colTypeInfo) error {
+	var sets, held []string
+	for _, column := range copyEmptyOf(table) {
+		if _, ok := columns[column]; ok {
+			sets = append(sets, quoteIdent(column)+" = null")
+			held = append(held, quoteIdent(column)+" is not null")
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	where := strings.Join(held, " or ")
+	var filled bool
+	if err := pool.QueryRow(ctx, fmt.Sprintf("select exists (select from %s where %s)", quoteIdent(table), where)).Scan(&filled); err != nil || !filled {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		resume, err := pauseTriggers(ctx, tx, nil, []string{table})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s where %s", quoteIdent(table), strings.Join(sets, ", "), where)); err != nil {
+			return err
+		}
+		return resume()
+	})
 }
