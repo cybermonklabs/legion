@@ -536,6 +536,7 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
 		t.Fatalf("record the take of the %s task of %s: %v", role, issue, err)
 	}
+	w.rig.board.keepLogOf(issue)
 	agent := string(role)
 	if role == claim.RoleArchitect {
 		agent = "owner"

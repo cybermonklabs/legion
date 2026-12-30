@@ -64,6 +64,7 @@ type liveDispatch struct {
 	listingArrived    chan struct{}
 	parkedListing     bool
 	fed               map[string]int64
+	keptLogs          map[string]bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
@@ -281,7 +282,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
-		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
+		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{},
 		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
@@ -1004,7 +1005,8 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	b.issues[key] = issue
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
-	if !retained && !fed {
+	stored := fed || b.keptLogs[key]
+	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
 	body := payload()
@@ -1012,7 +1014,7 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	if retained {
 		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
 	}
-	if fed {
+	if stored {
 		id := b.nextEventIDLocked()
 		raw, err := json.Marshal(map[string]any{
 			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
@@ -1604,6 +1606,12 @@ func (b *liveDispatch) feeds(key string) bool {
 	defer b.mu.Unlock()
 	_, fed := b.fed[key]
 	return fed
+}
+
+func (b *liveDispatch) keepLogOf(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keptLogs[key] = true
 }
 
 func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {
