@@ -199,6 +199,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
+func (body patchIssueV2Input) designGates(warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+	if body.DesignGates == nil {
+		return nil, nil
+	}
+	if body.FoldedInto != nil || body.FoldReason != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates")
+	}
+	return designGatesOf(*body.DesignGates, warn)
+}
+
 func (s *server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
 	statusChange := s.statusChangeKeyedRoute()
 	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s)}
@@ -565,18 +575,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.changeIssueStatusFrom(w, r, input)
 		return
 	}
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		if body.FoldedInto != nil || body.FoldReason != nil {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
-			return
-		}
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		gates = valid
+	gates, err := body.designGates(apiform.LoneCRWarner(r.Context()))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
 }
