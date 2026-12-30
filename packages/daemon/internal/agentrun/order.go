@@ -156,6 +156,9 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
+	if c, ok := r.program.(Compacter); ok && t.kind == journal.KindCompact && c.Compacted() {
+		t.compacting.status = acp.CompactionStatusCompleted
+	}
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}

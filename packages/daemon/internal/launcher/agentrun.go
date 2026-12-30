@@ -22,10 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
+var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramOhMyPi}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
 	if m.runAgent != nil {
@@ -529,7 +530,9 @@ func (m *manager) clientsSocket() string {
 	return filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile)
 }
 
-func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, agentrun.Program, error) {
+// agentSettings gives the run's settings and its program. sessions is the URL by which the launcher itself
+// reaches the session database of this generation, or empty where it serves none.
+func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir, sessions string) (agentrun.Settings, agentrun.Program, error) {
 	order := command.Agent
 	env = agentEnvironment(env)
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
@@ -612,6 +615,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Model:       order.Model,
 			ToolServers: servers,
 		})
+	case shimwire.AgentProgramOhMyPi:
+		program, err = ohmypi.Prepare(ohmypi.Settings{
+			Program:     command.Argv,
+			Environment: env,
+			Directory:   order.Directory,
+			Socket:      roleSocket,
+			RoleText:    order.RoleTextFile,
+			Model:       order.Model,
+			ToolServers: servers,
+			Sessions:    sessions,
+		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
 	}
@@ -690,7 +704,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
-	settings, program, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir, active.sessions)
 	if err != nil {
 		return err
 	}

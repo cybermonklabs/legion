@@ -95,7 +95,7 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	return r.turn, nil
 }
 
-// compactPrompt is the command that Claude Code and Codex both take. Codex reads no instructions.
+// compactPrompt is the command that all programs take. Codex reads no instructions.
 func compactPrompt(instructions string) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(strings.TrimSpace("/compact " + instructions))}
 }
