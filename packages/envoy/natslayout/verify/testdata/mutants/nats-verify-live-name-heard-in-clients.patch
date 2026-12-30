@@ -1,0 +1,15 @@
+# nats-verify-live-name-heard-in-clients: live-crossing lets a login of CLIENTS hear a session's live name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/live-subject-heard-in-clients
+# must fail: TestTheVerifierRefuses/live-subject-heard-by-a-static-user-in-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1047,7 +1047,7 @@
+ 		if o.hasGrant && publishes(o.grant, live) {
+ 			j.refuse(RuleLiveCrossing, o.account, occupantName(o.Occupant), "it publishes a session's live subject, which only the role service's own login pushes to the sessions")
+ 		}
+-		if o.hasGrant && subscribes(o.grant, live) {
++		if o.hasGrant && subscribes(o.grant, live) && live == "" {
+ 			j.refuse(RuleLiveCrossing, o.account, occupantName(o.Occupant), "it hears a session's live subject")
+ 		}
+ 	}

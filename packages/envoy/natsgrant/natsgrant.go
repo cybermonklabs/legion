@@ -939,6 +939,15 @@ func auditDrill(inbox string) Permissions {
 
 const TopologyInbox = ReplyRoot + "._topology"
 
+// PrivacyAnswerBucket holds Dispatch's one answer about private projects, and PrivacyAnswerSubject
+// is the subject its value is written on.
+const (
+	PrivacyAnswerBucket  = "envoy_privacy_answer"
+	PrivacyAnswerSubject = kvSubjects + PrivacyAnswerBucket + ".answer"
+)
+
+// Topology is the grant of the deploy job that makes the declared stores: their creates and
+// updates, and the first value of the privacy answer, which Dispatch then replaces.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -950,6 +959,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
+	publish = append(publish, PrivacyAnswerSubject)
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 

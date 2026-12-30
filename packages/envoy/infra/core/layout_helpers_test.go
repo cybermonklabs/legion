@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var layoutSteps = []natslayout.Step{natslayout.StepContainment}
+var layoutSteps = []natslayout.Step{natslayout.StepSession}
 
 func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
 	t.Helper()
@@ -298,6 +299,19 @@ func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, 
 	}
 	importer := layoutAccount(t, l, to)
 	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
+}
+
+// withoutJetStream is text with the line jetstream: enabled taken out of account's entry.
+func withoutJetStream(t *testing.T, text, account string) string {
+	t.Helper()
+	const line = "    jetstream: enabled\n"
+	name := account
+	if account == natslayout.GlobalAccount {
+		name = strconv.Quote(account)
+	}
+	entry := "\n  " + name + " {\n" + line
+	require.Equal(t, 1, strings.Count(text, entry), "%s's entry opens with the line", account)
+	return strings.Replace(text, entry, strings.TrimSuffix(entry, line), 1)
 }
 
 func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {

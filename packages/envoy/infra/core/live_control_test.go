@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -22,8 +23,8 @@ type storedMessage struct {
 
 // Dispatch reads the control store through CLIENTS, on one server started from the
 // step's render. ENVOY_CONTROL is made in the account that holds it, capturing
-// topology.ControlSubjects with no allow_direct, holding a canary. The render's Dispatch user, under
-// natsgrant.Dispatch's grant in CLIENTS, gets the stream's info and the canary by its stored-message
+// topology.ControlSubjects with no allow_direct, holding a canary. A Dispatch that has changed over,
+// under natsgrant.Dispatch's grant in CLIENTS, gets the stream's info and the canary by its stored-message
 // get, last by subject and by sequence, at the stream's leader: through CLIENTS' two
 // literal imports. Its direct get of the stream,
 // by subject and stream-level, is refused by its own grant, and the canary stays. So is its publish
@@ -57,7 +58,7 @@ func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
 			seq := storeOn(t, side.Conn, canary, "canary")
 			stored := streamMsgs(t, stream)
 
-			dispatch := static(t, s.url, rigDispatch, h.seeds[rigDispatch])
+			dispatch := mustService(t, s.url, natsgrant.KindDispatch)
 			require.Equal(t, natslayout.ClientsAccount, s.account(t, dispatch.Conn), "the account the server holds Dispatch's user in")
 			info := requireAPIAnswer(t, dispatch.Conn, "$JS.API.STREAM.INFO."+control, nil)
 			require.Equal(t, control, streamInfoName(t, info.Data), "the stream Dispatch's info names")

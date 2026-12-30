@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
     ],
 )
 

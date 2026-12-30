@@ -1,0 +1,14 @@
+# nats-verify-live-name-from-any-account: live-crossing takes a live name into the sessions' account from any account, not from the mailbox stream's alone.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/live-subject-from-a-third-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1033,7 +1033,7 @@
+ 		}
+ 	}
+ 	for _, x := range j.arrivals {
+-		if x.Stream == nil || (x.From == natslayout.MailboxesAccount && x.Account == natslayout.SessionAccount && x.Subject == natslayout.LiveSubjects) {
++		if x.Stream == nil || (x.Account == natslayout.SessionAccount && x.Subject == natslayout.LiveSubjects) {
+ 			continue
+ 		}
+ 		for _, subject := range append([]string{live}, j.rows.sessionServices...) {

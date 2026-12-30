@@ -1,15 +1,15 @@
-# nats-layout-drops-disjoint-listing: the containment cut lists no disjoint pair, so the context source's two flow-control imports overlap unlisted, which the verifier and the render's own check each refuse.
+# nats-layout-drops-disjoint-listing: the step session lists no disjoint pair, so the context source's two flow-control imports overlap unlisted, which the verifier and the render's own check each refuse.
 # package: ./infra/core/
-# must fail: TestTheContainmentRenderPassesItsVerifierWithContextRows
+# must fail: TestTheSessionRenderPassesItsVerifierWithContextRows
 # must fail: TestNoMessageReachesTwoServiceImports/context-rows
-# must fail: TestTheRenderCheckRefusesEachDeliveryFault/containment-declaration
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/session-declaration
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/session-declaration
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -385,7 +385,6 @@
+@@ -369,7 +369,6 @@
+ 		CalloutAccount:        GlobalAccount,
  		Accounts:              b.accounts,
  		Placements:            placements(storeAccounts),
- 		Moves:                 moves,
 -		Disjoint:              flowControlPair(in.ContextSourceServices),
  		ContextSourceServices: slices.Clone(in.ContextSourceServices),
  		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),

@@ -4,9 +4,9 @@
 # must fail: TestTheVerifierRefuses/any-stream-create-imported
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -768,7 +768,7 @@
- 	}
- 	for _, a := range j.l.Accounts {
+@@ -743,7 +743,7 @@
+ 			continue
+ 		}
  		for _, i := range a.ServiceImports {
 -			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(i.Subject, f) }) {
 +			if slices.ContainsFunc(forbidden, func(f string) bool { return natsgrant.SubjectsOverlap(i.Subject, f) }) && false {

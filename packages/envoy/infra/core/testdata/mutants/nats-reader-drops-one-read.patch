@@ -3,8 +3,8 @@
 # must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -361,7 +361,10 @@
- 		if account == JetStreamAccount {
+@@ -351,7 +351,10 @@
+ 		if account == GlobalAccount {
  			reads = append(reads, natsgrant.StepDown().Publish...)
  		}
 -		for _, read := range reads {

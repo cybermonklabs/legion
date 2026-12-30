@@ -5,16 +5,16 @@
 # must fail: TestCatchupsRecordCapturesPassTheFamilyTable
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -200,14 +200,6 @@
-     "capture_account": { "containment": "JETSTREAM" }
+@@ -208,14 +208,6 @@
+     "capture_account": { "session": "$G" }
    },
    {
 -    "pattern": "notifications.envoy.catchup.witness",
 -    "writers": ["catchup-store"],
 -    "except": [],
 -    "class": "never-joins",
--    "writer_accounts": { "containment": ["CATCHUP_STORE"] },
--    "capture_account": { "containment": "JETSTREAM" }
+-    "writer_accounts": { "session": ["CATCHUP_STORE"] },
+-    "capture_account": { "session": "$G" }
 -  },
 -  {
      "pattern": "notifications.envoy.control.catchup.>",
