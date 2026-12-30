@@ -29,13 +29,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
+
+var storeWords = natslayout.StoreAccountWords()
 
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, listenerURL string) {
 	t.Helper()
-	listener := natsgrant.Listener(grantedListenerMachine)
+	listener := natsgrant.Listener(grantedListenerMachine, storeWords)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
-	dispatch := natsgrant.Dispatch(besideDispatchMachine)
+	dispatch := natsgrant.Dispatch(besideDispatchMachine, storeWords)
 	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
 	config := fmt.Sprintf(`jetstream {}
 authorization {
