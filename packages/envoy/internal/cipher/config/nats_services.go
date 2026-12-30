@@ -101,17 +101,25 @@ func (s NATSService) User() string {
 }
 
 func (s NATSService) Users() []string {
-	if s.Kind == NATSOperator {
+	switch s.Kind {
+	case NATSOperator:
 		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+	case NATSJSRead:
+		return natslayout.ReaderUsers()
+	default:
+		return []string{s.User()}
 	}
-	return []string{s.User()}
 }
 
 func (s NATSService) HasUser(user string) bool {
-	if s.Kind == NATSOperator {
+	switch s.Kind {
+	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+	case NATSJSRead:
+		return natslayout.IsReaderUser(user)
+	default:
+		return user == s.User()
 	}
-	return user == s.User()
 }
 
 const (

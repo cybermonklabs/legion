@@ -17,7 +17,7 @@ func TestTheStepComesFromTheServerTags(t *testing.T) {
 	t.Run("tags", func(t *testing.T) {
 		t.Parallel()
 		require.Equal(t, "envoy-layout-", natslayout.StepTagPrefix)
-		require.Equal(t, "envoy-layout-containment", natslayout.StepTag(natslayout.StepContainment))
+		require.Equal(t, "envoy-layout-session", natslayout.StepTag(natslayout.StepSession))
 		require.Empty(t, natslayout.StepTag(natslayout.StepNone), "no layout carries no tag")
 	})
 	for _, row := range []struct {
@@ -28,8 +28,8 @@ func TestTheStepComesFromTheServerTags(t *testing.T) {
 		{"no-tags", nil, natslayout.StepNone},
 		{"only-private-projects", []string{natsgrant.PrivateProjectsServerTag}, natslayout.StepNone},
 		{"other-tags", []string{"zone-a", "envoy-layout"}, natslayout.StepNone},
-		{"containment", []string{"envoy-layout-containment"}, natslayout.StepContainment},
-		{"containment-beside-private-projects", []string{natsgrant.PrivateProjectsServerTag, "envoy-layout-containment"}, natslayout.StepContainment},
+		{"session", []string{"envoy-layout-session"}, natslayout.StepSession},
+		{"session-beside-private-projects", []string{natsgrant.PrivateProjectsServerTag, "envoy-layout-session"}, natslayout.StepSession},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -44,8 +44,8 @@ func TestTheStepComesFromTheServerTags(t *testing.T) {
 	}{
 		{"unknown-step", []string{"envoy-layout-serving"}},
 		{"empty-step", []string{"envoy-layout-"}},
-		{"two-step-tags", []string{"envoy-layout-serving", "envoy-layout-containment"}},
-		{"one-step-twice", []string{"envoy-layout-containment", "envoy-layout-containment"}},
+		{"two-step-tags", []string{"envoy-layout-serving", "envoy-layout-session"}},
+		{"one-step-twice", []string{"envoy-layout-session", "envoy-layout-session"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,14 +64,14 @@ func TestTheStepComesFromTheServerTags(t *testing.T) {
 func TestParseStepRefusesAnUnknownStep(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]natslayout.Step{
-		"":            natslayout.StepNone,
-		"containment": natslayout.StepContainment,
+		"":        natslayout.StepNone,
+		"session": natslayout.StepSession,
 	} {
 		got, err := natslayout.ParseStep(name)
 		require.NoError(t, err, "ParseStep(%q)", name)
 		require.Equal(t, want, got, "ParseStep(%q)", name)
 	}
-	for _, name := range []string{"serving", "Containment", " containment", "containment ", "none"} {
+	for _, name := range []string{"serving", "containment", "Session", " session", "session ", "none"} {
 		got, err := natslayout.ParseStep(name)
 		require.ErrorContains(t, err, name, "ParseStep(%q) = %q", name, got)
 		require.Equal(t, natslayout.StepNone, got)

@@ -62,10 +62,10 @@ func bucketsWithNoRow(native *types.Package, l natslayout.Layout) (read, missing
 }
 
 // Every bucket that listenerwire/native names, read from the package's source, is a store of the
-// containment cut's layout, so a held move leaves none of them behind.
+// step's layout, so none is made in an account that the layout does not know.
 func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	t.Parallel()
-	l, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
+	l, err := natslayout.Declared(natslayout.StepSession, natslayout.Inputs{})
 	require.NoError(t, err)
 	t.Run("head", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, ""), l)
