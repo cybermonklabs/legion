@@ -1554,6 +1554,105 @@ for (const name of ["Cancel", "Create token"] as const) {
   });
 }
 
+test("a form changed after its creation was refused offers no Retry and is sent as it shows, and a press on Creating token… with a cleared Label asks for nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const answer = Promise.withResolvers<void>();
+  const sent: { expires_at: string; name: string }[] = [];
+  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    sent.push(route.request().postDataJSON());
+    if (sent.length > 1) await answer.promise;
+    return route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 });
+  });
+  await page.goto("/settings");
+  const dialog = await openNewToken(page);
+  const label = dialog.getByLabel("Label", { exact: true });
+  await label.fill("dated");
+  await dialog.getByRole("button", { name: "Create token" }).click();
+  const retry = dialog.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  await dialog.getByRole("radio", { name: "A date…" }).click();
+  await expect(retry).toHaveCount(0);
+  await expect(dialog.getByRole("alert")).toContainText("Couldn't create the agent token.");
+  const date = dialog.getByLabel("Expiry date", { exact: true });
+  const picked = await date.getAttribute("max");
+  if (picked === null) throw new Error("UNKNOWN: the expiry date has no last day");
+  await date.fill(picked);
+  await dialog.getByRole("button", { name: "Create token" }).click();
+  const creating = dialog.getByRole("button", { name: "Creating token…" });
+  await expect(creating).toBeVisible();
+  await expect.poll(() => sent.length).toBe(2);
+  const day = await page.evaluate(
+    (at) => new Date(at).toLocaleDateString("sv"),
+    sent[1]?.expires_at ?? ""
+  );
+  expect(day, "the day that was sent").toBe(picked);
+
+  await label.fill("");
+  await expect(label).toBeFocused();
+  await page.evaluate(() => {
+    document.addEventListener(
+      "invalid",
+      () => {
+        document.documentElement.dataset.asked = "true";
+      },
+      true
+    );
+  });
+  await page.keyboard.press("Enter");
+  const at = await creating.boundingBox();
+  if (at === null) throw new Error("UNKNOWN: Creating token… is not drawn");
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  await expect(creating, "the focus after the press").toBeFocused();
+  await expect(page.locator("html"), "the browser asked for a value").not.toHaveAttribute(
+    "data-asked"
+  );
+  expect(sent).toHaveLength(2);
+  answer.resolve();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(retry, "Retry over a cleared Label").toHaveCount(0);
+});
+
+for (const [now, last, drawn] of [
+  ["2026-03-09T00:30:00-04:00", "2027-03-09", "Expires Mar 9, 2027"],
+  ["2027-11-06T00:30:00-04:00", "2028-11-05", "Expires Nov 5, 2028"],
+] as const) {
+  test(`in New York at ${now} the last date a new token can have is drawn and sent as the day chosen`, async ({
+    browser,
+  }) => {
+    const alice = await asUser(browser, "alice", { timezoneId: "America/New_York" });
+    try {
+      const page = await alice.newPage();
+      await page.clock.setFixedTime(new Date(now));
+      const sent: string[] = [];
+      await page.route("**/api/v1/me/agent-tokens", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        sent.push(route.request().postDataJSON().expires_at);
+        return route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 });
+      });
+      await page.goto("/settings");
+      const dialog = await openNewToken(page);
+      await dialog.getByLabel("Label", { exact: true }).fill("dated");
+      await dialog.getByRole("radio", { name: "A date…" }).click();
+      const date = dialog.getByLabel("Expiry date", { exact: true });
+      const offered = await date.getAttribute("max");
+      if (offered === null) throw new Error("UNKNOWN: the expiry date has no last day");
+      await date.fill(offered);
+      await expect(dialog.getByText(/^Expires .+/)).toHaveText(drawn);
+      expect(offered, "the last date offered").toBe(last);
+      await dialog.getByRole("button", { name: "Create token" }).click();
+      await expect.poll(() => sent.length).toBe(1);
+      const day = await page.evaluate((at) => new Date(at).toLocaleDateString("sv"), sent[0] ?? "");
+      expect(day, "the day that was sent").toBe(last);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 async function tapLabelAwayFromMark(
   page: Page,
   box: Locator,

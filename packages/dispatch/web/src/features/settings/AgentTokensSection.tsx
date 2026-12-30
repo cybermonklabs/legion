@@ -28,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -343,17 +344,23 @@ export function AgentTokensSection(): ReactNode {
       : mintError?.code === "TOKEN_PROJECTS_INPUT"
         ? mintError.message
         : undefined;
-  const mintRefusal = createToken.isError ? (
-    <QueryError
-      message={
-        stoppedNote(createToken, "the new agent token", "made") ??
-        projectRefusalMessage ??
-        "Couldn't create the agent token."
-      }
-      onRetry={projectRefusalMessage === undefined ? createToken.retry : undefined}
-      retrying={createToken.isPending}
-    />
-  ) : null;
+  const mintRefusal = (retryable: boolean) =>
+    createToken.isError ? (
+      <QueryError
+        message={
+          (!retryable && createToken.error instanceof SendStoppedError
+            ? stoppedWriteNote("the new agent token", "made", {
+                anew: "Create token sends what the form shows now.",
+                stopped: createToken.error,
+              })
+            : stoppedNote(createToken, "the new agent token", "made")) ??
+          projectRefusalMessage ??
+          "Couldn't create the agent token."
+        }
+        onRetry={retryable && projectRefusalMessage === undefined ? createToken.retry : undefined}
+        retrying={createToken.isPending}
+      />
+    ) : null;
 
   return (
     <section aria-labelledby="agent-tokens-heading">
@@ -564,7 +571,9 @@ export function AgentTokensSection(): ReactNode {
         </div>
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
-      {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
+      {!createToken.isError || newTokenOpen ? null : (
+        <div className="mt-4">{mintRefusal(true)}</div>
+      )}
 
       {newTokenOpen ? (
         <NewTokenDialog
@@ -577,7 +586,7 @@ export function AgentTokensSection(): ReactNode {
           onMint={mint}
           projectError={projects.isError}
           projectKeys={projectKeys}
-          refusal={callerRefusal ?? mintRefusal}
+          refusal={(showsWhatWasSent) => callerRefusal ?? mintRefusal(showsWhatWasSent)}
         />
       ) : null}
       {edited === undefined ? null : (

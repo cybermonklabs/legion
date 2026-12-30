@@ -80,16 +80,19 @@ function daysAfter(now: number, days: number): Date {
   return at;
 }
 
+function lastDate(now: number): Date {
+  return new Date(Math.min(daysAfter(now, LONGEST_DAYS).getTime(), latestExpiry(now)));
+}
+
 export function expiryDateRange(now: number): { readonly max: string; readonly min: string } {
   return {
-    max: dateInputValue(daysAfter(now, LONGEST_DAYS)),
+    max: dateInputValue(lastDate(now)),
     min: dateInputValue(daysAfter(now, 1)),
   };
 }
 
 export function dateOutOfRange(now: number): string {
-  const [first, last] = [1, LONGEST_DAYS].map((days) => fullDate(daysAfter(now, days)));
-  return `Choose a date from ${first} to ${last}.`;
+  return `Choose a date from ${fullDate(daysAfter(now, 1))} to ${fullDate(lastDate(now))}.`;
 }
 
 export function expiryOf(choice: ExpiryChoice, date: string, now: number): Date | undefined {

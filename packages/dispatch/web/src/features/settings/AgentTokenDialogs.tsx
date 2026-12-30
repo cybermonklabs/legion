@@ -143,8 +143,7 @@ export function NewTokenDialog({
   onMint: (input: NewTokenInput) => void;
   projectError: boolean;
   projectKeys: readonly string[] | undefined;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  refusal: ReactNode;
+  refusal: (showsWhatWasSent: boolean) => ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
@@ -165,6 +164,14 @@ export function NewTokenDialog({
   const outOfRange = dateOutOfRange(now);
   const dateHeld = minting && choice === "date";
   const dateError = dateRead && date !== "" && expiry === undefined ? outOfRange : undefined;
+  const shown = JSON.stringify([
+    name,
+    scopes,
+    projects,
+    choice,
+    expiry === undefined ? null : fullDate(expiry),
+  ]);
+  const [sent, setSent] = useState<string>();
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (name.trim() === "" || createHeld) return;
@@ -175,10 +182,17 @@ export function NewTokenDialog({
       return;
     }
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
+    setSent(shown);
     onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
-    <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
+    <ModalForm
+      initialFocusRef={labelRef}
+      noValidate={minting}
+      onCancel={onCancel}
+      onSubmit={submit}
+      title="New token"
+    >
       <Field label="Label">
         <Input
           onChange={(event) => {
@@ -238,13 +252,10 @@ export function NewTokenDialog({
                     setDateRead(false);
                     setDate(event.target.value);
                   }}
-                  onInvalid={(event) => {
-                    if (minting) event.preventDefault();
-                    else setDateRead(true);
-                  }}
+                  onInvalid={() => setDateRead(true)}
                   readOnly={false}
                   ref={dateRef}
-                  required={!minting}
+                  required
                   type="date"
                   value={date}
                 />
@@ -276,7 +287,7 @@ export function NewTokenDialog({
           ) : null}
         </div>
       </div>
-      {refusal}
+      {refusal(shown === sent)}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button
