@@ -157,15 +157,15 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		}
 		r.liveTurn(t, "Call no tool. Does the subagent that you started last still run? Answer with the word RUNS or the word ENDED only.")
 		eventually(t, time.Minute, "the turn with the question did not end", func() bool { return len(r.daemon.ends()) > before+turns })
-		answer := ""
+		ended := false
 		for _, row := range rowsOf(t, r, r.opened)[len(rows):] {
-			t.Logf("after the stop: %s %s: %s", row.Payload.Type, row.Payload.Role, row.text())
-			if row.Payload.Role == "assistant" {
-				answer = strings.TrimSpace(row.text())
+			if row.Payload.Role != "" {
+				t.Logf("after the stop, %s: %s", row.Payload.Role, row.text())
 			}
+			ended = ended || row.Payload.Role == "assistant" && strings.Contains(row.text(), `"ENDED"`)
 		}
-		if answer != "ENDED" {
-			t.Errorf("the model says %q of the subagent that the stop ended", answer)
+		if !ended {
+			t.Error("the model does not say that the subagent, which the stop ended, has ended")
 		}
 	}
 }

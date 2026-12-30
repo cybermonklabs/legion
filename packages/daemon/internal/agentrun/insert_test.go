@@ -201,7 +201,9 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 		wantHeld(t, r, "job:One", "job:Two")
 		for i, text := range []string{"/status", "Refused.", "Fail.", "Go on."} {
 			r.turn("m-"+strconv.Itoa(i), text)
-			pass(time.Minute)
+			if synctest.Wait(); text != "Fail." { // The next message comes before the runner looks for the lines.
+				pass(time.Minute)
+			}
 		}
 		want := []string{"Do it.", "/status", one + "\n" + two + "\nRefused.", one + "\n" + two + "\nFail.", "Go on."}
 		if got := r.prompts(); !slices.Equal(got, want) {
@@ -696,6 +698,11 @@ func TestAJobWhoseResultTheProgramBringsStartsATurnOnlyWhenTheModelLacksIt(t *te
 				pass(time.Minute)
 				if asked := s.asked.Load(); asked != 0 {
 					t.Errorf("the runner asked %d times what the model lacks while a turn ran, which can still bring it", asked)
+				}
+				for _, request := range r.agent.Requests() {
+					if strings.Contains(request.Method, "steering") {
+						t.Errorf("the turn that ran got %s", request.Params)
+					}
 				}
 				wantShown(t, r, line, 0)
 				wantHeld(t, r, "job:One")

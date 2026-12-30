@@ -232,8 +232,9 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 			if j.knows(string(agent), thread, since, ends) {
 				return nil
 			}
-			return said(fmt.Sprintf("Your background %s ended (%s). If you do not see its result yet, "+
-				"it comes to you after your next tool call: call list_agents first.", job.Name, how))
+			// wait_agent gives no text itself, as list_agents does, and some models let it wait for an hour.
+			return said(fmt.Sprintf("Your background %s ended (%s). If you do not see its result yet, it comes to you "+
+				"after your next tool call: call wait_agent with timeout_ms 10000 first.", job.Name, how))
 		}
 		return []agentrun.Job{job}
 	}
