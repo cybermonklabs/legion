@@ -61,29 +61,24 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
-	shown, err := s.AskUses().Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, asks.Waiting(credential, project, assignee, unassigned), asking.Showing{
-		Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees,
-		Beside: func(b *pgx.Batch, answer *asks.Answer) {
-			var issueKeys []string
-			for _, ask := range answer.Asks {
-				if ask.Issue != nil {
-					issueKeys = append(issueKeys, ask.Issue.Key)
+	uses, waiting := s.AskUses(), asks.Waiting(credential, project, assignee, unassigned)
+	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, refused error) (asking.Shown, error) {
+		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, Refused: refused,
+			Beside: func(b *pgx.Batch, answer *asks.Answer) {
+				var issueKeys []string
+				for _, ask := range answer.Asks {
+					if ask.Issue != nil {
+						issueKeys = append(issueKeys, ask.Issue.Key)
+					}
 				}
-			}
-			gates = core.QueueApprovalGates(ctx, b, issueKeys)
-		},
+				gates = core.QueueApprovalGates(ctx, b, issueKeys)
+			},
+		})
 	})
 	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil && !shown.Threads.EndedTransaction() {
 		return nil, err
 	}
 	for _, gate := range gates {
