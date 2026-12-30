@@ -11,12 +11,12 @@ func TestBaseNormalizationKeepsTheWritingAlongsideItsNumber(t *testing.T) {
 		wantBase bool
 		status   string
 	}{
-		{"equal", LogPosition{"l", 3}, &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}, true, "changed"},
+		{"equal", LogPosition{"l", 3}, &ListBaseRead{LogID: "l", Number: 3, Leader: true, NothingForTenMinutes: true}, true, "changed"},
 		{"lower unreadable", LogPosition{"l", 2}, &ListBaseRead{LogID: "l", Number: 2, Leader: true, Unavailable: true}, true, "unavailable"},
 		{"lower pending", LogPosition{"l", 2}, nil, true, "read_base"},
 		{"higher pending", LogPosition{"l", 4}, nil, true, "read_last"},
 		{"implausible", LogPosition{"l", 1000004}, nil, false, "changed"},
-		{"older missing", LogPosition{"older", 2}, &ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}, false, "changed"},
+		{"older missing", LogPosition{"older", 2}, &ListBaseRead{LogID: "l", Number: 2, Leader: true, NothingForTenMinutes: true}, false, "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ClassifyListBase(ListBaseFacts{LogID: "l", Finished: &entry, Base: &tc.base, BaseWrite: "saved", AtBase: tc.read})

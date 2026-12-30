@@ -19,7 +19,7 @@ func TestAListBaseComparesOnlyTheNewestFirstNumber(t *testing.T) {
 		{"null", nil, "changed", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := &ListBaseRead{LogID: "l", Leader: true, First: 40, AllServers: true}
+			read := &ListBaseRead{LogID: "l", Leader: true, First: 40, NothingForTenMinutes: true}
 			if tc.base != nil {
 				read.Number = tc.base.LogSeq
 			}

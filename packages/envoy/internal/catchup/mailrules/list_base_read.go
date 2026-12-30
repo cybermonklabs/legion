@@ -1,16 +1,17 @@
 package mailrules
 
-// ListBaseRead is one number of the log read under the current identity; missing entries require all three servers.
+// ListBaseRead is one number of the log, read at its leader under the current identity.
+// NothingForTenMinutes says that the leader has found nothing there for ten minutes, which the caller counts; until then the number is read again.
 type ListBaseRead struct {
-	LogID          string
-	Number         uint64
-	First          uint64
-	Leader         bool
-	AllServers     bool
-	Unavailable    bool
-	OtherSubject   bool
-	SessionMatches bool
-	Entry          *ListEntry
+	LogID                string
+	Number               uint64
+	First                uint64
+	Leader               bool
+	NothingForTenMinutes bool
+	Unavailable          bool
+	OtherSubject         bool
+	SessionMatches       bool
+	Entry                *ListEntry
 }
 
 func readListBase(logID string, base LogPosition, write string, read *ListBaseRead) string {
@@ -39,7 +40,7 @@ func (read *ListBaseRead) finds(logID string, number uint64) string {
 		return "entry"
 	case read.Entry != nil || read.OtherSubject:
 		return "other"
-	case !read.AllServers:
+	case !read.NothingForTenMinutes:
 		return "read_base"
 	}
 	return "nothing"

@@ -1,6 +1,9 @@
 package mailrules
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // List is the currently counting list supplied after the caller's recovery checks.
 type List struct {
@@ -39,6 +42,7 @@ func LastListWrite(entry *ListEntry) string {
 // ListFacts supplies the reconciled list and the facts needed for a change.
 // FirstAfterMove is true until the first list of the current stay stands.
 // LastWrite names the last entry even when Current is nil; empty means no entry.
+// OldTopics holds the topics of the old path at each sign-in whose path_change_saved is not of this stay's move.
 type ListFacts struct {
 	Current         *List
 	LastWrite       string
@@ -77,6 +81,7 @@ type ListChange struct {
 }
 
 // ListDecision says what to store only after the caller's conditional writes stand.
+// Added names the topics of the old path that List follows, without those that the call named itself.
 type ListDecision struct {
 	Status     string
 	LastWrite  string
@@ -103,6 +108,8 @@ func CheckListRequestSize(r ListChange) string {
 }
 
 // ChangeList uses the base already judged by ClassifyListBase or ReconcileList.
+// Only the first list after a move takes the topics of the old path; each later one says how each of them stands.
+// One that the service took off is named in TakenOff alone, and no more once the host has saved that reason.
 func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision {
 	if !f.AllSlicesPlaced {
 		return ListDecision{Status: "unavailable"}
@@ -190,7 +197,6 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		next.ListID = f.NewListID
 	}
 	for _, topic := range r.Saved {
-		next.Added = slices.DeleteFunc(next.Added, func(s string) bool { return s == topic })
 		next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
 	}
 	for _, topic := range r.Remove {
@@ -203,19 +209,19 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 			requests = append(requests, topic)
 		}
 	}
-	for _, topic := range f.OldTopics {
-		if !slices.Contains(requests, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(r.Saved, topic) {
-			requests = append(requests, topic)
-		}
-	}
-	for _, topic := range requests {
-		var verdict *TopicVerdict
-		for i := range verdicts {
-			if verdicts[i].Topic == topic {
-				verdict = &verdicts[i]
-				break
+	var old []string
+	if r.Start {
+		for _, topic := range f.OldTopics {
+			if !slices.Contains(r.Add, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(old, topic) {
+				old = append(old, topic)
 			}
 		}
+	}
+	if f.FirstAfterMove {
+		requests = append(requests, old...)
+	}
+	for _, topic := range requests {
+		verdict := verdictOn(verdicts, topic)
 		if verdict == nil {
 			return ListDecision{Status: "unavailable"}
 		}
@@ -226,7 +232,6 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 			}
 		}
 		next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
-		next.Added = slices.DeleteFunc(next.Added, func(s string) bool { return s == topic })
 		if verdict.Omit {
 			forgetTopic(&next.TopicList, topic)
 			continue
@@ -267,15 +272,51 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		if wasWaiting != 0 && !out.NewSession && (out.GapSince == 0 || wasWaiting < out.GapSince) {
 			out.GapSince = wasWaiting
 		}
-		if slices.Contains(f.OldTopics, topic) {
-			next.Added = append(next.Added, topic)
+		if slices.Contains(old, topic) {
+			out.Added = append(out.Added, topic)
 		}
 	}
 	if topicBytes(next.TopicList) > topicListMaxBytes {
 		return ListDecision{Status: "list_too_large"}
 	}
-	out.Added = slices.Clone(next.Added)
+	if !f.FirstAfterMove && !nameOldTopics(&out, current, old, verdicts) {
+		return ListDecision{Status: "unavailable"}
+	}
 	return out
+}
+
+// nameOldTopics takes in before the list that out continues, or nil where out holds a whole one.
+func nameOldTopics(out *ListDecision, before *List, old []string, verdicts []TopicVerdict) bool {
+	for _, topic := range old {
+		if slices.Contains(out.List.Topics, topic) {
+			out.Added = append(out.Added, topic)
+			continue
+		}
+		if slices.ContainsFunc(out.List.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
+			out.Later = append(out.Later, topic)
+			continue
+		}
+		if before != nil && slices.ContainsFunc(before.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic }) {
+			continue
+		}
+		verdict := verdictOn(verdicts, topic)
+		if verdict == nil {
+			return false
+		}
+		if !verdict.Omit {
+			out.Refused = append(out.Refused, TopicRefusal{topic, cmp.Or(verdict.Reason, "not_taken_over"), verdict.Instead})
+		}
+	}
+	return true
+}
+
+func verdictOn(verdicts []TopicVerdict, topic string) *TopicVerdict {
+	for i := range verdicts {
+		if verdicts[i].Topic == topic {
+			return &verdicts[i]
+		}
+	}
+	return nil
 }
 
 // ListAnswerGap uses the gap held when the answer is made, after any finishing gap write.

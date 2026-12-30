@@ -30,13 +30,14 @@ type MoveFacts struct {
 }
 
 // MoveDecision keeps setting the place separate from writing the first list.
+// GetsOldTopics fills ListFacts.OldTopics at this sign-in: the session has moved, and its saved word is not of that move.
 type MoveDecision struct {
-	First        bool
-	SetPlace     bool
-	Place        Position
-	From         *LogPosition
-	Gap          bool
-	AddOldTopics bool
+	First         bool
+	SetPlace      bool
+	Place         Position
+	From          *LogPosition
+	Gap           bool
+	GetsOldTopics bool
 }
 
 // FirstListAfterMove preserves a stopped first write without skipping intervening copies.
@@ -45,9 +46,8 @@ func FirstListAfterMove(f MoveFacts) MoveDecision {
 		return MoveDecision{}
 	}
 	saved := f.Saved != nil && f.Saved.Move == f.Move
-	out := MoveDecision{AddOldTopics: !saved}
+	out := MoveDecision{GetsOldTopics: !saved}
 	if f.LastMove == f.Move {
-		out.AddOldTopics = false
 		if f.LastFrom != nil {
 			from := *f.LastFrom
 			out.From = &from
@@ -57,7 +57,6 @@ func FirstListAfterMove(f MoveFacts) MoveDecision {
 	if f.RecordMove == f.Move && f.FirstListOpen {
 		out.First = true
 	} else if f.RecordMove == f.Move || f.CopyMove == f.Move || (saved && f.Saved.LogID == f.LogID) {
-		out.AddOldTopics = false
 		out.Gap = true
 		return out
 	} else {

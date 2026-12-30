@@ -1,9 +1,9 @@
 # nats-mailrules-base-trusts-lagging-server: a follower's answer substitutes for the required leader read.
 # package: ./internal/catchup/mailrules/
-# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/lagging_server
+# must fail: TestALowerBaseIsJudgedByTheLeadersAnswer/lagging_server
 --- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
-@@ -29,7 +29,7 @@
+@@ -30,7 +30,7 @@
  
  func (read *ListBaseRead) finds(logID string, number uint64) string {
  	switch {

@@ -104,7 +104,7 @@ func TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged(t *testing.T) 
 				if early := ReconcileList(facts); early.Status != "read_base" {
 					t.Fatalf("the log was not read at the base's lower number: %+v", early)
 				}
-				read = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, AllServers: true, SessionMatches: true, Entry: test.atBase}
+				read = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, NothingForTenMinutes: true, SessionMatches: true, Entry: test.atBase}
 			}
 			facts.AtBase = read
 			ready := ReconcileList(facts)

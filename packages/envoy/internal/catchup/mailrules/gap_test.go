@@ -437,7 +437,7 @@ func TestRecoveredBasesUseTheTailTimeOrAnOpenStart(t *testing.T) {
 	entry := ListEntry{LogID: "now", Number: 8, WriteID: "new", Kind: "list"}
 	for _, old := range []string{"previous", "older"} {
 		for _, first := range []uint64{1, 4} {
-			got := ClassifyListBase(ListBaseFacts{LogID: "now", PreviousLogID: "previous", LogLossAt: 123, Now: 900000000, Base: &LogPosition{old, 3}, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "now", Number: 3, First: first, Leader: true, AllServers: true}})
+			got := ClassifyListBase(ListBaseFacts{LogID: "now", PreviousLogID: "previous", LogLossAt: 123, Now: 900000000, Base: &LogPosition{old, 3}, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "now", Number: 3, First: first, Leader: true, NothingForTenMinutes: true}})
 			lost := first == 1
 			wantSince := int64(123)
 			if old == "older" {
@@ -511,7 +511,7 @@ func TestWholeListKeepsTheFinishedConditionWhenTheLogIsOlder(t *testing.T) {
 	}
 	back := repair.Writing.Entry
 	back.Number = 4
-	answer := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &back, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}})
+	answer := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &back, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, NothingForTenMinutes: true}})
 	if answer.Status != "changed" || !answer.BaseLost || !answer.Gap {
 		t.Fatalf("the rewritten copy hid the lost base: %+v", answer)
 	}
@@ -625,7 +625,7 @@ func TestRestoredListProofPrecedesEvery(t *testing.T) {
 		case "write":
 			facts.AtBase = &ListBaseRead{LogID: "now", Number: 8, Leader: true, SessionMatches: true, Entry: &entry}
 		case "none":
-			facts.AtBase = &ListBaseRead{LogID: "now", Number: 8, Leader: true, AllServers: true}
+			facts.AtBase = &ListBaseRead{LogID: "now", Number: 8, Leader: true, NothingForTenMinutes: true}
 		case "null":
 			facts.Base = nil
 		}
@@ -647,7 +647,7 @@ func TestAnEqualDifferentWriteNotesItsGapWithoutReadingTheLog(t *testing.T) {
 		read *ListBaseRead
 	}{
 		{name: "no_read"},
-		{name: "below_first", read: &ListBaseRead{LogID: "l", Number: 8, First: 40, Leader: true, AllServers: true}},
+		{name: "below_first", read: &ListBaseRead{LogID: "l", Number: 8, First: 40, Leader: true, NothingForTenMinutes: true}},
 		{name: "unreadable", read: &ListBaseRead{LogID: "l", Number: 8, Leader: true, Unavailable: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -729,7 +729,7 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 
 func TestListGapIDsFollowEachCallsLossCause(t *testing.T) {
 	current := ListEntry{LogID: "l", Number: 10, WriteID: "current", Count: 2, Kind: "list"}
-	facts := ReconcileFacts{LogID: "l", RecordLogID: "l", Finished: &current, AtFinished: &current, Newest: &current, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, AllServers: true}, Now: 900000000}
+	facts := ReconcileFacts{LogID: "l", RecordLogID: "l", Finished: &current, AtFinished: &current, Newest: &current, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}, Now: 900000000}
 	var open []Gap
 	for i, id := range []string{gapOne, gapTwo, gapThree} {
 		discovery := ReconcileList(facts)

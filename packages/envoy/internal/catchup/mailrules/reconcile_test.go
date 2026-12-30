@@ -4,7 +4,7 @@ import "testing"
 
 func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 	finished := ListEntry{LogID: "l", Number: 9, WriteID: "finished", Count: 2, Kind: "handover"}
-	atFirst := &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, AllServers: true}
+	atFirst := &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, NothingForTenMinutes: true}
 	for _, tc := range []struct {
 		name      string
 		landing   ListEntry
@@ -327,7 +327,7 @@ func TestTakingOverAListRequiresAnotherReconciliation(t *testing.T) {
 	}{
 		{"new copy with lost lower base", func(f *ReconcileFacts) {
 			f.Newest, f.Base, f.BaseWrite = entry(10, 2, "b"), &LogPosition{"l", 7}, "a"
-			f.AtBase = &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, AllServers: true}
+			f.AtBase = &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}
 		}, false, "take", true, 0},
 		{"new copy below a lost higher base", func(f *ReconcileFacts) {
 			f.Newest, f.Base, f.BaseWrite = entry(10, 2, "b"), &LogPosition{"l", 15}, "a"
@@ -335,7 +335,7 @@ func TestTakingOverAListRequiresAnotherReconciliation(t *testing.T) {
 		{"newer list over a replaced base", func(f *ReconcileFacts) {
 			f.Finished, f.AtFinished, f.Newest = entry(10, 2, "a"), entry(10, 2, "x"), entry(15, 3, "b")
 			f.Base, f.BaseWrite = &LogPosition{"l", 10}, "a"
-			f.AtBase = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, AllServers: true, SessionMatches: true, Entry: f.AtFinished}
+			f.AtBase = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, SessionMatches: true, Entry: f.AtFinished}
 		}, false, "take", true, 0},
 		{"newer list below a lost fanout row", func(f *ReconcileFacts) {
 			f.Finished, f.Newest = entry(10, 2, "a"), entry(15, 3, "b")
@@ -346,7 +346,7 @@ func TestTakingOverAListRequiresAnotherReconciliation(t *testing.T) {
 			f.BothStoresChanged, f.RecordsCurrent, f.RecordLogID = true, false, "old"
 			f.Finished, f.Newest = entry(10, 2, "a"), entry(10, 2, "a")
 			f.Base, f.BaseWrite = &LogPosition{"l", 15}, "p"
-			f.AtBase = &ListBaseRead{LogID: "l", Number: 15, First: 1, Leader: true, AllServers: true}
+			f.AtBase = &ListBaseRead{LogID: "l", Number: 15, First: 1, Leader: true, NothingForTenMinutes: true}
 		}, true, "no_list", true, 15},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -387,7 +387,7 @@ func TestAProgramListTakeoverReturnsTheFinishingGap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wanted := &WholeWanted{Above: LogPosition{"l", 8}, Since: tc.since}
-			f := ReconcileFacts{LogID: "l", RecordLogID: "l", Finished: &finished, AtFinished: &finished, Newest: &next, NewestRead: true, Row: LogPosition{"l", 5}, RowID: "old", AtRow: &finished, Fanout: LogPosition{"l", 5}, ProgramList: true, WholeWanted: wanted, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Base: &LogPosition{"l", tc.base}, BaseWrite: "old", AtBase: &ListBaseRead{LogID: "l", Number: tc.base, First: 1, Leader: true, AllServers: true}, LogLast: 40, Now: 900000000}
+			f := ReconcileFacts{LogID: "l", RecordLogID: "l", Finished: &finished, AtFinished: &finished, Newest: &next, NewestRead: true, Row: LogPosition{"l", 5}, RowID: "old", AtRow: &finished, Fanout: LogPosition{"l", 5}, ProgramList: true, WholeWanted: wanted, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Base: &LogPosition{"l", tc.base}, BaseWrite: "old", AtBase: &ListBaseRead{LogID: "l", Number: tc.base, First: 1, Leader: true, NothingForTenMinutes: true}, LogLast: 40, Now: 900000000}
 			if tc.restore {
 				f.RecordsCurrent, f.BackupReached = false, true
 			}
@@ -410,7 +410,7 @@ func TestATakenOverIdentityJudgesItsBaseOnlyAfterAdoption(t *testing.T) {
 	finished := ListEntry{LogID: "old", Number: 10, WriteID: "kept", Count: 2, Kind: "list"}
 	retained := finished
 	retained.LogID = "l"
-	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, AllServers: true}}
+	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}}
 	first := ReconcileList(f)
 	if first.Status != "take_over" || first.BaseLost || !first.Gap || first.GapSince != 800000000 || first.OpenStart || first.Entry == nil {
 		t.Fatalf("identity adoption also reported its unjudged base: %+v", first)

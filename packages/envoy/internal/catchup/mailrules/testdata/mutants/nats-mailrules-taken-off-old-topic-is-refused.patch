@@ -1,0 +1,16 @@
+# nats-mailrules-taken-off-old-topic-is-refused: a topic of the old path whose reason stands in taken_off is told a second time, as one against which nothing speaks.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALaterListNamesTheOldTopicsAndTakesNone/taken_off
+# must fail: TestAnOldTopicTakenOffAndSavedIsNamedNowhere
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -296,9 +296,6 @@
+ 			out.Later = append(out.Later, topic)
+ 			continue
+ 		}
+-		if before != nil && slices.ContainsFunc(before.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic }) {
+-			continue
+-		}
+ 		verdict := verdictOn(verdicts, topic)
+ 		if verdict == nil {
+ 			return false
