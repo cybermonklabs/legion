@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // ErrCannotCheck means the build's plan rows, landings or events are not in the shape the write
@@ -75,6 +78,17 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 	for i, w := range writes {
 		if w.run != "" {
 			made[i] = w.landing(landings)
+		}
+	}
+	for i, w := range writes {
+		if made[i] != nil || !w.rankOrder {
+			continue
+		}
+		for j, other := range writes {
+			if made[j] != nil && other.run == w.run && other.at.Equal(w.at) {
+				made[i] = made[j]
+				break
+			}
 		}
 	}
 	for i, w := range writes {
@@ -188,12 +202,13 @@ type loggedWrite struct {
 	what, kind, issue string
 	seq               int
 	run               string
-	person            bool
+	person, rankOrder bool
+	at                time.Time
 	names             []string
 }
 
 func readWrites(ctx context.Context, q Querier, since int64) ([]loggedWrite, error) {
-	rows, err := q.Query(ctx, `select id, coalesce(issue_key, ''), seq, type, actor, payload from events where id > $1 order by id`, since)
+	rows, err := q.Query(ctx, `select id, coalesce(issue_key, ''), seq, type, actor, payload, created_at from events where id > $1 order by id`, since)
 	if err != nil {
 		return nil, unreadable("read the events", err)
 	}
@@ -201,7 +216,7 @@ func readWrites(ctx context.Context, q Querier, since int64) ([]loggedWrite, err
 		var w loggedWrite
 		var id int64
 		var actor, payload []byte
-		if err := row.Scan(&id, &w.issue, &w.seq, &w.kind, &actor, &payload); err != nil {
+		if err := row.Scan(&id, &w.issue, &w.seq, &w.kind, &actor, &payload, &w.at); err != nil {
 			return w, err
 		}
 		var by Actor
@@ -217,6 +232,10 @@ func readWrites(ctx context.Context, q Querier, since int64) ([]loggedWrite, err
 			if json.Unmarshal(named[key], &name) == nil && name != "" && name != w.issue {
 				w.names = append(w.names, name)
 			}
+		}
+		var changed []string
+		if w.kind == "project.updated" && json.Unmarshal(named["changed"], &changed) == nil {
+			w.rankOrder = slices.Equal(changed, []string{model.ProjectRankOrderField})
 		}
 		w.run, w.person = by.Act.Run, by.Kind == "user"
 		w.what = fmt.Sprintf("%s on %s by %s %s (event %d)", w.kind, cmp.Or(w.issue, "no issue"), by.Kind, by.ID, id)
@@ -251,7 +270,7 @@ func (w loggedWrite) score(l *landing) int {
 	switch {
 	case named(l.answer):
 		return 3
-	case l.effect != nil && w.seq > 0 && l.effect.Item == w.issue && l.effect.Sequence >= w.seq:
+	case l.effect != nil && len(w.names) == 0 && w.seq > 0 && l.effect.Item == w.issue && l.effect.Sequence >= w.seq:
 		return 2
 	case named(l.change):
 		return 1

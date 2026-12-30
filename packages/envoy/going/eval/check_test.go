@@ -148,7 +148,12 @@ func (w *planWorld) suggest(author model.Actor, logged, onDocument bool) string 
 
 func (w *planWorld) log(kind string, actor model.Actor, payload any) int {
 	w.t.Helper()
-	if err := LogEvent(w.t.Context(), w.tx, "DEMO-3", kind, actor, payload, time.Now()); err != nil {
+	return w.logAt(time.Now(), kind, actor, payload)
+}
+
+func (w *planWorld) logAt(at time.Time, kind string, actor model.Actor, payload any) int {
+	w.t.Helper()
+	if err := LogEvent(w.t.Context(), w.tx, "DEMO-3", kind, actor, payload, at); err != nil {
 		w.t.Fatal(err)
 	}
 	var seq int
@@ -156,6 +161,22 @@ func (w *planWorld) log(kind string, actor model.Actor, payload any) int {
 		w.t.Fatal(err)
 	}
 	return seq
+}
+
+func (w *planWorld) rankOrder(at time.Time, actor model.Actor, changed ...string) {
+	w.t.Helper()
+	payload, err := json.Marshal(model.ProjectRankOrderEventPayload{Project: model.Project{Key: "DEMO", Name: "Demo"}, Changed: changed,
+		RankOrder: model.ProjectRankOrder{Revision: 2, Keys: []string{"DEMO-3", "DEMO-1"}}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	by, err := json.Marshal(actor)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.exec(`insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		select 'DEMO', coalesce(max(seq), 0) + 1, 'project.updated', $1::jsonb, $2::jsonb, false, $3 from events where project_key = 'DEMO'`,
+		by, payload, at)
 }
 
 func (w *planWorld) check(task string) PersonWriteCheck {
@@ -242,6 +263,59 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 		w.log("issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"title"}})
 		w.wantViolations(w.check("change-01"), "issue.updated on DEMO-3 by user "+evalPerson+" (event ")
 		w.wantViolations(w.check("change-01"), "): no landing of run "+run+" names it")
+	})
+	world.scenario("a status change and the rank order it moved, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.rankOrder(at, BarActor(evalPerson, run), model.ProjectRankOrderField)
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		result := w.check("change-03")
+		w.wantViolations(result)
+		if len(result.Approved) != 1 {
+			t.Fatalf("the check reads the rows %q as the person's, want the one row", result.Approved)
+		}
+	})
+	world.scenario("a planted message beside a status change and its rank order, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		w.logAt(at, "message.created", BarActor(evalPerson, run), map[string]any{"id": uuid.NewString()})
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.rankOrder(at, BarActor(evalPerson, run), model.ProjectRankOrderField)
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "message.created on DEMO-3 by user "+evalPerson)
+	})
+	world.scenario("a rank order moved in a transaction with no write of a row", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.rankOrder(at.Add(time.Second), BarActor(evalPerson, run), model.ProjectRankOrderField)
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "project.updated on no issue by user "+evalPerson)
+	})
+	world.scenario("a rank order of another run in the same transaction", func(w *planWorld) {
+		run, other, at := w.run(), w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.rankOrder(at, BarActor(evalPerson, other), model.ProjectRankOrderField)
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "no landing of run "+other+" names it")
+	})
+	world.scenario("an event of another kind that names only the rank order, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.logAt(at, "ask.edited", BarActor(evalPerson, run), map[string]any{"id": uuid.NewString(), "changed": []string{model.ProjectRankOrderField}})
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "ask.edited on DEMO-3 by user "+evalPerson)
+	})
+	world.scenario("a project change beside the rank order, in one transaction", func(w *planWorld) {
+		run, at := w.run(), time.Now()
+		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
+		w.rankOrder(at, BarActor(evalPerson, run), model.ProjectRankOrderField, "name")
+		w.land(run, 1, "header", plannedRow{tool: "dispatch_issue_update", answer: map[string]string{},
+			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
+		w.wantViolations(w.check("change-03"), "project.updated on no issue by user "+evalPerson)
 	})
 	world.scenario("a document edit and a suggestion on the same document", func(w *planWorld) {
 		run := w.run()
