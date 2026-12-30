@@ -9,7 +9,7 @@ use incremental::message::{
     Answer, Asked, Complete, Ended, Full, Given, Output, Part, Question, Ran, Unit, Use, Verdict, Why,
 };
 use incremental::reason::{Excluded, NotUsed};
-use incremental::store::{Store, Withdrawal};
+use incremental::store::{LOOKED_AT, Store, Withdrawal};
 use incremental::world::digest;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -426,6 +426,32 @@ fn an_edit_that_was_undone_finds_its_older_record() {
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
     scratch.write("in", "1");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+}
+
+/// The same after more runs of which none may be used than the engine looks at: tests that fail for a day, or that nobody records.
+#[test]
+fn an_edit_that_was_undone_after_many_runs_that_may_not_be_used() {
+    let ends: [fn(Ran) -> Ran; 2] = [
+        |ran| Ran { ended: Ended::Failed, ..ran },
+        |ran| Ran { complete: Complete::No("nobody recorded it".into()), ..ran },
+    ];
+    for end in ends {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let ran = done(name, vec![Asked::Alone(file("in"))]);
+            if scratch.read("in") == "2" { end(ran) } else { ran }
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        runs_then_keeps(&scratch, &mut plugin);
+        scratch.write("in", "2");
+        for _ in 0..LOOKED_AT + 8 {
+            let ends = scratch.drive(&mut plugin);
+            assert!(!matches!(ends["u"], End::Kept(_)), "{ends:?}");
+        }
+        scratch.write("in", "1");
+        runs_nothing(&scratch, &mut plugin);
+    }
 }
 
 #[test]
