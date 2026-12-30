@@ -9,7 +9,7 @@
 //! and of the engine. It says what a comparison gave, a later comparison can start from it, and it can go at any time. A
 //! record that does not hold from there is compared with the list of its own run too: without the note that is all there is.
 
-use super::{Candidate, Engine, Look};
+use super::{Candidate, Engine, Looks};
 use crate::Error;
 use crate::Result;
 use crate::facts::{Map, Note, NoteNo, QuestionNo, Set};
@@ -151,6 +151,11 @@ impl Lists {
     /// Says that a unit made something else than it had made before in this engine.
     pub fn made_another(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what the last look found of each record.
+    pub fn forget_faults(&mut self) {
+        self.faults.clear();
     }
 
     /// What the last look found of this record, which was looked at only where all its notes hold.
@@ -342,18 +347,18 @@ impl Engine<'_> {
         found
     }
 
-    /// Finds of each record whose notes hold whether it holds by what its unit sees. The plug-in is asked once for all.
-    pub(super) fn look_at_views(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
-        self.lists.faults.clear();
+    /// Finds of each record whose notes hold, of so many of the usable ones of each unit, whether it holds by what its unit
+    /// sees. The plug-in is asked once for all.
+    pub(super) fn look_at_views(&mut self, candidates: &[(&Candidate, usize)], looks: &Looks) -> Result<()> {
         let mut open = Vec::new();
-        for candidate in candidates {
+        for (candidate, count) in candidates {
             let look = |record: &Record| {
                 let looks =
-                    record.notes.iter().map(|list| looks.get(&list.as_ptr()).filter(|look| look.fails.is_none()));
+                    record.notes.iter().map(|list| looks.lists.get(&list.as_ptr()).filter(|look| look.fails.is_none()));
                 looks.collect::<Option<Vec<_>>>()
             };
-            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
-            let records = records.filter_map(|(record, _)| Some((record, look(record)?)));
+            let records = candidate.usable().take(*count).filter(|record| !looks.is_other(record));
+            let records = records.filter_map(|record| Some((record, look(record)?)));
             let (mut later, mut goes_on) = (Vec::new(), false);
             for (record, looks) in records {
                 goes_on |= looks.iter().any(|look| !look.depends.is_empty());

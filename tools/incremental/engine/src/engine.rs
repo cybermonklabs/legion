@@ -330,6 +330,11 @@ impl Candidate<'_> {
         Some(Self { asks, before, sight, records, own: None, ran: None, ..*self })
     }
 
+    /// Those of its records that hold where nothing they rest on is another one today, the newest first.
+    fn usable(&self) -> impl Iterator<Item = &Rc<Record>> {
+        self.records.iter().filter(|(_, excluded)| excluded.is_none()).map(|(record, _)| record)
+    }
+
     /// Whether its asker sees what it saw when this record was made.
     fn sees_the_same(&self, record: &Record) -> bool {
         self.asker.is_some() && self.standpoint.is_some() && self.standpoint == record.standpoint
@@ -466,6 +471,27 @@ impl Look {
             }
         }
         Self { fails: None, depends }
+    }
+}
+
+/// What the records of some units come to today.
+#[derive(Default)]
+struct Looks {
+    /// Each list of notes that was looked at, by its place in memory.
+    lists: Map<*const NoteNo, Look>,
+    /// The older records that were not looked at, because an answer that is known today anyway is another one than theirs:
+    /// each with that note.
+    other: Map<*const Record, NoteNo>,
+}
+
+impl Looks {
+    fn of(&self, list: &Notes) -> &Look {
+        &self.lists[&list.as_ptr()]
+    }
+
+    /// Whether this record is one of those that were not looked at.
+    fn is_other(&self, record: &Rc<Record>) -> bool {
+        self.other.contains_key(&Rc::as_ptr(record))
     }
 }
 
@@ -2082,8 +2108,9 @@ impl<'a> Engine<'a> {
                 self.take(asker.as_deref(), question, given)?;
             }
             let candidates = self.candidates(&units, &withdrawn)?;
-            let looks = self.look(&candidates)?;
-            let decided: Vec<_> = candidates.iter().map(|candidate| self.decide(candidate, &looks)).collect();
+            let (looks, holding) = self.look(&candidates)?;
+            let decided = candidates.iter().zip(holding);
+            let decided: Vec<_> = decided.map(|(candidate, holds)| self.decide(candidate, &looks, holds)).collect();
             let changed = {
                 let (today, from) = self.sources();
                 today.changed(&from)
@@ -2214,11 +2241,12 @@ impl<'a> Engine<'a> {
         let (candidates, waits): (Vec<[Candidate; 2]>, Vec<Option<Why>>) =
             units.into_iter().map(|(alone, next, waits)| ([alone, next], waits)).unzip();
         let candidates = candidates.into_iter().flatten().collect::<Vec<_>>();
-        let looks = self.look(&candidates)?;
+        let (looks, holding) = self.look(&candidates)?;
         let mut is_so = Set::default();
-        for (both, waits) in candidates.chunks(2).zip(waits) {
-            let [alone, next] = both else { continue };
-            let now = self.find_record(alone, &looks).err().map(|why| *why);
+        for ((both, holding), waits) in candidates.chunks(2).zip(holding.chunks(2)).zip(waits) {
+            let ([alone, next], [alone_holds, next_holds]) = (both, holding) else { continue };
+            let find = |candidate, holds: &Option<usize>| holds.map_or_else(|| self.find_record(candidate, &looks), Ok);
+            let now = find(alone, alone_holds).err().map(|why| *why);
             let is_now = now.is_some();
             let news = self.changed_for(alone.unit, &mut is_so);
             // The record of a failed run can have what is there now, though it came while the unit ran.
@@ -2242,7 +2270,7 @@ impl<'a> Engine<'a> {
                 _ => News::Why,
             });
             let is_of_run = |place: usize| alone.records.iter().any(|(own, _)| Rc::ptr_eq(own, &next.records[place].0));
-            let starts = self.find_record(next, &looks).map_or(true, is_of_run);
+            let starts = find(next, next_holds).map_or(true, is_of_run);
             self.later.insert(alone.unit.to_owned(), Later { why, starts, news });
         }
         Ok(())
@@ -2556,10 +2584,56 @@ impl<'a> Engine<'a> {
     /// answers is asked first, for all lists at once, so this asks it no more often. A record holds up to its first note that
     /// does not, and nothing after that note decides: so the engine looks at what it answers itself only up to the first
     /// answer of the plug-in that is another one, and at a record's later lists only while the lists before them hold.
-    fn look(&mut self, candidates: &[Candidate]) -> Result<Map<*const NoteNo, Look>> {
-        let records = candidates.iter().flat_map(|candidate| &candidate.records);
-        let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
-        let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
+    ///
+    /// Of each unit the newest record that may be used comes first, and the older ones only where that one does not hold: an
+    /// older one never counts beside a newer one that holds ([`decide`]). And of those only the ones that no answer found by
+    /// then speaks against, as the content of a file that all of them read. So a run asks no more, however many runs were
+    /// before it. Those that are looked at are asked for in one more request, for all units together.
+    ///
+    /// Gives for each unit the place of that newest record where it holds. For any other, [`Engine::find_record`] finds with
+    /// these looks which one does.
+    fn look(&mut self, candidates: &[Candidate]) -> Result<(Looks, Vec<Option<usize>>)> {
+        self.lists.forget_faults();
+        let mut looks = Looks::default();
+        let newest: Vec<(&Candidate, usize)> = candidates.iter().map(|one| (one, 1)).collect();
+        self.look_at(&newest, &mut looks)?;
+        let holds = |candidate: &Candidate| {
+            let place = candidate.records.iter().position(|(_, excluded)| excluded.is_none())?;
+            let record = &candidate.records[place].0;
+            let is_so = self.change(candidate, &looks, record).is_none() && self.lacks(candidate, record).is_none();
+            is_so.then_some(place)
+        };
+        let holding: Vec<Option<usize>> = candidates.iter().map(holds).collect();
+        let mut older: Vec<(&Candidate, usize)> = Vec::new();
+        let mut known = Map::default();
+        for ((candidate, count), _) in newest.into_iter().zip(&holding).filter(|(_, holds)| holds.is_none()) {
+            let mut other_in = |list: &Notes| *known.entry(list.as_ptr()).or_insert_with(|| self.known_other(list));
+            let found = candidate.usable().skip(count).map(|one| (one, one.notes.iter().find_map(&mut other_in)));
+            let (others, open): (Vec<_>, Vec<_>) = found.partition(|(_, other)| other.is_some());
+            looks.other.extend(others.into_iter().filter_map(|(record, other)| Some((Rc::as_ptr(record), other?))));
+            if !open.is_empty() {
+                older.push((candidate, usize::MAX));
+            }
+        }
+        if !older.is_empty() {
+            self.look_at(&older, &mut looks)?;
+        }
+        Ok((looks, holding))
+    }
+
+    /// The first note of this list to which another answer than its own is known today, for every asker, before anything is
+    /// found for it.
+    fn known_other(&self, list: &Notes) -> Option<NoteNo> {
+        let notes = &self.store.facts.notes;
+        let is_known = |note: &Note| self.today.for_all(note.question).is_some();
+        list.iter().copied().find(|note| is_known(notes.get(*note)) && self.state(notes.get(*note)) == State::Fails)
+    }
+
+    /// Looks at so many of the usable records of each of these units, for [`Engine::look`], but at none of `looks.other`.
+    fn look_at(&mut self, candidates: &[(&Candidate, usize)], looks: &mut Looks) -> Result<()> {
+        let records = candidates.iter().flat_map(|(candidate, count)| candidate.usable().take(*count));
+        let records = records.filter(|record| !record.notes.is_empty() && !looks.is_other(record));
+        let records: Vec<&Record> = records.map(|record| &**record).collect();
         let mut states = self.states_now();
         let mut asked = Vec::new();
         let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
@@ -2567,12 +2641,13 @@ impl<'a> Engine<'a> {
         let of_plugin = all.copied().filter(|note| is_open(note) && !self.engine_answers(*note));
         let of_plugin: Vec<NoteNo> = of_plugin.collect();
         self.find_notes(&mut states, &mut asked, of_plugin)?;
-        let mut looks: Map<*const NoteNo, Look> = Map::default();
         let mut open: Vec<(&Record, usize)> = records.iter().map(|record| (*record, 0)).collect();
         while !open.is_empty() {
             let lists = open.iter().map(|(record, place)| &record.notes[*place]);
-            let lists: Map<*const NoteNo, &Notes> =
-                lists.filter(|list| !looks.contains_key(&list.as_ptr())).map(|list| (list.as_ptr(), list)).collect();
+            let lists: Map<*const NoteNo, &Notes> = lists
+                .filter(|list| !looks.lists.contains_key(&list.as_ptr()))
+                .map(|list| (list.as_ptr(), list))
+                .collect();
             let mut notes = Vec::new();
             for list in lists.values() {
                 // All of the plug-in's answers are known now, so a failed one is a real failure, not one still asked.
@@ -2580,17 +2655,16 @@ impl<'a> Engine<'a> {
                 notes.extend(list.iter().take(list.iter().position(fails).unwrap_or(list.len())));
             }
             self.find_notes(&mut states, &mut asked, notes)?;
-            looks.extend(lists.iter().map(|(place, list)| (*place, Look::at(list, &states))));
+            looks.lists.extend(lists.iter().map(|(place, list)| (*place, Look::at(list, &states))));
             open.retain_mut(|(record, place)| {
-                let holds = looks[&record.notes[*place].as_ptr()].fails.is_none();
+                let holds = looks.of(&record.notes[*place]).fails.is_none();
                 *place += 1;
                 holds && *place < record.notes.len()
             });
         }
         self.keep_states(states, asked);
-        self.ask_askers(candidates, &looks)?;
-        self.look_at_views(candidates, &looks)?;
-        Ok(looks)
+        self.ask_askers(candidates, looks)?;
+        self.look_at_views(candidates, looks)
     }
 
     /// What each note comes to by the looks of now. What was found with these looks in an earlier turn stays found.
@@ -2660,13 +2734,13 @@ impl<'a> Engine<'a> {
 
     /// Asks what the records of these units need for one asker. A unit runs at the first answer that differs, so it is asked
     /// in parts, in the order of the record: for all units their first part, and then a larger one for those that are open.
-    fn ask_askers(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
-        let walk = |candidate: &Candidate| {
+    fn ask_askers(&mut self, candidates: &[(&Candidate, usize)], looks: &Looks) -> Result<()> {
+        let walk = |(candidate, count): &(&Candidate, usize)| {
             let compared = |record: &Record| {
                 let same = candidate.sees_the_same(record);
                 let (mut notes, mut fails) = (Vec::new(), false);
                 for list in record.notes.iter() {
-                    let look = &looks[&list.as_ptr()];
+                    let look = looks.of(list);
                     let depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
                     notes.extend(depends.map(|(place, _)| list[*place]));
                     fails = look.fails.is_some();
@@ -2676,8 +2750,8 @@ impl<'a> Engine<'a> {
                 }
                 Compared { notes, held: 0, fails }
             };
-            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
-            Walk::new(candidate.asker?, records.map(|(record, _)| compared(record)).collect())
+            let records = candidate.usable().take(*count).filter(|record| !looks.is_other(record));
+            Walk::new(candidate.asker?, records.map(|record| compared(record)).collect())
         };
         let mut walks: Vec<Walk> = candidates.iter().filter_map(walk).collect();
         let mut size = self.part;
@@ -2727,20 +2801,20 @@ impl<'a> Engine<'a> {
         &mut self,
         candidate: &Candidate,
         record: &Record,
-        looks: &Map<*const NoteNo, Look>,
+        looks: &Looks,
         lists: &mut Map<*const NoteNo, Notes>,
         at: Moment,
     ) -> Option<Record> {
         candidate.standpoint.and(candidate.asker)?;
         let same = candidate.sees_the_same(record);
         let is_spared = |for_all: bool| same && for_all;
-        let spared = |list: &Notes| looks[&list.as_ptr()].depends.iter().all(|(_, for_all)| is_spared(*for_all));
+        let spared = |list: &Notes| looks.of(list).depends.iter().all(|(_, for_all)| is_spared(*for_all));
         if record.notes.iter().all(spared) {
             return None;
         }
         let depends = record.notes.iter().flat_map(|list| {
             let question = |place: usize| self.store.facts.notes.get(list[place]).question;
-            looks[&list.as_ptr()].depends.iter().map(move |(place, for_all)| (question(*place), is_spared(*for_all)))
+            looks.of(list).depends.iter().map(move |(place, for_all)| (question(*place), is_spared(*for_all)))
         });
         let depends: Set<(QuestionNo, bool)> = depends.collect();
         let mut seen = Map::default();
@@ -2775,9 +2849,9 @@ impl<'a> Engine<'a> {
         self.store.is_of_before(record).then(again)
     }
 
-    /// The verdict, and the record that holds.
-    fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
-        let record = match self.find_record(candidate, looks) {
+    /// The verdict, and the record that holds: the one at the place that [`Engine::look`] gave for this unit, if it gave one.
+    fn decide(&self, candidate: &Candidate, looks: &Looks, holds: Option<usize>) -> (Verdict, Option<Rc<Record>>) {
+        let record = match holds.map_or_else(|| self.find_record(candidate, looks), Ok) {
             Ok(place) => &candidate.records[place].0,
             Err(why) => return (Verdict::Run(*why), None),
         };
@@ -2795,29 +2869,11 @@ impl<'a> Engine<'a> {
     }
 
     /// The place of the first record that holds, or what is wrong with the newest.
-    fn find_record(
-        &self,
-        candidate: &Candidate,
-        looks: &Map<*const NoteNo, Look>,
-    ) -> std::result::Result<usize, Box<Why>> {
+    fn find_record(&self, candidate: &Candidate, looks: &Looks) -> std::result::Result<usize, Box<Why>> {
         let Candidate { asker, records, .. } = candidate;
-        let changed = |record: &Record| {
-            let same = candidate.sees_the_same(record);
-            let changed = record.notes.iter().find_map(|list| {
-                let look = &looks[&list.as_ptr()];
-                let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
-                let changed = depends.find(|(place, _)| {
-                    let note = self.store.facts.notes.get(list[*place]);
-                    !holds(&note.answer, self.answer(*asker, note.question))
-                });
-                changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
-            });
-            // What it saw in part is in no question of its record.
-            changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
-        };
         let entries = records.iter().map(|(record, excluded)| {
             // Whether it lacks something takes longer to find than whether something changed, and says less.
-            let changed = if excluded.is_none() { changed(record) } else { None };
+            let changed = if excluded.is_none() { self.change(candidate, looks, record) } else { None };
             let is_open = excluded.is_none() && changed.is_none();
             let lacks = if is_open { self.lacks(candidate, record) } else { None };
             Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
@@ -2841,6 +2897,28 @@ impl<'a> Engine<'a> {
                 }
             }
         }))
+    }
+
+    /// The first answer of this record that does not hold now, or what it saw in part that is in no question of it.
+    fn change(
+        &self,
+        candidate: &Candidate,
+        looks: &Looks,
+        record: &Record,
+    ) -> Option<std::result::Result<NoteNo, used::Fault>> {
+        let same = candidate.sees_the_same(record);
+        let changed = record.notes.iter().find_map(|list| {
+            let Some(look) = looks.lists.get(&list.as_ptr()) else {
+                return Some(looks.other[&std::ptr::from_ref(record)]);
+            };
+            let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
+            let changed = depends.find(|(place, _)| {
+                let note = self.store.facts.notes.get(list[*place]);
+                !holds(&note.answer, self.answer(candidate.asker, note.question))
+            });
+            changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
+        });
+        changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
     }
 
     fn in_place(&self, record: &Record) -> Verdict {
