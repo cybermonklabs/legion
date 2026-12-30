@@ -2048,7 +2048,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // (sendRequestBudget), so that window ends, at the latest, 3.5 s after the request arrived.
 // A narrowing that did not land by then is logged at WARN naming the role, the lane and both
 // sessions, and the lane stays on the former holder's consumer until its next registration (a
-// heartbeat, at most 90 s) or its relay's restart.
+// heartbeat, at most 90 s) or its relay's restart. A stopped former holder has no entry, so its
+// record keeps the lane, which the publish count judges by the claim (recipientCounts).
 //
 // The refresh of the claimant's registration can make its session live again, as a registration
 // that returns a session does (subscribeHandler): a process that resumed a session claims its role

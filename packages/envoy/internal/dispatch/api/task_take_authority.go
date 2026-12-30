@@ -31,6 +31,22 @@ func taskTakeOwners(issue, teamIssue string) []store.Owner {
 	return owners
 }
 
+var errTeamArchitectUnproven = core.Errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+
+func checkTakeTeamIssue(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, issue, teamIssue string) error {
+	if teamIssue == "" || teamIssue == issue {
+		return nil
+	}
+	if core.LegionProjectOf(teamIssue) != writer.CallerProject {
+		return core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
+	}
+	project, _, err := core.IssueProject(ctx, tx, teamIssue)
+	if err == nil && project == "" {
+		err = errTeamArchitectUnproven
+	}
+	return err
+}
+
 func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
@@ -117,7 +133,7 @@ func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowsto
 	}
 	omitted := !requireArchitectSession && input.ArchitectSession == ""
 	if architect == "" || !omitted && architect != input.ArchitectSession {
-		return "", core.Errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+		return "", errTeamArchitectUnproven
 	}
 	attempt, err := core.ReadActiveTaskTeamRun(ctx, tx, input.TeamIssue, project, input.TeamRun)
 	if err == nil && omitted && attempt == "" {

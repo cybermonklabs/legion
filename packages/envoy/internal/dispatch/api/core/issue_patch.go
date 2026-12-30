@@ -620,8 +620,14 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
-		if err := fold.verifyTarget(ctx, tx, call.Writer); err != nil {
+		retry, err := fold.committed(ctx, tx, key, call.Writer)
+		if err != nil {
 			return IssueWriteResult{}, err
+		}
+		if !retry {
+			if err := fold.verifyTarget(ctx, tx, call.Writer); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 		named = append(named, fold.target)
 	}

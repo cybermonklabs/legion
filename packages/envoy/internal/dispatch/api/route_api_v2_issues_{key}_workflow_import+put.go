@@ -101,7 +101,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 }
 
 func checkImportedTaskDependencyInputs(ctx context.Context, tx pgx.Tx, issue string, tasks []report.PlanTask) error {
-	if !slices.ContainsFunc(tasks, func(task report.PlanTask) bool { return len(task.DependencyInputs) != 0 }) {
+	if !slices.ContainsFunc(tasks, func(task report.PlanTask) bool { return task.DependencyInputs != nil }) {
 		return nil
 	}
 	fresh, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
@@ -109,15 +109,14 @@ func checkImportedTaskDependencyInputs(ctx context.Context, tx pgx.Tx, issue str
 		return err
 	}
 	for _, supplied := range tasks {
-		if len(supplied.DependencyInputs) == 0 {
+		if supplied.DependencyInputs == nil {
 			continue
 		}
 		task := fresh.PlanTask(supplied.ID)
 		if task == nil {
 			return workflowstore.ErrTaskStale
 		}
-		computed, ready := fresh.DependencyInputs(*task)
-		if !ready || !slices.Equal(computed, supplied.DependencyInputs) {
+		if _, matched := fresh.MatchDependencyInputs(*task, supplied.DependencyInputs); !matched {
 			return workflowstore.ErrTaskStale
 		}
 	}

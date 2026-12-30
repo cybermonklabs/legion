@@ -140,6 +140,22 @@ func TestAVerifiedCloseRefusesACallerThatIsNeitherTheDaemonNorAPerson(t *testing
 	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
+// A personal token is a person's credential that proves no session, and a close names no actor,
+// so the issue closer's rule finds no writer for it and the close is refused ACTOR_KIND with
+// nothing written; the same person closes the issue from the browser.
+func TestAVerifiedCloseRefusesAPersonalTokenThatNamesNoWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLP")
+	rig.ProtectedMerge(t, 70)
+	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
+	before := rig.EventsBesideReceipts(t)
+	testserver.WantCloseError(t, rig.Close(t, testserver.TourCaller{Token: token}, uuid.NewString(), rig.Revision(t)), apicode.ActorKind)
+	if rig.Status(t) == "done" || rig.EventsBesideReceipts(t) != before || rig.CloseRecords(t) != 0 {
+		t.Fatalf("the refused close wrote: status %s, records %d", rig.Status(t), rig.CloseRecords(t))
+	}
+	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+}
+
 func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLR")

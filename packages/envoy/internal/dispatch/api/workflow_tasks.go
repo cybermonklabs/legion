@@ -215,22 +215,9 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	defer tx.Rollback(ctx)
-	if teamIssue != "" && teamIssue != key {
-		if core.LegionProjectOf(teamIssue) != writer.CallerProject {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
-			return
-		}
-		project := ""
-		if !core.HidesIssue(ctx, teamIssue) {
-			if project, _, err = core.IssueProject(ctx, tx, teamIssue); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		if project == "" {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session"))
-			return
-		}
+	if err := checkTakeTeamIssue(ctx, tx, writer, key, teamIssue); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {

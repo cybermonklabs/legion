@@ -115,13 +115,22 @@ func ReadCommittedCloseMark(ctx context.Context, q Queryer, key string) (model.I
 	return mark, seq, nil
 }
 
+func (fold issueFold) committedAs(mark model.IssueCloseMark, writer IssueWriter) bool {
+	return provenFoldActor(writer) && mark.Disposition == model.IssueCloseCancelled &&
+		mark.Actor.Kind == writer.Actor.Kind && mark.Actor.ID == writer.Actor.ID && mark.FoldedInto == fold.target && mark.Reason == fold.reason
+}
+
+func (fold issueFold) committed(ctx context.Context, q Queryer, issue string, writer IssueWriter) (bool, error) {
+	mark, _, err := ReadCommittedCloseMark(ctx, q, issue)
+	return fold.committedAs(mark, writer), err
+}
+
 func (fold issueFold) verifyRetry(ctx context.Context, q Queryer, issue string, writer IssueWriter) error {
 	mark, _, err := ReadCommittedCloseMark(ctx, q, issue)
 	if err != nil {
 		return err
 	}
-	if !provenFoldActor(writer) || mark.Disposition != model.IssueCloseCancelled ||
-		mark.Actor.Kind != writer.Actor.Kind || mark.Actor.ID != writer.Actor.ID || mark.FoldedInto != fold.target || mark.Reason != fold.reason {
+	if !fold.committedAs(mark, writer) {
 		return Errorf(apicode.IssueClosed, "issue is closed")
 	}
 	if mark.ExpectedSeq != fold.expectedSeq {

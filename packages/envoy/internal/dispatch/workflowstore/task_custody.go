@@ -123,8 +123,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if replacingUnreported {
 		fix = previous.FixCheck
 	}
-	dependencies, ready := w.DependencyInputs(*task)
-	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+	dependencies, matched := w.MatchDependencyInputs(*task, take.DependencyInputs)
+	if !matched {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	if err := authorizeGrant(); err != nil {
@@ -329,8 +329,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
 		return false
 	}
-	dependencies, ready := w.DependencyInputs(*task)
-	if !ready || !slices.Equal(dependencies, a.Definition.DependencyInputs) {
+	if _, matched := w.MatchDependencyInputs(*task, a.Definition.DependencyInputs); !matched {
 		return false
 	}
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {

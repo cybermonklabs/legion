@@ -215,17 +215,16 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 
 func (s *Store) atBounds(key string, candidate *State, stored func() (State, error), existing bool, hash string, generation uint64, b *batch) (boundWrite, error) {
 	var bounded boundWrite
-	fit := func(statuses, drop bool) ([]byte, error) {
+	fit := func(drop bool) ([]byte, error) {
 		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 		st, err := stored()
 		if err != nil {
 			return nil, err
 		}
-		hash, generation := st.Hash(), st.Generation
 		if drop {
 			st.Statuses = nil
 		}
-		if !b.apply(&st, statuses, existing) {
+		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
@@ -243,7 +242,7 @@ func (s *Store) atBounds(key string, candidate *State, stored func() (State, err
 	refused := err
 	bounded.refusedStatuses, bounded.refusedNotes, bounded.refusedFor = b.statuses(), b.notes(), refused
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
-		buf, err := fit(false, false)
+		buf, err := fit(false)
 		if err == nil {
 			bounded.buf = buf
 			return bounded, nil
@@ -258,7 +257,7 @@ func (s *Store) atBounds(key string, candidate *State, stored func() (State, err
 		return boundWrite{}, err
 	}
 	if held := len(st.Statuses); held > 0 {
-		buf, err := fit(false, true)
+		buf, err := fit(true)
 		if err == nil {
 			if buf != nil {
 				bounded.dropped, bounded.droppedFor = held, refused

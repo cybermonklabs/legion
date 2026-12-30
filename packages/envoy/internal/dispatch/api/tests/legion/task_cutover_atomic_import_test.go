@@ -863,3 +863,78 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 		})
 	}
 }
+
+// An import whose task binds an existing child of the issue passes the plan's child check, which
+// the child makes a graph write, and keeps the child on the task.
+func TestTaskCutoverImportKeepsATaskBoundToAChildOfTheIssue(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	child := apitest.CreateAtCutIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "The child the imported task delegates to",
+		map[string]any{"parent": rig.Issue.Key})
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 2,
+			"tasks": []map[string]any{{"id": "delegate", "role": "implementer", "merges": false, "child_issue": child}},
+		},
+		"attempts": []map[string]any{},
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	plan, err := workflowstore.NewestPlan(t.Context(), rig.Database.Pool, rig.Issue.Key)
+	if err != nil || plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].ChildIssue != child {
+		t.Fatalf("the imported plan is %+v (%v), want its one task bound to child %s", plan, err, child)
+	}
+}
+
+// An import whose task supplies the dependency inputs Dispatch computes for it is kept. A twin
+// issue selects the same qualified need through the plan route after the prerequisite's result
+// stands, and the import sends the twin's resolved need and the inputs Dispatch computed for it.
+func TestTaskCutoverImportKeepsTheDependencyInputsDispatchComputes(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	producer := testserver.NewDependencyPlanIssue(t, tour, "work")
+	team := uuid.NewString()
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the prerequisite", producer.Call(t, http.MethodPost,
+		"/tasks/"+testserver.SelectedDependencyTaskPath(t, producer, "work")+"/take", producer.Daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), producer.Revision(t, "work"))), http.StatusOK))
+	worker := producer.Worker(t, "session-imported-prerequisite")
+	binding := producer.Confirm(t, grant.Attempt, team, worker)
+	apitest.WantStatus(t, "accept the prerequisite's result", producer.Submit(t, grant.Attempt, binding, worker,
+		report.Facts{Summary: "Completed prerequisite", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+
+	twin := testserver.NewDependencyPlanIssue(t, tour, "waiting")
+	apitest.WantStatus(t, "select the qualified prerequisite on the twin", tour.Serve(twin.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("waiting", producer.Need("work")))), http.StatusOK)
+	computed := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, twin.TaskWorkflowRig).TaskWorkflow, "waiting")
+	if !computed.Ready || len(computed.DependencyInputs) != 1 {
+		t.Fatalf("premise: Dispatch computes %+v for the twin's task, want one ready input", computed)
+	}
+	selected, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, twin.Issue.Key)
+	if err != nil || selected == nil {
+		t.Fatalf("read the twin's selected plan: %+v, %v", selected, err)
+	}
+	var waiting *workflowstore.PlanTask
+	for i := range selected.Tasks {
+		if selected.Tasks[i].ID == "waiting" {
+			waiting = &selected.Tasks[i]
+		}
+	}
+	if waiting == nil || waiting.Needs == nil || len(waiting.QualifiedNeeds) != 1 {
+		t.Fatalf("premise: the twin's selected task is %+v, want one resolved qualified need", waiting)
+	}
+
+	issue := tour.Issue(t)
+	consumer := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 2,
+			"tasks": []map[string]any{{"id": "waiting", "role": "implementer", "merges": false,
+				"needs": *waiting.Needs, "qualified_needs": waiting.QualifiedNeeds, "dependency_inputs": computed.DependencyInputs}},
+		},
+		"attempts": []map[string]any{},
+	}
+	apitest.CheckImportReceipt(t, consumer.Call(t, http.MethodPut, "/workflow/import", consumer.Daemon, body), importID, planID, 1)
+}
