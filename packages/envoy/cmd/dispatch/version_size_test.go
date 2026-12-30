@@ -60,7 +60,7 @@ const versionWritesSettle = 11 * time.Second
 // repack checks start their own PostgreSQL 18 cluster with pgvector and pg_textsearch. Run each by
 // name from packages/envoy:
 //
-//	go test -tags versionmeasure -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch
+//	go test -tags versionmeasure,testhooks -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch
 //
 // with DISPATCH_TEST_DATABASE_URL naming a test PostgreSQL server and pg_config on PATH naming a
 // PostgreSQL 18 whose library holds pgvector and pg_textsearch.
