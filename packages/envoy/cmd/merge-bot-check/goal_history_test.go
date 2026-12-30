@@ -198,13 +198,20 @@ func goalGitDate(at time.Time) []string {
 	return []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
 }
 
-func goalGitRepo(t *testing.T, commits []struct {
+type goalGitCommit = struct {
 	subject string
 	at      time.Time
-}) string {
+}
+
+func goalGitRepo(t *testing.T, commits []goalGitCommit) string {
+	t.Helper()
+	return goalGitRepoFormat(t, "sha1", commits)
+}
+
+func goalGitRepoFormat(t *testing.T, format string, commits []goalGitCommit) string {
 	t.Helper()
 	dir := t.TempDir()
-	goalGit(t, dir, nil, "init", "-q", "-b", "main")
+	goalGit(t, dir, nil, "init", "-q", "-b", "main", "--object-format="+format)
 	for _, c := range commits {
 		goalGit(t, dir, goalGitDate(c.at), "commit", "-q", "--allow-empty", "-m", c.subject)
 	}
@@ -293,6 +300,30 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	goalCheckHistory(r, &out)
 	if !slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "the checkout is shallow, the ref is a range") }) {
 		t.Errorf("a shallow history read %+v; want UNKNOWN naming the short walk", out)
+	}
+}
+
+func TestGoalMainHistoryReadsARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	end := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	for format, digits := range map[string]int{"sha1": 40, "sha256": 64} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			dir := goalGitRepoFormat(t, format, []goalGitCommit{
+				{"the first (#1)", end.Add(-2 * time.Hour)},
+				{"the second (#2)", end.Add(-time.Hour)},
+			})
+			subjects := goalGitSubjectNumbers(t, dir)
+			h := goalMainHistory(t.Context(), dir, "origin/main", end)
+			if h.ReadError != "" || !h.Tip.Equal(end.Add(-time.Hour)) || len(h.Commits) != 2 {
+				t.Fatalf("history %+v; want both commits read and the tip at %v", h, end.Add(-time.Hour))
+			}
+			for i, number := range []int{2, 1} {
+				if c := h.Commits[i]; len(c.SHA) != digits || subjects[c.SHA] != number {
+					t.Errorf("commit %d is %+v, #%d by its subject; want #%d under its whole id of %d digits", i, c, subjects[c.SHA], number, digits)
+				}
+			}
+		})
 	}
 }
 
