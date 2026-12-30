@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -2362,7 +2363,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
 // step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
 // whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
-// PostgreSQL received and refused stores nothing either, and is not reported here.
+// PostgreSQL received and answered with an error is not reported here, even where the error proves
+// that nothing is stored (storedNothing).
 func CommitWasNotSent(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
@@ -2478,8 +2480,14 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 }
 
 func storedNothing(err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) || CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback)
+	if CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+		return true
+	}
+	state := ReadSQLState(err)
+	refused := state.PgError()
+	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
