@@ -274,6 +274,8 @@ func (v *claimChanges) readsOneIssue() {
 		if !telemetry.IsCode(err, 241) {
 			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
+		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, 0)
+		t.Logf("PROBE: the quadratic events.%s of CLM-1 with no query limit: %d bytes at its peak, %v", view, memory, err)
 	}
 }
 
@@ -287,6 +289,8 @@ func (v *claimChanges) selectsWithQuadratic(view string) {
 	if !telemetry.IsCode(err, 241) {
 		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
+	memory, err = readUnder(t, store, telemetrytest.Admin, refreshSelect(t), 0)
+	t.Logf("PROBE: the refresh's SELECT of the 20 issues with the quadratic events.%s with no query limit: %d bytes at its peak, %v", view, memory, err)
 	restore()
 }
 
