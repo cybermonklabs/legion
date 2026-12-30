@@ -314,7 +314,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
-   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+   At their end each report that is still open logs its line and is counted;
 
 8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
    No report's line begins once it writes that queue.
@@ -397,7 +397,7 @@ An answer to the CI copies stream's identity read from a copy that is not the st
 That answer supplies no epoch; the start waits for the leader's answer.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once.
-The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1 (`docs/architecture.md`, "Kept reports").
+The start installs no handler for either before the listener can keep a report; from then on it names each report that it still keeps and exits 1.
 `host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
 ECS replaces an `aws:WebhookListener` task whose health check keeps failing: that check reads `/healthz` until it has passed once with a status other than `starting`, and `/livez` from then on.
 
