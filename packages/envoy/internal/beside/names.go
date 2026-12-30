@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -145,11 +146,14 @@ func (n *names) write(one named) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
-	if _, err := file.Write(append(line, '\n')); err != nil {
-		return err
-	}
-	return file.Sync()
+	_, err = file.Write(append(line, '\n'))
+	// The mail does not wait for a slow disk.
+	go func() {
+		if err := errors.Join(file.Sync(), file.Close()); err != nil {
+			n.log.Error("a crash of the machine can lose what is known of a message", "message", one.ID, "error", err)
+		}
+	}()
+	return err
 }
 
 // namesOf is the rule of the plugins (namesOf, packages/envoy-client/src/host/identity.ts): the event's

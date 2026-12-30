@@ -265,32 +265,39 @@ func TestAMessageThatWaitsForTheAgentStartsOneTurn(t *testing.T) {
 
 // A person stopped the agent. A restart of its pod must not start it again.
 func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.T) {
-	p := startPod(t, http.NotFoundHandler())
-	p.begin()
-	p.send(t, 1)
-	p.awaitWaiting(t, 1)
-	p.end(acp.StopReasonCancelled)
-	testwait.Eventually(t, "the program to keep that the message was dropped", func() bool {
-		kept, _ := os.ReadFile(filepath.Join(p.state, "envoy-names-"+hubSession+".jsonl"))
-		return strings.Contains(string(kept), `"dropped":true`)
-	})
-	p.killProgram(t)
-	p.stop()
-	p.start()
-	before := p.registered(t).ClientInstanceID
-	p.startProgram(t)
-	testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
-	testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
-	p.mu.Lock()
-	turns := p.turns
-	p.mu.Unlock()
-	require.Equal(t, 1, turns, "the message started a turn")
-	p.begin()
-	p.awaitWaiting(t, 1)
-	p.save()
-	p.awaitConfirmed(t)
-	saved, _ := p.texts()
-	require.Equal(t, p.sent, saved)
+	for _, unsure := range []bool{false, true} {
+		t.Run(fmt.Sprint("the launcher is unsure=", unsure), func(t *testing.T) {
+			p := startPod(t, http.NotFoundHandler())
+			p.mu.Lock()
+			p.unsure = unsure
+			p.mu.Unlock()
+			p.begin()
+			p.send(t, 1)
+			p.awaitWaiting(t, 1)
+			p.end(acp.StopReasonCancelled)
+			testwait.Eventually(t, "the program to keep that the message was dropped", func() bool {
+				kept, _ := os.ReadFile(filepath.Join(p.state, "envoy-names-"+hubSession+".jsonl"))
+				return strings.Contains(string(kept), `"dropped":true`)
+			})
+			p.killProgram(t)
+			p.stop()
+			p.start()
+			before := p.registered(t).ClientInstanceID
+			p.startProgram(t)
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
+			p.mu.Lock()
+			turns := p.turns
+			p.mu.Unlock()
+			require.Equal(t, 1, turns, "the message started a turn")
+			p.begin()
+			p.awaitWaiting(t, 1)
+			p.save()
+			p.awaitConfirmed(t)
+			saved, _ := p.texts()
+			require.Equal(t, p.sent, saved)
+		})
+	}
 }
 
 // With the epoch of before, the listener sends the open messages only seconds later.

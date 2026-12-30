@@ -198,7 +198,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 // put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
-	message.Waits, message.Dropped = m.names.wasDropped(message.ID), func() { m.names.drop(message.ID) }
+	message.Stopped, message.Dropped = m.names.wasDropped(message.ID), func() { m.names.drop(message.ID) }
 	m.cfg.Put(message, func(refused string) {
 		// A message that a person took back was in the conversation.
 		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {
@@ -310,7 +310,7 @@ func (m *Mail) tellGap(gap listenerwire.GapKey, named bool) {
 	if len(m.follows) > 0 {
 		text += " This session follows: " + strings.Join(m.follows, ", ") + "."
 	}
-	m.cfg.Put(Message{ID: id, Blocks: textBlocks(text), Waits: true}, func(refused string) {
+	m.cfg.Put(Message{ID: id, Blocks: textBlocks(text), Quiet: true}, func(refused string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		switch {
