@@ -75,8 +75,15 @@ func TestAPatchWritesOnlyTheLinksThatChange(t *testing.T) {
 func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	repo := "acme/cited"
-	for _, byAddress := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stored by address %t", byAddress), func(t *testing.T) {
+	for _, save := range []struct {
+		name, order string
+		deadlocks   bool
+	}{
+		{name: "by request"},
+		{name: "in the order of the addresses, as the release before stores them", order: "url"},
+		{name: "control: against that order", order: "url desc", deadlocks: true},
+	} {
+		t.Run(save.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 			ctx := testwait.Context(t)
@@ -84,13 +91,17 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			if _, err := database.Pool.Exec(ctx, `update issues set repo = $1 where key = $2`, repo, key); err != nil {
 				t.Fatal(err)
 			}
-			var firstByKey, firstByAddress string
+			var second, first string
 			if err := database.Pool.QueryRow(ctx, `with linked as (
 					select url, `+store.ValueLockKey("issue_external_links", "url")+` as key
 					from generate_series(100, 199) number cross join lateral (select 'https://github.com/' || $1 || '/issues/' || number as url) address)
 				select later.url, earlier.url from linked earlier join linked later on earlier.url < later.url and earlier.key > later.key
-				order by earlier.url, later.url limit 1`, repo).Scan(&firstByKey, &firstByAddress); err != nil {
+				order by earlier.url, later.url limit 1`, repo).Scan(&second, &first); err != nil {
 				t.Fatal(err)
+			}
+			held := second
+			if save.deadlocks {
+				held = first
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -98,7 +109,7 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
 			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issue_external_links", "$2::text")+`)`,
-				store.ValueLockNamespace, firstByKey); err != nil {
+				store.ValueLockNamespace, held); err != nil {
 				t.Fatal(err)
 			}
 			awaitWaiting := func(want int) {
@@ -118,19 +129,19 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				cited <- delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
 					Repo: repo, Number: 7, Title: "Work", URL: "https://github.com/" + repo + "/pull/7", Author: "octocat",
 					CreatedAt: &merged, MergedAt: &merged,
-					Attribution: &delivery.AttributionInputs{CitedIssues: []string{firstByAddress, firstByKey}, HeadRepo: &repo},
+					Attribution: &delivery.AttributionInputs{CitedIssues: []string{second, first}, HeadRepo: &repo},
 				})
 			}()
 			awaitWaiting(1)
 			go func() {
-				if byAddress {
+				if save.order != "" {
 					_, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
-						select $1, url, 'url' from unnest($2::text[]) url order by url`, key, []string{firstByAddress, firstByKey})
+						select $1, url, 'url' from unnest($2::text[]) url order by `+save.order, key, []string{second, first})
 					saved <- err
 					return
 				}
 				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-					"external_links": []model.ExternalLink{{URL: firstByAddress, Kind: "url"}, {URL: firstByKey, Kind: "url"}},
+					"external_links": []model.ExternalLink{{URL: second, Kind: "url"}, {URL: first, Kind: "url"}},
 				}, "alice")
 				if response.Code != http.StatusOK {
 					saved <- fmt.Errorf("the save answers %d %s", response.Code, response.Body.String())
@@ -144,10 +155,10 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}
 			citedErr := testwait.Receive(t, "the pull request that cites both links", cited)
 			savedErr := testwait.Receive(t, "the save of both links", saved)
-			if stopped := citedErr != nil || savedErr != nil; stopped != byAddress {
-				t.Fatalf("the pull request ends with %v and the save with %v; want one of them stopped: %t", citedErr, savedErr, byAddress)
+			if stopped := citedErr != nil || savedErr != nil; stopped != save.deadlocks {
+				t.Fatalf("the pull request ends with %v and the save with %v; want one of them stopped: %t", citedErr, savedErr, save.deadlocks)
 			}
-			if byAddress {
+			if save.deadlocks {
 				return
 			}
 			if err := database.SettleItemClaimMarks(ctx, ""); err != nil {

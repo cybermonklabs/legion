@@ -20,15 +20,14 @@ const (
 func itemClaimRemovedHeadsSQL(removed string) string {
 	return `select jsonb_agg(` + itemClaimHeadWrite + ` || jsonb_build_object(
             'own_issue_keys', array(
-                select distinct i.key
+                select distinct k.key
                 from public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
                     || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
                 ) k(key)
-                join public.issues i on i.key = k.key
-                order by i.key
+                order by k.key
             ),
             -- A complete attribution without an issue proves nothing here: it passes over a key that it cannot hold, and reads no
             -- commit where no project recorded GitHub's id of the repository.
@@ -53,14 +52,13 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', case when not n.unread then
                 array(
-                    select distinct i.key
+                    select distinct k.key
                     from unnest(
                         coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                         || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
                         || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
                     ) k(key)
-                    join public.issues i on i.key = k.key
-                    order by i.key
+                    order by k.key
                 )
                 else '{}'::text[] end,
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0

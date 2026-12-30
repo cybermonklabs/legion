@@ -32,6 +32,7 @@ create table public.github_repository_identity_cursor (
   after_repository text not null default ''
 );
 insert into public.github_repository_identity_cursor (singleton) values (true);
+revoke all on public.github_repository_observations, public.github_repository_identity_cursor from public, dispatch_app, dispatch_row_limited;
 
 do $$
 begin

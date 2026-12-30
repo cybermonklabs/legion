@@ -22,9 +22,10 @@ func sharedValueLocks(keys string) string {
 }
 
 // SharedValueLocksSQL renders the PL/pgSQL statement that takes a shared lock on each of values, a text array by which
-// a row finds rows of parent. The statement after it sees what an insert of parent left.
+// a row finds rows of parent. The statement after it sees what an insert of parent left. The locks go in the order of
+// their values, in which an insert of several parents stores them.
 func SharedValueLocksSQL(parent, values string) string {
-	return sharedValueLocks("select distinct " + ValueLockKey(parent, "value") + " as key from unnest(" + values + ") value order by key")
+	return sharedValueLocks("select " + ValueLockKey(parent, "value") + " as key from (select distinct value from unnest(" + values + ") value) held order by value")
 }
 
 // ValueLockTriggerSQL renders the trigger by which a new row of parent takes the lock on value, SQL over new, alone, so

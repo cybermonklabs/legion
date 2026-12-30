@@ -1947,7 +1947,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 			write.Queue("", `
 				insert into issue_external_links (issue_key, url, kind)
 				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by `+store.ValueLockKey("issue_external_links", "lower(link.url)")+`
+				order by lower(link.url)
 			`, key, urls, kinds)
 		}
 		return nil

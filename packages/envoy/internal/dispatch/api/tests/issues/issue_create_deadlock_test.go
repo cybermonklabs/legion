@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -127,5 +128,32 @@ func TestACreationThatEndsInTwoDeadlocksStoresNothingAndCanBeSentAgain(t *testin
 	}
 	if got, want := readCreatedRows(t, ctx, database, "MEET"), (createdRows{Issues: 1, Documents: 1, Events: 1, Checks: 1, NextNumber: 2}); got != want {
 		t.Errorf("after the creation sent again the project holds %+v, want %+v", got, want)
+	}
+}
+
+func TestASaveOfLinksThatEndsInADeadlockRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := testserver.CreateTestIssue(t, handler, "MEET", "The work")
+	tries := deadlockInserts(t, ctx, database, "issue_external_links", 1)
+	links := []model.ExternalLink{
+		{URL: "https://github.com/acme/gadgets/issues/9001", Kind: "url"}, {URL: "https://github.com/acme/gadgets/issues/9002", Kind: "url"},
+	}
+
+	saved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"external_links": links}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("the save that met a deadlock: status=%d body=%s, want 200", saved.Code, saved.Body.String())
+	}
+	if made := tries(); made < 2 {
+		t.Fatalf("the save inserted its links %d times, want a second time after the deadlock", made)
+	}
+	var stored, events int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from issue_external_links where issue_key = $1),
+		(select count(*) from events where issue_key = $1 and type = 'issue.updated')`, issue).Scan(&stored, &events); err != nil {
+		t.Fatal(err)
+	}
+	if stored != len(links) || events != 1 {
+		t.Errorf("after the save %s holds %d links and %d events of the change, want %d and 1", issue, stored, events, len(links))
 	}
 }

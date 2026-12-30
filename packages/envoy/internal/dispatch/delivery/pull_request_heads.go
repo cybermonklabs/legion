@@ -1917,7 +1917,9 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 
 // SharedCommits names two commits that one pull request held as heads. Where Targets is not nil,
 // the read skips each pull request that q's viewer may not read, and stores there the project keys
-// that a copy of the one it finds requires.
+// that a copy of the one it finds requires. That check knows a pull request under one name of its
+// repository alone, so until it knows the names that a rename leaves, no production caller may set
+// Targets.
 type SharedCommits struct {
 	From, To string
 	Targets  *[]string
