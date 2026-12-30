@@ -1163,9 +1163,9 @@ func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
 	}{
 		{"an operator pod colliding with Legion's", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]
-      volume_mounts: [{volume: creds, mount_path: /var/run/legion/launcher}]
+      volume_mounts: [{volume: creds, mount_path: /var/run/legion/state}]
 `, func(string) string {
-			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
+			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
 		}},
 		{"an operator mount reaching Legion's roles directory through the image's /var/run link", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]
