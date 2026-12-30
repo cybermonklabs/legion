@@ -580,6 +580,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	if !claimHeldIn(registered, supervise.StateRegistered, d.stored(token)) || registered.Locator == nil {
 		t.Fatalf("after the registration the claim is %+v, want registered with its process", registered)
 	}
+	registeredLocator := locatorFromView(registered.Locator)
 
 	deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals)
 	if fired := clock.fire(deadline); fired != 1 {
@@ -590,12 +591,12 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("after the deadline the claim is %s at generation %d with %d launch failures, want launching at 2 with 1",
 			relaunched.State, relaunched.Generation, relaunched.Budgets.LaunchFailures)
 	}
-	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
+	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registeredLocator) {
 		t.Fatalf("suspended %+v, want the registered agent's process once", suspends)
 	}
 	resumes := rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/sessions/architect.jsonl" ||
-		resumes[0].Spec.Generation != 2 || !reflect.DeepEqual(resumes[0].Previous, registered.Locator) {
+		resumes[0].Spec.Generation != 2 || !reflect.DeepEqual(resumes[0].Previous, registeredLocator) {
 		t.Fatalf("resumed %+v, want the registered session at generation 2 after its process", resumes)
 	}
 
