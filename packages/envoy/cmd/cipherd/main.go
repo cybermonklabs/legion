@@ -263,6 +263,22 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
+	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
+	if cfg.NATS.Enabled() {
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+		fatal(err)
+		defer pathPool.Close()
+	}
+	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
+		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+		fatal(err)
+		defer holdPool.Close()
+	}
+	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
+		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+		fatal(err)
+		defer endsPool.Close()
+	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -441,12 +457,6 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool := login.Pool
-	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
-		fatal(err)
-		defer pathPool.Close()
-	}
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
@@ -616,16 +626,10 @@ func main() {
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
-			fatal(err)
-			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		var cut *connectionCut
 		if cfg.NATS.ServerNames != nil {
-			endsPool, err := login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
-			fatal(err)
-			defer endsPool.Close()
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
 			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
 			fatal(err)
