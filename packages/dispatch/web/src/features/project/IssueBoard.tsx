@@ -14,7 +14,16 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery } from "../../api/board-reads";
@@ -386,14 +395,13 @@ export function IssueBoard({
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
-  useEffect(
-    () =>
-      startFirstLoad(
-        { kind: "board", lanes, project },
-        firstLoadTrigger(pathname, { opening: openedBy, pushed })
-      ),
-    []
+  const startBoardLoad = useEffectEvent(() =>
+    startFirstLoad(
+      { kind: "board", lanes, project },
+      firstLoadTrigger(pathname, { opening: openedBy, pushed })
+    )
   );
+  useEffect(() => startBoardLoad(), []);
   useEffect(() => {
     const forgetDrop = () => {
       clickBelongsToDrop.current = false;
@@ -607,9 +615,11 @@ export function IssueBoard({
     }, [{ kind: issueFieldWrite.name }]);
   }, [queryClient, scope]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the drawn cards are what this effect is of, and it runs with the functions of that draw.
   useLayoutEffect(() => {
     readMoveFocusLoss();
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the drawn cards are what this effect is of, and it runs with the functions of that draw.
+  useLayoutEffect(() => {
     const issueKey = pickedCard.current?.key;
     if (issueKey === undefined) return;
     const focused = document.activeElement;
@@ -617,8 +627,7 @@ export function IssueBoard({
       landForPick(focused, true);
     }
   }, [columns, boardLanes, isCollapsed, projection.reading]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the cards that a page brings are what this effect is of, and it runs with the functions of that draw.
-  useLayoutEffect(() => {
+  const focusFirstNew = useEffectEvent(() => {
     const next = nextFocus.current;
     if (next === null) return;
     if (document.activeElement !== next.held) {
@@ -636,7 +645,9 @@ export function IssueBoard({
         moveWithFocus(key, { status, insertionIndex: next.shown }, lane, "keys");
       }
     }
-  }, [projection.snapshot]);
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `projection.snapshot` is the trigger: a column's first new card can be focused only once the cards the board shows have changed
+  useLayoutEffect(() => focusFirstNew(), [projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
     lanes && laneId !== null
       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
