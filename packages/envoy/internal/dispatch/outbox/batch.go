@@ -749,7 +749,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		c.next++
 		switch {
 		case send.state == failed, send.state == waiting:
-			holdRest(c, send.event)
+			if c.next < len(c.sends) { issue(c) } else { finish(c) }
 		case !send.passed():
 			c.afterLost = true
 			goOnBehind(c)
