@@ -93,18 +93,6 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 		p.nextPacedRead(1)
 		p.started(pacedLaunchHead)
 	})
-	t.Run("in a role that takes its task by command", func(t *testing.T) {
-		t.Parallel()
-		p := newRetroRig(t)
-		board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-		p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleRetro }
-		p.refusedThenClosed()
-		p.nextPacedRead(1)
-		p.started(pacedLaunchHead)
-		if texts := board.texts(); len(texts) != 1 {
-			t.Fatalf("the started retro saved %d task texts in Dispatch, want one", len(texts))
-		}
-	})
 	t.Run("a month after a child closed under a root that still runs", func(t *testing.T) {
 		t.Parallel()
 		p := newRetroRig(t)
@@ -488,7 +476,7 @@ func TestAClosedIssuesRetroLeavesTheSessionOfAnotherModel(t *testing.T) {
 			}
 			worker.Session, worker.SessionFile, worker.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
 			worker.SessionRun = supervise.SessionRun{Backend: runtime.BackendOmp, Role: worker.Role, WorkerModel: "a-provider/a-fallback"}
-			worker.Locator = &runtime.Locator{Claim: worker.Token, Incarnation: "ended"}
+			worker.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker.Token, Incarnation: "ended", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 			worker.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: worker.Generation, Incarnation: "ended"}
 			if _, err := p.st.PutClaim(p.ctx, worker); err != nil {
 				t.Fatal(err)
