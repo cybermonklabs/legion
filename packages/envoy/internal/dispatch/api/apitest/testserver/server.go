@@ -164,15 +164,15 @@ type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.D
 type TestServerOptions struct {
 	// Register is nil for a server of package api's table alone. This package imports no module
 	// list, so a test of the composed routes gives the mount of the composition.
-	Register               RegisterServer
-	TestHooks              bool
-	ServedOrigins          []string
-	FormerOrigins          []string
-	PushPublicKey          string
-	PushEndpointOrigins    []string
-	Store                  *store.Store
-	Telemetry              *telemetry.Reader
-	Settle                 time.Duration
+	Register            RegisterServer
+	TestHooks           bool
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	Store               *store.Store
+	Telemetry           *telemetry.Reader
+	Settle              time.Duration
 	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
 	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
