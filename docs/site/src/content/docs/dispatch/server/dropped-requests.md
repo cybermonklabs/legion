@@ -7,6 +7,7 @@ When a client ends its request while one of the request's statements runs, Dispa
 It keeps the database connection for the next request if Postgres takes the cancel and the statement ends on a cancel, both within 3 seconds (`store.AbortedStatementBound`).
 Otherwise, or where the cancel's own connection is refused, it closes the connection, as it does at a statement's own deadline.
 The request's [access line](/legion/dispatch/server/access-log/) reads `499`.
+[`dispatch_db_dropped_statements_total`](/legion/dispatch/server/metrics/#dropped-statements-and-foreign-cancels) counts what became of each such statement's connection.
 
 ### A connection that closes while its statement runs
 

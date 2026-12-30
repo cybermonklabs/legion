@@ -325,6 +325,10 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// dispatch_db_dropped_statements_total{pool,outcome} counts the statements whose client left while
+// they ran, by what became of their connection, and dispatch_db_foreign_cancels_total{pool} the
+// statements that a cancel this process did not send ended (store.StatementCancels).
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
