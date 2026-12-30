@@ -570,21 +570,36 @@ func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 // start's WARN for each send of the request refused while NATS reconnects (sentAgain). It holds the
 // outage until that WARN, then requires that, for outage, the start neither answers nor logs a
 // second refusal, so that a start that ends on the refusal fails as one that sends again
-// throughout the outage does. Once the hold is restored, the start must answer the open bucket, and
-// a write through its handle must land.
+// throughout the outage does. Once the hold is restored, the start must answer, and a write
+// through the handle an open answered must land. "the max-age raise" runs RaiseMaxAge's read of the
+// bucket's stream through a plain JetStream context of the connection, as the listener opens its
+// state bucket, so the step must name the connection itself.
 func TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_send_again_outage"
 	const stream = "KV_" + bucket
+	ensure := func(ctx context.Context, client *Client) (KeyValue, error) {
+		return EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	}
+	raise := func(ctx context.Context, client *Client) (KeyValue, error) {
+		js, err := client.Conn.JetStream(nats.MaxWait(2 * time.Second))
+		if err != nil {
+			return KeyValue{}, err
+		}
+		return KeyValue{}, RaiseMaxAge(ctx, client.Conn, js, bucket, time.Hour)
+	}
 	for _, row := range []struct {
 		name      string
 		request   string
 		prefix    string
 		found     bool
 		readLimit time.Duration
+		start     func(context.Context, *Client) (KeyValue, error)
+		opens     bool
 	}{
-		{"the lookup", stream + " STREAM.INFO", jsAPI("STREAM.INFO", stream), true, 50 * time.Millisecond},
-		{"the create", stream + " create", jsAPI("STREAM.CREATE", stream), false, 0},
+		{"the lookup", stream + " STREAM.INFO", jsAPI("STREAM.INFO", stream), true, 50 * time.Millisecond, ensure, true},
+		{"the create", stream + " create", jsAPI("STREAM.CREATE", stream), false, 0, ensure, true},
+		{"the max-age raise", stream + " STREAM.INFO", jsAPI("STREAM.INFO", stream), true, 50 * time.Millisecond, raise, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -604,7 +619,7 @@ func TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect(t 
 			var kv KeyValue
 			answers := runHeld(func() error {
 				var err error
-				kv, err = EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+				kv, err = row.start(ctx, client)
 				return err
 			})
 			awaitWithheld(t, "the start's "+row.request, heldReplies(replies), noFlush, answers)
@@ -619,7 +634,10 @@ func TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect(t 
 			}
 			hold.Restore()
 			if err := testwait.Receive(t, "the start's answer once the connection was back", answers); err != nil {
-				t.Fatalf("the start whose %s was sent again into the outage answered %v once the connection was back, want the bucket open", row.name, err)
+				t.Fatalf("the start whose %s was sent again into the outage answered %v once the connection was back, want it done", row.name, err)
+			}
+			if !row.opens {
+				return
 			}
 			if _, err := kv.Put("key", []byte("value")); err != nil {
 				t.Fatalf("a write through the handle the start answered: %v", err)
