@@ -273,26 +273,22 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
     };
   const { open_ms, unmeasured, ...split } = read.total;
   const sessions = new Set(rows.map((row) => `${row.host}\u0000${row.session_id}`)).size;
-  // A role's uncertain session is one of the total's sessions too, so the total is not known.
+  // A role's uncertain session count leaves the total's count unknown too. The hours stand: they
+  // are the published hour rows of the sessions the read returned, and only a failed read of the
+  // sessions makes them unknown (API design, `total`).
   const uncertain = read.roles.find(({ sessions_unknown }) => sessions_unknown !== null);
+  const hours = sessions === 0 ? { hours: null, hours_unknown: noTie } : summedHours(rows);
   return {
     ...(uncertain?.sessions_unknown
       ? {
           sessions: null,
           sessions_unknown: uncertain.sessions_unknown.detail,
-          hours: null,
-          hours_unknown: uncertain.sessions_unknown.detail,
+          ...hours,
           unmeasured: null,
         }
       : sessions === 0
-        ? {
-            sessions: null,
-            sessions_unknown: noTie,
-            hours: null,
-            hours_unknown: noTie,
-            unmeasured: null,
-          }
-        : { sessions, sessions_unknown: null, ...summedHours(rows), unmeasured }),
+        ? { sessions: null, sessions_unknown: noTie, ...hours, unmeasured: null }
+        : { sessions, sessions_unknown: null, ...hours, unmeasured }),
     open_ms: open_ms.value,
     open_ms_unknown: open_ms.reason,
     ...split,

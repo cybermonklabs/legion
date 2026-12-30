@@ -645,10 +645,19 @@ export const experimentItemSchema = itemMembers
   .superRefine((item, ctx) => {
     const refuse = (path: (string | number)[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
-    // A failed read of the sessions, or one with no eligible tie, gives no hours; a partial read
-    // keeps the roles it knows.
-    if (item.total.sessions === null && item.total.hours !== null)
-      refuse(["total", "hours"], "total.hours is null while total.sessions is");
+    // A failed read of the sessions, or one with no eligible tie, gives no hours and no known
+    // role. A read whose roles are known keeps their published hours, though a role's session
+    // count is unknown (API design, `total`: `total.hours` is null when the read of the sessions
+    // fails).
+    if (
+      item.total.sessions === null &&
+      item.total.hours !== null &&
+      !item.roles.some(({ sessions_unknown }) => sessions_unknown !== null)
+    )
+      refuse(
+        ["total", "hours"],
+        "total.hours is null while total.sessions is, but for a role's unknown count"
+      );
     // A role's hours are not known while one of its tied sessions has no published hour.
     for (const [index, role] of item.roles.entries()) {
       const rows = [...role.top, ...(item.sessions ?? []).filter((row) => row.role === role.role)];

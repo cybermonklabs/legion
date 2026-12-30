@@ -2324,7 +2324,58 @@ test("an item with no tie in the window sends its call counts null with the reas
   ]).toEqual([200, 0, null]);
 });
 
-test("while the records of unmeasured work are not of this data set, each session count is null with a coded reason, and the roles and session rows stay", async () => {
+/** The model with one session, `measured`, open from 02:00 to 04:00 with no call row. */
+function twoQuietHours() {
+  const model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  model.db.run(
+    `UPDATE ${sessionSpans(model.db, "g")} SET from_at = ?, to_at = ? WHERE session_id = 'measured'`,
+    [day.from + 2 * hour, day.from + 4 * hour]
+  );
+  return model;
+}
+
+test("a session with no call row in hours the calls read covers sends 0 model calls", async () => {
+  using model = twoQuietHours();
+  prepared(model, experimentSurface, "g", day.to);
+  model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  const served = await get(model, idItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const { cost, roles, sessions } = served.body;
+  expect([sessions[0].hours, sessions[0].model_calls, sessions[0].calls_unknown]).toEqual([
+    2,
+    0,
+    null,
+  ]);
+  expect([roles[0].model_calls, roles[0].unpriced, roles[0].calls_unknown]).toEqual([0, 0, null]);
+  expect([cost.model_calls, cost.unpriced, cost.calls_unknown]).toEqual([0, 0, null]);
+});
+
+test("a session's hours outside what the calls read covers send null model calls with the read's reason, never 0", async () => {
+  using model = twoQuietHours();
+  // The calls are read only through 01:00, before the session opens.
+  prepared(model, experimentSurface, "g", day.from + hour);
+  model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.from + hour]);
+  const served = await get(model, idItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const reason =
+    "Tool time and model cost are read only in part, from 26 Dec, 00:00 UTC to 26 Dec, 01:00 UTC, so they are not shown for this window.";
+  const { cost, roles, sessions, total } = served.body;
+  expect([total.hours, sessions[0].hours]).toEqual([2, 2]);
+  expect([sessions[0].model_calls, sessions[0].unpriced, sessions[0].calls_unknown]).toEqual([
+    null,
+    null,
+    reason,
+  ]);
+  expect([roles[0].model_calls, roles[0].unpriced, roles[0].calls_unknown]).toEqual([
+    null,
+    null,
+    reason,
+  ]);
+  expect([cost.model_calls, cost.unpriced, cost.calls_unknown]).toEqual([null, null, reason]);
+});
+
+test("while the records of unmeasured work are not of this data set, each session count is null with a coded reason, and the hours, roles and session rows stay", async () => {
   using model = experimentModel();
   withProject(model);
   const control = await get(model, liveItem, { ...window, include: "sessions" });
@@ -2354,13 +2405,15 @@ test("while the records of unmeasured work are not of this data set, each sessio
     ["prover", null, coded, null, 72],
     ["reviewer", null, coded, null, 24],
   ]);
+  // The published hours do not depend on the records of unmeasured work.
   const { total } = served.body;
-  expect([total.sessions, total.sessions_unknown, total.unmeasured, total.hours]).toEqual([
-    null,
-    detail,
-    null,
-    null,
-  ]);
+  expect([
+    total.sessions,
+    total.sessions_unknown,
+    total.unmeasured,
+    total.hours,
+    total.hours_unknown,
+  ]).toEqual([null, detail, null, 96, null]);
   // The rest of the read stands: each session row with its hours.
   expect(
     served.body.sessions.map(({ session_id, hours }: Record<string, unknown>) => [
