@@ -4,11 +4,11 @@
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
 @@ -359,7 +359,7 @@
- 			return nil, err
+ 			return err
  		}
  		if graph.Account != account {
--			return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)
-+			return nil, silent{fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)}
+-			return anotherAccount(server, account, graph.Account)
++			return silent{anotherAccount(server, account, graph.Account)}
  		}
  		graphs = append(graphs, graph)
- 	}
+ 		return nil

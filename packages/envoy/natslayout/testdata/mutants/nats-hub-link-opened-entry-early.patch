@@ -1,0 +1,21 @@
+# nats-hub-link-opened-entry-early: OpenHub writes the file's entry before it takes the link out, so the open file holds the closed one's hash.
+# package: ./natslayout/
+# must fail: TestAChangedHubFileNamesItselfAnew/new_hub,_render
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -128,12 +128,12 @@
+ 	if err != nil {
+ 		return "", "", err
+ 	}
++	if hub.text, err = hub.renewed(hub.text); err != nil {
++		return "", "", err
++	}
+ 	opened, whole := hub.without(pieces)
+ 	if !whole {
+ 		return "", "", errors.New("natslayout: this auth.conf holds the link between the hubs in another form than CloseHub writes")
+-	}
+-	if opened, err = hub.renewed(opened); err != nil {
+-		return "", "", err
+ 	}
+ 	rest, err := readHubFile(opened)
+ 	if err != nil {

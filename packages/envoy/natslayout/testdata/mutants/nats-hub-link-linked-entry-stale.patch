@@ -1,0 +1,14 @@
+# nats-hub-link-linked-entry-stale: LinkOldHub leaves the entry of the unlinked file in the linked one.
+# package: ./natslayout/
+# must fail: TestAChangedHubFileNamesItselfAnew/old_hub,_authorization-callout.golden
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -170,7 +170,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	return hub.renewed(hub.with(pieces))
++	return hub.with(pieces), nil
+ }
+ 
+ // UnlinkOldHub takes out of the old hub's auth.conf both entries that LinkOldHub added. It refuses a file

@@ -3,7 +3,7 @@
 # must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_account_HUB_LINK_alone
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -252,7 +252,6 @@
+@@ -292,7 +292,6 @@
  
  func (h *hubFile) closedParts() (held, lacking []string) {
  	accounts, _ := h.root["accounts"].(map[string]any)
@@ -11,7 +11,7 @@
  	crossings := false
  	for _, fields := range accounts {
  		rows, _ := lowerFields(fields)["imports"].([]any)
-@@ -261,7 +260,6 @@
+@@ -301,7 +300,6 @@
  	return sortParts(
  		hubFilePart{"the tag " + ClosedHubTag, ClosedFromTags(h.tags())},
  		hubFilePart{"the listener of the link", h.holdsAny("leafnodes", "leaf")},

@@ -3,7 +3,7 @@
 # must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/a_crossing_into_another_account
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -126,7 +126,7 @@
+@@ -139,7 +139,7 @@
  	if err != nil {
  		return "", "", err
  	}

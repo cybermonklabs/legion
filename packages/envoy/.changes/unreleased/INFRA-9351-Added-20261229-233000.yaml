@@ -6,10 +6,15 @@ body: |-
   `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS`. `OpenHub` takes all four out again, byte for byte.
   `LinkOldHub` and `UnlinkOldHub` do the same with the old hub's mapping of `$JS.OLD.API.>` and its
   connection to the new hub, whose seed stays in the environment variable `NATS_HUB_LINK_SEED`.
+  Where a file holds the `envoy-file` entry, all four write it anew for the text they give; a file
+  without one gets none. `CloseHub` and `LinkOldHub` refuse a file whose entry is the hash of another
+  text: render the file again, then repeat the command.
   Each refuses a file that holds only a part, and `CloseHub` one that lets a client in past the auth
   service. `HubLinkKey` reads the link's public key from a closed file. `OldHubAPI` and `MirrorDelivery`
   are the names that a mirror's `external` takes. The new hub takes both changes by a restart. The old
   hub opens and closes the connection by a reload, and keeps the mapped name until it restarts.
+  `envoy-infra barrier-read` and `step-read` refuse a file that holds the link, and say that they run
+  after the link is taken out.
 
   `gcp:ClusteredNatsHub` takes one optional input for it, `hubLink`. On the old hub,
   `seed: { secretName, secretKey }` gives the servers `NATS_HUB_LINK_SEED` from a Secret that may be gone,

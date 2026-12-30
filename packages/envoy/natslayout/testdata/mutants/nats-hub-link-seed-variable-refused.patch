@@ -1,0 +1,14 @@
+# nats-hub-link-seed-variable-refused: the entry of a file is not written where the file names the variable of the link's seed, so no linked old hub names itself.
+# package: ./natslayout/
+# must fail: TestAChangedHubFileNamesItselfAnew/old_hub,_authorization-callout.golden
+--- a/packages/envoy/natslayout/file_entry.go
++++ b/packages/envoy/natslayout/file_entry.go
+@@ -139,7 +139,7 @@
+ var errMetadataForm = errors.New("natslayout: the server_metadata of auth.conf is not one line of texts, as the render writes it")
+ 
+ func metadataOf(authConf []byte) (map[string]string, error) {
+-	prepared, err := PrepareConf(authConf, hubLinkAllowance)
++	prepared, err := PrepareConf(authConf, ConfAllowance{})
+ 	if err != nil {
+ 		return nil, fmt.Errorf("natslayout: auth.conf: %w", err)
+ 	}

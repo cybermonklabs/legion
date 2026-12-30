@@ -2051,6 +2051,16 @@ their sign-ins fail until they restart.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 
+### The link to another hub
+
+`hubLink` is one side of the link over which the stores move from an old hub to a new one. On the new
+hub, `publicKey` and `oldHub` render `auth.conf` closed and open port 7422 to the old hub's pods. On the
+old hub, `seed` gives the servers the seed of the link's key, and the command that moves the stores adds
+the connection to `auth.conf`.
+
+`envoy-infra barrier-read` and `step-read` refuse a hub while its `auth.conf` holds the link, on either
+side, because they do not judge it. Run them after the link is taken out.
+
 ### Two ports, guarded by the NetworkPolicy alone unless `routeAuthorization` has reached `authorization`
 
 Without `routeAuthorization`, the servers' routes carry no credential: any process that reaches a

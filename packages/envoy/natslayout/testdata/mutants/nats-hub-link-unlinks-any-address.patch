@@ -3,7 +3,7 @@
 # must fail: TestAHalfLinkedOldHubPassesAsNeither/another_address
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -179,7 +179,7 @@
+@@ -195,7 +195,7 @@
  		return "", err
  	}
  	unlinked, whole := hub.without(pieces)
@@ -11,4 +11,4 @@
 +	if !whole {
  		return "", errors.New("natslayout: this auth.conf holds the link between the hubs in another form than LinkOldHub writes")
  	}
- 	return unlinked, nil
+ 	return hub.renewed(unlinked)

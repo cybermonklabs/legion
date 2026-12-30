@@ -3,7 +3,7 @@
 # must fail: TestTheNewHubsAddressIsAHostAndAPort
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -141,7 +141,7 @@
+@@ -154,7 +154,7 @@
  // nats-server opens the connection by a reload.
  func LinkOldHub(conf, address string) (string, error) {
  	if !hubAddress.MatchString(address) {
