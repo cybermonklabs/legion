@@ -180,5 +180,18 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
       review_ask: "reviewAsk" in receipt ? receipt.reviewAsk : undefined,
     })
   );
+  if ("ownerReverted" in receipt && receipt.ownerReverted) {
+    await requireLearningLive(config, ledger);
+    await ledger.append(
+      newEntry({
+        ...actorFields(),
+        type: "principle_retired",
+        project: line.project,
+        principle_id: line.id,
+        reason: "owner_reverted_file",
+        link: receipt.link,
+      })
+    );
+  }
   return { principle: line.id, destination: target.kind, link: receipt.link };
 }

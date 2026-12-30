@@ -47,11 +47,12 @@ export async function observeDispatchAnswer(
 export async function pendingLearningWork(
   config: ProxyConfig,
   ledger: Ledger,
-  now: Date
+  now: Date,
+  reviewOnly = false
 ): Promise<readonly WorkItem[]> {
   const records = await ledger.readDays();
   if (stopIsCurrent(records)) return [];
-  await recoverDispatchCorrections(config, ledger, records);
+  if (!reviewOnly) await recoverDispatchCorrections(config, ledger, records);
   const failed = new Map<string, ProxyFailure>();
   const readFailure = (entry: Pick<ProxyEntry, "id" | "kind" | "item">, error: unknown) => {
     const key = `learning-read:${entry.id}`;
@@ -73,16 +74,26 @@ export async function pendingLearningWork(
       message: `Learning could not check a decision or principle review: ${String(error)}`,
     });
   };
+  if (reviewOnly) {
+    await recoverReviewAsks(ledger, records, {
+      async unreadable(ref, _matches, error) {
+        readFailure({ id: ref, kind: "questions", item: ref }, error);
+      },
+    });
+  }
   await reconcileLearning(config, ledger, records, undefined, readFailure);
-  try {
-    await observeGitHubLearning(config, ledger, records, readFailure);
-  } catch (error) {
-    readFailure({ id: "observation", kind: "proxy" }, error);
+  if (!reviewOnly) {
+    try {
+      await observeGitHubLearning(config, ledger, records, readFailure);
+    } catch (error) {
+      readFailure({ id: "observation", kind: "proxy" }, error);
+    }
   }
   if (failed.size) {
     const parent = await reportParent(config, ledger);
     for (const failure of failed.values()) await reportUsingLedger(config, failure, parent, ledger);
   }
+  if (reviewOnly) return [];
   const ownerReviews = new Set(records.map(learningReviewAskId).filter(Boolean));
   const retired = new Set(
     records.filter((entry) => entry.type === "principle_retired").map((entry) => entry.principle_id)

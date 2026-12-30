@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { captureCommand } from "./commands.ts";
 import { asObject } from "./json.ts";
 import { updatePrinciplesFile } from "./learning-file.ts";
+import { revertFileIfRequested } from "./learning-file-review.ts";
 import { learningDispatchGet, type ReviewPublisher } from "./learning-review-ask.ts";
 import { type DirectDestination, type Lesson, renderLesson } from "./learning-types.ts";
 import { readDocumentText } from "./record-doc.ts";
@@ -13,6 +14,7 @@ export type DirectReceipt = {
   link: string;
   reviewAsk: string;
   documentVersion?: number;
+  ownerReverted?: true;
 };
 
 export { learningDispatchGet } from "./learning-review-ask.ts";
@@ -128,11 +130,14 @@ export async function publishDirect(
         { label: "Revert", description: "Restore the previous text." },
       ]
     );
+    const receipt = { destination, publishedLine, previousLine, link: next.ref, reviewAsk };
+    if (await revertFileIfRequested(destination.path, receipt, lesson.owner, stop))
+      return { ...receipt, ownerReverted: true };
     await stop();
     await updatePrinciplesFile(destination.path, publishedLine, previousLine);
     if (!(await readFile(destination.path, "utf8")).split(/\r?\n/).includes(publishedLine))
       throw new Error("The principles file did not read back");
-    return { destination, publishedLine, previousLine, link: next.ref, reviewAsk };
+    return receipt;
   }
   const { ref } = destination;
   const before = await learningArtifact(ref);

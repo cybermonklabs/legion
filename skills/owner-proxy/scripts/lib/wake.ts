@@ -182,13 +182,21 @@ export async function wakeCommand(args: string[], configPath?: string) {
       : undefined,
   };
   const result = await runWake(runtime);
-  if (active && result.wake && !githubDelivery && !result.stopped) {
-    const latest = wakeHooks.some(({ scheduledWork }) => scheduledWork)
-      ? await ledger.readDays()
-      : [];
+  const reviewOnly = result.wake === null;
+  if (
+    active &&
+    !githubDelivery &&
+    !result.stopped &&
+    (!reviewOnly || lifecycle?.type === "start")
+  ) {
+    const latest =
+      !reviewOnly && wakeHooks.some(({ scheduledWork }) => scheduledWork)
+        ? await ledger.readDays()
+        : [];
     for (const hook of wakeHooks) {
-      result.work.push(...(hook.scheduledWork?.({ config, records: latest, now }) ?? []));
-      result.work.push(...((await hook.learningWork?.(config, ledger, now)) ?? []));
+      if (!reviewOnly)
+        result.work.push(...(hook.scheduledWork?.({ config, records: latest, now }) ?? []));
+      result.work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
     }
   }
   return result;

@@ -20,7 +20,12 @@ interface WakeHooks {
     records: readonly ProxyEntry[];
     now: Date;
   }): readonly WorkItem[];
-  learningWork?(config: ProxyConfig, ledger: Ledger, now: Date): Promise<readonly WorkItem[]>;
+  learningWork?(
+    config: ProxyConfig,
+    ledger: Ledger,
+    now: Date,
+    reviewOnly?: boolean
+  ): Promise<readonly WorkItem[]>;
 }
 
 type DecisionObserver = (

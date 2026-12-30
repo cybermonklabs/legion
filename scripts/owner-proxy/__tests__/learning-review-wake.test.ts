@@ -274,3 +274,130 @@ for (const scenario of [
     }
   }, 25_000);
 }
+
+test.each(["published file", "interrupted file", "globally stopped"])(
+  "wake checks a file review with every source off (%s)",
+  async (scenario) => {
+    const stopped = scenario === "globally stopped";
+    const interrupted = scenario === "interrupted file";
+    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-off-review-"));
+    try {
+      const record = join(dir, "ledger.md");
+      const config = join(dir, "config.yaml");
+      const filePath = join(dir, "principles.md");
+      const readLog = join(dir, "dispatch-reads");
+      const line = "Verify a restore before removing its backup.";
+      const answerLinks = ["https://github.com/example/repo/pull/7"];
+      const publishedLine = `- ${line} [Owner answer](${answerLinks[0]})`;
+      const originalText = "# Principles\n";
+      await writeFile(filePath, `${originalText}${publishedLine}\n`);
+      await writeFile(readLog, "");
+      await symlink(process.execPath, join(dir, "bun"));
+      await writeFile(
+        join(dir, "dispatch"),
+        `#!/usr/bin/env bun
+      import { appendFile } from 'node:fs/promises';
+      const [action, pathFlag, route, extra] = process.argv.slice(2);
+      await appendFile(${JSON.stringify(readLog)}, route + '\\n');
+      if (action !== 'api' || pathFlag !== '--path' || extra !== undefined) process.exit(91);
+      const ask = ${JSON.stringify({
+        id: reviewId,
+        kind: "question",
+        question,
+        author,
+        asked_of: owner,
+        state: "answered",
+        answer: { user: owner, selected: ["Revert"] },
+      })};
+      if (route === ${JSON.stringify(`${directParent}?state=all`)}) console.log(JSON.stringify([ask]));
+      else if (route === ${JSON.stringify(`/api/v1/asks/${reviewId}`)}) console.log(JSON.stringify({ ask }));
+      else process.exit(91);
+    `,
+        { mode: 0o700 }
+      );
+      await writeFile(
+        config,
+        `owner:\n  email: ${owner}\n  github: example-owner\nmodel: fixture/model\nledger: ${record}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: off\n  deployments: off\n`
+      );
+      const ledger = openLedger(record);
+      const agent = { session: "fixture", actor: "agent:fixture" };
+      await ledger.append(newEntry({ ...agent, type: "start", kind: "proxy", state: "running" }));
+      const principle = await ledger.append(
+        newEntry({
+          ...agent,
+          type: "principle_line",
+          kind: "proxy",
+          project: "SMOKE",
+          answer_kind: "code_owner_reviews",
+          line,
+          answer_links: answerLinks,
+        })
+      );
+      const destination = { kind: "file", path: filePath };
+      if (interrupted) {
+        await ledger.append(
+          newEntry({
+            ...agent,
+            type: "principle_target",
+            kind: "proxy",
+            principle_id: principle.id,
+            project: "SMOKE",
+            publication_id: principle.id,
+            target: destination,
+            review_intent: {
+              parent: directParent,
+              ref: directRef,
+              question,
+              owner,
+              session: author.id,
+            },
+          })
+        );
+      } else {
+        await ledger.append(
+          newEntry({
+            ...agent,
+            type: "principle_update",
+            kind: "proxy",
+            principle_id: principle.id,
+            destination: "file",
+            link: documentRef,
+            receipt: { destination, publishedLine, reviewAsk: `${directRef}/ask/${reviewId}` },
+          })
+        );
+      }
+      if (stopped)
+        await ledger.append(newEntry({ ...agent, type: "stop", kind: "proxy", state: "stopped" }));
+      const result = Bun.spawnSync([process.execPath, cli, "wake", "--config", config], {
+        env: { PATH: `${dir}:/usr/bin:/bin`, XDG_STATE_HOME: dir, OMP_SESSION_ID: "fixture" },
+      });
+      expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toMatchObject({
+        wake: null,
+        sources: {},
+        work: [],
+        stopped,
+      });
+      const retired = (await ledger.readDays()).filter(
+        (entry) => entry.type === "principle_retired"
+      );
+      if (stopped) {
+        expect(retired).toEqual([]);
+        expect(await Bun.file(filePath).text()).toBe(`${originalText}${publishedLine}\n`);
+        expect(await Bun.file(readLog).text()).toBe("");
+      } else {
+        expect(retired).toMatchObject([
+          { principle_id: principle.id, reason: "owner_reverted_file" },
+        ]);
+        expect(await Bun.file(filePath).text()).toBe(originalText);
+        expect((await Bun.file(readLog).text()).trim().split("\n")).toEqual([
+          ...(interrupted ? [`${directParent}?state=all`] : []),
+          `/api/v1/asks/${reviewId}`,
+        ]);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30_000
+);

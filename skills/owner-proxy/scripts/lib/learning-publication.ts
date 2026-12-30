@@ -105,10 +105,11 @@ export async function planPublication(
       }
     }
     publicationId = selected ?? pending ?? publicationId;
+    const savedTarget = asObject(previousTarget);
     if (
-      asObject(previousTarget)?.kind === "github" &&
-      asObject(previousTarget)?.repo === target.repo &&
-      (principles?.path ? asObject(previousTarget)?.path === target.path : !previous?.principles)
+      savedTarget?.kind === "github" &&
+      answerText(savedTarget.repo)?.toLowerCase() === target.repo.toLowerCase() &&
+      (principles?.path ? savedTarget.path === target.path : !previous?.principles)
     ) {
       target = previousTarget as GitHubDestination;
     } else if (!principles?.path) {

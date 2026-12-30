@@ -73,12 +73,12 @@ if (options.cmd[0] === 'omp') {
   return { code: 0, body: JSON.stringify(answer) };
 }
 if (options.cmd[0] === 'gh-app-token') {
-  assert.deepEqual(args, ['agent', '--owner', 'sjawhar', '--repo', 'legion-smoke']);
+  assert.deepEqual(args.map((part) => part.toLowerCase()), ['agent', '--owner', 'sjawhar', '--repo', 'legion-smoke']);
   assert.equal(options.env.GH_TOKEN, undefined);
   return state.denyApp ? { code: 77, body: '' } : { code: 0, body: 'ghs_fixture_agent' };
 }
 const route = new URL(args.at(-1), 'https://api.github.example/');
-const path = decodeURIComponent(route.pathname);
+const path = decodeURIComponent(route.pathname).replace(/^\\/repos\\/[^/]+\\/[^/]+/, (value) => value.toLowerCase());
 const method = args[args.indexOf('--method') + 1];
 if (method !== 'GET' && options.env.GH_TOKEN === 'ghs_fixture_agent')
   state.appWrites = (state.appWrites ?? 0) + 1;
@@ -328,6 +328,7 @@ test.each([
   "open paraphrase",
   "open replacement",
   "open cross-kind replacement without first receipt",
+  "open cross-kind replacement after a repository case change",
   "open across components",
   "open with an earlier owner review",
   "open without first receipt",
@@ -347,9 +348,11 @@ test.each([
       const config = join(dir, "owner-proxy.yaml");
       const replayedFirst = scenario === "closed without first receipt, replayed first";
       const closedWithoutReceipt = scenario === "closed without first receipt" || replayedFirst;
-      const crossKind = scenario === "open cross-kind replacement without first receipt";
+      const caseChanged = scenario === "open cross-kind replacement after a repository case change";
+      const interruptedCrossKind = scenario === "open cross-kind replacement without first receipt";
+      const crossKind = caseChanged || interruptedCrossKind;
       const noFirstReceipt =
-        scenario === "open without first receipt" || crossKind || closedWithoutReceipt;
+        scenario === "open without first receipt" || interruptedCrossKind || closedWithoutReceipt;
       const closedBeforeWrite =
         scenario === "closed before target" ||
         scenario === "closed after target" ||
@@ -371,7 +374,7 @@ test.each([
       const ledger = openLedger(path);
       const item = (number: number) =>
         crossKind && number === 25
-          ? `https://github.com/${repo}/actions/runs/${number}`
+          ? `https://github.com/${caseChanged ? repo.toUpperCase() : repo}/actions/runs/${number}`
           : `https://github.com/${repo}/pull/${number}`;
       const source = (number: number) =>
         crossKind && number === 25 ? item(number) : `${item(number)}#pullrequestreview-${number}`;
@@ -437,7 +440,7 @@ test.each([
         ...state,
         unreadableReviewers: false,
         replaceId: replacement ? prior?.id : undefined,
-        keepPath: !differentComponent && scenario !== "open replacement",
+        keepPath: !differentComponent && !caseChanged && scenario !== "open replacement",
         closeAfterTarget: scenario === "closed after target",
         closeAfterWrite: scenario === "closed after write",
       });
@@ -466,9 +469,6 @@ test.each([
         closedBeforeWrite ? [8, 9] : [8]
       );
       const expectedPull = closedBeforeWrite ? 9 : 8;
-      expect(JSON.parse(two.stdout.toString()).link).toBe(
-        `https://github.com/${repo}/pull/${expectedPull}`
-      );
       const current = result.pulls.at(-1).head.ref;
       const files = result.branches[current].files;
       const expectedPath = differentComponent ? "runner/ARCHITECTURE.md" : "ARCHITECTURE.md";
@@ -494,6 +494,9 @@ test.each([
         expect(updated.split("\n")).toContain(`- ${firstLine} [Owner answer](${link24})`);
       }
       if (!differentComponent) expect(files["runner/ARCHITECTURE.md"]).toBeUndefined();
+      expect(JSON.parse(two.stdout.toString()).link).toBe(
+        `https://github.com/${repo}/pull/${expectedPull}`
+      );
       if (earlierReview) {
         expect(result.pulls[0].head.sha).not.toBe(state.reviews[0].commit_id);
         expect(result.reviewers[8]).toEqual(["test-owner"]);

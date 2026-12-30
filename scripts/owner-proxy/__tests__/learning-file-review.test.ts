@@ -22,6 +22,7 @@ const reviewRef = `dispatch://SMOKE/artifact/owner-proxy-lesson-${lesson.id.toLo
 test.each([
   "publish without a review issue",
   "refuse a write when Dispatch refuses its review",
+  "honor Revert before an interrupted file write",
   "revert with the source kind off",
 ])(
   "outside-checkout file learning can %s",
@@ -38,6 +39,9 @@ test.each([
         import { renderLesson } from ${JSON.stringify(lib("learning-types"))};
         const lesson = ${JSON.stringify(lesson)};
         const mode = ${JSON.stringify(mode)};
+        const nativeOwner = lesson.owner.email;
+        if (mode === 'honor Revert before an interrupted file write') lesson.owner.email = 'File-Owner@example.test';
+        let reverted = mode === 'revert with the source kind off';
         const asks = [], rows = [];
         const docs = new Map();
         const file = ${JSON.stringify(file)};
@@ -79,12 +83,15 @@ test.each([
               if (mode === 'refuse a write when Dispatch refuses its review')
                 return { code: 1, status: 403, body: { code: 'FORBIDDEN', error: 'fixture cannot ask for review' } };
               const payload = JSON.parse(await options.stdin.text());
-              const row = { ...payload, id: ask, kind: 'question', author: { ...payload.actor, proven: true } };
+              const row = { ...payload, asked_of: payload.asked_of.toLowerCase(), id: ask, kind: 'question', author: { ...payload.actor, proven: true } };
               asks.push(row);
               return { body: row };
             }
             assert.equal(path, '/api/v1/asks/' + ask);
-            return { body: { ask: { state: 'answered', answer: { user: lesson.owner.email, selected: ['Revert'] } } } };
+            return { body: { ask: reverted
+              ? { state: 'answered', answer: { user: nativeOwner, selected: ['Revert'] } }
+              : { state: 'open' }
+            } };
           })();
           return {
             stdout: new ReadableStream({ async start(controller) {
@@ -102,10 +109,19 @@ test.each([
         const publishedLine = renderLesson(lesson);
         if (mode !== 'revert with the source kind off') {
           await Bun.write(file, base);
-          const publish = () => publishDirect(target, lesson, async () => {}, recordReviewIntent(ledger, plan));
+          const publish = (stop = async () => {}) =>
+            publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan));
           if (mode === 'refuse a write when Dispatch refuses its review') {
             await assert.rejects(publish(), /owner review ask.*did not read back/);
             console.log(JSON.stringify({ asks, text: await Bun.file(file).text() }));
+          } else if (mode === 'honor Revert before an interrupted file write') {
+            await assert.rejects(publish(async () => {
+              if (asks.length) throw new Error('interrupted after the ask opened');
+            }), /interrupted after the ask opened/);
+            assert.equal(await Bun.file(file).text(), base);
+            reverted = true;
+            const receipt = await publish();
+            console.log(JSON.stringify({ receipt, asks: asks.length, text: await Bun.file(file).text() }));
           } else {
             const receipt = await publish();
             assert.deepEqual(await publish(), receipt);
@@ -154,6 +170,12 @@ test.each([
         expect(read.text).toContain(lesson.line);
       } else if (mode === "refuse a write when Dispatch refuses its review") {
         expect(read).toEqual({ asks: [], text: base });
+      } else if (mode === "honor Revert before an interrupted file write") {
+        expect(read).toMatchObject({
+          receipt: { reviewAsk: `${reviewRef}/ask/${ask}`, ownerReverted: true },
+          asks: 1,
+          text: base,
+        });
       } else {
         expect(read).toMatchObject({
           before: [{ id: lesson.id, line: lesson.line }],
