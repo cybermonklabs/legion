@@ -261,7 +261,16 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 // that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
 // that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestConfirmed)
+	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, false)
+}
+
+// CIStreamInfoFromLeader reads stream's state as CIStreamInfo does and takes only the answer of the
+// stream's leader (answeredByLeader). nats-server lets a copy of a replicated stream answer
+// STREAM.INFO while its group has no leader; a copy that is behind then answers with the current
+// time and an older last sequence. A reader that takes the last sequence as every message stored by
+// the answer's time takes only the leader's; any other answer fails with ErrNotFromLeader.
+func (c *Client) CIStreamInfoFromLeader(ctx context.Context, stream string) (NotificationStreamState, error) {
+	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, true)
 }
 
 // CIStreamInfoWithin reads stream's state as CIStreamInfo does, as one step of a store whose later
@@ -270,10 +279,11 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 // with no answer. So a server that never answers holds the read no longer than an unanswered stored
 // publish.
 func (c *Client) CIStreamInfoWithin(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestStoreStep)
+	return c.ciStreamInfo(ctx, stream, c.requestStoreStep, false)
 }
 
-func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error)) (NotificationStreamState, error) {
+func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error),
+	fromLeader bool) (NotificationStreamState, error) {
 	reply, err := request(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
@@ -282,7 +292,8 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
 		Config  struct {
-			MaxAge time.Duration `json:"max_age"`
+			MaxAge   time.Duration `json:"max_age"`
+			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
@@ -290,7 +301,8 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
 		} `json:"state"`
-		Error *jetstream.APIError `json:"error"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -301,6 +313,11 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
 		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
+	}
+	if fromLeader {
+		if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
+			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
+		}
 	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
@@ -346,56 +363,4 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
-}
-
-// CIDeliveryRetained reports whether stream retains, at a sequence in (after, through], a message
-// under filter whose envelope names sourceEventID (contracts.Envelope's SourceEventID), reading the
-// stream's messages under filter one at a time from the stream leader, at most max of them.
-// complete is false where the read stopped at max before it passed through; found is then false
-// too. A message whose data is not an envelope names no delivery.
-func (c *Client) CIDeliveryRetained(ctx context.Context, stream, filter string, after, through uint64, sourceEventID string, max int) (found, complete bool, err error) {
-	for seq, read := after, 0; seq < through; read++ {
-		if read == max {
-			return false, false, nil
-		}
-		request, err := json.Marshal(struct {
-			Seq     uint64 `json:"seq"`
-			NextFor string `json:"next_by_subj"`
-		}{Seq: seq + 1, NextFor: filter})
-		if err != nil {
-			return false, false, err
-		}
-		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
-		if err != nil {
-			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, err)
-		}
-		var response struct {
-			Message *struct {
-				Sequence uint64 `json:"seq"`
-				Data     []byte `json:"data"`
-			} `json:"message"`
-			Error *jetstream.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &response); err != nil {
-			return false, false, fmt.Errorf("bus: decode %s under %s above %d: %w", stream, filter, seq, err)
-		}
-		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-			return false, true, nil
-		case response.Error != nil:
-			return false, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, response.Error)
-		case response.Message == nil || response.Message.Sequence <= seq:
-			return false, false, fmt.Errorf("bus: %s under %s above %d answered no later message", stream, filter, seq)
-		case response.Message.Sequence > through:
-			return false, true, nil
-		}
-		var envelope struct {
-			SourceEventID string `json:"source_event_id"`
-		}
-		if json.Unmarshal(response.Message.Data, &envelope) == nil && envelope.SourceEventID == sourceEventID {
-			return true, true, nil
-		}
-		seq = response.Message.Sequence
-	}
-	return false, true, nil
 }

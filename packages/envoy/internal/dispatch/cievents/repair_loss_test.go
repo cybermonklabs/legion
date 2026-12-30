@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -99,15 +100,28 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 // unapplied waited for (nothing is read; fails).
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, false)
+	recoverDedicatedLoss(t, false, false)
 }
 
 func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, true)
+	recoverDedicatedLoss(t, true, false)
 }
 
-func recoverDedicatedLoss(t *testing.T, discard bool) {
+// The loss pass takes the copy intake's progress from Dispatch's committed copy position alone, with
+// no request to the hub, so a wrong position must cost no read. A position at another stream epoch,
+// as a replaced stream leaves it, however far it reaches, and one short of the copies retained past
+// the range both leave the range ready, its lost receipts owed and unread, until the stream's first
+// sequence passes them (recoverDedicatedLoss). A position that wrongly says copies 8 and 9 are
+// applied only makes the pass read the range now, as main's pass, which has no wait, does.
+// Mutants: the position read at any epoch (the replaced stream's position 100 opens the range;
+// fails); a position short of the watermark taken (position 8 opens the range; fails).
+func TestAWrongCopyPositionOnlyMakesTheLossRepairReadOrWait(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, false, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -254,7 +268,33 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatal(err)
 	}
 	pass(0)
-	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 10}); err != nil {
+	owed := func(what string) {
+		t.Helper()
+		var phase string
+		var touched int
+		if err := pool.QueryRow(ctx, `select (select phase from ci_loss_recovery), (select count(*) from ci_receipt_debts
+			where answered_through >= raw_seq or claimed_through >= raw_seq)`).Scan(&phase, &touched); err != nil || phase != "ready" || touched != 0 {
+			t.Fatalf("%s: the lost range is %s with %d receipts read or claimed (%v); want it ready with each lost receipt owed", what, phase, touched, err)
+		}
+	}
+	owed("a committed position at copy 4")
+	for _, at := range []struct {
+		what  string
+		epoch int64
+		seq   int
+	}{{"a replaced stream's committed position", copyInfo.Epoch - 1, 100}, {"a committed position short of copy 9", copyInfo.Epoch, 8}} {
+		if _, err := pool.Exec(ctx, `update ci_event_positions set stream_epoch = $2, last_applied_seq = $3 where durable = $1`,
+			envoybustest.DispatchCICopiesPosition, at.epoch, at.seq); err != nil {
+			t.Fatal(err)
+		}
+		pass(0)
+		owed(at.what)
+	}
+	if wrongPosition {
+		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 9 where durable = $1`, envoybustest.DispatchCICopiesPosition); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 10}); err != nil {
 		t.Fatal(err)
 	}
 	pass(2)
@@ -438,6 +478,96 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 		if _, err := pool.Exec(ctx, `delete from ci_event_positions where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A copy of the receipt stream that is behind answers STREAM.INFO while its group has no leader,
+// with the stream's own creation time and the current time but an older last sequence. Taken as the
+// coverage read's first answer, it would cover receipts 3 and 4, which the receipt durable has not
+// acknowledged and Dispatch has not committed. Both reads take only the leader's answer, so that
+// answer fails the read; the leader's answers keep the range uncovered until the durable and the
+// commit reach receipt 4, and then cover it.
+// Mutant: the coverage read takes the first answer (CIStreamInfo; the behind answer covers; fails).
+func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	_, url := testnats.Start(t)
+	admin := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
+	js, err := admin.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	for seq := uint64(1); seq <= 4; seq++ {
+		if ack, err := js.Publish(cievidence.ReceiptsSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("receipt")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store receipt %d: %v, %v", seq, ack, err)
+		}
+	}
+	commit := func(through uint64) {
+		t.Helper()
+		msgs, err := admin.FetchCIFrom(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, 2, 5*time.Second)
+		if err != nil || len(msgs) != 2 {
+			t.Fatalf("fetch two receipts through %d: %d, %v", through, len(msgs), err)
+		}
+		for _, msg := range msgs {
+			if err := msg.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		consumer := testwait.Until(t, "the receipt durable's floor", func() (envoybustest.CIConsumerState, bool) {
+			consumer, err := admin.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+			return consumer, err == nil && consumer.AckFloorStreamSeq == through
+		})
+		state, err := admin.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
+			values ($1,0,$2,$3,now(),now(),$4,0) on conflict (durable,worker) do update set last_applied_seq = excluded.last_applied_seq`,
+			cievidence.ReceiptsDurable, state.Epoch, int64(through), consumer.Created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(2)
+	// The behind copy's answer: the stream's own answer, as a member of three copies with no leader
+	// whose last receipt is 2.
+	answer, err := admin.Connection().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+cievidence.ReceiptsStream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	if err := json.Unmarshal(answer.Data, &info); err != nil {
+		t.Fatal(err)
+	}
+	info["config"].(map[string]any)["num_replicas"] = 3
+	info["state"].(map[string]any)["last_seq"] = 2
+	info["cluster"] = map[string]any{"name": "envoy-nats", "replicas": []map[string]any{{"name": "n1"}, {"name": "n2"}, {"name": "n3"}}}
+	behind, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerer := testnats.Connect(t, url)
+	t.Cleanup(answerer.Close)
+	behindSubject := answerer.NewInbox()
+	testnats.RespondOn(t, answerer, behindSubject, string(behind))
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+cievidence.ReceiptsStream)
+	relay.Misdirect(0, 1, behindSubject)
+	client := envoybustest.TestClient(t, relay.URL(), envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
+	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{Bus: client, RawStream: cievidence.CopiesStream}}
+
+	r, err := step.readReceiptCoverage(ctx)
+	if !errors.Is(err, bus.ErrNotFromLeader) || r.caughtUp || !r.coveredAt.IsZero() {
+		t.Fatalf("the coverage read with a first answer behind at receipt 2 of 4 = %+v, %v; want ErrNotFromLeader and no coverage", r, err)
+	}
+	if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
+		t.Fatalf("the leader's coverage read while receipts 3 and 4 wait = %+v, %v; want no coverage", r, err)
+	}
+	commit(4)
+	if r, err := step.readReceiptCoverage(ctx); err != nil || !r.caughtUp || r.coveredAt.IsZero() {
+		t.Fatalf("the leader's coverage read once receipt 4 is committed = %+v, %v; want coverage", r, err)
 	}
 }
 

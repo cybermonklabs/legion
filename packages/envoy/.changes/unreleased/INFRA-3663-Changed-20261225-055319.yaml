@@ -29,14 +29,15 @@ body: |-
   (`copy_seq`): the one the `copy_accepted` receipt names, or one a receipt without the
   `receipt_first` mark names. A loss range reads every uncovered receipt whose exact copy lies in
   the range, once the copy intake has applied any copies
-  the stream retained past the range when it was recorded, by its committed position and the copy
-  durable's acknowledgement floor, or the stream holds none of them any
-  more. A receipt whose delivery has no accepted copy is never read, and once the copy intake can
+  the stream retained past the range when it was recorded, by its committed copy position at the
+  range's stream epoch, or the stream holds none of them any more. A receipt whose delivery has no accepted copy is never read, and once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
-  `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. A
-  receipt whose own copy the stream still retains past that floor, or past more than 256
-  copies of its repository and kind, is left to the copy intake, with no claim and no GitHub read,
-  until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
+  `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. The
+  first loss pass that would read a receipt keeps the copy stream's last sequence as its copy wait
+  (`copy_wait_through`), and the receipt is left to the copy intake, with no claim and no GitHub
+  read, until the committed copy position reaches that sequence or the stream's first sequence
+  passes it, with no request to the hub; the repair reads no copy, which Dispatch's NATS grant does not allow. A
+  receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after
   the `status_created_at` the receipt names, and for a status of that same second only by one with
   an id at or above the receipt's. The loss repair reads the named context in one GraphQL query.

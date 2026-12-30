@@ -30,8 +30,12 @@ The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) retr
 Dispatch uses the accepted sequence to prove the delivery belongs to a lost range before it asks GitHub for the object.
 A receipt from a copy-first listener already names the accepted sequence.
 A receipt with only a lower bound leaves its object incomplete until a redelivery, an applied copy, or a matching answer supplies the missing evidence.
-A retained copy of the same delivery still takes precedence over a recovery read.
-If the repair cannot check all retained candidates within its scan limit, it leaves the receipt for a later pass.
+A retained copy of the same delivery still takes precedence over a recovery read, and the repair waits for it without reading a copy: the first pass that would read a receipt keeps the copy stream's last sequence as the receipt's copy wait (`copy_wait_through`), and the repair claims and reads nothing for the receipt until Dispatch's committed copy position (`last_applied_seq` of `dispatch-ci-copies` at the receipt's stream epoch) reaches that sequence or the stream's first sequence passes it.
+The copy intake has then applied every copy up to it, its own copy among them, or the stream no longer holds it.
+A copy stored after that first pass, a redelivery, is not waited for, and costs the one read the receipt needs anyway.
+The wait sends no request to the hub: the pass reads the copy stream once, and the committed position is a database row.
+Where the intake holds no position at the receipt's stream epoch, no intake applies a copy, and the repair reads the receipt at once.
+A wrong position costs no read: one too far makes the repair read the receipt now, and one too short leaves it until the stream's first sequence passes the wait.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
 A status of the receipt's own second settles it only with an id at or above the receipt's.
@@ -47,7 +51,8 @@ A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
 Dispatch saves the greatest status version proved by the GitHub answer when it advances a receipt's coverage, even for an unversioned receipt.
 The proof keeps an absent numeric ID empty and is separate from the version the webhook receipt names.
-Learning the receipt's version opens the debt again so the loss scan can apply the version rule. Coverage from an applied copy stays.
+Learning the receipt's version opens the debt again so the loss scan can apply the version rule.
+Coverage from an applied copy stays.
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
 A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.

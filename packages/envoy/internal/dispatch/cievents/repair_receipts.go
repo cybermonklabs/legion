@@ -147,6 +147,9 @@ type receiptDebt struct {
 	delivery      string
 	statusCreated *time.Time
 	statusID      *int64
+	// copyWait is the copy stream's last sequence when the first loss pass would have read the
+	// receipt (copy_wait_through), or 0 (copyRetained).
+	copyWait int64
 }
 
 func applyReceiptGaps(records []headRecord, sameContext func(string, string) bool) {
@@ -280,7 +283,7 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, copies bus.NotificationStreamState) (bool, error) {
 	if s.Publisher.CopyStream() == cievidence.CopiesStream {
 		if d.copySeq <= 0 {
 			return false, nil
@@ -294,15 +297,19 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if !lost {
 			return false, nil
 		}
+		// The wait comes before the token, so a receipt left to its copy costs no GitHub request.
+		if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
+			if err != nil {
+				return false, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+			}
+			return false, nil
+		}
 	}
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
 		if boundary < uint64(max(d.rawSeq, d.copySeq)) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
-		}
-		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
-			return false, err
 		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
 		if claimed {
