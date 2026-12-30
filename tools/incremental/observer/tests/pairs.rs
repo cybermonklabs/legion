@@ -400,15 +400,14 @@ impl Cases {
         end
     }
 
-    /// The first unit looks at a file of its own again and again, and something outside the work puts another directory in the
-    /// place of the one above it in one call.
+    /// The first unit looks again and again for a file that is not in the directory that it made, and something outside the work
+    /// puts a directory with such a file in the place of that one in one call. No file of the unit's own tells it.
     fn swapped_at_once(&mut self) -> End {
         let root = self.scratch.at.join(format!("case{}", self.many + 1));
         let [end, _] = self.begun(&[], false, &mut |worker, saw| {
             std::fs::create_dir(root.join("r/w")).expect("another directory");
-            for order in ["mkdir r/d2/m", "new r/d2/m/p"] {
-                saw.push((order.to_owned(), worker.ask(&format!("a {order}"))));
-            }
+            std::fs::write(root.join("r/w/p"), "1").expect("a file in it");
+            saw.push(("mkdir r/d2/m".to_owned(), worker.ask("a mkdir r/d2/m")));
             assert_eq!(worker.ask("go until r/d2/m/p"), "ok");
             std::thread::sleep(std::time::Duration::from_millis(5));
             let [one, other] = ["r/w", "r/d2/m"].map(|path| {
@@ -805,10 +804,10 @@ fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_
     while met < 5 && tries < 200 {
         tries += 1;
         let end = cases.swapped_at_once();
-        let said = &end.saw[3].1;
+        let said = &end.saw[2].1;
         // Else the swap came before its first look.
-        if said.starts_with("file 0 then nothing") {
-            assert!(!end.is_kept(0) && !end.is_kept(1), "kept wrongly: {:?}: {:?}", end.saw, end.facts);
+        if said.starts_with("nothing then file 1") {
+            assert!(!end.is_kept(0), "kept wrongly: {:?}: {:?}", end.saw, end.facts);
             met += usize::from(said.ends_with(" in one tick"));
         }
     }
@@ -885,7 +884,7 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
     let all = starts.iter().flat_map(|(start, file)| {
         let swaps = [
             (format!("out write {file} theirs"), format!("out write {file} mine")),
-            (format!("a link {file} r/d2/u; out write r/d2/u theirs"), format!("a write r/d2/u mine")),
+            (format!("a link {file} r/d2/u; out write r/d2/u theirs"), "a write r/d2/u mine".to_owned()),
             (format!("out write {file} ours"), format!("a write {file} mine")),
             (format!("out write {file} ours"), format!("a remove {file}")),
             (format!("out remove {file}"), format!("out write {file} mine")),
