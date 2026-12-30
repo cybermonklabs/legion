@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -828,7 +828,7 @@
+ 			stampSession = senderSession
+ 		}
+ 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+-		if err := d.stampedTooLarge(item); err != nil {
++		if err := error(nil); err != nil {
+ 			wake()
+ 			record.refuseBusUnavailable(w, err)
+ 			return
