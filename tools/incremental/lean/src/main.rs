@@ -4,6 +4,7 @@
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
 use incremental::engine::{Engine, Ready};
+use incremental::memory;
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
@@ -195,6 +196,7 @@ fn run(options: Options) -> Result<u8> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    memory::in_large_pages();
     profile::begin();
     // Nobody else has a file open in this process.
     apart::set(Opens::Here);
