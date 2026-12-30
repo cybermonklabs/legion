@@ -1847,7 +1847,9 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names and the previous claimant's notice. For a marked event those recipients are
-// the rows recorded for it, in their places, with no lookup of any of them (addRecipients). A
+// the rows recorded for it, in their places, with no lookup of any of them (addRecipients), so a
+// payload this build cannot decode keeps none of them out; an unmarked event with such a payload
+// goes to its owner's topics alone. A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
 // route that does not parse, ends the list there: the destinations before it are returned with the
@@ -1862,19 +1864,17 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 			d.add(subject, "publish owner topic", subject)
 		}
 	}
-	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded && event.Type != model.ControllerFeedEventType {
+	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded && !item.marked && event.Type != model.ControllerFeedEventType {
 		return d, nil
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
+		model.StoredPayloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
 	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
 	d.intentTargets = intentTargetsOf(eventIntents)
-	if len(eventIntents) > 0 && !targeted {
-		d.commentID = payloadString(event.Payload, "id")
-	}
+	d.commentID = commentOf(eventIntents)
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and whose place no later attempt has, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
@@ -2742,7 +2742,20 @@ func payloadHasMentions(payload any) bool {
 }
 
 func carriesMentionIntents(event model.Event) bool {
-	return (event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)
+	if event.Type != "comment.created" && event.Type != "comment.edited" {
+		return false
+	}
+	_, undecoded := event.Payload.(model.UndecodedEventPayload)
+	return undecoded || payloadHasMentions(event.Payload)
+}
+
+func commentOf(intents []eventIntent) string {
+	for _, one := range intents {
+		if one.intent.PostKind == model.IntentPostComment {
+			return one.intent.PostID
+		}
+	}
+	return ""
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

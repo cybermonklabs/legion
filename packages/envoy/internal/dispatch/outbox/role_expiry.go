@@ -373,8 +373,9 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	if err := loadEventIntents(ctx, deps.Store.Pool, []int64{held.eventID}, found); err != nil {
 		return nil, false, err
 	}
-	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
+	intents := found.intentsOfEvent(held.eventID)
+	if targets := intentTargetsOf(intents); len(targets) > 0 {
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, commentOf(intents), held.eventID, held.role, holder, targets)
 	}
 	return event, taken, err
 }
