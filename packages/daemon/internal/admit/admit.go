@@ -3488,7 +3488,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 		}
-		a.readTaskAfterCommit(ctx, member.Key)
+		if member.Key == root.Key {
+			a.readTaskAfterCommit(ctx, member.Key)
+		}
 		return nil
 	}
 	for _, member := range issues {
