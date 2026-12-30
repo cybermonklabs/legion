@@ -1379,7 +1379,7 @@ func main() {
 			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for sessions with a broker token; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
 	parts := listenerParts{
