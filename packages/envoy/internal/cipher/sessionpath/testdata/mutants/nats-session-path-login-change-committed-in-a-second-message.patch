@@ -4,7 +4,7 @@
 # package: ./cmd/cipherd/
 # must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/1-silent-after-the-change-is-sent
 # must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase/3-the-auth-services-own-database-silent-after
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase/3-the-lists-silent-after
+# must fail: TestAChangeOfTheListsKeepsNoSessionOutOnTheAuthServicesDatabase/3-the-lists-silent-after
 --- a/packages/envoy/internal/pgmigrate/onequery.go
 +++ b/packages/envoy/internal/pgmigrate/onequery.go
 @@ -62,7 +62,9 @@
