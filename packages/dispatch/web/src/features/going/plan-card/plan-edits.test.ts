@@ -162,3 +162,129 @@ test("a message or a post edits its words, which it cannot send empty", () => {
   expect(editHeld(message, { body: " " })).toBe("A message needs words.");
   expect(editedArguments(message, { body: " Put it first. " })).toEqual({ body: "Put it first." });
 });
+
+test("a label named twice is added once, as the server adds it", () => {
+  expect(editedArguments(labelled, { labels_add: "compass, compass" })).toEqual({
+    labels_add: ["compass"],
+  });
+  expect(shownAfter(labelled, { labels_add: "compass, compass" }).labels).toEqual([
+    "rota",
+    "compass",
+  ]);
+  expect(editedArguments(labelled, { labels_add: "sextant, sextant" })).toBeUndefined();
+});
+
+test("labels to add cannot be emptied, because a row that adds nothing changes nothing", () => {
+  expect(rowEditors(labelled, {})[0]?.clearable).toBe(false);
+  expect(editHeld(labelled, { labels_add: "" })).toBe("Name a label to add.");
+  expect(editHeld(labelled, { labels_add: " , " })).toBe("Name a label to add.");
+  expect(editedArguments(labelled, { labels_add: "" })).toBeUndefined();
+});
+
+function componentsRow(components: Record<string, unknown>) {
+  return planRow(11, {
+    after: { components },
+    arguments: { components, issue: "DEMO-15" },
+    before: { components: { ids: ["web"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+}
+
+test("a components row edits where its components come from, and the ids or the reason that mode needs", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(kinds(none)).toEqual([
+    "components_mode:choice:none",
+    "components_reason:text:Process work",
+  ]);
+  expect(rowEditors(none, {})[0]?.choices).toEqual(["inherit", "explicit", "none"]);
+  expect(kinds(componentsRow({ mode: "inherit" }))).toEqual(["components_mode:choice:inherit"]);
+  expect(kinds(componentsRow({ ids: ["web"], mode: "explicit" }))).toEqual([
+    "components_mode:choice:explicit",
+    "components:list:web",
+  ]);
+  expect(kinds(none, { components_mode: "explicit" })).toEqual([
+    "components_mode:choice:explicit",
+    "components:list:",
+  ]);
+});
+
+test("a components edit goes back as the object the server takes", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(editedArguments(none, { components_reason: " Tooling only " })).toEqual({
+    components: { mode: "none", reason: "Tooling only" },
+  });
+  expect(editedArguments(none, { components_mode: "inherit" })).toEqual({
+    components: { mode: "inherit" },
+  });
+  expect(editedArguments(none, { components: "web, api", components_mode: "explicit" })).toEqual({
+    components: { ids: ["web", "api"], mode: "explicit" },
+  });
+  expect(editedArguments(none, { components_reason: "Process work" })).toBeUndefined();
+  expect(shownAfter(none, { components_mode: "inherit" }).components).toEqual({ mode: "inherit" });
+});
+
+test("a components edit the server would refuse holds the approval", () => {
+  const none = componentsRow({ mode: "none", reason: "Process work" });
+  expect(editHeld(none, { components_reason: " " })).toBe(
+    "Say why the issue belongs to no component."
+  );
+  expect(editHeld(none, { components_mode: "explicit" })).toBe(
+    "Name a component, or pick Inherited or None."
+  );
+  const many = Array.from({ length: 51 }, (_, at) => `c${at}`).join(", ");
+  expect(editHeld(none, { components: many, components_mode: "explicit" })).toBe(
+    "A row takes at most 50 components."
+  );
+  expect(editedArguments(none, { components_reason: "" })).toBeUndefined();
+});
+
+function keys(count: number, from = 1): string {
+  return Array.from({ length: count }, (_, at) => `DEMO-${at + from}`).join(", ");
+}
+
+test("a title holds at most 1,000 characters, counted as the server counts them", () => {
+  const titled = planRow(12, {
+    arguments: { issue: "DEMO-15", title: "Parse footnotes" },
+    tool: "dispatch_issue_update",
+  });
+  expect(editHeld(titled, { title: "a".repeat(1000) })).toBeUndefined();
+  expect(editHeld(titled, { title: "a".repeat(1001) })).toBe(
+    "A title has at most 1,000 characters."
+  );
+  expect(editHeld(titled, { title: "\u{1F600}".repeat(501) })).toBe(
+    "A title has at most 1,000 characters."
+  );
+  expect(editedArguments(titled, { title: "a".repeat(1001) })).toBeUndefined();
+});
+
+test("an issue holds at most 20 blockers, counting the ones it already has", () => {
+  const blocked = planRow(13, {
+    arguments: { blocked_by: ["DEMO-3"], issue: "DEMO-15" },
+    tool: "dispatch_issue_update",
+  });
+  expect(editHeld(blocked, { blocked_by: keys(20) })).toBeUndefined();
+  expect(editHeld(blocked, { blocked_by: keys(21) })).toBe("An issue has at most 20 blockers.");
+  const added = planRow(14, {
+    arguments: { blocked_by: ["DEMO-30"], issue: "DEMO-15" },
+    before: { blocked_by: keys(19, 100).split(", ") },
+    tool: "dispatch_issue_blocker_add",
+  });
+  expect(editHeld(added, { blocked_by: "DEMO-30, DEMO-100" })).toBeUndefined();
+  expect(editHeld(added, { blocked_by: "DEMO-30, DEMO-31" })).toBe(
+    "An issue has at most 20 blockers."
+  );
+});
+
+test("an issue advances at most 20 priorities", () => {
+  const advancing = planRow(15, {
+    arguments: { advances: ["ship-1"], issue: "DEMO-15" },
+    tool: "dispatch_issue_update",
+  });
+  const priorities = (count: number) =>
+    Array.from({ length: count }, (_, at) => `ship-${at + 1}`).join(", ");
+  expect(editHeld(advancing, { advances: priorities(20) })).toBeUndefined();
+  expect(editHeld(advancing, { advances: priorities(21) })).toBe(
+    "An issue advances at most 20 priorities."
+  );
+});

@@ -141,6 +141,43 @@ test("Enter approves with every value the person changed, as the arguments the r
   }
 });
 
+test("a components row picks where its components come from, and asks for the ids or the reason that needs", async () => {
+  const unattached = planRow(0, {
+    after: { components: { mode: "none", reason: "Process work" } },
+    arguments: { components: { mode: "none", reason: "Process work" }, issue: "DEMO-15" },
+    before: { components: { ids: ["web"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([unattached]));
+    await openEditors(bar, 0);
+    expect(row(0).getByRole("combobox", { name: "Components from" }).textContent).toContain("None");
+    expect(row(0).getByRole<HTMLInputElement>("textbox", { name: "Why no component" }).value).toBe(
+      "Process work"
+    );
+    await pick(bar, 0, "Components from", "Named components");
+    expect(row(0).queryByRole("textbox", { name: "Why no component" })).toBeNull();
+    expect(row(0).getByText("Name a component, or pick Inherited or None.")).toBeTruthy();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+    await retype(bar, 0, "Components", "web, api");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          { row: 0, tick: true, values: { components: { ids: ["web", "api"], mode: "explicit" } } },
+        ],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a value the server would refuse says what to write and holds Approve", async () => {
   const moved = planRow(0, {
     after: { parent: "DEMO-1" },
@@ -249,6 +286,37 @@ test("a correction that drops an edited value names the value it did not keep", 
       "Not kept: you had changed the priority of “Change ‘Export the board as CSV’ DEMO-15”."
     );
   } finally {
+    bar.restore();
+  }
+});
+
+test("a value changed while a correction ends the run is the value the corrected plan carries", async () => {
+  const bar = openBar();
+  const hold = Promise.withResolvers<void>();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Priority", "P0");
+    bar.answers.set("PUT /api/v2/going-runs/run-1/state", async () => {
+      await hold.promise;
+      return {};
+    });
+    await typeWords(bar, "and say why");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await pick(bar, 0, "Priority", "P2");
+    hold.resolve();
+    await flush();
+    await showPlan(bar, changePlan([raised], { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    expect(row(0).getByRole("combobox", { name: "Priority" }).textContent).toContain("P2");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { priority: 2 } }] }),
+    ]);
+  } finally {
+    hold.resolve();
     bar.restore();
   }
 });
