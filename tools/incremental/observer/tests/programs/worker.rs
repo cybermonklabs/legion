@@ -58,6 +58,12 @@ fn main() {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");
             }
+            // A program with its arguments, from its begin to its end.
+            "runs" => {
+                let mut program = std::process::Command::new(&what);
+                program.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+                program.status().expect("a program");
+            }
             // The same program once more in this very process. It answers in the place of this one.
             "again" => {
                 let mut program = std::process::Command::new(&what);
