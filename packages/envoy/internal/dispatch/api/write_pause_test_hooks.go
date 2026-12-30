@@ -1,10 +1,9 @@
 package api
 
 import (
-	"context"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type writePauseState struct {
@@ -14,19 +13,13 @@ type writePauseState struct {
 func writePauseBody(parked bool) any { return writePauseState{Parked: parked} }
 
 func (s *server) armWritePause(w http.ResponseWriter, r *http.Request) {
-	armPauseHook(s, w, r, documentTestHooks.ArmWritePause)
+	armPauseHook(s, w, r, core.DocumentTestHooks.ArmWritePause)
 }
 
 func (s *server) awaitWriteParked(w http.ResponseWriter, r *http.Request) {
-	awaitPauseHook(s, w, r, documentTestHooks.AwaitWriteParked, writePauseBody)
+	awaitPauseHook(s, w, r, core.DocumentTestHooks.AwaitWriteParked, writePauseBody)
 }
 
 func (s *server) releaseWritePause(w http.ResponseWriter, r *http.Request) {
-	releasePauseHook(s, w, r, documentTestHooks.ReleaseWritePause, writePauseBody)
-}
-
-func (s *server) pauseContentWrite(ctx context.Context, artifactID string) {
-	if hooks, ok := s.deps.Docs.(documentTestHooks); ok {
-		hooks.PauseWrite(ctx, artifactID, docs.WritePauseAfterRead)
-	}
+	releasePauseHook(s, w, r, core.DocumentTestHooks.ReleaseWritePause, writePauseBody)
 }
