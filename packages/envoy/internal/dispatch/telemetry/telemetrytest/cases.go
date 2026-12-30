@@ -425,7 +425,7 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 		requireUniqueHeld(t, s.caseMessages, message)
 	}
 	if hold != nil {
-		hold.ReleaseWhenDeliveredAgain(t, name, held, ackWait, time.Now().Add(redeliveryWait))
+		hold.open(t)
 	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
