@@ -827,6 +827,32 @@ func (b managedPersonPodBroker) enrolUsing(by launcher, token, uid string) (pod,
 	return pod{runtimeID: uid, key: sessionKey, enrollmentID: enrolled.EnrollmentID}, status, response
 }
 
+func (b managedPersonPodBroker) askWithPodProof(p pod, secretName, podProof string) requestReply {
+	b.t.Helper()
+	request, err := record.Sign(p.key, b.base, []record.AuthorizationDetail{
+		{Type: record.KindAgentSecret, Identifier: secretName, Actions: []string{"inject"}},
+	}, p.runtimeID+" needs "+secretName, "", nil, time.Now())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	const path = "/v1/requests"
+	presented, err := proof.Sign(p.key, p.enrollmentID, http.MethodPost, b.base+path, time.Now())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	headers := map[string]string{"Proof": presented}
+	if podProof != "" {
+		headers[oauthwire.ManagedPodProofHeader] = podProof
+	}
+	status, answer := b.post(path, headers, map[string]any{"request": request, "session_id": nil})
+	if status != http.StatusOK {
+		b.t.Fatalf("%s's POST /v1/requests for %s = %d %s, want 200", p.runtimeID, secretName, status, answer)
+	}
+	var reply requestReply
+	b.decode(answer, &reply)
+	return reply
+}
+
 func (b managedPersonPodBroker) release(key *ecdsa.PrivateKey, enrollment, id, token string) (int, []byte) {
 	t := b.t
 	t.Helper()
@@ -908,7 +934,7 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 		recipient.Parent.UID != live.parentUID || recipient.Launcher != managedFixtureLauncher {
 		t.Fatal("the enrollment did not retain the verified owner, launch, Pod and parent")
 	}
-	immediate := b.ask(pod, personPodSecret)
+	immediate := b.askWithPodProof(pod, personPodSecret, oldToken)
 	if immediate.State != "granted" || immediate.GrantID == nil {
 		t.Fatal("the verified selected owner did not get an immediate grant")
 	}
@@ -1023,7 +1049,7 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 		t.Fatalf("replaced recipient redeeming the approved request got %d %s; want 403 and no value", status, response)
 	}
 	replacement := enrol(replacementToken, "replacement-pod-uid")
-	grant := b.ask(replacement, personPodSecret)
+	grant := b.askWithPodProof(replacement, personPodSecret, replacementToken)
 	if grant.GrantID == nil {
 		t.Fatal("the current Pod did not get a grant after proving its own identity")
 	}
@@ -1070,7 +1096,7 @@ type managedAirlockGrant struct {
 
 func (b managedPersonPodBroker) airlockGrant(recipient pod, name, podProof string) managedAirlockGrant {
 	b.t.Helper()
-	granted := b.ask(recipient, name)
+	granted := b.askWithPodProof(recipient, name, podProof)
 	if granted.State != "granted" || granted.GrantID == nil {
 		b.t.Fatalf("request for %s did not grant an Airlock value", name)
 	}
@@ -1291,7 +1317,7 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	reread.requireReads(hot, 1, "after refusing the cached value")
 	b.state.Store(&b.live)
 
-	race := b.ask(managed, repositoryProfile)
+	race := b.askWithPodProof(managed, repositoryProfile, b.oldToken)
 	if race.State != "granted" || race.GrantID == nil {
 		t.Fatal("request for the repository profile did not grant")
 	}
@@ -1872,7 +1898,7 @@ func TestManagedPersonPodStopsBeforeProviderMint(t *testing.T) {
 		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.ProfilesFile(
 			`{"name":"RECIPIENT_APP_TOKEN","source":"RECIPIENT_APP","tier":"agent","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}`)))
 	pod := b.enrol(b.oldToken, b.live.podUID)
-	granted := b.ask(pod, name)
+	granted := b.askWithPodProof(pod, name, b.oldToken)
 	if granted.State != "granted" || granted.GrantID == nil {
 		t.Fatal("request for the installation token did not grant")
 	}
