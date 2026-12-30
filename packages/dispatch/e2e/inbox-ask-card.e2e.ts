@@ -152,7 +152,7 @@ async function seedApproval({
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with Previous, Next, the list button and last the kind at its top right, and keeps its controls on their own line when the card is wide", async ({
+test("the card head names the issue first, then priority, urgency, status and actions, with the list button and last the kind at its top right and no Previous or Next while the list shows, and keeps its controls on their own line when the card is wide", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -165,8 +165,6 @@ test("the card head names the issue first, then priority, urgency, status and ac
     kind: head.locator("[data-ask-kind]"),
     list: line.getByRole("button", { exact: true, name: "Hide the list" }),
     more: head.locator("[data-ask-more]"),
-    next: line.getByRole("button", { exact: true, name: "Next item" }),
-    previous: line.getByRole("button", { exact: true, name: "Previous item" }),
     priority: head.locator("[data-ask-head-priority]"),
     snooze: head.locator("[data-inbox-snooze]"),
     status: head.locator("[data-ask-head-status]"),
@@ -216,10 +214,12 @@ test("the card head names the issue first, then priority, urgency, status and ac
     Math.abs(narrow.head.right - padRight - kind.right),
     "the kind at the right edge"
   ).toBeLessThanOrEqual(1);
+  await expect(
+    page.getByRole("button", { name: /^(Previous|Next) item$/ }),
+    "no Previous or Next beside the list at 1440 px"
+  ).toHaveCount(0);
   const rightEnd = [
     ["the issue", issue],
-    ["Previous", part("previous")],
-    ["Next", part("next")],
     ["the list button", part("list")],
     ["the kind", kind],
   ] as const;
@@ -253,7 +253,7 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const wide = await measure();
   const under = await boxOf(second, "the head's second line");
   expect([wide.head.height, under.height], "the two lines' heights").toEqual([44, 36]);
-  const onFirstLine = new Set(["issue", "kind", "list", "next", "previous"]);
+  const onFirstLine = new Set(["issue", "kind", "list"]);
   for (const [name, box] of Object.entries(wide.boxes)) {
     const of = onFirstLine.has(name) ? wide.head : under;
     expect(box.top, `${name} on its line`).toBeGreaterThanOrEqual(of.top);

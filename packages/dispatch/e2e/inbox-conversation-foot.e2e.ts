@@ -970,36 +970,131 @@ for (const config of WINDOWS.slice(0, 2)) {
   });
 }
 
+interface Edges {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+async function edgesOf(locator: Locator, what: string): Promise<Edges> {
+  await expect(locator, what).toBeVisible();
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error(`${what} is not drawn`);
+  return { bottom: box.y + box.height, left: box.x, right: box.x + box.width, top: box.y };
+}
+
+async function expectFirstLine(
+  card: Locator,
+  buttons: readonly string[],
+  what: string
+): Promise<void> {
+  const line = headLine(card);
+  const edges = await edgesOf(line, `${what}: the head's first line`);
+  const parts: (readonly [string, Edges])[] = [
+    ["the issue", await edgesOf(line.locator("[data-ask-head-issue]"), `${what}: the issue`)],
+  ];
+  for (const name of buttons) {
+    parts.push([name, await edgesOf(line.getByRole("button", { exact: true, name }), name)]);
+  }
+  const kind = await edgesOf(line.locator("[data-ask-kind]"), `${what}: the kind`);
+  parts.push(["the kind", kind]);
+  for (const [name, part] of parts) {
+    expect(part.top, `${what}: ${name} on line one`).toBeGreaterThanOrEqual(edges.top - 1);
+    expect(part.bottom, `${what}: ${name} on line one`).toBeLessThanOrEqual(edges.bottom + 1);
+  }
+  for (let at = 1; at < parts.length; at++) {
+    const [beforeName, before] = parts[at - 1] ?? parts[0];
+    const [name, part] = parts[at] ?? parts[0];
+    expect(part.left, `${what}: ${name} after ${beforeName}`).toBeGreaterThanOrEqual(
+      before.right - 0.5
+    );
+  }
+  const pad = await line
+    .locator(":scope > div")
+    .first()
+    .evaluate((frame) => Number.parseFloat(getComputedStyle(frame).paddingRight) || 0);
+  expect(Math.abs(edges.right - pad - kind.right), `${what}: the kind last`).toBeLessThanOrEqual(1);
+}
+
+async function expectTwoLines(page: Page, card: Locator, what: string): Promise<void> {
+  const finger = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+  const first = await boxOf(headLine(card), `${what}: the head's first line`);
+  const second = await boxOf(card.locator("[data-pane-head-second]"), `${what}: its second line`);
+  expect(
+    [Math.round(first.height), Math.round(second.height)],
+    `${what}: the two lines of the head`
+  ).toEqual(finger ? [52, 44] : [44, 36]);
+}
+
+for (const width of [1024, 1280, 1440, 1920]) {
+  // SLOW(>=2s): one question seeded, then its head read with the list shown, hidden and shown again.
+  test(`at ${width} px the head keeps its two lines with the list shown and hidden, with the list button and last the kind on line one, Previous and Next ${width < 1280 ? "in the list's bar" : "nowhere"} while the list shows, and before the list button while it is hidden`, async ({
+    page,
+  }) => {
+    const card = await openItem(page, { height: 900, width }, await seedQuestion(2));
+    const next = page.getByRole("button", { exact: true, name: "Next item" });
+    const previous = page.getByRole("button", { exact: true, name: "Previous item" });
+    const bar = page.locator("[data-inbox-head]");
+    const listShown = async (what: string) => {
+      await expectFirstLine(card, ["Hide the list"], what);
+      await expectTwoLines(page, card, what);
+      for (const [name, step] of [
+        ["Previous item", previous],
+        ["Next item", next],
+      ] as const) {
+        await expect(step, `${what}: ${width < 1280 ? "one" : "no"} ${name}`).toHaveCount(
+          width < 1280 ? 1 : 0
+        );
+        if (width < 1280) {
+          await expect(
+            bar.getByRole("button", { exact: true, name }),
+            `${what}: ${name} in the list's bar`
+          ).toBeVisible();
+        }
+      }
+    };
+    await listShown("the list shown");
+
+    await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+    await expectFirstLine(card, ["Previous item", "Next item", "Show the list"], "the list hidden");
+    await expectTwoLines(page, card, "the list hidden");
+    await expect(next, "the list hidden: one Next item").toHaveCount(1);
+    await expect(previous, "the list hidden: one Previous item").toHaveCount(1);
+    await expect(
+      card.locator("[data-pane-head-second] [data-ask-more]"),
+      "More in line two"
+    ).toBeAttached();
+
+    await headLine(card).getByRole("button", { exact: true, name: "Show the list" }).click();
+    await listShown("the list shown again");
+  });
+}
+
 // SLOW(>=2s): one long approval seeded, then read in its middle with the list shown and hidden.
-test("at 1440 px the head's first line stays at the top of the pane with the issue, the kind, Previous, Next and the list button, and its second line scrolls with the item", async ({
+test("at 1440 px the head's first line stays at the top of the pane with the issue, the list button and the kind, and Previous and Next too with the list hidden, and its second line scrolls with the item", async ({
   page,
 }) => {
   const card = await openItem(page, WINDOWS[0] as Config, await seedApproval());
-  await readToTheMiddle(page, card);
-  const column = await boxOf(scroller(card), "the column");
-  const line = await boxOf(headLine(card), "the head's first line");
-  expect(Math.abs(line.top - column.top), "the first line at the top of the pane").toBeLessThan(1);
-  await expect(headLine(card).locator("[data-ask-head-issue]")).toBeVisible();
-  await expect(headLine(card).locator("[data-ask-kind]")).toBeVisible();
-  for (const name of ["Previous item", "Next item", "Hide the list"]) {
-    await expect(headLine(card).getByRole("button", { exact: true, name })).toBeVisible();
+  for (const [what, buttons] of [
+    ["the list shown", ["Hide the list"]],
+    ["the list hidden", ["Previous item", "Next item", "Show the list"]],
+  ] as const) {
+    if (what === "the list hidden") {
+      await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
+    }
+    await readToTheMiddle(page, card);
+    const column = await boxOf(scroller(card), `${what}: the column`);
+    const line = await boxOf(headLine(card), `${what}: the head's first line`);
+    expect(Math.abs(line.top - column.top), `${what}: line one at the top`).toBeLessThan(1);
+    await expectFirstLine(card, buttons, what);
+    const second = card.locator("[data-pane-head-second]");
+    await expect(second.locator("[data-ask-more]"), `${what}: More in line two`).toBeAttached();
+    expect(
+      (await second.boundingBox())?.y ?? 0,
+      `${what}: line two scrolled away with the item`
+    ).toBeLessThan(column.top - 1);
   }
-  const second = card.locator("[data-pane-head-second]");
-  await expect(second.locator("[data-ask-more]"), "More stands in the second line").toBeAttached();
-  expect(
-    (await second.boundingBox())?.y ?? 0,
-    "the second line scrolled away with the item"
-  ).toBeLessThan(column.top - 1);
-
-  await headLine(card).getByRole("button", { exact: true, name: "Hide the list" }).click();
-  await expect(second, "one line holds the head where it fits").toHaveCount(0);
-  const wide = await boxOf(headLine(card), "the head's one line");
-  const more = await boxOf(card.locator("[data-ask-card-head] [data-ask-more]"), "More");
-  expect(more.top, "More stands in the one line").toBeGreaterThanOrEqual(wide.top);
-  expect(more.bottom, "More stands in the one line").toBeLessThanOrEqual(wide.bottom);
-  const widened = await boxOf(scroller(card), "the wide column");
-  expect(Math.abs(wide.top - widened.top)).toBeLessThan(1);
-  expect(Math.round(wide.height), "one 44 px line").toBe(44);
 });
 
 // SLOW(>=2s): an approval, a question and a thread seeded, then each head read with short and with long titles.
@@ -1068,8 +1163,8 @@ test("each kind's head names its kind with glyph and word at the top right besid
     ).toBe(true);
     await expect(
       pane.locator("[data-pane-head-second]"),
-      "one head line holds the controls with the list hidden"
-    ).toHaveCount(0);
+      "the head keeps its second line with the list hidden"
+    ).toHaveCount(1);
   }
 
   await headLine(pane.locator("article").first())
@@ -1233,6 +1328,79 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
     .poll(focused, { message: "j keeps the focus in the pane" })
     .not.toMatch(/^(nothing|outside the pane)$/);
 });
+
+for (const width of [1024, 1440]) {
+  // SLOW(>=2s): an approval request, a question and a comment thread seeded, then stepped with the list hidden.
+  test(`at ${width} px with the list hidden Previous, Next and the list button stand at one place over a question, an approval request and a comment thread, stepped with the buttons and with j and k`, async ({
+    page,
+  }) => {
+    const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(INBOX);
+    await expect(page.locator("[data-inbox-row]"), "three items").toHaveCount(3);
+    const rows = await page
+      .locator("[data-inbox-row]")
+      .evaluateAll((all) => all.map((one) => one.getAttribute("data-inbox-row") ?? ""));
+    const pane = inboxPane(page);
+    const item = (row: string) =>
+      pane.locator(seeded.find((one) => one.row === row)?.card ?? "article").first();
+    const selected = () =>
+      page.locator('[data-inbox-selected="true"]').first().getAttribute("data-inbox-row");
+    const places = async (row: string) => {
+      const line = headLine(item(row));
+      await expect(line.locator("[data-ask-kind]"), "the item's kind").toBeVisible();
+      const read: number[] = [];
+      for (const name of ["Previous item", "Next item", "Show the list"]) {
+        const edges = await edgesOf(line.getByRole("button", { exact: true, name }), name);
+        read.push(edges.left, edges.top);
+      }
+      return read;
+    };
+    await selectRow(page, rows[0] ?? "");
+    await headLine(item(rows[0] ?? ""))
+      .getByRole("button", { exact: true, name: "Hide the list" })
+      .click();
+    const first = await places(rows[0] ?? "");
+    const kinds = new Set<string>();
+    const expectSamePlace = async (row: string, what: string) => {
+      kinds.add(
+        (await headLine(item(row)).locator("[data-ask-kind]").getAttribute("data-ask-kind")) ?? ""
+      );
+      await expect
+        .poll(
+          async () =>
+            Math.max(...(await places(row)).map((at, place) => Math.abs(at - (first[place] ?? 0)))),
+          {
+            message: `${what}: Previous, Next and the list button where the first item had them`,
+          }
+        )
+        .toBeLessThanOrEqual(1);
+    };
+    await expectSamePlace(rows[0] ?? "", "the first item");
+    for (const step of [1, 2]) {
+      await headLine(item(rows[step - 1] ?? ""))
+        .getByRole("button", { exact: true, name: "Next item" })
+        .click();
+      await expect.poll(selected, { message: `Next to item ${step + 1}` }).toBe(rows[step]);
+      await expectSamePlace(rows[step] ?? "", `Next to item ${step + 1}`);
+    }
+    expect([...kinds].sort(), "a question, an approval request and a comment thread").toEqual([
+      "approval",
+      "comment",
+      "question",
+    ]);
+    for (const [key, at] of [
+      ["k", 1],
+      ["k", 0],
+      ["j", 1],
+      ["j", 2],
+    ] as const) {
+      await page.keyboard.press(key);
+      await expect.poll(selected, { message: key }).toBe(rows[at]);
+      await expectSamePlace(rows[at] ?? "", `${key} to item ${at + 1}`);
+    }
+  });
+}
 
 const WIDE_CODE = `ledger move --mirror first ${"--window 60s --hand-back at-once ".repeat(12)}--end`;
 const SHORT_CODE = "ledger move --check";

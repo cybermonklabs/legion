@@ -180,7 +180,7 @@ function PaneHead({ withNav }: { withNav: PaneItemNav | null }): ReactNode {
   );
 }
 
-test("the head's first line holds the issue, the kind, Previous, Next and the list button, and its controls render once", async () => {
+test("the head's first line holds the issue, the list button and the kind with the list shown, Previous and Next before the list button with the list hidden, and its controls render once", async () => {
   const toggleList = mock(() => undefined);
   const view = render(<PaneHead withNav={nav({ toggleList })} />);
   try {
@@ -188,18 +188,28 @@ test("the head's first line holds the issue, the kind, Previous, Next and the li
     if (line === null) throw new Error("no first line");
     const first = within(line);
     expect(first.getByRole("link", { name: "CORE-1 Core work" })).toBeTruthy();
-    expect(first.getByText("Approval request")).not.toHaveClass("sr-only");
+    expect(first.queryByRole("button", { name: "Previous item" })).toBeNull();
+    expect(first.queryByRole("button", { name: "Next item" })).toBeNull();
+    await userEvent.click(first.getByRole("button", { name: "Hide the list" }));
+    expect(toggleList).toHaveBeenCalledTimes(1);
+    expect(view.getAllByRole("button", { name: "Snooze" })).toHaveLength(1);
+    view.rerender(<PaneHead withNav={nav({ listHidden: true, toggleList })} />);
     expect(first.getByRole("button", { name: "Previous item" })).toHaveAttribute(
       "aria-disabled",
       "true"
     );
     expect(first.getByRole("button", { name: "Next item" })).toBeTruthy();
-    await userEvent.click(first.getByRole("button", { name: "Hide the list" }));
-    expect(toggleList).toHaveBeenCalledTimes(1);
-    expect(view.getAllByRole("button", { name: "Snooze" })).toHaveLength(1);
-    view.rerender(<PaneHead withNav={nav({ listHidden: true, toggleList })} />);
     expect(first.getByRole("button", { name: "Show the list" })).toBeTruthy();
     expect(first.queryByRole("button", { name: "Hide the list" })).toBeNull();
+    const order = [...line.querySelectorAll("a, button, [data-ask-kind]")].map(
+      (part) => part.getAttribute("aria-label") ?? part.getAttribute("data-ask-kind")
+    );
+    expect(order.slice(-4), "the kind last on line one").toEqual([
+      "Previous item",
+      "Next item",
+      "Show the list",
+      "approval",
+    ]);
   } finally {
     view.unmount();
   }

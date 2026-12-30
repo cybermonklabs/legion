@@ -8,7 +8,7 @@
  */
 import { chromium } from "@playwright/test";
 
-import { LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
+import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
 import { createIssue, createProject, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -50,15 +50,15 @@ function answerBox(page: Page): Locator {
     .getByRole("textbox", { exact: true, name: "Your answer" });
 }
 
-// SLOW(>=2s): three questions seeded, then five windows, each stepped with Next and Previous.
-test("beside the list Previous item and Next item stand once, in the opened item's head, and step the opened item", async ({
+// SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.
+test("beside the list Previous item and Next item stand in its bar and step the opened item", async ({
   browser,
 }) => {
   await seedQuestions(3);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const width of [SPLIT_WIDTH, 1180, 1279, 1280, 1440]) {
+    for (const width of [SPLIT_WIDTH, 1180, 1279]) {
       const named = `${width} px`;
       await openInbox(page, width, 3);
       const [first, second] = await drawnIds(page);
@@ -69,23 +69,16 @@ test("beside the list Previous item and Next item stand once, in the opened item
       await expectOpen(page, first, `${named}: the first item`);
       const previous = page.getByRole("button", { exact: true, name: "Previous item" });
       const next = page.getByRole("button", { exact: true, name: "Next item" });
-      await expect(previous, `${named}: one Previous item`).toHaveCount(1);
-      await expect(next, `${named}: one Next item`).toHaveCount(1);
       await expect(previous, `${named}: no item before the first`).toBeDisabled();
-      const head = await boxOf(
-        inboxPane(page).locator("[data-pane-head-line]").first(),
-        `${named}: the head's first line`
-      );
+      const bar = await boxOf(page.locator("[data-inbox-head]"), `${named}: the bar`);
+      const pane = await boxOf(inboxPane(page), `${named}: the pane`);
       const at = await boxOf(next, `${named}: Next item`);
-      expect(at.x, `${named}: Next item starts in the head`).toBeGreaterThanOrEqual(head.x);
-      expect(at.x + at.width, `${named}: Next item ends in the head`).toBeLessThanOrEqual(
-        head.x + head.width
+      expect(at.x + at.width, `${named}: Next item ends left of the item`).toBeLessThanOrEqual(
+        pane.x
       );
-      expect(at.y, `${named}: Next item starts in the head's line`).toBeGreaterThanOrEqual(
-        head.y - 1
-      );
-      expect(at.y + at.height, `${named}: Next item ends in the head's line`).toBeLessThanOrEqual(
-        head.y + head.height + 1
+      expect(at.y, `${named}: Next item starts in the bar`).toBeGreaterThanOrEqual(bar.y);
+      expect(at.y + at.height, `${named}: Next item ends in the bar`).toBeLessThanOrEqual(
+        bar.y + bar.height
       );
       await next.click();
       await expectOpen(page, second, `${named}: after Next item`);
@@ -841,11 +834,7 @@ test.describe("the middle-width Inbox", () => {
       const filter = head.getByRole("button", { exact: true, name: "Filter · 9" });
       const compose = head.getByRole("button", { exact: true, name: "New message" });
       const more = head.getByRole("button", { exact: true, name: "More" });
-      const steps = page.getByRole("button", { name: /^(Previous|Next) item$/ });
-      const headSteps = inboxPane(page)
-        .locator("[data-pane-head-line]")
-        .first()
-        .getByRole("button", { name: /^(Previous|Next) item$/ });
+      const steps = head.getByRole("button", { name: /^(Previous|Next) item$/ });
 
       const taps = await page.evaluateHandle(() => {
         const events: string[] = [];
@@ -860,7 +849,7 @@ test.describe("the middle-width Inbox", () => {
         }
         return events;
       });
-      for (const list of [undefined, LIST_MIN_WIDTH]) {
+      for (const list of [undefined, BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH]) {
         const narrow = list === LIST_MIN_WIDTH;
         const named = list === undefined ? "default" : `${list}px`;
         if (list !== undefined) {
@@ -869,11 +858,7 @@ test.describe("the middle-width Inbox", () => {
           await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
           await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
-        await expect(
-          headSteps,
-          `${named} list: the head's Previous item and Next item`
-        ).toHaveCount(2);
-        await expect(steps, `${named} list: no second pair`).toHaveCount(2);
+        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(narrow ? 0 : 2);
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
           const style = getComputedStyle(input);

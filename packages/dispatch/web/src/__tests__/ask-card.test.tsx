@@ -416,7 +416,7 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
   }
 });
 
-test("AskCard draws the pane's fixed first line in the pane's column, with Previous, Next and the list button only inside the two-column Inbox", () => {
+test("AskCard draws the pane's fixed first line in the pane's column, with the list button, and Previous and Next while the list is hidden, only inside the two-column Inbox", () => {
   const input = ask({ urgency: "med" });
   const head = {
     actions: { openPage: "/CORE-1", snoozes: true },
@@ -442,7 +442,7 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
     threadsTab.unmount();
   }
   const nav = {
-    listHidden: false,
+    listHidden: true,
     next: () => undefined,
     previous: undefined,
     toggleList: () => undefined,
@@ -464,7 +464,7 @@ test("AskCard draws the pane's fixed first line in the pane's column, with Previ
       "No item before this one"
     );
     expect(line.getByRole("button", { name: "Next item" })).not.toHaveAttribute("aria-disabled");
-    expect(line.getByRole("button", { name: "Hide the list" })).toBeTruthy();
+    expect(line.getByRole("button", { name: "Show the list" })).toBeTruthy();
     expect(line.getByRole("link", { name: /CORE-1/ })).toBeTruthy();
     expect(inside.container.querySelectorAll("[data-ask-more]")).toHaveLength(1);
   } finally {
