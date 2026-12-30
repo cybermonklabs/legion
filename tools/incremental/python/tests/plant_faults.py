@@ -207,9 +207,34 @@ FAULTS = {
         "says_how",
     ),
     "an open that failed to make a file is a write": (
-        "(unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))",
+        "(unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))",
         "(unnamed || looks))",
         "failed_to_make",
+    ),
+    "a write into a part of an old file is no use of it": (
+        ": !((flags) & (O_CREAT | O_TRUNC | O_APPEND)) ? 'b' ",
+        ": 0 ? 'b' ",
+        "cannot_make_the_file",
+    ),
+    "a program that copies over an old file uses it": (
+        ": !((flags) & (O_CREAT | O_TRUNC | O_APPEND)) ? 'b' ",
+        ": !((flags) & O_CREAT) ? 'b' ",
+        "copy_to_the_same_file or cannot_make_the_file",
+    ),
+    "the way behind a link is not looked at": (
+        "size > 0 && links < 40; links++",
+        "size > 0 && links < 1; links++",
+        "by_a_link or refused_depended",
+    ),
+    "the way behind a second link is not looked at": (
+        "size > 0 && links < 40; links++",
+        "size > 0 && links < 2; links++",
+        "by_a_link or refused_depended",
+    ),
+    "a link to a closed directory is not noted": (
+        "        note_at('l', LOOKS, AT_FDCWD, room, from);\n        long folder",
+        "        long folder",
+        "by_a_link or refused_depended",
     ),
     "an open that asks for a directory reads the file that is there": (
         "int looks = (flags & O_DIRECTORY) && ",
@@ -566,8 +591,8 @@ FAULTS = {
         "which_rights",
     ),
     "a directory that may not be searched is not noted": (
-        "if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) != -EACCES) return 0;",
-        "(void)s, (void)error;\n    if (path) return 0;",
+        "found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);",
+        "found = 1;",
         "refused_depended",
     ),
     "a program that may not be run is only looked at": (
