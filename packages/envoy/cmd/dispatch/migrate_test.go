@@ -612,7 +612,8 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 		t.Error("person_answers must hold exactly the seeded answer and user reply with their owners and sources")
 	}
 	if !migrateRead[bool](t, db, `
-		select node_kind = 'ask' and node_address = $1 from asks where id = $1::text::uuid`, releaseFillAsk) {
+		select node_kind is not distinct from 'ask' and node_address is not distinct from $1
+		from asks where id = $1::text::uuid`, releaseFillAsk) {
 		t.Error("the filled ask must name its graph node")
 	}
 	if got := migrateRead[int](t, db, releaseFillNodes, releaseFillAsk); got != 4 {
