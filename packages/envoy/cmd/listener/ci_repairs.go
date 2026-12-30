@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const (
@@ -154,10 +153,11 @@ type ciAnswer struct {
 }
 
 func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
-	envelope, err := roleframe.DecodeEnvelope(data)
+	var envelope contracts.Envelope
+	err := json.Unmarshal(data, &envelope)
 	answer := ciAnswer{topic: subject, eventID: envelope.EventID}
 	if err != nil {
-		r.unread("the message is no envelope", answer, err)
+		r.unread("the message is no envelope", answer, contracts.DecodeFault(err))
 		return eventline.AckGiveUp
 	}
 	if laneControl(subject, envelope) {
