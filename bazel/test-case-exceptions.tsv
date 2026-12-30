@@ -22084,7 +22084,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAFootnoteDefinitionEndingInABlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsALineBothParsersReadAsText"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsALinkedImageAsTheEditorStoresIt"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsASplitRowEndingInAnEscapedPipe"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseReadsWhatOpensNoBlockPastTheBound"]	300	-
