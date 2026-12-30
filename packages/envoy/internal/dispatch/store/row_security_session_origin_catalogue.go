@@ -27,7 +27,11 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 	partOfConversation := func(row string) string {
 		return `coalesce(` + row + `.writer_origin, '') not in ('` + UnseenSessionOrigin + `', '` + AbsentSessionOrigin + `')`
 	}
-	conversationFile := `exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and ` + partOfConversation("file") + `)`
+	fileOfConversation := func(file string) string {
+		return file + `.session_id is not null and ` + partOfConversation(file) + `
+		and not exists (select from public.artifact_versions first where first.artifact_id = ` + file + `.id and first.number = 1 and not (` + partOfConversation("first") + `))`
+	}
+	conversationFile := `exists (select from public.artifacts file where file.id = t.artifact_id and ` + fileOfConversation("file") + `)`
 	conversation := func(writtenAt, when string) RowSecuritySessionOrigin {
 		return RowSecuritySessionOrigin{
 			Session:   conversationSession,
@@ -56,7 +60,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			{
 				Session:   "t.session_id",
 				WrittenAt: "null::timestamptz",
-				When:      "t.session_id is not null and " + partOfConversation("t"),
+				When:      fileOfConversation("t"),
 				Kind:      RowSecuritySessionConversation,
 			},
 		},

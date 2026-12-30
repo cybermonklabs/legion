@@ -12,15 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const placedSession, absentSession = "session-of-a-private-project", "session-that-nobody-has"
+
+func useSession(t *testing.T, database *store.Store, session, person string, projects ...string) {
+	t.Helper()
+	if err := storetest.UseSession(t.Context(), database, session, person, projects...); err != nil {
+		t.Fatalf("record a use of %s: %v", session, err)
+	}
+}
 
 func newConversationPlacementRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	rig := newPrivateProjectRig(t, testServerOptions{files: filestest.NewMemory()})
 	seedMember(t, rig.database, rig.deps, "alice", "full", "")
 	seedMember(t, rig.database, rig.deps, "carol", "full", "")
+	useSession(t, rig.database, placedSession, "alice", privateTestProject)
 	seedExec(t, rig.database, "a private project's session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice')`, placedSession, privateTestProject)
 	rig.makePrivate(t)
@@ -218,6 +227,7 @@ func TestAHiddenConversationsFilesStandOnTheirWritersSide(t *testing.T) {
 	t.Parallel()
 	rig := newConversationPlacementRig(t)
 	const personalSession = "session-that-its-person-placed"
+	useSession(t, rig.database, personalSession, "alice", privateTestProject)
 	seedExec(t, rig.database, "a session that no broker placed", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, false, 'alice')`, personalSession, privateTestProject)
 	for _, session := range []string{placedSession, personalSession} {

@@ -323,7 +323,7 @@ func writerProjects(table, target string) string {
 			` + list("", `array[coalesce(nullif(`+project+`, ''), item.project_key, '')]`) + `)`
 }
 
-// RecipientStoredHasProject reports whether a stored row names any project.
+// RecipientStoredHasProject reports whether a stored row names any project. The mark of an undecided session is none.
 func RecipientStoredHasProject(ctx context.Context, q store.Queryer, table, id string) (bool, error) {
 	class, ok := store.RowSecurityClasses[table]
 	if !ok || !class.Keyed() {
@@ -336,7 +336,7 @@ func RecipientStoredHasProject(ctx context.Context, q store.Queryer, table, id s
 	project := `item.` + class.KeyColumn() + ` is not null and item.` + class.KeyColumn() + ` <> ''`
 	if class.HasTargets() {
 		if class.EachTarget {
-			project += ` or exists(select from unnest(item.` + class.TargetColumn() + `) target where target is not null and target <> '')`
+			project += ` or exists(select from unnest(item.` + class.TargetColumn() + `) target where target is not null and target <> '' and not public.session_use_undecided(target))`
 		} else {
 			project += ` or (item.` + class.TargetColumn() + ` is not null and item.` + class.TargetColumn() + ` <> '')`
 		}
