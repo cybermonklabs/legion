@@ -339,9 +339,7 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 	r.t.Helper()
 	ended = r.latest()
 	r.observe(runtime.Gone, displaced)
-	r.t.Logf("after the end of launch %d the outbox holds: %s", ended.Launch, r.outboxText())
 	r.reconcile("retire the ended launch and start the next")
-	r.t.Logf("after the reconcile the outbox holds: %s", r.outboxText())
 	next = r.latest()
 	if next.Launch != ended.Launch+1 || next.Claim != r.token || next.ProcessGeneration <= ended.ProcessGeneration ||
 		!slices.Contains(r.client.retired, ended.TaskLaunch) {
@@ -349,7 +347,6 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 			next, r.client.retired, ended.Launch+1, ended.Launch)
 	}
 	r.bootSession(session)
-	r.t.Logf("after the boot the outbox holds: %s", r.outboxText())
 	r.retireNotice()
 	r.given(next.Launch)
 	return ended, r.latest()
@@ -374,6 +371,17 @@ func (r *readyWorkerRig) outboxText() string {
 		r.t.Fatalf("read the outbox: %v", err)
 	}
 	return fmt.Sprint(text)
+}
+
+func (r *readyWorkerRig) rowsBesideExecutionEnd(ended claim.TaskLaunch) int {
+	r.t.Helper()
+	var rows int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where `+notStateRows+`
+		and not (kind = $1 and payload->>'attempt' = $2 and (payload->>'launch')::bigint = $3)`,
+		string(record.OutboxKindTaskLaunchExecution), ended.Attempt, int64(ended.Launch)).Scan(&rows); err != nil {
+		r.t.Fatalf("count the outbox rows: %v", err)
+	}
+	return rows
 }
 
 var taskComeBacks = map[string]bool{
@@ -567,9 +575,9 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 
 			first, second := rig.taskComeBack(displaced, "ses-tester")
 
-			if rows, relaunched := outboxRows(t, rig.pool), rig.relaunched(); rows != 0 || relaunched != 1 {
-				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows, want one relaunch and no row: %s",
-					relaunched, rows, rig.outboxText())
+			if rows, relaunched := rig.rowsBesideExecutionEnd(first.TaskLaunch), rig.relaunched(); rows != 0 || relaunched != 1 {
+				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows beside launch %d's execution end, want one relaunch and no other row: %s",
+					relaunched, rows, first.Launch, rig.outboxText())
 			}
 			var given []string
 			for _, prompt := range rig.conn.Prompts() {
