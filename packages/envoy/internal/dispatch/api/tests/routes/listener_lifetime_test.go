@@ -73,7 +73,7 @@ func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 		go func() {
 			defer close(done)
 			ids <- goroutinetest.ID()
-			listener.Serve(probeHeldConn{Conn: served, release: release})
+			core.AgentListenerServeForTest(listener, probeHeldConn{Conn: served, release: release})
 		}()
 		id := testwait.Receive(t, "the agent call to start", ids)
 		body, err := json.Marshal(agentwire.HelloRequest{Instance: "probe-test"})

@@ -15,10 +15,12 @@ go_test(
         "github_authority_event_test.go",
         "github_outside_test.go",
         "github_snippet_authority_test.go",
+        "github_snippet_claim_cancel_test.go",
         "github_snippet_test.go",
         "github_snippet_viewers_test.go",
         "github_test_hooks_test.go",
         "main_test.go",
+        "shutdown_detached_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/github/github_test.tsv",  # keep
@@ -39,7 +41,9 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -57,6 +61,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/legionclaim",
@@ -64,6 +69,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
