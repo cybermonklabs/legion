@@ -2,7 +2,7 @@
 search <replay.json> <count.jsonl> <server> <together>:<time.jsonl>:<report.txt> ...: the lanes of one head
 reads <past-time-reads.tsv> <matrix.jsonl or none> <server> <full commit of the judged head>: production's 12,107 reads, each with its own time or a measured one"""
 from twice import counted_twice
-import collections, csv, json, math, sys
+import collections, csv, json, math, os, sys
 at = lambda held, share: sorted(held)[max(0, math.ceil(len(held) * share) - 1)]
 broken = []
 def rule(name, held, limit, unit='ms'):
@@ -51,6 +51,10 @@ else:
         cases = [json.loads(l) for l in open(sys.argv[3])]; about, end = [c for c in cases if c['kind'] == 'about'], [c for c in cases if c['kind'] == 'end']; cases = [c for c in cases if c['kind'] in ('route', 'list')]; print('MEASURED', about)
         if len(about) != 1 or len(sys.argv) < 6 or about[0].get('head') != sys.argv[5]: broken.append('the file is not of the judged head'); print('FAIL the file does not name the judged head, once')
         if len(end) != 1 or end[0]['rows'] != len(cases): broken.append('the file is not whole'); print(f'FAIL the file is not whole: {len(cases)} cases, its end says {[e["rows"] for e in end]}')
+        need = [tuple(l.rstrip('\n').split('\t')) for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'CASES'))]; have = {(c['route'], c['shape'], c['size'], c['at']) for c in cases if c['server'] == server}; none = [n for n in need if n not in have]
+        for n in none: print('FAIL NONE ' + ' | '.join(n) + ' back: the matrix has no such case')
+        if none or len(need) < 272: broken.append(f'{len(none)} of {len(need)} cases of the matrix are missing')
+        else: print(f'CASES each of the {len(need)} cases is measured, and {len(have - set(need))} more')
         for c in cases:
             odd = [s for s in c['status'] if s != '200' and not lost(s)]
             if odd: broken.append(f"{c['route']} {c['size']} is no read on {c['server']}"); print(f"FAIL {c['route']} | {c['shape']} | {c['size']}, {c['at']} back: {c['server']} answers {odd}, which is no read")

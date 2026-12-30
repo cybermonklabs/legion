@@ -7,6 +7,7 @@ def sql(text):
     done = subprocess.run(['psql', dsn, '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t', '-c', text], capture_output=True, text=True)
     if done.returncode: sys.exit(f'PROVES NOTHING: {done.stderr[:300]} in {text[:120]}')
     return [line.split('\t') for line in done.stdout.splitlines()]
+def held(*sizes): return {size: values for size, values in picked(*sizes).items() if values}
 def picked(sizes, *more):
     """The item of median size, then the largest, of the rows (columns..., size) of a query; each further query adds its largest."""
     n = len((sql(f'select * from ({sizes}) s limit 1') or [[]])[0]) - 1; chosen = {}
@@ -17,7 +18,7 @@ def picked(sizes, *more):
         chosen['worst'] = sql(f"{named} select {cols} from s order by size desc, {cols} limit 1")[0]
     for index, one in enumerate(more, 2):
         n = len((sql(f'select * from ({one}) s limit 1') or [[]])[0]) - 1
-        if n > 0: chosen[f'worst {index}'] = sql(f'select * from ({one}) s order by {n + 1} desc, 1 limit 1')[0][:n]
+        chosen[f'worst {index}'] = None if n <= 0 else sql(f'select * from ({one}) s order by {n + 1} desc, 1 limit 1')[0][:n]
     return chosen
 newest_, oldest_ = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from events")[0]; OLD = f"to_timestamp({float(newest_ or 0) - (float(newest_ or 0) - float(oldest_ or 0)) * (OLDEST / SPAN)})"  # each item is older than the oldest past time, so every read finds it
 q = lambda v: u.quote(v, safe='')
@@ -60,11 +61,15 @@ ROUTES = [
 project, newest, oldest, early, label = (sql("""select (select project_key from issues group by 1 order by count(*) desc, 1 limit 1), to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
     to_char(min(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'), to_char((select created_at from events order by id offset (select count(*) / 4 from events) limit 1) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
     (select l from issues i, unnest(i.labels) l group by 1 order by count(*) desc, 1 limit 1) from events""") or [['', '', '', '', '']])[0]
-children = picked("select parent_key, count(*) from issues where parent_key is not null group by 1")
+children = held("select parent_key, count(*) from issues where parent_key is not null group by 1")
 if dry:
     print('picks', picked("select * from (values ('a', 3), ('b', 9), ('c', 5), ('d', 4)) v", "select * from (values ('x', 1), ('y', 2)) v"), picked("select * from (values ('k', 's1', 3), ('k', 's2', 9), ('l', 's3', 5)) v"))
-    for route, shape, chosen, target in ROUTES: print(route, shape, {k: target(*v) for k, v in chosen.items()})
-    print(project, newest, oldest, early, label, children); sys.exit(0)
+    for route, shape, chosen, target in ROUTES: print(route, shape, {k: v and target(*v) for k, v in chosen.items()})
+    print(project, newest, oldest, early, label, children)
+    there = {(route, shape, size) for route, shape, chosen, _ in ROUTES for size, values in chosen.items() if values} | {('/api/v1/issues', shape, 'worst') for shape in (('open, one label', 'one label, every project') if label else ()) + (('children, the most', 'children, a usual number') if children else ())}
+    need = {tuple(l.rstrip('\n').split('\t'))[:3] for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'CASES'))}; need = {n for n in need if n[0] != '/api/v1/issues' or 'label' in n[1] or 'children' in n[1]}
+    later = {('/api/v1/artifacts/{id}/text', 'as_of=set', 'worst 3'), ('/api/v1/artifacts/{id}/versions/{number}', 'as_of=set', 'worst 2'), ('/api/v1/projects/{key}/artifacts/{slug}', 'as_of=set', 'worst 2')}  # the largest added documents, which the load brings and counts
+    none = sorted(need - later - there); print(f'FACTS {len(need - later) - len(none)} of {len(need - later)} fixtures of the matrix stand' + ''.join('\nFACTS NONE ' + ' | '.join(n) for n in none)); sys.exit(1 if none or len(need) < 70 else 0)
 out, servers, counts, written = open(sys.argv[2], 'w'), [a.split('=') for a in sys.argv[3:]], {}, 0
 out.write(json.dumps(dict(kind='about', **dict(w.split('=', 1) for w in os.environ.get('ABOUT', '').split()))) + '\n')
 newest, oldest, early = (datetime.datetime.fromisoformat(t) for t in (newest, oldest, early)); stamp = lambda t: t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
@@ -123,8 +128,9 @@ def measure(kind, route, shape, size, at, cut, target, who='alice'):
     if len(set(sizes.values())) > 1: unlike.append(route); print(f"MATRIX SIZES DIFFER {route} | {shape} | {size} | {at}: {', '.join(f'{n} {b:,} bytes' for n, b in sizes.items())}", flush=True)
     print(f"MATRIX {route} | {shape} | {size} | {at} | {size_of} bytes, {packed} with gzip | " + ' | '.join(line), flush=True)
 for route, shape, chosen, target in ROUTES:
-    if not chosen: print(f'MATRIX {route} | {shape} | NONE in this database'); continue
+    if 'typical' not in chosen: print(f'MATRIX {route} | {shape} | NONE in this database')
     for size, values in chosen.items():
+        if not values: print(f'MATRIX {route} | {shape} | {size} | NONE in this database'); continue
         for at, cut in CUTS: measure('route', route, shape, size, at, cut, target(*values), values[0] if route == '/api/v2/me/inbox' else 'alice')
 P = 'project=' + q(project)
 for at, cut in LIST_CUTS:

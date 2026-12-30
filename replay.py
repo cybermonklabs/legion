@@ -13,6 +13,22 @@ if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact buil
         if cut: print(f'CUT OFF {name}: {len(cut)} rows have a search that a limit of time ended, at the client or at the server, and no other answer than the oracle: {cut[:20]}')
         if unlike and name != 'main': print(f'PROVES NOTHING: {name} answers otherwise than the oracle in {len(unlike)} rows, row {unlike[0]} first'); rc = 1
     sys.exit(rc)
+if sys.argv[1] == 'waited':  # waited <replay.json> <time.jsonl> <records.tsv>: the embedding step in the server's own record of each search by meaning, against the delay of its row
+    rows, steps = {r['n']: r for r in json.load(open(sys.argv[2]))}, {}; of, short, lacks = collections.defaultdict(list), [], []
+    for line in open(sys.argv[4]): id, _, _, embed_us, _ = line.split('\t', 4); steps[id] = int(embed_us) / 1000
+    for read in map(json.loads, open(sys.argv[3])):
+        row = rows[read['n']]
+        if row['mode'] != 'meaning' or 'keywords_only' in row['target'] or read['status'] != 200 or read['degraded'] and read['why'] != 'meaning_timeout': continue
+        step = steps.get(read['search']); of[read['server']].append((read, step)); name = f"{read['server']} row {read['n']}, pass {read['turn']}"
+        if step is None: lacks.append(name)
+        elif step < row['embedding_ms']: short.append(f"{name}: {step} of {row['embedding_ms']} ms")
+    for server, held in of.items():
+        print(f"WAITED {server}: in the server's own record the embedding step of {sum(step is not None and step >= rows[read['n']]['embedding_ms'] for read, step in held)} of {len(held)} searches by meaning took at least the delay of its row")
+        for n in ('25', '105'):
+            some = [(read, step) for read, step in held if read['n'] == n]
+            if some: print(f"WAITED {server} row {n}: its delay {rows[n]['embedding_ms']} ms, the embedding step {[step and round(step) for _, step in some]} ms, the whole request {[read['ms'] for read, _ in some]} ms, {sum(read['degraded'] for read, _ in some)} of {len(some)} answers degraded")
+    if short or lacks or not of: print(f'PROVES NOTHING: {len(short)} searches by meaning have an embedding step shorter than their delay, {len(lacks)} have no record at the server, of {sum(map(len, of.values()))}: {(short + lacks)[:3]}'); sys.exit(1)
+    sys.exit(0)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
     rows = {r['n']: r for r in json.load(open(sys.argv[2]))}; held = {}
     for line in open(sys.argv[4]):
@@ -32,6 +48,14 @@ if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <ou
     sys.exit(0)
 mode, rows, out = sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3], 'a'); ports = {a.split('=')[0]: a.split('=')[1].split('+') for a in sys.argv[4:]}; servers = [[n, p[0]] for n, p in ports.items()]  # name=port+port: one build in two processes, which take the requests in turns
 extra = lambda row: int(row['n']) > 1000  # a supplementary row: read as the others, and in no percentile of production's rows
+def kinds_of(rows):
+    """The rows of each kind of search in production's table, by what the server has to read for it."""
+    some = lambda mode, test: [r for r in rows if not extra(r) and (r['mode'] == 'meaning') == (mode == 'meaning') and test(r)]
+    kinds = {'all kinds, one project': some('meaning', lambda r: r['project'] != 'none' and r['kinds'] == 'all'), 'all kinds, every project': some('meaning', lambda r: r['project'] == 'none' and r['kinds'] == 'all'), 'asks alone, one project': some('meaning', lambda r: r['kinds'] == 'ask' and r['project'] != 'none'), 'asks alone, every project': some('meaning', lambda r: r['kinds'] == 'ask' and r['project'] == 'none'),
+             'issues alone': some('meaning', lambda r: r['kinds'] == 'issue'), 'several kinds': some('meaning', lambda r: ',' in r['kinds']), 'by words, comments alone': some('words', lambda r: r['kinds'] == 'comment'), 'by words, documents alone': some('words', lambda r: r['kinds'] == 'document'), 'by words, issues alone': some('words', lambda r: r['kinds'] == 'issue')}
+    left = [r['n'] for r in rows if not extra(r) and not any(r in held for held in kinds.values())]
+    if left or not all(kinds.values()): sys.exit(f"PROVES NOTHING: rows of no kind {left}, kinds of no row {[k for k, v in kinds.items() if not v]}")
+    return kinds
 DEADLINE = int(os.environ.get('DEADLINE', 10))  # what a timed search may take; one that is asked for its answer alone has longer
 def get(port, path, timeout=900, headers={}):
     try:
@@ -50,6 +74,8 @@ def total(answer):
     except Exception: return None
 def at(held, share): held = sorted(held); return held[max(0, math.ceil(len(held) * share) - 1)]
 if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real counts of each search, and what is raised where one is short
+    asked, vectors = {r['query'] for r in rows if r['mode'] == 'meaning'}, {json.dumps(r['vector']) for r in rows if r['mode'] == 'meaning' and r.get('vector')}; print(f'VECTORS {len(asked)} different queries by meaning, {len(vectors)} different vectors')
+    if len(asked) != len(vectors): sys.exit('PROVES NOTHING: a query has no vector of its own')
     name, port = servers[0]; done, short, labelled, raised = {}, [], [], {r['n']: r['raise'] for r in rows if r['raise'] != 1}
     for row in rows:
         key = (row['target'], row['as_of'])
@@ -105,7 +131,7 @@ for n, p in ports.items(): print(f'PROCESSES {n}: {len(p)}')
 turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER', 1)); shas, pages = collections.defaultdict(dict), collections.defaultdict(dict)
 def seen(port):
     status, text, _ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
-long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+fast, embedded = [], 0; long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
@@ -114,6 +140,9 @@ for turn in range(turns + 1):
             if status == 'closed' or ms >= 9_950: ended[ports[name][i % len(ports[name])]] += 1
             if status == 'gone': broke.append(f'the server {name} was gone at row {row["n"]}, pass {turn}')
             if turn: took[name].append((ms, row, turn, status))
+            if row['mode'] == 'meaning' and 'keywords_only' not in row['target'] and status == 200 and '"degraded"' not in body:
+                embedded += 1
+                if ms + 1 < row['embedding_ms']: fast.append(f'{name} row {row["n"]}, pass {turn}: {ms} of {row["embedding_ms"]} ms')
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
@@ -136,7 +165,19 @@ for port in long_before:  # a search that was cut off ran at the server for its 
         time.sleep(1)
     if now is None: broke.append(f'the server at port {port} does not answer after the lane')
     elif now['long'] - long_before[port] < ended[port]: broke.append(f'{ended[port]} searches took 10 s or were cut off at port {port}, and the server ran {now["long"] - long_before[port]} for 10 s')
+print(f'EMBEDDING {embedded - len(fast)} of {embedded} reads by meaning took at least the embedding delay of their row')
+if fast: broke.append(f'{len(fast)} reads by meaning were over before their own embedding delay, so the lane leaves it out: {fast[:3]}')
 if broke: print('PROVES NOTHING:', '; '.join(broke[:6])); sys.exit(1)
+if os.environ.get('BLOCKS'):  # for information: the time of each kind of search at each server, and the kinds that are slower than at the first
+    slower = collections.defaultdict(list)
+    for kind, some in kinds_of(rows).items():
+        ns, line, first = {r['n'] for r in some}, [], None
+        for name, _ in servers:
+            ms = [h[0] for h in took[name] if h[1]['n'] in ns]; mid = at(ms, .5); first = mid if first is None else first; line.append(f'{name} {len(ms)} reads, median {mid}, p95 {at(ms, .95)} ms')
+            if mid > first: slower[name].append(f'{kind} {100 * (mid - first) / max(1, first):+.0f}%')
+        print(f"KIND {kind}, {len(some)} rows | " + ' | '.join(line), flush=True)
+    for name, _ in servers[1:]: print(f"SLOWER kinds at {name} than at {servers[0][0]}, by the median: {', '.join(slower[name]) or 'none'}")
+lost, more = [], []
 if os.environ.get('EXPLAIN'):
     by = lambda some, share: sorted(some, key=lambda r: r['matching'])[max(0, math.ceil(len(some) * share) - 1)]
     of = lambda project: [r for r in rows if r['mode'] == 'meaning' and r['project'] == project and r['kinds'] == 'all']
@@ -144,22 +185,22 @@ if os.environ.get('EXPLAIN'):
     for name, port in servers:
         for what, row in picked:
             ask(name, port, row['target'], row, 0); status, text, _ = get(port, '/_explain')
-            if status != 200: print('PROVES NOTHING explain', name, what, text[:200]); continue
+            if status != 200 or not json.loads(text): lost.append(f'plan of {what} at {name}'); print('PROVES NOTHING explain', name, what, text[:200]); continue
             plans = json.loads(text); open(f"{os.environ['EXPLAIN']}/explain-{name}-{what.replace(' ', '-')}.json", 'w').write(json.dumps(dict(row=row['n'], matching=row['matching'], plans=plans)))
             print(f"EXPLAIN {name} {what}, row {row['n']}, {row['matching']} matches: " + '; '.join(f"{k} {p[0]['Execution Time']:.0f} ms, plan {p[0]['Planning Time']:.0f}, blocks hit {p[0]['Plan']['Shared Hit Blocks']} read {p[0]['Plan']['Shared Read Blocks']}" for k, p in plans.items()))
 if os.environ.get('BLOCKS'):  # for information: what each kind of search reads, from memory or from the disk
     by = lambda some, share: sorted(some, key=lambda r: r['total_wanted'])[max(0, math.ceil(len(some) * share) - 1)]
     for row in rows: row['total_wanted'] = max(row['matching'], row['by_words'])
-    of = lambda test: [r for r in rows if r['mode'] == 'meaning' and r['matching'] and test(r)]
-    groups = {'all kinds, one project': of(lambda r: r['project'] != 'none' and r['kinds'] == 'all'), 'all kinds, every project': of(lambda r: r['project'] == 'none' and r['kinds'] == 'all'), 'asks alone, one project': of(lambda r: r['kinds'] == 'ask' and r['project'] != 'none'), 'asks alone, every project': of(lambda r: r['kinds'] == 'ask' and r['project'] == 'none'),
-              'issues alone': of(lambda r: r['kinds'] == 'issue'), 'several kinds': of(lambda r: ',' in r['kinds']), **{f'SUPPLEMENTARY messages alone, row {k}': [q for q in rows if q['n'] == k] for k in sorted({q['n'] for q in rows if extra(q)})}}
+    groups = {**{kind: [r for r in some if r['total_wanted']] or some for kind, some in kinds_of(rows).items()}, **{f'SUPPLEMENTARY messages alone, row {k}': [q for q in rows if q['n'] == k] for k in sorted({q['n'] for q in rows if extra(q)})}}
     for group, some in groups.items():
-        if not some: continue
         for what, row in {by(some, share)['n']: (what, by(some, share)) for share, what in ((.95, 'p95'), (.5, 'median'))}.values():
             first = None
             for name, port in servers:
                 ask(name, port, row['target'], row, 0); status, text, _ = get(port, '/_explain')
-                if status != 200 or not json.loads(text): print(f"PROVES NOTHING blocks {name} {group}, row {row['n']}: {status} {text[:200]}"); continue
+                if status != 200 or not json.loads(text): lost.append(f'blocks of {group}, {what}, at {name}'); print(f"PROVES NOTHING blocks {name} {group}, row {row['n']}: {status} {text[:200]}"); continue
                 open(f"{os.environ['EXPLAIN']}/blocks-{name}-row{row['n']}.json", 'w').write(text)
                 plans = {k: p[0]['Plan'] for k, p in json.loads(text).items()}; blocks = {k: p['Shared Hit Blocks'] + p['Shared Read Blocks'] for k, p in plans.items()}; n = sum(blocks.values()); first = first or n
+                if n > 1.1 * first: more.append(f'{group}, {what}, at {name} {100 * (n - first) / max(1, first):+.0f}%')
                 print(f"BLOCKS {group}, {what}, row {row['n']}, {row['matching']} matches | {name}: {n} blocks hit and read {blocks}, {100 * (n - first) / max(1, first):+.0f}% against {servers[0][0]}, temporary {sum(p['Temp Read Blocks'] + p['Temp Written Blocks'] for p in plans.values())}", flush=True)
+    print(f"BLOCKS MORE by over 10% than at {servers[0][0]}: {'; '.join(more) or 'none'}")
+if lost: print(f'PROVES NOTHING: {len(lost)} figures of plans or blocks are missing, and the database will be gone:', '; '.join(lost[:8])); sys.exit(1)

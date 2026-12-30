@@ -8,4 +8,6 @@ pick = [r for r in good if r['mode'] == 'meaning' and count[r['n']]['total'] >= 
 if not pick: sys.exit('PROVES NOTHING: no row of the small database has a text that counts twice')
 one = min(pick, key=lambda r: count[r['n']]['total']); some = [one] + [r for r in good if r is not one][:9]; total = count[one['n']]['total']
 for name, want in (('whole', one['matching']), ('one', total + 1), ('many', total + total // 50 + 2)): json.dump([dict(r, matching=want) if r is one else r for r in some], open(f'{out}/gate-{name}.json', 'w'))
-print(f"GATE {len(some)} rows; row {one['n']} finds {total}: {count[one['n']]['total_by_words']} by words, {one['found_by_meaning']} by meaning; asked for {one['matching']}, {total + 1} and {total + total // 50 + 2}")
+if len({r['route'] for r in good}) != 2: sys.exit('PROVES NOTHING: the rows that hold their load are not of both routes, so a lane of them has not all four limits')
+json.dump(good, open(f'{out}/gate-limit.json', 'w'))  # each row that holds its load, of both routes, for the stage limit
+print(f"GATE {len(good)} rows hold their load; {len(some)} rows; row {one['n']} finds {total}: {count[one['n']]['total_by_words']} by words, {one['found_by_meaning']} by meaning; asked for {one['matching']}, {total + 1} and {total + total // 50 + 2}")
