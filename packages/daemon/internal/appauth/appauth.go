@@ -459,11 +459,28 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 }
 
 func (m *Manager) app(role AppRole) (config.GitHubApp, error) {
+	return configuredApp(m.apps, role)
+}
+
+// ConfiguredAppID reports the App a role uses for owner credentials, without minting a token.
+func ConfiguredAppID(apps config.GitHubApps, role AppRole) int64 {
+	app, err := configuredApp(apps, role)
+	if err != nil {
+		return 0
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(app.AppID), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func configuredApp(apps config.GitHubApps, role AppRole) (config.GitHubApp, error) {
 	switch role {
 	case Implement:
-		return m.apps.Implement, nil
+		return apps.Implement, nil
 	case Review:
-		return m.apps.Review, nil
+		return apps.Review, nil
 	default:
 		return config.GitHubApp{}, fmt.Errorf("role_not_configured: %s", role)
 	}

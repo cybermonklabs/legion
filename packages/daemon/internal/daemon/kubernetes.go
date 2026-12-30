@@ -437,7 +437,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	}
 	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Service: k.AgentSecrets.LauncherService, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
-	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+	return newBrokerEnroller(client, cfg.GitHubApps), newRegistrar(*k.AgentSecrets, client), client
 }
 
 func secretsBrokerClient() *http.Client {
@@ -448,7 +448,17 @@ func secretsBrokerClient() *http.Client {
 	}
 }
 
-type brokerEnroller struct{ client *cipher.Client }
+type brokerEnroller struct {
+	client       *cipher.Client
+	githubAppIDs map[appauth.AppRole]int64
+}
+
+func newBrokerEnroller(client *cipher.Client, apps config.GitHubApps) brokerEnroller {
+	return brokerEnroller{client: client, githubAppIDs: map[appauth.AppRole]int64{
+		appauth.Implement: appauth.ConfiguredAppID(apps, appauth.Implement),
+		appauth.Review:    appauth.ConfiguredAppID(apps, appauth.Review),
+	}}
+}
 
 func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (string, error) {
 	enrolled, err := b.client.Enroll(ctx, cipher.PodEnrollment{
@@ -479,8 +489,14 @@ func (b brokerEnroller) GitHubRoleStep(ctx context.Context, id string) (string, 
 	return step, active, b.githubTransportError(ctx, err)
 }
 
+// SetGitHubRoleStep uses the lease role because plan-defined tasks already resolve it to a role of the same App.
 func (b brokerEnroller) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
-	return b.githubTransportError(ctx, b.client.SetGitHubRoleStep(ctx, id, step, previous, role, active))
+	var appID int64
+	if active {
+		app, _ := appauth.AppRoleFor(claim.Role(role), appauth.Planned{})
+		appID = b.githubAppIDs[app]
+	}
+	return b.githubTransportError(ctx, b.client.SetGitHubRoleStep(ctx, id, step, previous, role, appID, active))
 }
 
 func (b brokerEnroller) retireGitHubRoles(ctx context.Context, st *store.Store, project string, log *slog.Logger) {

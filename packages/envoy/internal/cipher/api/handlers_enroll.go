@@ -276,6 +276,8 @@ type gitHubRoleStepBody struct {
 	PreviousStep string `json:"previous_step"`
 	// Role is the daemon's effective role for the delivery.
 	Role string `json:"role"`
+	// AppID is the App the daemon uses for the role's owner credentials.
+	AppID int64 `json:"app_id,omitempty"`
 	// Active distinguishes a running step from its retired record.
 	Active bool `json:"active"`
 }
@@ -295,7 +297,7 @@ func (s *server) getGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred 
 		writeInternal(w, "read GitHub role step", err)
 	default:
 		writeJSON(w, http.StatusOK, gitHubRoleStepBody{
-			Step: state.Step, PreviousStep: state.PreviousStep, Role: state.Role, Active: state.Active,
+			Step: state.Step, PreviousStep: state.PreviousStep, Role: state.Role, AppID: state.AppID, Active: state.Active,
 		})
 	}
 }

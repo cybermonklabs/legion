@@ -449,6 +449,9 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		SessionDefault:  source.SessionDefault,
 		Profile:         profile,
 	}
+	if profile.SessionPrincipal != nil {
+		secret.GitHubInstallationsAppID = source.GitHubInstallationsAppID
+	}
 	// Each list is sorted and each entry once (readProfiles), which is the form the tag parsers
 	// answer a tag in, so two spellings of one profile serve one Secret.
 	if profile.GitHub != nil {

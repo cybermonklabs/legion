@@ -133,7 +133,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		var githubSession *tmux.GitHubSession
 		if broker != nil {
 			githubSession = &tmux.GitHubSession{BrokerURL: broker.URL, Binary: binary}
-			p.secretsEnroller = brokerEnroller{client: broker}
+			p.secretsEnroller = newBrokerEnroller(broker, cfg.GitHubApps)
 		}
 		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, githubSession, keepLogin, log, o.paneLegion)
 	}

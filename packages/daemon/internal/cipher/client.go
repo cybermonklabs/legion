@@ -499,13 +499,14 @@ func (c *Client) GitHubRoleStep(ctx context.Context, id string) (string, bool, e
 
 // SetGitHubRoleStep records a step with the daemon's launcher proof. The pod receives
 // neither that credential nor the authority to choose the profile.
-func (c *Client) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
+func (c *Client) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, appID int64, active bool) error {
 	body := struct {
 		Step         string `json:"step"`
 		PreviousStep string `json:"previous_step,omitempty"`
 		Role         string `json:"role,omitempty"`
+		AppID        int64  `json:"app_id,omitempty"`
 		Active       bool   `json:"active"`
-	}{step, previous, role, active}
+	}{step, previous, role, appID, active}
 	status, raw, cut, err := c.doProof(ctx, http.MethodPut, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", body, answerBytes)
 	if err != nil {
 		return err

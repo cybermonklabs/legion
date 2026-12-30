@@ -377,7 +377,12 @@ func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 		{"one account twice, exactly", `{"installations":{"ada":` + entryJSON + `,"ada":` + entryJSON + `},"shapeVersion":1}`},
 		{"an entry field in another case", strings.Replace(good, `"token":`, `"Token":`, 1)},
 		{"one entry field twice", strings.Replace(good, `"token":"`+canary+`"`, `"token":"`+canary+`","token":"`+canary+`"`, 1)},
-		{"a field beside installations", strings.Replace(good, `{"installations"`, `{"app_id":"1","installations"`, 1)},
+		{"an unknown field beside installations", `{"other":1,` + good[1:]},
+		{"a string App id", `{"app_id":"1",` + good[1:]},
+		{"App id zero", `{"app_id":0,` + good[1:]},
+		{"a negative App id", `{"app_id":-1,` + good[1:]},
+		{"App id twice", `{"app_id":1,"app_id":2,` + good[1:]},
+		{"App id in another case", `{"App_ID":1,` + good[1:]},
 		{"a second object after it", good + ` {"token": "` + canary + `"}`},
 		{"a key that is no GitHub login", entries(unedited, "ada smith")},
 		{"one account twice, in two cases", entries(unedited, "Ada", "ada")},
@@ -433,6 +438,9 @@ func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 	}
 	if _, err := secrets.ParseValue("github-installations", good); err != nil {
 		t.Fatalf("ParseValue of the well-formed value the rows edit = %v; want it read", err)
+	}
+	if _, err := secrets.ParseValue("github-installations", `{"app_id":123456,`+good[1:]); err != nil {
+		t.Fatalf("ParseValue of a bundle with a numeric app_id = %v, want it read", err)
 	}
 }
 

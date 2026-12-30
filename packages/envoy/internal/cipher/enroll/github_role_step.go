@@ -19,14 +19,29 @@ type GitHubRoleStep struct {
 	Step         string `json:"step"`
 	PreviousStep string `json:"previous_step"`
 	Role         string `json:"role"`
+	AppID        int64  `json:"app_id,omitempty"`
 	Active       bool   `json:"active"`
+}
+
+type gitHubRoleStepQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// ReadGitHubRoleStep treats a successor written by an older broker as unpinned.
+func ReadGitHubRoleStep(ctx context.Context, q gitHubRoleStepQuerier, enrollmentID string) (GitHubRoleStep, error) {
+	var state GitHubRoleStep
+	err := q.QueryRow(ctx, `select step, role, active, case when app_id_step=step then app_id else 0 end
+		from github_role_steps where enrollment_id=$1`, enrollmentID).
+		Scan(&state.Step, &state.Role, &state.Active, &state.AppID)
+	return state, err
 }
 
 // SetGitHubRoleStep records a daemon's assignment, not a role claimed by a session.
 // Match the previous step on starts and the exact current step on ends.
 func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id string, in GitHubRoleStep) error {
 	if !validGitHubStep(in.Step) || (in.PreviousStep != "" && !validGitHubStep(in.PreviousStep)) ||
-		(in.Active && !validGitHubRole(in.Role)) || (!in.Active && (in.Role != "" || in.PreviousStep != "")) {
+		in.AppID < 0 || (in.Active && !validGitHubRole(in.Role)) ||
+		(!in.Active && (in.Role != "" || in.PreviousStep != "" || in.AppID != 0)) {
 		return ErrGitHubRoleStepInvalid
 	}
 	tx, err := s.Store.Pool.Begin(ctx)
@@ -48,20 +63,17 @@ func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id str
 		}
 		return tx.Commit(ctx)
 	}
-	var currentStep, currentRole string
-	var active bool
-	err = tx.QueryRow(ctx, `select step, role, active from github_role_steps where enrollment_id=$1`, id).
-		Scan(&currentStep, &currentRole, &active)
+	current, err := ReadGitHubRoleStep(ctx, tx, id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if currentStep == in.Step {
-		if active && currentRole == in.Role {
+	if current.Step == in.Step {
+		if current.Active && current.Role == in.Role && current.AppID == in.AppID {
 			return tx.Commit(ctx)
 		}
 		return ErrGitHubRoleStepChanged
 	}
-	if currentStep != in.PreviousStep {
+	if current.Step != in.PreviousStep {
 		return ErrGitHubRoleStepChanged
 	}
 	var ended bool
@@ -71,13 +83,14 @@ func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id str
 	if ended {
 		return ErrGitHubRoleStepChanged
 	}
-	if currentStep != "" {
-		if _, err := tx.Exec(ctx, `insert into github_role_step_ends (enrollment_id, step) values ($1,$2) on conflict do nothing`, id, currentStep); err != nil {
+	if current.Step != "" {
+		if _, err := tx.Exec(ctx, `insert into github_role_step_ends (enrollment_id, step) values ($1,$2) on conflict do nothing`, id, current.Step); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `insert into github_role_steps (enrollment_id, step, role, active) values ($1,$2,$3,true)
-		on conflict (enrollment_id) do update set step=excluded.step, role=excluded.role, active=true`, id, in.Step, in.Role); err != nil {
+	if _, err := tx.Exec(ctx, `insert into github_role_steps (enrollment_id, step, role, active, app_id, app_id_step) values ($1,$2,$3,true,$4,$2)
+		on conflict (enrollment_id) do update set step=excluded.step, role=excluded.role, active=true,
+		app_id=excluded.app_id, app_id_step=excluded.app_id_step`, id, in.Step, in.Role, in.AppID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -93,9 +106,7 @@ func (s *Service) GitHubRoleStepState(ctx context.Context, cred Credential, id s
 	if err := s.lockGitHubRoleEnrollment(ctx, tx, cred, id); err != nil {
 		return GitHubRoleStep{}, err
 	}
-	var state GitHubRoleStep
-	err = tx.QueryRow(ctx, `select step, role, active from github_role_steps where enrollment_id=$1`, id).
-		Scan(&state.Step, &state.Role, &state.Active)
+	state, err := ReadGitHubRoleStep(ctx, tx, id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return GitHubRoleStep{}, err
 	}

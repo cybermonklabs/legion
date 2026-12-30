@@ -1495,6 +1495,59 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	}
 }
 
+func TestTheBrokerEnrollerSendsTheAppForTheRoleStep(t *testing.T) {
+	t.Parallel()
+	type roleStep struct {
+		Role   string `json:"role"`
+		AppID  int64  `json:"app_id"`
+		Active bool   `json:"active"`
+	}
+	steps := make(chan roleStep, 4)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/launcher-credentials/token", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"credential_id": "cred-1", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("PUT /v1/enrollments/enr-1/github-role-step", func(w http.ResponseWriter, r *http.Request) {
+		var step roleStep
+		if err := json.NewDecoder(r.Body).Decode(&step); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		steps <- step
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{URL: server.URL, TokenFile: tokenFile}
+	cfg.GitHubApps = config.GitHubApps{
+		Implement: config.GitHubApp{AppID: "123457"},
+		Review:    config.GitHubApp{AppID: "123456"},
+	}
+	enroller, _, client := newSecretsLogin(cfg, quietLogger())
+	if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return client.LoginStatus().State == "issued" }) {
+		t.Fatalf("login state %q, want issued", client.LoginStatus().State)
+	}
+	for _, want := range []roleStep{
+		{Role: "reviewer", AppID: 123456, Active: true},
+		{Role: "implementer", AppID: 123457, Active: true},
+		{},
+	} {
+		if err := enroller.SetGitHubRoleStep(t.Context(), "enr-1", "step", "", want.Role, want.Active); err != nil {
+			t.Fatalf("write the %q role step: %v", want.Role, err)
+		}
+		if got := <-steps; got != want {
+			t.Errorf("daemon sent %+v, want %+v", got, want)
+		}
+	}
+}
+
 type lockedBuffer = testlog.Buffer
 
 func TestAHelloWithAnIdentityMapsToTheMachinesEvent(t *testing.T) {

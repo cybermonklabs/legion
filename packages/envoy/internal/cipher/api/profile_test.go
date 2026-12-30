@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +165,9 @@ func newRoleSession(t *testing.T, profiles string, sources ...memory.Secret) *ro
 func (r *roleSession) update(t *testing.T, step, previous, role string, active bool) {
 	t.Helper()
 	body := map[string]any{"step": step, "previous_step": previous, "role": role, "active": active}
+	if active {
+		body["app_id"] = 123456
+	}
 	if status, got := r.launcher(t, r.daemonKey, r.daemon, http.MethodPut, "/v1/enrollments/"+r.id+"/github-role-step", body); status != http.StatusNoContent {
 		t.Fatalf("update GitHub role step = %d %s, want 204", status, got)
 	}
@@ -229,12 +233,118 @@ func (r *roleSession) earlierGrant(t *testing.T, name, step string) (grantID, pa
 	return grantID, password
 }
 
+func TestGitHubSessionRequiresTheDaemonRecordedApp(t *testing.T) {
+	t.Parallel()
+	const profile = "WIDGETS_REVIEW_SESSION"
+	for _, tc := range []struct {
+		name       string
+		sourceApp  int64
+		stepApp    int64
+		wantServed bool
+	}{
+		{name: "no App on either side"},
+		{name: "older daemon", sourceApp: 123456},
+		{name: "older source", stepApp: 123456},
+		{name: "implement App for a review step", sourceApp: 123457, stepApp: 123456},
+		{name: "review App for a review step", sourceApp: 123456, stepApp: 123456, wantServed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := roleInstallationsOf(tc.sourceApp)
+			r := newRoleSession(t, policytest.ProfilesFile(roleProfile(profile, roleInstallations, "reviewer", "read", "5m")), source)
+			var storedCalls atomic.Int64
+			stored := r.machine.Minters[policy.TypeGitHubInstallations]
+			r.machine.Minters[policy.TypeGitHubInstallations] = requests.TypeMinter{
+				Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					storedCalls.Add(1)
+					return stored.Mint(ctx, req)
+				},
+				Metadata: func(ctx context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+					storedCalls.Add(1)
+					return stored.Metadata(ctx, req)
+				},
+			}
+			body := map[string]any{"step": "review", "role": "reviewer", "active": true}
+			if tc.stepApp != 0 {
+				body["app_id"] = tc.stepApp
+			}
+			path := "/v1/enrollments/" + r.id + "/github-role-step"
+			if status, reply := r.launcher(t, r.daemonKey, r.daemon, http.MethodPut, path, body); status != http.StatusNoContent {
+				t.Fatalf("record the review step = %d %s, want 204", status, reply)
+			}
+			if !tc.wantServed {
+				r.refuse(t, "GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+				if calls := storedCalls.Load(); calls != 0 {
+					t.Errorf("refusing the session touched the stored token minter %d times, want none", calls)
+				}
+				if rows := r.column(t, "select id::text from requests where enrollment_id=$1", r.id); len(rows) != 0 {
+					t.Errorf("refusing the session wrote %d requests, want none", len(rows))
+				}
+			} else {
+				status, reply := r.request(t, "GITHUB_SESSION")
+				if status != http.StatusCreated && status != http.StatusOK {
+					t.Fatalf("request with matching Apps = %d %s, want a grant", status, reply)
+				}
+				created := decode[wireCreateRequestResponse](t, reply)
+				if created.GrantID == nil || created.State != "granted" {
+					t.Fatalf("request with matching Apps = %s, want a grant", reply)
+				}
+				password := releasedGitHubSessionPlaceholder(t, r.testServer, r.machine, r.key, r.id, *created.GrantID, profile)
+				rotated := roleInstallationsOf(123456)
+				rotated.Value = strings.Replace(rotated.Value, "fixture-token-acme", "rotated-token-acme", 1)
+				r.local.Put(rotated)
+				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if values, _, err := r.machine.AirlockValues(t.Context(), *created.GrantID); err != nil || values[profile].Slots[requests.GitHubSlot("acme")] != "rotated-token-acme" {
+					t.Fatalf("same-App rotation = %d values, %v; want the new token", len(values), err)
+				}
+				replacement := roleInstallationsOf(123457)
+				r.local.Put(replacement)
+				before := storedCalls.Load()
+				r.refuse(t, "GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+				if values, _, err := r.machine.AirlockValues(t.Context(), *created.GrantID); !errors.Is(err, requests.ErrGrantNotLive) {
+					t.Errorf("use after the store changed Apps = %d values, %v; want GRANT_NOT_LIVE", len(values), err)
+				}
+				if calls := storedCalls.Load() - before; calls != 0 {
+					t.Errorf("the App change touched the stored token minter %d times, want none", calls)
+				}
+				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.machine.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) {
+					t.Errorf("proxy connection after the new App was loaded = %v, want GRANT_NOT_LIVE", err)
+				}
+				r.refuse(t, "GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+				r.local.Put(rotated)
+				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.Store.Pool.Exec(t.Context(), `update github_role_steps set step='legacy-successor' where enrollment_id=$1`, r.id); err != nil {
+					t.Fatalf("replace the step using the earlier broker's columns: %v", err)
+				}
+				r.refuse(t, "GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+			}
+			if minted, read := r.appCalls(); minted != 0 || read != 0 {
+				t.Errorf("asked the GitHub App minter for %d tokens and %d metadata reads, want none", minted, read)
+			}
+		})
+	}
+}
+
+func roleInstallationsOf(appID int64) memory.Secret {
+	source := roleSource(roleInstallations, policy.TypeGitHubInstallations)
+	if appID != 0 {
+		source.Value = fmt.Sprintf(`{"app_id":%d,%s`, appID, strings.TrimPrefix(source.Value, "{"))
+	}
+	return source
+}
+
 func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	t.Parallel()
 	tester := "WIDGETS_TEST_SESSION"
 	reviewer := "WIDGETS_REVIEW_SESSION"
 	r := newRoleSession(t, policytest.ProfilesFile(roleProfile(tester, roleInstallations, "tester", "read", "5m500ms"), roleProfile(reviewer, roleInstallations, "reviewer", "write", "24h")),
-		roleSource(roleInstallations, policy.TypeGitHubInstallations))
+		roleInstallationsOf(123456))
 	grant := func(profile string, lifetime time.Duration) string {
 		t.Helper()
 		status, body := r.request(t, "GITHUB_SESSION")

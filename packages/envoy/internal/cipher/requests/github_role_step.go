@@ -8,32 +8,32 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 var ErrGitHubRoleStepRequired = errors.New("the enrolling daemon has not authorized this GitHub role step")
 
-// ErrGitHubSessionProfileAbsent means Cipher serves the live role no GitHub session, so its worker
-// keeps the GitHub route it had without one: no profile names the role, or the role's profile is
-// served from a GitHub App key, whose release and first call would each ask GitHub for the App's
-// installations or a token. A role's session serves only a github-installations secret's tokens,
-// which a minter outside Cipher has already asked GitHub for.
+// ErrGitHubSessionProfileAbsent leaves the worker on its owner credential route when
+// Cipher has no role profile backed by stored tokens of the daemon's App.
 var ErrGitHubSessionProfileAbsent = errors.New("the active role has no GitHub session profile")
 
-type roleStepQuerier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
+var errGitHubSessionAppChanged = fmt.Errorf("%w: %w", ErrGrantNotLive, ErrGitHubSessionProfileAbsent)
 
 // The request's step is valid only on the enrollment the daemon activated.
 const githubRoleStepMatches = `(r.github_role_step is null or coalesce(
 	gs.active and gs.step=r.github_role_step and r.enrollment_id=g.enrollment_id, false))`
 
-func activeGitHubRoleStep(ctx context.Context, q roleStepQuerier, enrollmentID string) (step, role string, err error) {
-	err = q.QueryRow(ctx, `select step, role from github_role_steps where enrollment_id=$1 and active`, enrollmentID).Scan(&step, &role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrGitHubRoleStepRequired
+func activeGitHubRoleStep(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, enrollmentID string) (enroll.GitHubRoleStep, error) {
+	state, err := enroll.ReadGitHubRoleStep(ctx, q, enrollmentID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !state.Active {
+		return enroll.GitHubRoleStep{}, ErrGitHubRoleStepRequired
 	}
-	return
+	return state, err
 }
 
 func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set, enr enrollmentRow, names, target []string, narrowed bool) ([]string, string, error) {
@@ -41,21 +41,39 @@ func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set
 		if (enr.Kind != "pod" && enr.Kind != "tmux") || len(names) != 1 || len(target) != 0 || narrowed {
 			return nil, "", ErrGitHubRoleStepRequired
 		}
-		step, role, err := activeGitHubRoleStep(ctx, m.Store.Pool, enr.ID)
+		state, err := activeGitHubRoleStep(ctx, m.Store.Pool, enr.ID)
 		if err != nil {
 			return nil, "", err
 		}
-		name := set.GitHubRoleProfile(role)
+		name := set.GitHubRoleProfile(state.Role)
 		if name == "" {
 			return nil, "", ErrGitHubSessionProfileAbsent
 		}
-		if policy.ActsAsGitHubApp(set.Secrets[name].Type()) {
+		served := set.Secrets[name]
+		if policy.ActsAsGitHubApp(served.Type()) {
 			return nil, "", fmt.Errorf("%w: %s is served from a GitHub App key, and a role's session serves only %s tokens", ErrGitHubSessionProfileAbsent, name, policy.TypeGitHubInstallations)
 		}
-		if !isGitHubSessionProfile(set, name) {
+		if !isGitHubSessionProfile(served) {
 			return nil, "", ErrGitHubRoleStepRequired
 		}
-		return []string{name}, step, nil
+		if state.AppID == 0 || served.GitHubInstallationsAppID != state.AppID {
+			return nil, "", ErrGitHubSessionProfileAbsent
+		}
+		_, source, _, err := policy.ParseTypeSource(served.Source)
+		if err != nil {
+			return nil, "", err
+		}
+		value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
+		if errors.Is(err, secretstore.ErrNotFound) {
+			return nil, "", ErrGitHubSessionProfileAbsent
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if !storedGitHubAppMatches(value, state.AppID) {
+			return nil, "", ErrGitHubSessionProfileAbsent
+		}
+		return []string{name}, state.Step, nil
 	}
 	if enr.Kind == "tmux" {
 		return nil, "", ErrGitHubRoleStepRequired
@@ -68,24 +86,32 @@ func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set
 	return names, "", nil
 }
 
-func isGitHubSessionProfile(set *policy.Set, name string) bool {
-	s := set.Secrets[name]
+func isGitHubSessionProfile(s policy.Secret) bool {
 	return s.Profile != nil && s.Profile.SessionPrincipal != nil && s.Profile.GitHub != nil &&
 		s.Proxy != "" && s.Type() == policy.TypeGitHubInstallations &&
 		s.Profile.GitHub.Value == "installations" && s.Profile.GitHub.Repositories == nil
 }
 
+func storedGitHubAppMatches(value string, appID int64) bool {
+	parsed, err := secrets.ParseValue(policy.TypeGitHubInstallations, value)
+	return err == nil && parsed.GitHubInstallations.AppID == appID
+}
+
 // checkGitHubSessionPrincipal runs under the policy fence and the enrollment's share lock.
 func checkGitHubSessionPrincipal(ctx context.Context, tx *fencedTx, set *policy.Set, enrollmentID, name, step string) error {
-	if !isGitHubSessionProfile(set, name) {
+	served := set.Secrets[name]
+	if !isGitHubSessionProfile(served) {
 		return ErrGitHubRoleStepRequired
 	}
-	currentStep, currentRole, err := activeGitHubRoleStep(ctx, tx, enrollmentID)
+	current, err := activeGitHubRoleStep(ctx, tx, enrollmentID)
 	if err != nil {
 		return err
 	}
-	if step == "" || currentStep != step || set.GitHubRoleProfile(currentRole) != name {
+	if step == "" || current.Step != step || set.GitHubRoleProfile(current.Role) != name {
 		return ErrGitHubRoleStepRequired
+	}
+	if current.AppID == 0 || served.GitHubInstallationsAppID != current.AppID {
+		return ErrGitHubSessionProfileAbsent
 	}
 	return nil
 }
@@ -116,9 +142,12 @@ func checkGitHubSessionGrant(ctx context.Context, tx *fencedTx, set *policy.Set,
 	} else if err != nil {
 		return err
 	}
-	if err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, g.name, step); errors.Is(err, ErrGitHubRoleStepRequired) {
+	switch err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, g.name, step); {
+	case errors.Is(err, ErrGitHubRoleStepRequired):
 		return ErrGrantNotLive
-	} else {
+	case errors.Is(err, ErrGitHubSessionProfileAbsent):
+		return errGitHubSessionAppChanged
+	default:
 		return err
 	}
 }
