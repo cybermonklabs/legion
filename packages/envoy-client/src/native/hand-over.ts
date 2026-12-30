@@ -91,7 +91,7 @@ export function lose(state: HandOver): HandOver {
   return {
     ...left,
     entries: left.entries.map(({ key, item, place, since }) =>
-      untimed({ key, item, place, since })
+      untimed({ key, item, place, ...(since === undefined ? {} : { since }) })
     ),
     held: false,
     toldUnreadable: NONE,
@@ -286,5 +286,7 @@ function isStoredBefore(one: RoleItem, other: RoleItem): boolean {
 }
 
 function untimed(entry: Entry<RoleItem>): Entry<RoleItem> {
-  return entry.place.kind === "open" ? entry : { ...entry, since: undefined };
+  if (entry.place.kind === "open") return entry;
+  const { since: _since, ...untimed } = entry;
+  return untimed;
 }
