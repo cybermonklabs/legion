@@ -2692,7 +2692,8 @@ mod tests {
 
     /// A file gets its time as a `write` begins, and the bytes come after that. So the work can read a part of a write that began
     /// long before the look, and the file has the same stamp at the end and other bytes. The look reads such a file too, and where
-    /// that takes longer than the write, the work gets all of it: then the last line counts none.
+    /// that takes longer than the write, the work gets all of it: then the last line counts none. A look that leaves the reading for
+    /// later is over in the middle of the write, so it is enough that the write goes on when the look begins.
     #[test]
     fn what_the_work_reads_in_the_middle_of_a_long_write_is_what_the_record_says_or_a_gap() {
         use std::os::unix::fs::FileExt;
@@ -2708,7 +2709,7 @@ mod tests {
             of.read_exact_at(&mut byte, SIZE as u64 - 1).unwrap();
             byte[0]
         };
-        let (mut in_the_middle, mut wrong) = (0, 0);
+        let (mut goes_on, mut in_the_middle, mut wrong) = (0, 0, 0);
         for (letter, is_told) in (b'b'..=b'g').zip([true, false].into_iter().cycle()) {
             NOBODY_TELLS.set(!is_told);
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -2716,7 +2717,7 @@ mod tests {
             let all = vec![letter; SIZE];
             let (reader, writer) =
                 (std::fs::File::open(&at).unwrap(), std::fs::File::options().write(true).open(&at).unwrap());
-            let read = std::thread::scope(|scope| {
+            let (first, read) = std::thread::scope(|scope| {
                 scope.spawn(move || writer.write_all_at(&all, 0).unwrap());
                 while answer::stamp(&answer::stat(path, true).unwrap()) == before {
                     std::hint::spin_loop();
@@ -2725,9 +2726,11 @@ mod tests {
                 while !mem::tells(path, answer::stamp(&answer::stat(path, true).unwrap()).ctime) {
                     std::hint::spin_loop();
                 }
+                let first = last(&reader);
                 world.look(me, path);
-                last(&reader)
+                (first, last(&reader))
             });
+            goes_on += usize::from(first != letter);
             let mut state = world.state();
             let place = state.places[path];
             let stamp = state.answers[place].stamp.expect("a file has a stamp").0;
@@ -2742,6 +2745,7 @@ mod tests {
         println!(
             "the work read what the write had not come to yet, and the stamp said nothing of it, {in_the_middle} times of 6"
         );
+        assert_ne!(goes_on, 0, "each write was over before the look began, so this shows nothing");
         assert_eq!(wrong, 0, "of {in_the_middle}: the record says that the work read what came only after that");
     }
 
