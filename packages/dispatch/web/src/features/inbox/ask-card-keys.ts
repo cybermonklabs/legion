@@ -135,6 +135,7 @@ export function useAskCardKeys(
       action: "global.define",
       effect: "moves nothing",
       id: "define",
+      palette: true,
       run: () => actions()?.define(),
       when: () => actions()?.canDefine() === true,
     },
