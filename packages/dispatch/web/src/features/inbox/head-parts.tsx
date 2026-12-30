@@ -319,9 +319,18 @@ function Assign({
   refusalHost: HTMLSpanElement | null;
 }): ReactNode {
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the place of the head's Assign to me: when a narrower window moves the focused button into More, More takes the focus; the button is its control
     <span
       className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${className}`}
       data-head-assign=""
+      onBlur={({ currentTarget, relatedTarget, target }) => {
+        if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
+          return;
+        currentTarget
+          .closest("[data-ask-head-controls]")
+          ?.querySelector<HTMLElement>("[data-ask-more]")
+          ?.focus({ preventScroll: true });
+      }}
     >
       <RefusalHost.Provider value={refusalHost}>
         <HeadAssign {...facts} />
