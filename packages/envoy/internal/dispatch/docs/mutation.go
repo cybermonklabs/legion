@@ -2455,6 +2455,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	}); err != nil {
 		return writtenOperation{}, producedSchemaError(err)
 	}
+	if batch.tree, err = sparse.asStored(batch.tree, runs); err != nil {
+		return writtenOperation{}, err
+	}
 	afterMarks, afterSum := anchorMarkSum()
 	after, err := sparse.tokenWithMarks(afterMarks)
 	if err != nil {

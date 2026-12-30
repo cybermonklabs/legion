@@ -523,6 +523,151 @@ func parityRecord(block measuredBlock) string {
 	return fmt.Sprintf("%+v", block)
 }
 
+type parityRendered struct {
+	markdown string
+	offsets  []BlockOffset
+	layout   *Layout
+}
+
+func wholeParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, op parityOp, want *parityAnswer) (keep bool, err error) {
+	t.Helper()
+	before, err := ReadInTransaction(txn, fragment)
+	if err != nil {
+		return false, err
+	}
+	out, err := parityApply(&wholeParitySide{before}, op, want)
+	if err != nil {
+		return false, err
+	}
+	after, err := out.Whole()
+	if err != nil {
+		return false, err
+	}
+	if want.verdict = parityError(RefuseMisreadWrite(before, after)); want.verdict != "" {
+		return false, nil
+	}
+	valid, err := ValidateDocument(after, "UpdateDocument")
+	if err != nil {
+		return false, err
+	}
+	if err := UpdateDocument(txn, fragment, valid, before); err != nil {
+		return false, err
+	}
+	stored, err := ReadInTransaction(txn, fragment)
+	if err != nil {
+		return false, err
+	}
+	previous, _, _ := measuredReadbackLayout(t, before)
+	markdown, offsets, layout := measuredReadbackLayout(t, stored)
+	verdict, err := RefuseMisreadStored(before, previous, stored, markdown)
+	if err != nil {
+		return false, err
+	}
+	want.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
+	if verdict.Refusal != nil {
+		return false, nil
+	}
+	if want.token, err = parityToken(stored); err != nil {
+		return false, err
+	}
+	parityLayoutOf(markdown, offsets, layout, want)
+	return true, nil
+}
+
+func incrementalParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, op parityOp, held parityRendered, totals bool, got *parityAnswer) (made parityRendered, did parityWork, keep bool, err error) {
+	t.Helper()
+	if held.layout == nil || held.layout.Schema() != ServedSchema() {
+		before, err := ReadInTransaction(txn, fragment)
+		if err != nil {
+			return made, did, false, err
+		}
+		held.markdown, held.offsets, held.layout = parityRendering(t, before, totals)
+	}
+	side := &incrementalParitySide{txn: txn, fragment: fragment, layout: held.layout.ForEdit(), markdown: held.markdown, offsets: held.offsets}
+	if err := side.begin(); err != nil {
+		return made, did, false, err
+	}
+	out, err := parityApply(side, op, got)
+	if err != nil {
+		return made, did, false, err
+	}
+	runs, _ := out.Runs(len(side.elements))
+	fromBlocks := side.layout.WriteReadsBackFromBlocks(side.doc, out, runs)
+	if !fromBlocks {
+		before, after, err := side.whole(out)
+		if err != nil {
+			return made, did, false, err
+		}
+		if got.verdict = parityError(RefuseMisreadWrite(before, after)); got.verdict != "" {
+			return made, did, false, nil
+		}
+	}
+	valid, err := side.layout.ValidateSparseDocument(out, "UpdateDocumentBlocks")
+	if err != nil {
+		return made, did, false, err
+	}
+	if err := UpdateDocumentBlocks(txn, fragment, valid, runs); err != nil {
+		return made, did, false, err
+	}
+	if out, err = side.asStored(out, runs); err != nil {
+		return made, did, false, err
+	}
+	var spliced bool
+	made.markdown, made.offsets, made.layout, spliced, _, _ = side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out))
+	if !spliced {
+		_, after, err := side.whole(out)
+		if err != nil {
+			return made, did, false, err
+		}
+		made.markdown, made.offsets, made.layout = parityRendering(t, after, totals)
+	}
+	verdict, cause := made.layout.StoredVerdictFromBlocks(side.layout, side.doc, out)
+	if cause != "" {
+		before, after, err := side.whole(out)
+		if err != nil {
+			return made, did, false, err
+		}
+		if verdict, err = RefuseMisreadStored(before, side.markdown, after, made.markdown); err != nil {
+			return made, did, false, err
+		}
+	}
+	got.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
+	if verdict.Refusal != nil {
+		return made, did, false, nil
+	}
+	if got.token, err = StreamDocumentToken(txn, fragment, nil, nil); err != nil {
+		return made, did, false, err
+	}
+	parityLayoutOf(made.markdown, made.offsets, made.layout, got)
+	did = parityWork{written: 1, spliced: boolInt(spliced), fromBlocks: boolInt(fromBlocks), unmeasured: boolInt(!side.layout.blocksReadAlone())}
+	return made, did, true, nil
+}
+
+func (s *incrementalParitySide) whole(out *SparseDocument) (before, after *Node, err error) {
+	if err := s.fillAll(); err != nil {
+		return nil, nil, err
+	}
+	if before, err = s.doc.Whole(); err != nil {
+		return nil, nil, err
+	}
+	after, err = out.Whole()
+	return before, after, err
+}
+
+func (s *incrementalParitySide) asStored(out *SparseDocument, runs []BlockRun) (*SparseDocument, error) {
+	stored := map[int]*Node{}
+	doubled := out.DoubledMarkWrites(runs)
+	var readErr error
+	s.fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+		element, ok := child.(*crdt.YXmlElement)
+		if ok && slices.Contains(doubled, index) {
+			stored[index], readErr = ReadBlockInTransaction(s.txn, element)
+		}
+		return readErr == nil
+	})
+	return out.Replacing(stored), readErr
+}
+
 func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work parityWork, installs int) {
 	t.Helper()
 	defer func() {
@@ -534,26 +679,23 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 		t.Fatal(err)
 	}
 	wholeDoc, incrementalDoc := crdt.New(crdt.WithClientID(1)), crdt.New(crdt.WithClientID(1))
-	defer wholeDoc.Destroy()
-	defer incrementalDoc.Destroy()
-	wholeFragment, incrementalFragment := wholeDoc.GetXmlFragment("prosemirror"), incrementalDoc.GetXmlFragment("prosemirror")
+	defer func() {
+		wholeDoc.Destroy()
+		incrementalDoc.Destroy()
+	}()
 	seed := &Node{Type: "doc", Attrs: c.attrs, Children: c.blocks}
-	for _, pair := range []struct {
-		doc      *crdt.Doc
-		fragment *crdt.YXmlFragment
-	}{{wholeDoc, wholeFragment}, {incrementalDoc, incrementalFragment}} {
-		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error {
-			if err := Update(txn, pair.fragment, seed); err != nil {
+	for _, doc := range []*crdt.Doc{wholeDoc, incrementalDoc} {
+		fragment := doc.GetXmlFragment("prosemirror")
+		if err := doc.TransactE(func(txn *crdt.Transaction) error {
+			if err := Update(txn, fragment, seed); err != nil {
 				return err
 			}
-			return doubleParityMarks(txn, pair.fragment)
+			return doubleParityMarks(txn, fragment)
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var heldMarkdown string
-	var heldOffsets []BlockOffset
-	var heldLayout *Layout
+	var held parityRendered
 	if err := Install(schema[boolInt(c.creatable)]); err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +707,7 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 			if err := Install(schema[boolInt(op.creatable)]); err != nil {
 				t.Fatal(err)
 			}
-			before, err := ReadForRendering(wholeFragment)
+			before, err := ReadForRendering(wholeDoc.GetXmlFragment("prosemirror"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -610,182 +752,26 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 			}
 		}
 		var want, got parityAnswer
-		if err := paritySchemaTransaction(wholeDoc, &want, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
-			var apply func() error
-			err := func() error {
-				before, err := ReadInTransaction(txn, wholeFragment)
-				if err != nil {
-					return err
-				}
-				out, err := parityApply(&wholeParitySide{before}, op, &want)
-				if err != nil {
-					return err
-				}
-				after, err := out.Whole()
-				if err != nil {
-					return err
-				}
-				want.verdict = parityError(RefuseMisreadWrite(before, after))
-				if want.verdict != "" {
-					return nil
-				}
-				previous, _, _ := measuredReadbackLayout(t, before)
-				markdown, offsets, layout := measuredReadbackLayout(t, after)
-				verdict, err := RefuseMisreadStored(before, previous, after, markdown)
-				if err != nil {
-					return err
-				}
-				want.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
-				if verdict.Refusal != nil {
-					return nil
-				}
-				valid, err := ValidateDocument(after, "UpdateDocument")
-				if err != nil {
-					return err
-				}
-				apply = func() error {
-					if err := UpdateDocument(txn, wholeFragment, valid, before); err != nil {
-						return err
-					}
-					stored, err := ReadInTransaction(txn, wholeFragment)
-					if err != nil {
-						return err
-					}
-					want.token, err = parityToken(stored)
-					if err != nil {
-						return err
-					}
-					parityLayoutOf(markdown, offsets, layout, &want)
-					return nil
-				}
-				return nil
-			}()
-			if check() {
-				return nil
-			}
-			if err != nil {
-				want.refusal = parityError(err)
-				return nil
-			}
-			if apply != nil {
-				if err := apply(); err != nil {
-					want.refusal = parityError(err)
-				}
-			}
-			return nil
+		if _, err := paritySchemaTransaction(&wholeDoc, &want, mint, mid, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (bool, error) {
+			return wholeParityEdit(t, txn, fragment, op, &want)
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := Install(schema[boolInt(creatable)]); err != nil {
 			t.Fatal(err)
 		}
-		if err := paritySchemaTransaction(incrementalDoc, &got, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
-			var apply func() error
-			err := func() error {
-				priorMarkdown, priorOffsets, priorLayout := heldMarkdown, heldOffsets, heldLayout
-				if priorLayout == nil || priorLayout.Schema() != ServedSchema() {
-					before, err := ReadInTransaction(txn, incrementalFragment)
-					if err != nil {
-						return err
-					}
-					priorMarkdown, priorOffsets, priorLayout = parityRendering(t, before, totals)
-				}
-				priorLayout = priorLayout.ForEdit()
-				side := &incrementalParitySide{txn: txn, fragment: incrementalFragment, layout: priorLayout, markdown: priorMarkdown, offsets: priorOffsets}
-				if err := side.begin(); err != nil {
-					return err
-				}
-				out, err := parityApply(side, op, &got)
-				if err != nil {
-					return err
-				}
-				runs, _ := out.Runs(len(side.elements))
-				markdown, offsets, layout, ok, _, _ := side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out))
-				if !ok {
-					if err := side.fillAll(); err != nil {
-						return err
-					}
-					after, err := out.Whole()
-					if err != nil {
-						return err
-					}
-					markdown, offsets, layout = parityRendering(t, after, totals)
-				}
-				fromBlocks := side.layout.WriteReadsBackWithLayout(layout, side.doc, out, runs)
-				if !fromBlocks {
-					if err := side.fillAll(); err != nil {
-						return err
-					}
-					got.verdict = parityError(side.layout.RefuseMisreadWrite(side.doc, out, runs))
-				}
-				if got.verdict != "" {
-					return nil
-				}
-				verdict, cause := layout.StoredVerdictFromBlocks(side.layout, side.doc, out)
-				if cause != "" {
-					if err := side.fillAll(); err != nil {
-						return err
-					}
-					before, err := side.doc.Whole()
-					if err != nil {
-						return err
-					}
-					after, err := out.Whole()
-					if err != nil {
-						return err
-					}
-					verdict, err = RefuseMisreadStored(before, side.markdown, after, markdown)
-					if err != nil {
-						return err
-					}
-				}
-				got.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
-				if verdict.Refusal != nil {
-					return nil
-				}
-				valid, err := side.layout.ValidateSparseDocument(out, "UpdateDocumentBlocks")
-				if err != nil {
-					return err
-				}
-				apply = func() error {
-					if err := UpdateDocumentBlocks(txn, incrementalFragment, valid, runs); err != nil {
-						return err
-					}
-					got.token, err = StreamDocumentToken(txn, incrementalFragment, nil, nil)
-					if err != nil {
-						return err
-					}
-					parityLayoutOf(markdown, offsets, layout, &got)
-					heldMarkdown, heldOffsets, heldLayout = markdown, offsets, layout
-					work.written++
-					if ok {
-						work.spliced++
-					}
-					if fromBlocks {
-						work.fromBlocks++
-					}
-					if !side.layout.blocksReadAlone() {
-						work.unmeasured++
-					}
-					return nil
-				}
-				return nil
-			}()
-			if check() {
-				return nil
-			}
-			if err != nil {
-				got.refusal = parityError(err)
-				return nil
-			}
-			if apply != nil {
-				if err := apply(); err != nil {
-					got.refusal = parityError(err)
-				}
-			}
-			return nil
-		}); err != nil {
+		var made parityRendered
+		var did parityWork
+		kept, err := paritySchemaTransaction(&incrementalDoc, &got, mint, mid, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (keep bool, err error) {
+			made, did, keep, err = incrementalParityEdit(t, txn, fragment, op, held, totals, &got)
+			return keep, err
+		})
+		if err != nil {
 			t.Fatal(err)
+		}
+		if kept {
+			held = made
+			work.add(did)
 		}
 		want, got = want.renamed(wholeNames, minted), got.renamed(incrementalNames, minted)
 		if pending != nil {
@@ -869,10 +855,7 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 		t.Run(fmt.Sprintf("generated/%d", trial), func(t *testing.T) {
 			ran, installed, failed := c.runArms(t, schemas)
 			for arm, next := range ran {
-				work[arm].written += next.written
-				work[arm].spliced += next.spliced
-				work[arm].fromBlocks += next.fromBlocks
-				work[arm].unmeasured += next.unmeasured
+				work[arm].add(next)
 			}
 			installs += installed
 			if !diagnosed {

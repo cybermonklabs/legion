@@ -2,6 +2,7 @@ package docs
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -326,6 +327,27 @@ func (b *sparseBatch) fillWritten(doc *pmdoc.SparseDocument) error {
 		}
 	}
 	return nil
+}
+
+func (b *sparseBatch) asStored(doc *pmdoc.SparseDocument, runs []pmdoc.BlockRun) (*pmdoc.SparseDocument, error) {
+	doubled := doc.DoubledMarkWrites(runs)
+	if len(doubled) == 0 {
+		return doc, nil
+	}
+	stored := make(map[int]*pmdoc.Node, len(doubled))
+	var readErr error
+	b.fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok || !slices.Contains(doubled, index) {
+			return true
+		}
+		stored[index], readErr = pmdoc.ReadBlockInTransaction(b.txn, element)
+		return readErr == nil
+	})
+	if readErr != nil {
+		return nil, documentSchemaError(readErr)
+	}
+	return doc.Replacing(stored), nil
 }
 
 func (b *sparseBatch) token() (string, error) {

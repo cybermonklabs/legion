@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 const (
 	verbatimTextCause = "verbatim text"
@@ -93,10 +90,10 @@ func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
 			held |= writesAttribute
 		}
 	}
-	for index, mark := range node.Marks {
-		if renderedMarkTypes[mark.Type] && slices.ContainsFunc(node.Marks[:index], func(other Mark) bool { return other.Type == mark.Type }) {
-			held |= writesMarkTwice
-		}
+	if rendersAMarkTwice(node.Marks) {
+		held |= writesMarkTwice
+	}
+	for _, mark := range node.Marks {
 		switch mark.Type {
 		case "link":
 			if breaksOrOpensAFence(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()) {

@@ -25,7 +25,7 @@ var spliceWriterFields = map[string][]string{
 	"callout":     {BlockIDAttr, "kind", "title"},
 	"ask":         {BlockIDAttr, "answer", "answered_at", "answered_by", "copied_from", "copied_from_document", "invalid", "multiple", "selected", "shaped", "state", "urgency"},
 	"requirement": {BlockIDAttr, "about", "base", "kind", "removes", "supports", "under"},
-	"plan_task":   {BlockIDAttr, "attests", "docs", "issue", "merges", "needs", "owner", "parent", "pull_request", "serves", "size", "skills", "steps", "workspace"},
+	"plan_task":   {BlockIDAttr, "agent", "attests", "docs", "fixes_defect", "issue", "merges", "model", "needs", "owner", "parent", "pull_request", "role", "serves", "size", "skills", "steps", "workspace"},
 	"check":       {BlockIDAttr, "base", "branches", "ci_check", "ci_repo", "job", "negative_control", "procedure", "program", "removes", "run", "runner", "selector", "serves", "statement", "subject", "surface", "time_limit", "when"},
 	"decision":    {BlockIDAttr, "decided_by", "from_ask", "kept_by", "kept_text_sum", "replaced", "shaped", "uncertainty", "uncertainty_reason"},
 	"reading":     {BlockIDAttr}, "plan_role": {BlockIDAttr, "model", "type"},

@@ -2,21 +2,36 @@ package pmdoc
 
 import "github.com/reearth/ygo/crdt"
 
-func paritySchemaTransaction(doc *crdt.Doc, answer *parityAnswer, mint func() func() string, mid func(), work func(*crdt.Transaction, func() bool) error) error {
+func paritySchemaTransaction(doc **crdt.Doc, answer *parityAnswer, mint func() func() string, mid func(), edit func(*crdt.Transaction, *crdt.YXmlFragment) (keep bool, err error)) (kept bool, err error) {
 	injected := false
-	_, _, err := UnderOneSchema(func(schema Schema) (struct{}, error) {
+	made, _, err := UnderOneSchema(func(Schema) (*crdt.Doc, error) {
 		*answer = parityAnswer{}
 		SetBlockIDGenerator(mint())
-		err := doc.TransactE(func(txn *crdt.Transaction) error {
-			return work(txn, func() bool {
-				if !injected {
-					injected = true
-					mid()
-				}
-				return schema != ServedSchema()
-			})
+		edited := crdt.New(crdt.WithClientID((*doc).ClientID()))
+		if err := crdt.ApplyUpdateV1(edited, crdt.EncodeStateAsUpdateV1(*doc, nil), nil); err != nil {
+			return nil, err
+		}
+		keep := false
+		edited.Transact(func(txn *crdt.Transaction) {
+			var refusal error
+			if keep, refusal = edit(txn, edited.GetXmlFragment("prosemirror")); refusal != nil {
+				keep, answer.refusal = false, parityError(refusal)
+			}
 		})
-		return struct{}{}, err
+		if !injected {
+			injected = true
+			mid()
+		}
+		if !keep {
+			edited.Destroy()
+			return nil, nil
+		}
+		return edited, nil
 	})
-	return err
+	if err != nil || made == nil {
+		return false, err
+	}
+	(*doc).Destroy()
+	*doc = made
+	return true, nil
 }

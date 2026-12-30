@@ -13,6 +13,13 @@ type parityWork struct {
 	written, spliced, fromBlocks, unmeasured int
 }
 
+func (w *parityWork) add(did parityWork) {
+	w.written += did.written
+	w.spliced += did.spliced
+	w.fromBlocks += did.fromBlocks
+	w.unmeasured += did.unmeasured
+}
+
 func parityRow(name string, tree *Node, ops ...func(*Node) parityOp) parityCase {
 	ensureBlockIDs(tree, parityMint("row"))
 	c := parityCase{name: name, attrs: tree.Attrs, blocks: tree.Children}

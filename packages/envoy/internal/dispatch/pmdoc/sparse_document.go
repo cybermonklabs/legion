@@ -213,6 +213,25 @@ func (d *SparseDocument) Replacing(blocks map[int]*Node) *SparseDocument {
 	return d.derived(&next)
 }
 
+// DoubledMarkWrites is the place of each block that runs writes and that carries a mark type twice
+// (CarriesAMarkTwice): the document may hold another tree there than d does once the write is made.
+func (d *SparseDocument) DoubledMarkWrites(runs []BlockRun) []int {
+	var doubled []int
+	children, next := d.node().Children, 0
+	for _, run := range runs {
+		if run.Edit == BlockDeleted {
+			continue
+		}
+		for index := next; run.Edit != BlockKept && index < next+run.Blocks; index++ {
+			if CarriesAMarkTwice(children[index]) {
+				doubled = append(doubled, index)
+			}
+		}
+		next += run.Blocks
+	}
+	return doubled
+}
+
 // WalkRead visits the nodes of the top-level blocks the edit read, in document order, as Walk
 // visits a tree, and never the root or a block no edit read: it is a partial walk wherever the
 // document is sparse. A visit answering false ends the walk.

@@ -13,16 +13,17 @@ func TestLayoutReadersKeepSeparateFenceStates(t *testing.T) {
 	ask := ":::ask{#a1 urgency=\"high\" multiple=\"false\"}\nWhich?\n:::\n"
 	for _, front := range []string{"---\n~~~\n---", "---\n````\n---"} {
 		carry := (blockCarry{}).after(front, true)
-		if !carry.fence.open() || carry.questionFence.open() || carry.frontMatter {
-			t.Fatalf("closed front matter %q leaves %+v; want only the mention fence open", front, carry)
+		if carry.questionFence.open() || carry.frontMatter {
+			t.Fatalf("closed front matter %q leaves %+v; want no question fence and no front matter open", front, carry)
 		}
 		piece := carry.questionText(ask, false)
 		if got, want := QuestionBlocks(piece), QuestionBlocks(front+"\n\n"+ask); !reflect.DeepEqual(got, want) || len(got) != 1 {
 			t.Errorf("question reading after %q = %+v; whole %+v", front, got, want)
 		}
 		scan, prefix := carry.mentionText("ABC-123", false)
-		if !text.InCode(text.CodeRanges(scan), prefix) {
-			t.Errorf("mention scan after %q does not keep the next block in code", front)
+		whole := front + "\n\nABC-123"
+		if got, want := text.InCode(text.CodeRanges(scan), prefix), text.InCode(text.CodeRanges(whole), len(whole)-len("ABC-123")); got != want {
+			t.Errorf("mention scan after %q puts the next block in code: %t; the whole reader: %t", front, got, want)
 		}
 	}
 	for _, opening := range []string{"~~~", "````"} {
