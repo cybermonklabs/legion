@@ -109,6 +109,10 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	}}
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			return
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
 			var execution report.LaunchExecution
 			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.TeamRun != take.TeamRun ||
@@ -136,7 +140,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 		}
 		writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
 			Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
-		}})
+		}, ReportWriteRoute: report.DurableWriteRoute})
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
@@ -717,9 +721,12 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			t.Fatalf("no durable end for the old launch: %+v, %v", ended, err)
 		}
 		original := ended
-		original.EndedAt = nil
+		original.EndedAt, original.ExecutionEndedAt, original.ScopeEnd = nil, nil, nil
 		if !reflect.DeepEqual(launch, original) {
 			t.Fatalf("team stop changed the original binding: before %+v, after %+v", launch, ended)
+		}
+		if ended.ScopeEnd == nil || ended.ExecutionEndedAt == nil {
+			t.Fatalf("team stop did not record the proven scope end of the old launch: %+v", ended)
 		}
 		observed, err = rig.rt.Probe(ctx, *launch.ProcessLocator)
 		if err != nil || observed.Kind != runtime.Gone {

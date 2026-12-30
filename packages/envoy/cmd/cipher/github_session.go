@@ -177,7 +177,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if pilot {
 		reason = githubPilotReason
 	}
-	result, _, err := c.createRequest(ctx, signer, []string{name}, reason, nil, requestSessionID(), locations, replaces)
+	result, _, err := c.createRequest(ctx, signer, []string{name}, reason, nil, requestSessionID(), locations, createRequestBody{Replaces: replaces})
 	if err != nil {
 		return grant, fmt.Errorf("request the GitHub session grant: %w", err)
 	}

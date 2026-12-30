@@ -33,6 +33,7 @@ go_test(
     size = "small",
     srcs = [
         "acceptance_optin_test.go",
+        "claim_test.go",
         "delivery_logging_test.go",
         "encrypt_test.go",
         "late_holder_test.go",

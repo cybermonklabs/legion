@@ -355,6 +355,7 @@ type wireCreateRequestResponse struct {
 	GrantID       *string `json:"grant_id"`
 	RecordID      *string `json:"record_id"`
 	Coalesced     bool    `json:"coalesced"`
+	FreshGrant    bool    `json:"fresh_grant"`
 	ApproveURL    *string `json:"approve_url"`
 	JudgeDeciding *bool   `json:"judge_deciding"`
 	Detail        *string `json:"detail"`
@@ -1151,6 +1152,103 @@ func TestAnAutomaticGrantReturnedNearExpiryStillReleases(t *testing.T) {
 	short := ask(10)
 	if got := ask(10); got != short {
 		t.Fatalf("new request with a fresh 10-second grant = %s; want reuse of %s", got, short)
+	}
+}
+
+func (ts *testServer) askForGrant(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, name string, lifetime int, fresh bool) wireCreateRequestResponse {
+	t.Helper()
+	const reason = "read the fixture secret"
+	var compact string
+	if lifetime == 0 {
+		compact = signAgentSecretRequest(t, key, ts.URL, reason, name)
+	} else {
+		compact = signAgentSecretRequestFor(t, key, ts.URL, reason, lifetime, name)
+	}
+	payload := map[string]any{
+		"request":    compact,
+		"session_id": "session-a",
+	}
+	if fresh {
+		payload["fresh_grant"] = true
+	}
+	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", payload)
+	if status != http.StatusOK {
+		t.Fatalf("create %s with lifetime %d and fresh_grant=%t = %d %s, want 200", name, lifetime, fresh, status, body)
+	}
+	return decode[wireCreateRequestResponse](t, body)
+}
+
+func TestFreshGrantCreatesADifferentRequestAndGrant(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+
+	first := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, false)
+	if first.State != "granted" || first.RequestID == "" || first.GrantID == nil || *first.GrantID == "" || first.FreshGrant {
+		t.Fatalf("first create = %+v, want an ordinary granted request", first)
+	}
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update requests set policy_revision = null where id = $1`, first.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	if again := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, false); again.State != "granted" ||
+		again.RequestID != first.RequestID || again.GrantID == nil || *again.GrantID != *first.GrantID || again.FreshGrant {
+		t.Fatalf("ordinary create = %+v, want request %s and its existing grant %s", again, first.RequestID, *first.GrantID)
+	}
+
+	fresh := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, true)
+	if fresh.State != "granted" || !fresh.FreshGrant || fresh.RequestID == "" || fresh.RequestID == first.RequestID ||
+		fresh.GrantID == nil || *fresh.GrantID == "" || *fresh.GrantID == *first.GrantID {
+		t.Fatalf("fresh create = %+v, want acknowledged new request and grant, distinct from %s and %s", fresh, first.RequestID, *first.GrantID)
+	}
+	var revision *int64
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select policy_revision from requests where id = $1`, fresh.RequestID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if want := ts.machine.Policy.Get().Head.Revision; revision == nil || *revision != want {
+		t.Fatalf("fresh request revision = %v, want current revision %d", revision, want)
+	}
+}
+
+func TestFreshGrantCreatesItsOwnPendingRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+
+	first := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, false)
+	if first.State != "pending" || first.RequestID == "" || first.RecordID == nil || *first.RecordID == "" || first.GrantID != nil {
+		t.Fatalf("first create = %+v, want a pending request with an approval record", first)
+	}
+	if again := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, false); again.State != "pending" ||
+		again.RequestID != first.RequestID || !again.Coalesced || again.FreshGrant {
+		t.Fatalf("ordinary create = %+v, want to join pending request %s", again, first.RequestID)
+	}
+
+	fresh := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, true)
+	if fresh.State != "pending" || !fresh.FreshGrant || fresh.Coalesced || fresh.GrantID != nil ||
+		fresh.RequestID == "" || fresh.RequestID == first.RequestID ||
+		fresh.RecordID == nil || *fresh.RecordID == "" || *fresh.RecordID == *first.RecordID {
+		t.Fatalf("fresh create = %+v, want acknowledged new pending request and record, distinct from %s and %s", fresh, first.RequestID, *first.RecordID)
+	}
+}
+
+func TestOrdinaryRequestJoinsTheMatchingPendingRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	older := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 60, false)
+	newer := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 120, true)
+	if older.State != "pending" || newer.State != "pending" || older.RequestID == "" ||
+		newer.RequestID == "" || newer.RequestID == older.RequestID || !newer.FreshGrant {
+		t.Fatalf("created %+v and %+v, want two distinct pending requests", older, newer)
+	}
+	for _, row := range []struct {
+		lifetime int
+		want     string
+	}{{60, older.RequestID}, {120, newer.RequestID}} {
+		got := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", row.lifetime, false)
+		if got.State != "pending" || !got.Coalesced || got.FreshGrant || got.RequestID != row.want {
+			t.Errorf("ordinary request for %d seconds gave %+v, want to join %s", row.lifetime, got, row.want)
+		}
 	}
 }
 

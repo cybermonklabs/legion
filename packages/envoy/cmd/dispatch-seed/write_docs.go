@@ -67,20 +67,18 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 			r.tableRow = tableRow
 			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets})
 			markdown, schemaVersion = rendered, pmdoc.DocumentSince(tree)
-			if record != nil && document.Primary && number == document.Versions {
+			if document.Primary && number == document.Versions {
 				drawn.latestTree = tree
 			}
-		case record != nil && r.form.HasTextForm():
+		case r.form.HasTextForm():
 			tree, err := pmdoc.ParseRendering(markdown)
 			if err != nil {
 				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
 			}
 			schemaVersion = pmdoc.DocumentSince(tree)
 		}
-		if record != nil {
-			if err := record(number, markdown, schemaVersion); err != nil {
-				return drawnDocument{}, err
-			}
+		if err := record(number, markdown, schemaVersion); err != nil {
+			return drawnDocument{}, err
 		}
 	}
 	return drawn, nil
