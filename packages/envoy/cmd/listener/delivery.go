@@ -421,10 +421,11 @@ func publishDeliveryException(clk clock.Clock, client *bus.Client, item contract
 func storeException(clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
 	whole, end := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound)
 	defer end()
+	msgID := bus.KeyedMsgID(exception, exception.Topic)
 	for try := 1; ; try++ {
 		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
-			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+			return client.PublishAckAsKeptFor(ctx, exception.Topic, exception, msgID, bus.Keep{})
 		})
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()

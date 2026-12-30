@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -879,7 +880,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, core.WantsDisplayTrees(r))
+		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -889,7 +890,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			core.ShapeBuilt(core.WantsDisplayTrees(r), read.Shape)
+			texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
 		}
 		response = read
 		if posted != nil {
@@ -945,7 +946,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, core.WantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
