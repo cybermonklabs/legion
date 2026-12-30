@@ -795,11 +795,11 @@ func releasedNames(read []releasedName) []string {
 // errGrantRowBusy, and the caller waits for that writer and checks the recipient again before it
 // comes back here. With the row held, a statement of its own reads that the grant is unrevoked,
 // unexpired and still held by the enrollment checkRelease read, and that the enrollment is
-// unrevoked and its lease live (enrollment_lease_live, grantReleaseLive). So a revoke, an end of
+// unrevoked and its lease live by enrollment_lease_live's rule (grantReleaseLive). So a revoke, an end of
 // the enrollment or an adoption that committed during the reads or the recipient check, and a lease
 // that lapsed by then, answers ErrGrantNotLive and writes no row, and the caller gives back what it
-// minted; a writer that comes after the lock waits for this commit. The grant's expiry is compared
-// with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
+// minted; a writer that comes after the lock waits for this commit. The grant's expiry and the lease
+// are compared with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
 // claim's pod hands what it held to a live pod of the claim that no other transaction holds
 // (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
 // follows the commit, so a release whose row or commit failed logs nothing.
@@ -811,7 +811,8 @@ func releasedNames(read []releasedName) []string {
 // runs again or refuses. Then the stored values are checked against the live policy
 // (recheckStoredSources), whose end of the grant commits in this transaction. A release that
 // reserved a Google account confirms its token here, which locks the account's row, so its
-// transaction takes boundGoogleTokenHold's limits; no other release's does.
+// transaction takes boundGoogleTokenHold's limits; no other release's does. That lock can wait
+// past the grant's end, so such a release reads the grant's liveness again once it holds it.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
@@ -832,7 +833,8 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
+	reserved := slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" })
+	if reserved {
 		if err := boundGoogleTokenHold(ctx, tx); err != nil {
 			return err
 		}
@@ -851,6 +853,11 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	for _, released := range read {
 		if err := m.confirmGoogleToken(ctx, tx, grantID, released); err != nil {
+			return err
+		}
+	}
+	if reserved {
+		if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
 			return err
 		}
 	}
@@ -881,7 +888,7 @@ func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID s
 func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
 	var live bool
 	err := q.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+			and e.revoked_at is null and (e.lease_expires_at > clock_timestamp() or coalesce(e.lease_expires_at > broker_outage_since(clock_timestamp()), false))
 		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
 		return ErrGrantNotLive
