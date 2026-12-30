@@ -1091,7 +1091,7 @@ func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *
 		node := *cursor.Node
 		node.Kind, node.ID = graphstore.KindComment, id
 		cursor.Node = &node
-		return c.request(*api.TreeCursorEncodeForTest(cursor), asReader(login, false))
+		return c.request(*api.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
 	}
 	if own := after("alice", private, true); own.Code != http.StatusOK {
 		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())
