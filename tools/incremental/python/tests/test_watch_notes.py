@@ -42,7 +42,7 @@ def record(root: pathlib.Path, *lines: str | None, lost: int = 0) -> watch.Recor
     path = root.parent / f"{root.name}.notes"
     path.write_bytes(notes((line and line.replace("~", str(root)) for line in lines), lost=lost))
     seen = _stage.Seen()
-    _stage._merge(seen, str(path))
+    _stage._merge(seen, _library.Notes(str(path)))
     _stage._find_searches(seen)
     _stage._find_modules(seen)
     assert not path.exists()

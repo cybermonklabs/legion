@@ -159,6 +159,8 @@ class Seen:
         self.names: dict[str, dict[str, str] | None] = {}
         # When things were as it saw them, if that is another moment than its begin.
         self.since: dict[str, int] = {}
+        # What a process that goes on used before its begin, with a moment before that.
+        self.used_before: dict[str, int] = {}
         # For earlier ones, what no module shows, and whether it is the content of a file.
         self.unseen: dict[str, bool] = {}
         self.began = time.time_ns()
@@ -445,7 +447,9 @@ _places: Places
 _files: frozenset[str] = frozenset()
 _dirs: frozenset[str] = frozenset()
 _running: Seen | None = None
-_notes: str | None = None
+_notes: _library.Notes | None = None
+_left: list[_library.Notes] = []  # of earlier stages, into which a process that goes on can write
+_unheard: dict[int, tuple[str, str]] = {}  # programs that nobody hears, by process, and its begin
 _earlier = Seen()
 _kept = Kept(_hooks.is_of_project)
 _knows_forks = False
@@ -538,22 +542,66 @@ def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
     global _places, _notes, _running
     _places = places(root, [*aside, scratch])
     _running = seen = Seen()
+    _hear_left(seen)
     if _started and _has_children():
         seen.missed[_GOES_ON.format(", ".join(_started))] = None
     else:
         _started.clear()
+        if unheard := _that_go_on():
+            seen.missed[_GOES_ON.format(", ".join(unheard))] = None
     if _held is not None:
         try:
-            _notes = _held.begin(scratch)
+            _notes = _library.Notes(_held.begin(scratch))
         except OSError as error:
             seen.missed[f"nobody watched the C code and the programs: {error}"] = None
     _hooks.forget()
     _hooks.listener = seen
 
 
+def _hear_left(seen: Seen) -> None:
+    """The stage can have an answer of a process that an earlier one started and that goes on. So
+    what such a process used since the last stage counts for this one."""
+    global _left
+    if not _left:
+        return
+    moment = min(notes.asked for notes in _left)
+    _hear_notes(seen, _left)
+    used = (*seen.reads, *seen.links, *seen.lists, *seen.before_python)
+    seen.used_before = dict.fromkeys(used, moment)
+
+
+def _hear_notes(seen: Seen, all_notes: list[_library.Notes]) -> None:
+    global _left
+    for notes in all_notes:
+        try:
+            _merge(seen, notes)
+        except (OSError, ValueError) as error:
+            seen.is_deaf = True
+            seen.failed(error)
+    _left = [notes for notes in all_notes if notes.goes_on]
+
+
+def _that_go_on() -> list[str]:
+    """The programs that nobody hears and that an earlier stage left running."""
+    for process, (_, began) in list(_unheard.items()):
+        if _state(process)[2:] != (began,):
+            del _unheard[process]
+    return sorted({path for path, _ in _unheard.values()})
+
+
+def _state(process: int | str) -> tuple[str, ...]:
+    """Its state, its parent and when it began. Nothing for one that is over."""
+    try:
+        with _hooks.quiet(), open(f"/proc/{process}/stat") as file:
+            said = file.read().rpartition(")")[2].split()
+    except OSError:
+        return ()
+    return () if said[0] in {"Z", "X"} else (said[0], said[1], said[19])
+
+
 def _has_children() -> bool:
-    """Whether one goes on. One that is over and for which nobody waited does not, and that of
-    `multiprocessing` that only keeps count of things reads no file."""
+    """Whether one goes on that nobody hears. One that is over and for which nobody waited does not,
+    and that of `multiprocessing` that only keeps count of things reads no file."""
     try:
         os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     except ChildProcessError:
@@ -563,15 +611,25 @@ def _has_children() -> bool:
 
 
 def _is_child(process: str) -> bool:
+    if _state(process)[1:2] != (str(os.getpid()),) or _is_heard(process):
+        return False
     try:
-        with open(f"/proc/{process}/stat") as file:
-            state, parent = file.read().rpartition(")")[2].split()[:2]
-        if int(parent) != os.getpid() or state in {"Z", "X"}:
-            return False
         with open(f"/proc/{process}/cmdline") as file:
             return _hooks.KEEPS_COUNT not in file.read()
     except OSError:
         return False
+
+
+def _is_heard(process: str) -> bool:
+    """Whether it has notes that the next stages hear."""
+    if not _left:
+        return False
+    try:
+        with open(f"/proc/{process}/maps") as file:
+            mapped = file.read()
+    except OSError:
+        return False
+    return any("/" + os.path.basename(notes.path) in mapped for notes in _left)
 
 
 def pause() -> None:
@@ -600,8 +658,7 @@ def _settle() -> Seen | None:
     pause()
     seen, _running = _running, None
     if seen is not None:
-        if _notes is not None:
-            _merge(seen, _notes)
+        _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
         _find_modules(seen)
         if replaced := _hooks.replaced():
@@ -643,14 +700,13 @@ def _find_modules(seen: Seen) -> None:
 # -- the notes of the library ---------------------------------------------------------------------
 
 
-def _merge(seen: Seen, path: str) -> None:
-    notes, lost = _library.read(path)
-    os.unlink(path)
+def _merge(seen: Seen, notes: _library.Notes) -> None:
+    found, lost = notes.read()
     if lost:
         seen.is_deaf = True
         seen.missed[_library.LOST.format(lost)] = None
     programs = _Programs(seen)
-    for kind, text in notes:
+    for kind, text in found:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
         elif kind == "L":
@@ -769,7 +825,9 @@ class _Programs:
         return normal(os.path.join(_places.root, path))
 
     def end(self) -> None:
-        for path in self._due.values():
+        for process, path in self._due.items():
+            if state := _state(process):
+                _unheard[process] = path, state[2]
             if path not in self._named:
                 self._seen.unwatched(path, "it did not say that it has the library")
         if any(self._children[number] < count for number, count in self._shells.items()):
@@ -884,6 +942,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         words = ", ".join(map(short, unseen[:_NAMED]))
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
     seen.since = {**before.since, **_as_of(seen, files, links, dirs)}
+    for path, moment in seen.used_before.items():
+        seen.since[path] = min(moment, seen.since.get(path, moment))
     return {
         "files": sorted(map(short, files)),
         "links": sorted(map(short, links)),
