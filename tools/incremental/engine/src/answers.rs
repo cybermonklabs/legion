@@ -6,9 +6,15 @@
 //! record then rests on what it said: the engine answers a text that the accept takes with `accepted <digest>`, where the
 //! digest is of the program's bytes, its arguments and what it said. So a record with another answer, or with the plain
 //! `accepted` of an accept without a line, runs once more. Where the program gives no answer, the answer is unknown, and no
-//! record that rests on it holds. Only the digest goes into the store, never what the program said.
+//! record that rests on it holds. Only the digest goes into the store, never what the program said, and nothing of the
+//! variables that it gets.
+//!
+//! Such a record holds for another run only once its own run found the same answer after its last unit as before its first.
+//! Its maker names its run under [`RUN`], and that run notes in the store which answers held
+//! ([`crate::store::Store::confirm`]). A run that was killed or stopped before then notes nothing, so its records that rest
+//! on an answer never hold.
 
-use crate::message::Answer;
+use crate::message::{Answer, Question};
 use crate::start::ACCEPTED;
 use crate::world::digest;
 use crate::{Error, Result, accept};
@@ -18,12 +24,31 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How long a program may take to say what it says.
 pub const LIMIT: Duration = Duration::from_secs(10);
+
+/// The name in [`crate::store::Maker::by`] of the run that made a record, where the run had answers of `--answers`.
+pub const RUN: &str = "answers";
+
+/// A name for a run, which no other run has.
+pub fn run_name() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    digest(format!("{} {} {count}", std::process::id(), since.as_nanos()).as_bytes())[..32].to_owned()
+}
+
+/// The digest of the answer that a note of this question and answer rests on, where it rests on one: `accepted <digest>`.
+pub fn rested_on<'a>(question: &Question, answer: &'a Answer) -> Option<&'a str> {
+    match (question, answer) {
+        (Question::Accepted(_), Answer::Found(text)) => text.strip_prefix(ACCEPTED)?.strip_prefix(' '),
+        _ => None,
+    }
+}
 
 /// A line of the file: an accept of the run, the program that says what it rests on, and what the run says at its end of the
 /// units that rest on it.
@@ -103,8 +128,9 @@ pub fn ask(line: &Line, root: &Path, variables: &[(OsString, OsString)]) -> std:
             return Err(took());
         }
     };
+    // How it ended and how long it ran, and never what it printed: a connection string with a password can stand there.
     if !status.success() {
-        return Err(format!("it failed ({status})"));
+        return Err(format!("it failed ({status}) after {:.2} s", began.elapsed().as_secs_f64()));
     }
     if said.iter().all(u8::is_ascii_whitespace) {
         return Err("it said nothing".to_owned());

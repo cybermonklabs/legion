@@ -16,7 +16,7 @@ use incremental::store::{self, Maker, Record, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -67,8 +67,10 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           \"says\": <text>}: the program says what the accepted gap rests on, such as the version and settings of a server.
           It runs before the first unit and after the last, in the root, with PATH and the --give variables alone. A record
           rests on the digest of its bytes, its arguments and what it said, so one made without that runs once more. Where it
-          fails, says nothing or takes more than 10 s, no unit that rests on it is kept. Where it says something else after
-          the last unit, the run withdraws its records that rest on it. The run ends with \"<n> units <says>\" for each line
+          fails, says nothing or takes more than 10 s, no unit that rests on it is kept; the line names its exit, its time and
+          its says, never its output. Where it says something else after the last unit, the run withdraws its records that
+          rest on it. Such a record holds for another run only once its run found the same answer after its last unit: a run
+          killed before then leaves none that holds. The run ends with \"<n> units <says>\" for each line
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -134,6 +136,11 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
+                if name == answers::RUN {
+                    return Err(Error::new(format!(
+                        "--by {name}=… is refused: the engine names a run with answers so"
+                    )));
+                }
                 options.maker.by.insert(name, text);
             }
             Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,
@@ -201,6 +208,17 @@ impl Options {
     fn given(&self) -> Option<Vec<String>> {
         (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
     }
+
+    /// Who runs an engine of this command. Where a program of `--answers` gave an answer, the engine gets a name of its own
+    /// ([`answers::RUN`]): a record that it writes and that rests on such an answer holds for another run only once its own
+    /// second look found the same answer ([`ask_after`]).
+    fn maker(&self) -> Maker {
+        let mut maker = self.maker.clone();
+        if self.said.lines().any(|(_, digest, _)| digest.is_some()) {
+            maker.by.insert(answers::RUN.to_owned(), answers::run_name());
+        }
+        maker
+    }
 }
 
 /// Starts the plug-in, under the recorder if this run is watched.
@@ -249,7 +267,7 @@ fn run(options: &Options) -> Result<bool> {
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
     if options.is_forced {
         engine.force_all();
     }
@@ -300,7 +318,8 @@ fn ask_first(options: &mut Options) -> Result<()> {
         }
         let digest = answers::ask(&line, &root, &variables);
         if let Err(why) = &digest {
-            eprintln!("{}: {why}, so no unit that rests on \"{accept}\" is kept", line.program());
+            let (program, says) = (line.program(), &line.says);
+            eprintln!("{program}: {why}, so no unit that rests on \"{accept}\" is kept (the units would {says})");
         }
         said.push((line, digest.ok()));
     }
@@ -324,7 +343,7 @@ fn ask_after(options: &Options, engine: &Engine, ends: &BTreeMap<String, End>, n
         _ => store.records(unit).first().filter(|one| one.at_ms > newest).map(|one| (one.clone(), true)),
     };
     let records: Vec<(Rc<Record>, bool)> = ends.iter().filter_map(rested).collect();
-    let (mut told, mut counts) = (Vec::new(), Vec::new());
+    let (mut told, mut counts, mut held) = (Vec::new(), Vec::new(), BTreeSet::new());
     for (line, digest, used) in options.said.lines() {
         if !used {
             told.push(format!("{}: the line for \"{}\" was used by no gap in this run", file.display(), line.accept));
@@ -339,7 +358,10 @@ fn ask_after(options: &Options, engine: &Engine, ends: &BTreeMap<String, End>, n
         };
         let resting: Vec<&(Rc<Record>, bool)> = records.iter().filter(|(record, _)| rests_on(record)).collect();
         let why = match answers::ask(line, &root, &variables) {
-            Ok(again) if again == digest => None,
+            Ok(again) if again == digest => {
+                held.insert(digest.to_owned());
+                None
+            }
             Ok(_) => Some("another answer after the last unit".to_owned()),
             Err(why) => Some(format!("no answer after the last unit: {why}")),
         };
@@ -359,6 +381,10 @@ fn ask_after(options: &Options, engine: &Engine, ends: &BTreeMap<String, End>, n
         counts.push(format!("{} units {}", resting.len(), line.says));
     }
     told.extend(counts);
+    // Only now does a record of this run that rests on one of these answers hold for another run.
+    if let Some(run) = engine.maker().by.get(answers::RUN).filter(|_| !held.is_empty()) {
+        store.confirm(run, &held)?;
+    }
     Ok(told)
 }
 
@@ -389,7 +415,7 @@ fn note_counts(engine: &Engine) {
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
     if options.is_forced {
         engine.force_all();
     }
@@ -420,7 +446,7 @@ fn check_beside(options: &Options) -> Result<bool> {
     let (_, _, _lock) = enter(options)?;
     let (mut open, mut start) =
         (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
-    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
+    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker(), options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
         let one = json!({
@@ -468,8 +494,8 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
     let mut plugin = start(&there, &world, &mut moved_store)?;
     let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
-    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
-    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
+    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker())?;
+    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker())?;
     let done = in_another_place(&mut moved, &mut fresh, options.jobs);
     drop((moved, fresh));
     let removed = std::fs::remove_dir_all(&store).map_err(|error| Error::new(format!("{}: {error}", store.display())));
@@ -496,7 +522,7 @@ fn check(options: &Options) -> Result<bool> {
     }
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
     let (answers, differences) = engine.check()?;
     for one in &differences {
         let one = json!({
@@ -588,14 +614,14 @@ fn serve(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let (from, to) = (std::io::stdin(), std::io::stdout().lock());
     if options.plugin.is_empty() {
-        let mut engine = Engine::new(world, store, None, options.maker.clone())?;
+        let mut engine = Engine::new(world, store, None, options.maker())?;
         let served = host::serve(&mut engine, from, to);
         tell_clocks(&engine);
         return served;
     }
     let mut plugin = start(options, &world, &mut store)?;
     let plugged: &mut dyn Plugin = &mut plugin;
-    let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
+    let mut engine = Engine::new(world, store, Some(plugged), options.maker())?;
     let served = host::serve(&mut engine, from, to);
     tell_clocks(&engine);
     drop(engine);

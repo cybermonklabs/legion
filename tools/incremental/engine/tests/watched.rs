@@ -765,6 +765,24 @@ fn a_variable_that_the_program_gets_is_in_no_record() {
     assert!(errors.contains("it failed (exit status: 9)"), "{errors}");
 }
 
+/// A run without `--answers`, as the runs of Lean and Pivot are, writes what it wrote before: no run in `by` and no `answers`
+/// in the store. The control: the same unit with `--answers` has both.
+#[test]
+fn a_run_without_answers_writes_nothing_new() {
+    let plain = Project::new(&["name=shell:uname"], &["--watch", "--accept", "host: uname"]);
+    assert_eq!(plain.ran(), ["name"]);
+    assert_eq!(plain.ran(), NONE);
+    let record = &plain.records("name")[0];
+    assert_eq!(record["by"], json!({}), "{record}");
+    assert!(!plain.scratch.store_dir().join("answers").exists());
+    let project = answered(SERVER);
+    assert_eq!(project.ran(), ["name"]);
+    let record = &project.records("name")[0];
+    let run = record["by"]["answers"].as_str().unwrap_or_default();
+    assert_eq!(run.len(), 32, "{record}");
+    assert!(project.scratch.store_dir().join("answers").join(run).is_file(), "{record}");
+}
+
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
 /// nothing in the project, which a unit would find in its next run.
 fn a_changed_priority_runs_only_the_unit_that_asked_for_it(starter: &[&'static str]) {
