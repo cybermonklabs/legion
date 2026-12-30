@@ -71,6 +71,8 @@ const (
 	//go:fix inline
 	CallerLegionDaemonForAPI = CallerLegionDaemon
 	//go:fix inline
+	CallerFenceRaiserForAPI = CallerFenceRaiser
+	//go:fix inline
 	CallerRoleHolderDaemonForAPI = CallerRoleHolderDaemon
 	//go:fix inline
 	CallerNoticeDaemonForAPI = CallerNoticeDaemon

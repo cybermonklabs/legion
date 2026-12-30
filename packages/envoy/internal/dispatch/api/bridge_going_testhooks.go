@@ -71,6 +71,8 @@ func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
+var ReleaseShortCardForTest = releaseShortCard
+
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
@@ -88,6 +90,8 @@ var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
+
+var ServerHoldShortCardForTest = (*server).holdShortCard
 
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
