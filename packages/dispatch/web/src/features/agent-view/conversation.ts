@@ -4,6 +4,7 @@ import type {
   AgentStreamFrame,
   AgentStreamMessage,
   AgentStreamPlanFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentsFrame,
@@ -33,8 +34,10 @@ import {
   pictureSyntax,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
+import { isViewer } from "../refs/actor";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import { sendStateText } from "./send-status";
 
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
@@ -672,8 +675,20 @@ function threadParts(
     : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
+function userMetadata(
+  { author, state }: AgentStreamMessage,
+  viewer: string | undefined
+): Pick<StreamMessage, "metadata"> {
+  const other = author === undefined || isViewer(author, viewer) ? undefined : { actor: author };
+  if (other === undefined && state === undefined) return {};
+  return {
+    metadata: dispatchMetadata({ author: other, sendStatus: state && sendStateText(state) }),
+  };
+}
+
 export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
+  state: Pick<AgentConversation, "messages" | "results">,
+  viewer?: string
 ): StreamMessage[] {
   return state.messages.map((message) => ({
     content: eventParts(message) ?? threadParts(message, state.results),
@@ -691,6 +706,7 @@ export function toThreadMessages(
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
+    ...(message.role === "user" ? userMetadata(message, viewer) : {}),
   }));
 }
 
@@ -830,6 +846,7 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
+    if (message.state !== undefined) continue;
     const { dispatchMessageId } = message;
     if (message.sender === undefined) {
       turns.set(message.id, {
@@ -845,4 +862,19 @@ export function dispatchTurns(
     }
   }
   return turns;
+}
+
+export interface UnreadSend {
+  readonly dispatchMessageId: string;
+  readonly state: AgentStreamSendState;
+}
+
+export function unreadSends(state: Pick<AgentConversation, "messages">): Map<string, UnreadSend> {
+  const unread = new Map<string, UnreadSend>();
+  for (const { dispatchMessageId, id, role, state: sendState } of state.messages) {
+    if (role === "user" && dispatchMessageId !== undefined && sendState !== undefined) {
+      unread.set(id, { dispatchMessageId, state: sendState });
+    }
+  }
+  return unread;
 }

@@ -605,6 +605,33 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
+  test("the guard refuses a writer and a send state that it cannot draw", () => {
+    const row = (fields: object) => {
+      const frame = deliveredCard("u20", undefined, "Look at this");
+      return { ...frame, message: { ...(frame as { message: object }).message, ...fields } };
+    };
+    for (const fields of [
+      { author: { id: "ana", kind: "user" } },
+      { state: { at: 20, name: "waiting" } },
+      {
+        state: { at: 20, name: "refused", reason: "x".repeat(AGENT_STREAM_LIMITS.stopReasonChars) },
+      },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(true);
+    }
+    for (const fields of [
+      { author: "ana" },
+      { author: { id: "ana", kind: "robot" } },
+      { author: { kind: "user" } },
+      { state: "waiting" },
+      { state: { at: 20, name: "lost" } },
+      { state: { at: 20, name: "refused" } },
+      { state: { at: 20, name: "refused", reason: "x".repeat(300) } },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(false);
+    }
+  });
+
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";

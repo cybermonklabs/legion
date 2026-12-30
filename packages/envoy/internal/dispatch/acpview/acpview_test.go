@@ -57,7 +57,7 @@ var claudeTurn = []string{
 }
 
 const claudeShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: List the files.
 assistant
   reasoning: I should look.
@@ -82,7 +82,7 @@ var codexTurn = []string{
 }
 
 const codexShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: Run it.
 assistant
   reasoning: Plan.
@@ -107,7 +107,7 @@ var ompTurn = []string{
 }
 
 const ompShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: Read both.
 assistant
   reasoning: Two reads.
@@ -177,7 +177,7 @@ func TestAMessageDuringAReplyLeavesTheReplyWhole(t *testing.T) {
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
 assistant
   text: One two.
-user (message d2)
+user (message d2) (user ana@example.com)
   text: Be short.
 assistant (streaming)
   text: Yes.`)
@@ -192,15 +192,13 @@ func TestWhoWroteAMessage(t *testing.T) {
 		`{"sessionUpdate":"user_message_chunk","messageId":"x3","content":{"type":"text","text":"Typed."}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (message d0)
+user (message d0) (user ana@example.com)
   text: Loaded.
-user (event)
-  text: Legion:
+user (message x1) (system Legion)
   text: Do the task.
-user (from 7d1c)
-  text: Envoy message from 7d1c:
+user (message x2) (session 7d1c)
   text: Are you done?
-user
+user (system Unknown writer)
   text: Typed.`)
 }
 
@@ -373,7 +371,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
@@ -532,7 +530,7 @@ func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	replay := watch(t, source).replay()
 	newScreen(t).apply(replay.Frames).want(`
-user (message d2)
+user (message d2) (user ana@example.com)
   text: Next
 assistant
   text: Answer`)
@@ -551,12 +549,41 @@ func TestAMessageThatTheAgentRefused(t *testing.T) {
 		strings.Replace(fmt.Sprintf(refused, "odd"), `"d1"`, `"d2"`, 1),
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (message d1) (event)
-  text: Not sent, this agent has no plan mode:
+user (message d1) (user ana@example.com) (refused This agent has no plan mode.)
   text: /plan do this
-user (message d2) (event)
-  text: Not sent, odd:
+user (message d2) (user ana@example.com) (refused odd)
   text: /plan do this`)
+}
+
+func TestAMessageThatAStopLeftUnread(t *testing.T) {
+	l := startLauncher(t)
+	state := func(id, name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":%q}`, id, name)
+	}
+	l.say(programSession, turnStarted("t1"), person("d1", "First."), person("d2", "Second."), said("m1", "Hm."),
+		turnEnded("t1", "cancelled"), state("d1", "waiting"), state("d2", "dropped"), state("d9", "waiting"))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	page.want(`
+user (message d1) (user ana@example.com) (waiting)
+  text: First.
+user (message d2) (user ana@example.com) (dropped)
+  text: Second.
+assistant
+  text: Hm.`)
+
+	l.say(programSession, turnStarted("t2"), state("d1", "saved"), person("d2", "Second."), state("d2", "saved"))
+	want := `
+user (message d1) (user ana@example.com)
+  text: First.
+user (message d2) (user ana@example.com) (dropped)
+  text: Second.
+assistant
+  text: Hm.
+user (message d2) (user ana@example.com)
+  text: Second.`
+	v.waitFor("the messages went in", page, func() bool { return strings.TrimSpace(page.text()) == strings.TrimSpace(want) })
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 }
 
 func TestAToolResultInTheFormForAClientThatCanRewind(t *testing.T) {

@@ -7,6 +7,7 @@ import type {
   AgentConversationMessage,
   AgentConversationRead,
   AgentStreamCommand,
+  AgentStreamSendState,
   MessageDeliveryMode,
 } from "@legion/contracts";
 import {
@@ -48,6 +49,8 @@ import {
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
+  type UnreadSend,
+  unreadSends,
 } from "./conversation";
 import {
   type DispatchAuthor,
@@ -257,6 +260,7 @@ function borrowStreamIds(
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
+  unread: ReadonlyMap<string, UnreadSend>,
   stored: readonly AgentConversationMessage[],
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
@@ -277,6 +281,10 @@ function mergeTranscript(
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
   const carried = new Set<string>();
+  const unreadStates = new Map<string, AgentStreamSendState>();
+  for (const { dispatchMessageId, state } of unread.values()) {
+    unreadStates.set(dispatchMessageId, state);
+  }
   let staleAt: number | undefined;
   const now = dispatchNow() ?? Date.now();
 
@@ -304,6 +312,7 @@ function mergeTranscript(
           now,
           rowsSince,
           sessionId,
+          state: unreadStates.get(source.id),
           storedById,
           watched: slot !== undefined,
         })
@@ -403,7 +412,13 @@ function mergeTranscript(
     );
   }
 
+  function storedMessage(id: string): Message | undefined {
+    const slot = byMessage.get(id);
+    return storedById.get(id) ?? (slot?.kind === "posted" ? slot.message : undefined);
+  }
+
   const taken = new Set<string>();
+  const readIds = new Set([...turns.values()].map((turn) => turn.dispatchMessageId));
   for (const frame of stream) {
     const waiting = deferred.get(frame.id);
     if (waiting !== undefined) {
@@ -413,6 +428,15 @@ function mergeTranscript(
       }
       holders.set(frame.id, sendRowId(slot.rowKey));
       continue;
+    }
+    const waits = unread.get(frame.id)?.dispatchMessageId;
+    if (waits !== undefined) {
+      const source = storedMessage(waits);
+      if (source !== undefined) {
+        holders.set(frame.id, storedRowKey(source));
+        continue;
+      }
+      if (readIds.has(waits)) continue;
     }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);
@@ -424,9 +448,7 @@ function mergeTranscript(
     }
     carried.add(turn.dispatchMessageId);
     const slot = byMessage.get(turn.dispatchMessageId);
-    const source =
-      storedById.get(turn.dispatchMessageId) ??
-      (slot?.kind === "posted" ? slot.message : undefined);
+    const source = storedMessage(turn.dispatchMessageId);
     const match = source === undefined ? undefined : matchTurnBody(turn, source.body);
     if (source === undefined || match === undefined) {
       timeline.push(message);
@@ -596,10 +618,11 @@ export function AgentRuntimeThread({
   const { messages: streamedMessages, results } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
   const stream = useMemo(
-    () => toThreadMessages({ messages: streamedMessages, results }),
-    [results, streamedMessages]
+    () => toThreadMessages({ messages: streamedMessages, results }, viewer),
+    [results, streamedMessages, viewer]
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  const unread = useMemo(() => unreadSends({ messages: streamedMessages }), [streamedMessages]);
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -613,6 +636,7 @@ export function AgentRuntimeThread({
       mergeTranscript(
         stream,
         turns,
+        unread,
         storedRows,
         takes.positions,
         previous.current?.transcript.messages,
@@ -634,6 +658,7 @@ export function AgentRuntimeThread({
       stream,
       takes,
       turns,
+      unread,
       viewer,
       windowClock,
     ]

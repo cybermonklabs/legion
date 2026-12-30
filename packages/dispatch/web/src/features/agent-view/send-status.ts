@@ -1,3 +1,4 @@
+import type { AgentStreamSendState } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
@@ -24,8 +25,16 @@ export interface SendStatusContext {
   readonly now: number;
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
+  readonly state: AgentStreamSendState | undefined;
   readonly storedById: ReadonlyMap<string, Message>;
   readonly watched: boolean;
+}
+
+export function sendStateText(state: AgentStreamSendState): string {
+  if (state.name === "refused") return `Not sent. ${state.reason}`;
+  return state.name === "waiting"
+    ? "The agent reads this at its next turn."
+    : "A stop came before the agent read this. It goes in again with the agent's next turn.";
 }
 
 function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
@@ -58,10 +67,12 @@ function rowsReachBack(rowsSince: number | undefined, source: Message): boolean 
 
 export function sendStatusMarks(
   source: Message,
-  { listed, now, rowsSince, sessionId, storedById, watched }: SendStatusContext
+  { listed, now, rowsSince, sessionId, state, storedById, watched }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
-  if (latest === undefined || latest.withdrawn_at != null) return {};
+  if (latest?.withdrawn_at != null) return {};
+  if (state !== undefined) return { sendStatus: sendStateText(state) };
+  if (latest === undefined) return {};
   if (latest.accepted_as !== "user_turn") {
     const end = queuedLineEnd(source, sessionId);
     if (end === undefined || listed !== false || now >= end) return {};

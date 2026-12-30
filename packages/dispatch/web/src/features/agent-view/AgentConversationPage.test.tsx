@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import type {
   AgentConversationRead,
   AgentInterruptResponse,
+  AgentStreamAuthor,
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamPart,
@@ -3909,6 +3910,85 @@ const ARCHITECT = {
   kind: "session",
   origin: { session_title: "Architect" },
 } as const;
+
+test("each message names the writer that the stream names, and the viewer's own names nobody", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const written = (seq: number, text: string, author: AgentStreamAuthor) => {
+    const frame = userFrame(seq, at + seq, text);
+    return { ...frame, message: { ...frame.message, author } };
+  };
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      written(1, "Mine", { id: "Sami", kind: "user" }),
+      written(2, "Hers", { id: "ana", kind: "user" }),
+      written(3, "The agent's", { id: SESSION, kind: "session" }),
+      written(4, "The task", { id: "Legion", kind: "system" }),
+      written(5, "Somebody's", { id: "Unknown writer", kind: "system" }),
+    ],
+  });
+  await screen.findByText("Mine");
+  const rows = screen.getAllByTestId("agent-message-other");
+  await waitFor(() =>
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "anaHers",
+      "PlannerThe agent's",
+      "LegionThe task",
+      "Unknown writerSomebody's",
+    ])
+  );
+  expect(within(rows[1] as HTMLElement).getByRole("link")).toHaveAttribute(
+    "href",
+    expect.stringContaining(SESSION)
+  );
+  expect(screen.getByTestId("agent-message-user")).toHaveTextContent(/^Mine$/);
+});
+
+const WAITS = "The agent reads this at its next turn.";
+const GOES_AGAIN =
+  "A stop came before the agent read this. It goes in again with the agent's next turn.";
+const NO_PLAN_MODE = "Not sent. This agent has no plan mode.";
+
+const SEND_STATES = [
+  ["waiting", { name: "waiting" }, WAITS],
+  ["dropped by a stop", { name: "dropped" }, GOES_AGAIN],
+  ["refused", { name: "refused", reason: "This agent has no plan mode." }, NO_PLAN_MODE],
+] as const;
+
+test.each(SEND_STATES)(
+  "a message that is %s stands once with those words, stored or not, until a row says it went in",
+  async (_, state, words) => {
+    const at = Date.parse("2026-09-27T21:16:15Z");
+    const id = "unread-send";
+    const body = "Use the small model";
+    const sent = userFrame(1, at, body, id);
+    const unread = { ...sent, message: { ...sent.message, state: { at, ...state } } };
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [unread],
+    });
+    await screen.findByText(words);
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    await view.storeThread([sendRead(id, body, at, ACCEPTED_FIELDS)]);
+    await waitFor(() => expect(drawnTurns()).toEqual([`dispatch:${id}`]));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+
+    const later = userFrame(2, at + 9_000, body, id);
+    view.frame(later);
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    await view.storeThread([]);
+    await waitFor(() => expect(screen.getAllByText(body)).toHaveLength(1));
+    expect(screen.queryByText(words)).toBeNull();
+  }
+);
 
 const OTHER_AUTHORS = [
   ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
