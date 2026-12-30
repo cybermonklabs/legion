@@ -157,15 +157,14 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	front := newBrokerFront(t, broker.URL, transport)
 
 	boot := resolveWith(t, googleSignInEnvironment(map[string]string{
-		"DISPATCH_TEST_HOOKS":                       "1",
-		"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER":        "1",
-		"DISPATCH_SIGNIN_ISSUER":                    google.URL(),
 		"DISPATCH_AGENT_SECRETS_URL":                front.url,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "agent-secrets-account-token", broker.UIToken+"\n"),
 		"DISPATCH_OIDC_ISSUER":                      cluster.issuer.URL(),
 		"DISPATCH_OIDC_AUDIENCE":                    brokerAccountAudience,
 		"DISPATCH_ACCESS_ACCOUNTS":                  brokerAccountSubject,
 	}))
+	// Resolve production settings before directing this in-process router to the test issuer.
+	boot.SignInIssuer = google.URL()
 	boot.HoldTimingScale = options.holdTimingScale
 	database := storetest.Open(t)
 	if options.dispatchConnections != 0 {

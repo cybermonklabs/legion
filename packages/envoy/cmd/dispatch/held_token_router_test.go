@@ -67,10 +67,8 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 	}
 	t.Run("a domain sign-in", func(t *testing.T) {
 		pool := signInPool(t, "dispatch-client", "client-secret")
-		boot := resolveWith(t, map[string]string{
-			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": "1",
-			"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_GROUP": "", "DISPATCH_SIGNIN_DOMAIN": "example.com",
-		})
+		boot := resolveWith(t, googleSignInEnvironment(nil))
+		boot.SignInIssuer = pool.URL()
 		database := storetest.Open(t)
 		people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
 		entries := clocktest.New(time.Now())

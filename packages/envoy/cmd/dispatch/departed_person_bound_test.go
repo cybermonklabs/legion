@@ -242,9 +242,8 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 			) select confirmed_at + interval '1 hour' from changed where email = $2`, append(slices.Clone(ahead), ada.email), ada.email).Scan(&due)
 		lapsing <- boundLapse{at: due, err: err}
 	}}
-	boot := resolveWith(t, googleSignInEnvironment(map[string]string{
-		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": "1", "DISPATCH_SIGNIN_ISSUER": r.google.URL(),
-	}))
+	boot := resolveWith(t, googleSignInEnvironment(nil))
+	boot.SignInIssuer = r.google.URL()
 	boot.HoldTimingScale = scale
 	membership := &identity.Membership{
 		People: r.people, SignIn: signInFlow(boot), Rule: signInRule(boot), TimingScale: scale,
