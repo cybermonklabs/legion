@@ -99,6 +99,11 @@ func retirePendingFile(c Consumer, checkout string) string {
 	return filepath.Join(c.Root, "pending-index-deletions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
 }
 
+func retirementLogDigest(paths ...string) string {
+	sorted := slices.Sorted(slices.Values(paths))
+	return fmt.Sprintf("count=%d sha256=%x", len(paths), sha256.Sum256([]byte(strings.Join(sorted, "\x00")+"\x00")))
+}
+
 func assertLegacyIndex(t *testing.T, index string, exists bool) {
 	t.Helper()
 	for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -596,15 +601,18 @@ esac
 			if body, err := os.ReadFile(replacement); err != nil || string(body) != "different legacy database" {
 				t.Fatalf("replay did not preserve the replacement database: %q, %v\n%s", body, err, &log)
 			}
-			refusedPath := legacy
+			refused := retirementLogDigest(legacy)
+			if tc.copy {
+				refused = retirementLogDigest(legacy, parked)
+			}
 			if tc.opaque {
-				refusedPath = parked
+				refused = retirementLogDigest(parked)
 			}
 			if tc.checkoutOnly {
-				refusedPath = pending
+				refused = pending
 			}
-			if !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), refusedPath) {
-				t.Fatalf("replacement was not reported as UNKNOWN: %s", &log)
+			if !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), refused) {
+				t.Fatalf("replacement was not reported as UNKNOWN with %q: %s", refused, &log)
 			}
 			lifecycleExists(t, filepath.Join(legacy, retirementDirectoryToken), tc.copy)
 			lifecycleExists(t, pending, true)
@@ -747,8 +755,8 @@ func TestRetirementCompletesWitnessedSiblingWithoutDiscardingAnUnwitnessedTarget
 	if err != nil || !bytes.Equal(remaining["discovery"], record["discovery"]) || len(remaining["removals"]) != 0 {
 		t.Fatalf("replay did not retain only the unverified target: %+v, %v", remaining, err)
 	}
-	if !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), filepath.Base(unwitnessed)) {
-		t.Fatalf("unwitnessed target lacked an UNKNOWN diagnostic: %s", &log)
+	if want := retirementLogDigest(".codegraph"); !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), want) {
+		t.Fatalf("unwitnessed target lacked an UNKNOWN diagnostic with %q: %s", want, &log)
 	}
 
 	alias := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])

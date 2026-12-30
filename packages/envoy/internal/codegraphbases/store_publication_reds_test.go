@@ -218,7 +218,7 @@ func TestAtomicWriteNewParentBeforePublication(t *testing.T) {
 						} else {
 							want, err := os.Stat(dir)
 							if err != nil {
-								return err
+								return file.Sync()
 							}
 							observed, err := file.Stat()
 							if err != nil {
