@@ -103,8 +103,9 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ("[e.is_file() for e in os.scandir('links')]", {"link": ["links/one"], "dir": ["links"]}),
         (
             "at = os.open('sub', os.O_RDONLY); os.stat('one.txt', dir_fd=at)",
-            {"file": ["sub", "sub/one.txt"]},
+            {"link": ["sub"], "file": ["sub/one.txt"]},
         ),
+        ("os.listdir(os.open('sub', os.O_RDONLY))", {"link": ["sub"], "dir": ["sub"]}),
         ("open('/proc/self/cwd/data.txt').read()", {"file": ["data.txt"]}),
         (
             "import sqlite3; sqlite3.connect('data.txt')",
@@ -237,6 +238,16 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     assert said == (
         "C code that was loaded can have read files, and nobody hears it: libc.so.6, tables"
     )
+
+
+def test_ctypes_alone_is_no_c_code_of_the_load(root: pathlib.Path) -> None:
+    """Its import opens the process itself. Who does that then can call what is there."""
+    (root / "project.py").write_text("import ctypes\n")
+    assert load(root)[1] == []
+    (root / "project.py").write_text("import ctypes\nctypes.CDLL(None)\n")
+    assert load(root)[1] == [
+        "C code that was loaded can have read files, and nobody hears it: the C library"
+    ]
 
 
 def test_what_only_says_that_it_is_a_module_is_none_in_a_load_too(root: pathlib.Path) -> None:

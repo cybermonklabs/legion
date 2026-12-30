@@ -78,6 +78,10 @@ class Places:
             return path.startswith(self._below)
         return path.startswith(self._installed)
 
+    def installed_from_root(self) -> tuple[str, ...]:
+        """The root, and then what `is_installed` compares with, each with a slash at its end."""
+        return (self.root, *self._installed)
+
     def is_above(self, path: str) -> bool:
         """Whether the root lies in this directory."""
         whole_path = path.rstrip("/") + "/"
@@ -243,6 +247,10 @@ def _names(folder: str) -> frozenset[str]:
         return frozenset(posix.listdir(folder))
     except OSError:
         return frozenset()
+
+
+def folder_of(path: str) -> str:
+    return path.rpartition("/")[0] or "/"
 
 
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:
