@@ -166,7 +166,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if given.TaskForm() {
+	if given.TaskForm() || len(given.Tasks) == 0 && len(req.Cancellations) != 0 {
 		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
 		return
 	}

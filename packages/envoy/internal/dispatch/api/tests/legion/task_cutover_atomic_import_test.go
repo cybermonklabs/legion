@@ -616,6 +616,41 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 	}
 }
 
+func TestImportedPositionalPlanCannotCancelToEmpty(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work steps=\"implementer\"}\nBuild the parser.\n:::\n", "Retire the parser implementation.")
+	planID, importID := uuid.NewString(), uuid.NewString()
+	imported := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": doc, "version": 1,
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "type": "implementation", "text": "Build the parser.", "merges": false}},
+		},
+		"attempts": []any{},
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, imported), importID, planID, 1)
+	before := readTaskWorkflowOf(t, rig)
+	if before.Plan == nil || !before.Plan.TaskForm() || len(before.Plan.Tasks) != 1 || before.Plan.Tasks[0].Role != "implementer" {
+		t.Fatalf("the imported positional task must have a converted runtime role: %+v", before.Plan)
+	}
+	response := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+		"source": "owner", "plan_group": "owner", "generation": 1,
+		"artifact_id": doc, "version": 2, "tasks": []any{},
+		"cancellations": []map[string]string{{"task": "work", "reason": "Retire the parser implementation."}},
+	})
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+	if _, detail := testserver.RefusalOf(t, response); !strings.Contains(detail, "selected plan document") ||
+		!strings.Contains(detail, "task-form") {
+		t.Fatalf("the refusal must identify the positional document: %s", response.Body)
+	}
+	after := readTaskWorkflowOf(t, rig)
+	if !reflect.DeepEqual(before.Plan, after.Plan) || !reflect.DeepEqual(before.Tasks, after.Tasks) {
+		t.Fatalf("refusing the positional cancellation changed the plan or task: %+v", after)
+	}
+}
+
 func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue := rig.Issue.Key

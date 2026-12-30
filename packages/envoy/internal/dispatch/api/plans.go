@@ -41,7 +41,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder
-	var archives map[string]workflowstore.TaskArchive
+	var archives map[string]verifiedTaskArchive
 	var pullReads taskPullReads
 	var pullReadErr error
 	document := input.Document()
@@ -116,12 +116,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = s.verifyTaskArchives(ctx, input.Archives)
+		current, err := workflowstore.NewestPlan(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		current, err := workflowstore.NewestPlan(ctx, s.Deps.Store.Pool, key)
+		archives, err = s.verifyTaskArchives(ctx, key, current, input.Archives)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -159,6 +159,19 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+		}
+		if taskForm && len(input.Cancellations) != 0 {
+			if err := store.LockDeliveryEvidenceForAdmission(ctx, tx); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		} else if taskForm && !graphWrite {
+			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
+		if graphWrite {
 			current, err := workflowstore.NewestPlan(ctx, tx, key)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -168,11 +181,6 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			_ = current.TransferTaskSlotKeys(tasks, input.Transfers)
 			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		} else if taskForm {
-			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -245,6 +253,31 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	var reasons map[string]string
 	if taskForm {
+		ownerPlan := previous != nil && previous.Source == workflowstore.PlanSourceOwner ||
+			input.Source != nil && *input.Source == workflowstore.PlanSourceOwner
+		if len(tasks) == 0 && len(input.Cancellations) != 0 && ownerPlan {
+			if !previous.TaskForm() || len(previous.Tasks) == 0 || previous.Source != workflowstore.PlanSourceOwner ||
+				input.Source == nil || *input.Source != workflowstore.PlanSourceOwner || previous.ID != planID ||
+				previous.Document == nil || input.Generation == nil || previous.Generation != *input.Generation {
+				s.WriteHandlerError(w, r, core.ErrReportStale)
+				return
+			}
+			if previous.Document.ArtifactID != document.ArtifactID {
+				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+					"cancellation names document %s, and the selected plan uses %s", document.ArtifactID, previous.Document.ArtifactID))
+				return
+			}
+			if document.Version <= previous.Document.Version {
+				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+					"cancellation document %s version %d must be newer than the selected version %d",
+					document.ArtifactID, document.Version, previous.Document.Version))
+				return
+			}
+			if err := s.requireAuthoredCancellation(ctx, tx, key, previous); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -473,7 +506,7 @@ type planSelection struct {
 	taskForm       bool
 	graphWrite     bool
 	reasons        map[string]string
-	archives       map[string]workflowstore.TaskArchive
+	archives       map[string]verifiedTaskArchive
 	pullReads      taskPullReads
 }
 
@@ -613,6 +646,30 @@ func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanT
 		}
 	}
 	return compared
+}
+
+func (s *server) requireAuthoredCancellation(ctx context.Context, q core.Queryer, issue string, selected *workflowstore.Plan) error {
+	_, _, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, *selected.Document)
+	if err != nil {
+		return err
+	}
+	authored := make(map[string]bool, len(selected.Tasks))
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		for _, attribute := range block.Attributes {
+			if attribute.Name == "role" && attribute.Value != "" {
+				authored[block.ID] = true
+			}
+		}
+	}
+	for _, task := range selected.Tasks {
+		if !authored[task.ID] {
+			return core.Errorf(apicode.PlanInput, "task %s in the selected plan document must use task-form before cancellation", task.ID)
+		}
+	}
+	return nil
 }
 
 func (s *server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {

@@ -675,11 +675,11 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 		}
 		switch {
 		case tasks != nil:
-			var steps []PlanTask
+			var steps []storedPlanTask
 			if err := json.Unmarshal(tasks, &steps); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id.String, err)
 			}
-			node.tasks = append(node.tasks, tasksTuple{tasks: steps, at: at.Time})
+			node.tasks = append(node.tasks, tasksTuple{tasks: restorePlanTasks(steps), at: at.Time})
 		case version.Valid:
 			node.versions = append(node.versions, versionTuple{version: int(version.Int64), at: at.Time})
 		}

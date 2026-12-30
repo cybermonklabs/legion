@@ -1536,6 +1536,12 @@ An architect of a child that fails at the child's acceptance is started again at
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
 
+To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
+The new version can have no tasks, and the issue still owes its existing verification checks.
+Dispatch requires an archive for cancelled unmerged implementation.
+Use the workflow task key in `archives[].task`.
+An authorized move to `backlog` pauses the issue and keeps its plan tasks.
+
 ## Which role made a commit
 
 Two trailers in a commit's message name the session and the role that made the commit: `Omp-Session: <session id>` and `Legion-Role: <role>`.

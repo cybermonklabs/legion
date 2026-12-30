@@ -52,6 +52,23 @@ func (h TaskPullHead) Identified() bool {
 
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
+	return readTaskPullHead(ctx, q, `lower(h.repo) = $1 and h.number = $2`,
+		`lower(other.repo) = $1 and other.number = $2`, strings.ToLower(repository), number)
+}
+
+// ReadTaskPullHeadByID finds the newest observation of the original pull across repository names.
+func ReadTaskPullHeadByID(ctx context.Context, q store.Queryer, number int, repositoryID, pullID int64) (TaskPullHead, error) {
+	if repositoryID <= 0 || pullID <= 0 {
+		return TaskPullHead{}, nil
+	}
+	return readTaskPullHead(ctx, q, `h.number = $1 and h.pull_repository_id = $2 and h.pull_request_id = $3`,
+		`other.number = $1 and other.pull_repository_id = $2 and other.pull_request_id = $3
+		 and other.event_at is not distinct from h.event_at
+		 and (other.head_sha, other.state, other.base_ref) is distinct from (h.head_sha, h.state, h.base_ref)`,
+		number, repositoryID, pullID)
+}
+
+func readTaskPullHead(ctx context.Context, q store.Queryer, matchingPull, competingPull string, input ...any) (TaskPullHead, error) {
 	var current TaskPullHead
 	err := q.QueryRow(ctx, `
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
@@ -60,12 +77,12 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
 		       h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
-		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
+			         where `+competingPull+` and other.repo <> h.repo),
 		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
-		where lower(h.repo) = $1 and h.number = $2
+		where `+matchingPull+`
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
-		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
+		input...).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
 		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous,
 		&current.RepositoryID, &current.PullRequestID)
 	if errors.Is(err, pgx.ErrNoRows) {

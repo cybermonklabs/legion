@@ -47,6 +47,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"review-pass-merge-only":        composedReviewPassMergeOnly,
 		"review-pass-ci-ok":             composedReviewPassCIOK,
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
+		"cancel-last-task":              TestComposedCancelLastTaskLive,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

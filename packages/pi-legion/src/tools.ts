@@ -461,7 +461,7 @@ function toolSchema(pi: PiApi): unknown {
     version: z.number().optional(),
     cancellations: z
       .array(z.object({ task: z.string(), reason: z.string() }))
-      .describe("Give each cancelled task and its reason. Use only for task-form plans.")
+      .describe("Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks.")
       .optional(),
     transfers: z
       .array(z.object({ task: z.string(), binding: z.string() }))
@@ -472,7 +472,7 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
+        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the retained commit."
       )
       .optional(),
     step: z
@@ -788,9 +788,10 @@ export function createLegionTool(deps: {
         "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
         "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - In a task-form plan, record removed work's disposition. Use `{task, reason}` in `cancellations` for a cancellation. " +
+        "  - To cancel work in the selected task-form plan, remove the task from the next version. The new version can have no tasks. " +
+        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "Use `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
+        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task` so Dispatch can verify the tag reaches the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +

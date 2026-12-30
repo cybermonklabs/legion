@@ -1,11 +1,23 @@
 package store
 
-const pullRequestMergeTargets = `from pull_request_heads other
-	where lower(other.repo) = lower(h.repo) and other.number <> h.number
+const nextPullRequestMergeHead = `and other.number <> h.number
 		and other.base_ref = h.base_ref
 		and other.head_sha = h.merge_commit_sha and h.merge_commit_sha <> ''`
 
+const pullRequestMergeTargets = `from pull_request_heads other
+	where lower(other.repo) = lower(h.repo) ` + nextPullRequestMergeHead
+
 const PullRequestMergedThrough = `exists (select 1 ` + pullRequestMergeTargets + `)`
+
+const identifiedMergeTargets = `from pull_request_heads other
+	where other.pull_repository_id = h.pull_repository_id and other.pull_repository_id > 0
+		and other.pull_request_id > 0 and other.pull_request_id <> h.pull_request_id ` + nextPullRequestMergeHead
+
+// PullRequestMergedThroughByIdentity also treats an older name-only observation
+// as a possible intermediate until its identity is known.
+const PullRequestMergedThroughByIdentity = `(exists (select 1 ` + identifiedMergeTargets + `)
+	or exists (select 1 ` + pullRequestMergeTargets + `
+		and (coalesce(other.pull_repository_id, 0) = 0 or coalesce(other.pull_request_id, 0) = 0)))`
 
 const mergeTargetsStart = `(
 	with recursive merge_targets as (
@@ -42,11 +54,9 @@ const PullRequestMergeTargetJoin = `left join lateral ` + mergeTargetsStart + me
 const AttributedPullRequestMergeTargetJoin = `join lateral ` + mergeTargetsStart + `,
 			h.pull_repository_id, h.pull_request_id, h.attribution_complete` + mergeTargetsStep + `,
 				other.pull_repository_id, other.pull_request_id, other.attribution_complete
-			` + pullRequestMergeTargets + `
-				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
-				and other.pull_request_id <> h.pull_request_id` + mergeTargetsBound + `
+			` + identifiedMergeTargets + mergeTargetsBound + `
 	select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
-		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough + `
+		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThroughByIdentity + `
 			then h.merge_commit_sha else '' end as merge_commit_sha
 	from merge_targets h
 	where h.depth > 0

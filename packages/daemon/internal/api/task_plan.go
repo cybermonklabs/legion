@@ -51,9 +51,14 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		attempt = localPlanAttempt(*current, issue)
 	}
 	generation = max(generation, 1)
+	held := current.Plan
+	if len(tasks) == 0 && !canRegisterEmptyTaskPlan(current, given, generation) {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "An empty plan with cancellations must amend the selected task-form document."}}))
+		return
+	}
 	id := plan.PlanID(issue, generation)
 	group := "owner"
-	if held := current.Plan; held != nil && held.Generation == int64(generation) {
+	if held != nil && held.Generation == int64(generation) {
 		id = held.ID
 		group = held.Group
 	}
@@ -92,6 +97,24 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	}
 	registered.Added = &added
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
+}
+
+func canRegisterEmptyTaskPlan(current *dispatch.WorkflowSnapshot, given plan.Plan, generation uint64) bool {
+	held := current.Plan
+	if held == nil || held.Source != "owner" || held.Generation != int64(generation) || held.Version == nil {
+		return false
+	}
+	if given.Version < *held.Version {
+		return true
+	}
+	if held.ArtifactID == nil || *held.ArtifactID != given.ArtifactID {
+		return false
+	}
+	if len(held.Tasks) > 0 {
+		return !current.PositionalPlan()
+	}
+	return held.Tasks != nil && *held.Version == given.Version &&
+		slices.ContainsFunc(current.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Cancelled })
 }
 
 func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, bool) {
@@ -179,6 +202,16 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 				return
 			}
 			if version < given.Version {
+				if len(given.Tasks) == 0 && !current.PositionalPlan() && len(selected.Tasks) != 0 {
+					refusals := make([]plan.Refusal, 0, len(selected.Tasks))
+					for _, task := range selected.Tasks {
+						refusals = append(refusals, plan.Refusal{
+							Task: task.ID, Reason: "This version removes the task. Give its ID and reason in cancellations.",
+						})
+					}
+					s.writeRefusal(w, r, intake.PlanRefused(refusals))
+					return
+				}
 				prior, err := s.dispatch.PlanDocument(r.Context(), given.ArtifactID, version)
 				if err != nil {
 					s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
