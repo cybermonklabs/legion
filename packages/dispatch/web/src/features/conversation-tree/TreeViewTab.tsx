@@ -1,11 +1,56 @@
-import { type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
-import { assembleTree } from "./assemble";
+import { type AssembledTree, assembleTree } from "./assemble";
+import type { ConversationNode } from "./conversation-wire";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
-import { TreeView, type TreeViewName } from "./views/TreeView";
+import { TreeView, type TreeViewName, type TreeViewProps } from "./views/TreeView";
+
+const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
+
+function assembledOnce(nodes: readonly ConversationNode[]): AssembledTree {
+  const known = ASSEMBLED.get(nodes);
+  if (known !== undefined) return known;
+  const tree = assembleTree(nodes);
+  ASSEMBLED.set(nodes, tree);
+  return tree;
+}
+
+interface DrawnProps extends TreeViewProps {
+  readonly titles: ReadonlyMap<string, string>;
+  readonly visible: boolean;
+}
+
+function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
+  if (!after.visible) return true;
+  const names = Object.keys(after) as (keyof DrawnProps)[];
+  return names.every((name) => Object.is(before[name], after[name]));
+}
+
+const DrawnView = memo(function DrawnView({
+  hrefOf,
+  issueKey,
+  maySettle,
+  onOpen,
+  titles,
+  tree,
+  view,
+}: DrawnProps): ReactNode {
+  return (
+    <TreeTitlesProvider titles={titles}>
+      <TreeView
+        hrefOf={hrefOf}
+        issueKey={issueKey}
+        maySettle={maySettle}
+        onOpen={onOpen}
+        tree={tree}
+        view={view}
+      />
+    </TreeTitlesProvider>
+  );
+}, drawnAlready);
 
 export default function TreeViewTab({
   view,
@@ -23,8 +68,11 @@ export default function TreeViewTab({
   readonly hrefOf: (rowId: string) => string;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
-  const tree = useMemo(() => assembleTree(read.nodes), [read.nodes]);
-  const titles = useTreeTitles(issueKey, read.nodes);
+  const [held, setHeld] = useState(read.nodes);
+  if (visible && held !== read.nodes) setHeld(read.nodes);
+  const nodes = visible ? read.nodes : held;
+  const tree = assembledOnce(nodes);
+  const titles = useTreeTitles(issueKey, nodes);
   if (read.error !== null && read.nodes.length === 0) {
     return (
       <QueryError
@@ -37,15 +85,15 @@ export default function TreeViewTab({
   }
   if (read.first === undefined) return null;
   return (
-    <TreeTitlesProvider titles={titles}>
-      <TreeView
-        hrefOf={hrefOf}
-        issueKey={issueKey}
-        maySettle={!isClosed && read.first.may_settle === true}
-        onOpen={onOpen}
-        tree={tree}
-        view={view}
-      />
-    </TreeTitlesProvider>
+    <DrawnView
+      hrefOf={hrefOf}
+      issueKey={issueKey}
+      maySettle={!isClosed && read.first.may_settle === true}
+      onOpen={onOpen}
+      titles={titles}
+      tree={tree}
+      view={view}
+      visible={visible}
+    />
   );
 }
