@@ -388,6 +388,11 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 				}
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
+				if launch.authenticated && errors.Is(launch.err, stream.ErrNoModelTotals) {
+					key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
+					unavailable := record.LaunchRead{Totals: shimwire.Totals{Unavailable: true}, At: launch.at}
+					w.keepObservedTotals(ctx, key, unavailable, sup.dispatchProject, nil, true)
+				}
 				if finalsFollow(launch.err) {
 					key := record.LaunchKey{Claim: launch.token, Generation: generation}
 					if !pending[key] {

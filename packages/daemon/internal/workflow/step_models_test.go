@@ -341,7 +341,13 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: agent, Generation: 1},
 		Spans:  []record.CountSpan{{SetModel: modelA, Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, stale); err != nil {
+		records := record.NewStore()
+		other := record.LaunchKey{Claim: agent, Generation: 3}
+		unavailable := record.LaunchRead{Totals: shimwire.Totals{Unavailable: true}, At: time.Now()}
+		if err := records.KeepRead(t.Context(), tx, other, unavailable); err != nil {
+			return err
+		}
+		if err := records.KeepLateCount(t.Context(), tx, stale); err != nil {
 			return err
 		}
 		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)

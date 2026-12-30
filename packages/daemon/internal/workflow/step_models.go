@@ -231,8 +231,9 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.Step
 }
 
 type launchSpan struct {
-	setModel   string
-	start, end *shimwire.Totals
+	setModel              string
+	start, end            *shimwire.Totals
+	liveTotalsUnavailable bool
 }
 
 type spanRead struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -53,7 +55,17 @@ func TestAnEndedStepOnlyCountsAFinalThatCoversItsBoundary(t *testing.T) {
 	}
 }
 
+func TestAnEndedStepWithANonCountingWorkerDoesNotWarnAboutMissingFinalTotals(t *testing.T) {
+	t.Parallel()
+	checkAgentEndedStepModelCountsWithCapability(t, false, "", false, false)
+}
+
 func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer, legacy bool) {
+	t.Helper()
+	checkAgentEndedStepModelCountsWithCapability(t, true, finalRoute, lateAnswer, legacy)
+}
+
+func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool, finalRoute string, lateAnswer, legacy bool) {
 	t.Helper()
 	ctx := t.Context()
 	board := newHistoricalStepReader(t)
@@ -104,7 +116,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "model-count-fixture", ModelTotals: true})
+	peer := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "model-count-fixture", ModelTotals: modelTotals})
 	if got := testwait.Receive(t, "the planner's authenticated stream", listener.Events()); got != (stream.Hello{Claim: planner, Generation: 2}) {
 		t.Fatalf("worker registration = %#v", got)
 	}
@@ -112,10 +124,12 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	if !connected {
 		t.Fatal("the authenticated planner is not connected")
 	}
-	negotiation := peer.next().(shimwire.NegotiateProtocol)
-	peer.send(shimwire.Response{ID: negotiation.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-	if err := conn.(*stream.Conn).Negotiate(ctx); err != nil {
-		t.Fatal(err)
+	if modelTotals {
+		negotiation := peer.next().(shimwire.NegotiateProtocol)
+		peer.send(shimwire.Response{ID: negotiation.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		if err := conn.(*stream.Conn).Negotiate(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	walk := newTotalsWalk(t, nil)
 	walk.sup.ctx = ctx
@@ -125,6 +139,19 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	walk.w.pool, walk.w.records, walk.w.totalsClock = pool, records, supervise.RealClock{}
 	sampled := make(chan struct{}, 2)
 	walk.w.totalsRead = func([]claim.Token, workflow.FactReads) { sampled <- struct{}{} }
+	observeUnavailable := func(side string, wantAttempts int) {
+		t.Helper()
+		testwait.ReceiveWithin(t, 5*time.Second, "the "+side+" totals read", "the authenticated worker did not offer model totals", sampled)
+		attempts := linesOf(t, walk.logs, noTotalsLine)
+		if len(attempts) != wantAttempts {
+			t.Fatalf("the %s sampler logged %v, want %d unavailable totals reads", side, attempts, wantAttempts)
+		}
+		attempt := attempts[wantAttempts-1]
+		if attempt["claim"] != string(planner) || attempt["generation"] != float64(2) || attempt["reason"] != "the shim does not count" {
+			t.Fatalf("the %s sampler logged %v, want the non-counting claim %s on launch 2", side, attempt, planner)
+		}
+		t.Logf("The %s sampler logged %v for issue %s.", side, attempt, issue.Key)
+	}
 	discovering, discover := make(chan struct{}), make(chan struct{})
 	releaseDiscovery := sync.OnceFunc(func() { close(discover) })
 	defer releaseDiscovery()
@@ -156,7 +183,9 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 			t.Fatalf("expected an assistant response for %s from %s launch 2, got %#v", model, planner, event)
 		}
 	}
-	answer()
+	if modelTotals {
+		answer()
+	}
 	started := make(chan error, 1)
 	go func() {
 		result, err := intake.ApplyFact(ctx, pool, "test", "open-retained-plan", intake.ClaimReady{Issue: issue.Key, Role: claim.RolePlanner, Launch: 2},
@@ -166,9 +195,15 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 		}
 		started <- err
 	}()
-	baseline, ok := peer.next().(shimwire.ModelTotals)
-	if !ok {
-		t.Fatal("the authenticated worker did not get a start totals request")
+	var baseline shimwire.ModelTotals
+	if modelTotals {
+		var ok bool
+		baseline, ok = peer.next().(shimwire.ModelTotals)
+		if !ok {
+			t.Fatal("the authenticated worker did not get a start totals request")
+		}
+	} else {
+		observeUnavailable("start", 1)
 	}
 	if err := testwait.Receive(t, "the step start to commit without the start sample", started); err != nil {
 		t.Fatal(err)
@@ -187,22 +222,26 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 		return run
 	}
 	run := readRun()
-	if run.Mark != record.RunOpen || run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read != nil {
-		t.Fatalf("run before its start sample returned = %+v, want the open original run with unknown start totals on launch 2", run)
-	}
-	peer.send(shimwire.ModelTotalsResult{ID: baseline.ID, OK: true, Totals: &shimwire.Totals{Read: 2, SetModel: model,
-		Counts: []shimwire.ModelCount{{Model: model, Calls: 1}}}})
-	testwait.Receive(t, "the sampler to finish keeping the start observation", sampled)
-	run = readRun()
-	if run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read == nil || run.StartTotals.Read.Totals.Read != 2 {
-		t.Fatalf("run after its start sample = %+v, want exact start read 2 of launch 2; sampler log:\n%s", run.StartTotals, walk.logs.String())
+	if modelTotals {
+		if run.Mark != record.RunOpen || run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read != nil {
+			t.Fatalf("run before its start sample returned = %+v, want the open original run with unknown start totals on launch 2", run)
+		}
+		peer.send(shimwire.ModelTotalsResult{ID: baseline.ID, OK: true, Totals: &shimwire.Totals{Read: 2, SetModel: model,
+			Counts: []shimwire.ModelCount{{Model: model, Calls: 1}}}})
+		testwait.Receive(t, "the sampler to finish keeping the start observation", sampled)
+		run = readRun()
+		if run.StartTotals == nil || run.StartTotals.Generation != 2 || run.StartTotals.Read == nil || run.StartTotals.Read.Totals.Read != 2 {
+			t.Fatalf("run after its start sample = %+v, want exact start read 2 of launch 2; sampler log:\n%s", run.StartTotals, walk.logs.String())
+		}
+		answer()
+		answer()
+	} else if run.Mark != record.RunOpen || run.Kept.ID == "" || run.Claim != planner {
+		t.Fatalf("stored start = %+v, want the open step for %s on %s", run, planner, issue.Key)
 	}
 
-	answer()
-	answer()
 	client := typedPlanDispatchClient(t, board.cfg)
 	report := writeModelCountPlan(t, client, issue.Key, "ses-model-counts")
-	holdDiscovery = finalRoute != ""
+	holdDiscovery = !modelTotals || finalRoute != ""
 	ended := make(chan error, 1)
 	go func() {
 		result, err := complete(t, ctx, pool, "complete-retained-planning", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
@@ -213,7 +252,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 		ended <- err
 	}()
 	var ending shimwire.ModelTotals
-	if finalRoute == "" {
+	if !holdDiscovery {
 		var ok bool
 		ending, ok = peer.next().(shimwire.ModelTotals)
 		if !ok {
@@ -224,6 +263,16 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	}
 	if err := testwait.ReceiveWithin(t, 2*time.Second, "the planner's committed handoff", "the model sampler must be off the fact's critical path", ended); err != nil {
 		t.Fatal(err)
+	}
+	if !modelTotals {
+		releaseDiscovery()
+		observeUnavailable("end", 2)
+		if current, ok := listener.Conn(planner); !ok || current != conn {
+			t.Fatal("the planner's authenticated stream did not stay connected through the end read")
+		}
+		if completed := readRun(); completed.Ref != run.Ref || completed.Kept.ID != run.Kept.ID || completed.Mark != record.RunEnded {
+			t.Fatalf("stored completion = %+v, want the committed end of %s", completed, run.Kept.ID)
+		}
 	}
 	runner := &outbox{dispatch: client}
 	publish := func(row record.StepRecord) {
@@ -385,6 +434,75 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	unknown := read.find(step.Kind, step.Place, 1)
 	if err != nil || unknown.ID != run.Kept.ID || unknown.EndedAt == nil || unknown.Answers != nil {
 		t.Fatalf("published ended step before the sample = %+v, error %v, want %s with unknown answers", unknown, err, run.Kept.ID)
+	}
+	if !modelTotals {
+		readback, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var aged int64
+		err := store.TransactScoped(readback, pool, "sweep the planner's expired model count", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `update step_late_counts
+				set count = jsonb_set(count, '{keptAt}', to_jsonb(now() - make_interval(secs => $1)))
+				where project = $2 and issue = $3 and id = $4 and agent = $5`,
+				record.LateCountKept.Seconds()+1, issue.Project, issue.Key, run.Kept.ID, string(planner))
+			if err != nil {
+				return err
+			}
+			aged = tag.RowsAffected()
+			return engine.CountLateFinal(ctx, tx)
+		})
+		if err != nil {
+			t.Fatalf("age and sweep the late count of %s: %v", run.Kept.ID, err)
+		}
+		if aged != 1 {
+			t.Fatalf("aged %d pending counts of %s, want exactly one row for the expiry check", aged, run.Kept.ID)
+		}
+		t.Logf("Aged %d pending rows for issue %s, step %s and claim %s and committed the sweep.", aged, issue.Key, run.Kept.ID, planner)
+		var waiting bool
+		if err := pool.QueryRow(readback, `select exists (
+			select 1 from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4
+		)`, issue.Project, issue.Key, run.Kept.ID, string(planner)).Scan(&waiting); err != nil || waiting {
+			t.Fatalf("after the sweep, step %s still waiting = %t, error %v", run.Kept.ID, waiting, err)
+		}
+		settled := writes()
+		if len(settled) != 2 || settled[0].Answers != nil || settled[1].Answers != nil {
+			t.Fatalf("durable writes after the sweep = %+v, want only the start and end with unknown answers", settled)
+		}
+		read, err := board.readSteps()
+		got := read.find(step.Kind, step.Place, 1)
+		if err != nil || read.Issue != issue.Key || got.ID != run.Kept.ID || got.Agent != string(planner) ||
+			got.Generation != issue.Generation || got.StartedAt == nil || got.EndedAt == nil || got.Result != "passed" || got.Answers != nil {
+			t.Fatalf("published step after the sweep = %+v on %s, error %v, want the completed step %s on %s with unknown answers",
+				got, read.Issue, err, run.Kept.ID, issue.Key)
+		}
+		for _, warning := range linesOf(t, walk.logs, workflow.LateCountDroppedLine) {
+			if warning["issue"] == issue.Key && warning["step"] == got.ID && warning["agent"] == string(planner) {
+				t.Logf("The sweep logged %v for the non-counting worker.", warning)
+				t.Fatal("The late-final sweep warned about missing totals for an authenticated worker that does not count.")
+			}
+		}
+		expiry := 0
+		for line := range strings.SplitSeq(walk.logs.String(), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("decode the expiry diagnostic: %v", err)
+			}
+			if entry["issue"] != issue.Key || entry["step"] != got.ID || entry["agent"] != string(planner) || entry["bound"] == nil {
+				continue
+			}
+			awaited, _ := entry["awaited"].([]any)
+			if entry["level"] != "INFO" || entry["bound"] != float64(record.LateCountKept) ||
+				entry["reason"] != "model totals unavailable" || len(awaited) != 1 || awaited[0] != float64(2) {
+				t.Fatalf("the late count expired with %+v, want the unavailable launch 2 and its bound at info level", entry)
+			}
+			expiry++
+		}
+		if expiry != 1 {
+			t.Fatalf("the expiry of the unavailable launch has %d diagnostics, want one", expiry)
+		}
+		return
 	}
 	if finalRoute != "" {
 		settled := writes()

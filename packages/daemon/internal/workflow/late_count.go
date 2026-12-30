@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -83,6 +84,8 @@ const LateCountDroppedLine = "workflow: a step's late count is dropped, the fina
 
 const LateCountUncountableLine = "workflow: a step's late count is dropped, its kept totals cannot be counted, so its record does not know its calls"
 
+const lateCountUnavailableLine = "workflow: a step's late count is dropped after its launch reported that model totals are unavailable"
+
 func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project)
 	if err != nil {
@@ -103,22 +106,36 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 			if !written {
-				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
+				e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, count.Awaits, reason)
 			}
 			continue
 		}
-		e.logDroppedCount(ctx, count, LateCountDroppedLine, missing, "final totals missing")
+		var unavailable []record.AwaitedEnd
+		unexplained := missing[:0]
+		for _, awaited := range missing {
+			if spans[awaited.Span].liveTotalsUnavailable {
+				unavailable = append(unavailable, awaited)
+			} else {
+				unexplained = append(unexplained, awaited)
+			}
+		}
+		if len(unavailable) != 0 {
+			e.logDroppedCount(ctx, count, slog.LevelInfo, lateCountUnavailableLine, unavailable, "model totals unavailable")
+		}
+		if len(unexplained) != 0 {
+			e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountDroppedLine, unexplained, "final totals missing")
+		}
 	}
 	return nil
 }
 
-func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, message string, ends []record.AwaitedEnd, reason string) {
+func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, level slog.Level, message string, ends []record.AwaitedEnd, reason string) {
 	awaited := make([]uint64, 0, len(ends))
 	for _, end := range ends {
 		awaited = append(awaited, end.Generation)
 	}
 	pg.OnCommit(ctx, func() {
-		e.log.Warn(message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
+		e.log.Log(ctx, level, message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
 			"awaited", awaited, "bound", record.LateCountKept, "reason", reason)
 	})
 }
@@ -156,6 +173,7 @@ func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *recor
 		final := true
 		if launch != nil {
 			read = launch.Final
+			span.liveTotalsUnavailable = launch.Newest != nil && launch.Newest.Totals.Unavailable
 		}
 		if readPending && count.EndRead != nil {
 			read, final = count.EndRead, false
@@ -322,7 +340,7 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 		return err
 	}
 	if !written {
-		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits, reason)
+		e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, count.Awaits, reason)
 	}
 	return nil
 }
