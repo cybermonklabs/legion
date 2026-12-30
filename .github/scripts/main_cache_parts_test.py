@@ -39,17 +39,28 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/internal/dispatch/telemetry': 'server',
+            'packages/envoy/internal/dispatch/telemetry/reader': 'server',
+            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/envoy/loadtest': 'scenarios',
+            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
             'packages/envoy/cmd/dispatch-seed': 'programs',
             'packages/envoy/infra/gcp': 'infra',
             'tools/moves/cmd/legion-carry': 'infra',
             'packages/pi-legion': 'clients',
+            'packages/design': 'layout',
+            'packages/envoy-client': 'layout',
+            'packages/proof-editor': 'layout',
             'packages/dispatch': 'web',
             'bazel/tools': 'rest',
         }
         for package, group in packages.items():
-            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
@@ -392,7 +403,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
         exits = dict(BAZEL_TEST_EXIT=str(test_exit), BAZEL_BUILD_EXIT=str(build_exit), BAZEL_TEST_BUILD_EXIT=str(test_build_exit), GITHUB_EVENT_NAME=event)
         if event is None:
             del exits["GITHUB_EVENT_NAME"]
-        machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **JOBS["main-cache"]["env"])
+        settings = {key: value.replace("${{ matrix.part }}", part) for key, value in JOBS["main-cache"]["env"].items()}
+        machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **settings)
+        machine["GITHUB_JOB"] = "main-cache"
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
@@ -401,13 +414,22 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(taken.returncode, 0, taken.stderr)
         self.assertEqual(machine["LEGION_BASE_SHA"], self.commits[0])
         self.assertEqual(self.git(self.tree, "rev-parse", "refs/remotes/origin/main^"), self.commits[0])
-        return self.step("main-cache", "Build and test", machine).returncode
+        return self.step("main-cache", "Build and test", machine).returncode, machine
 
     def test_the_parts_build_and_test_each_selected_target_once(self):
         selection, parts = self.select("//...")
         self.assertGreater(len(parts), 1)
+        upload = JOBS["main-cache"]["steps"][-1]["with"]["name"]
         for part in parts:
-            self.assertEqual(self.build(selection, part), 0)
+            with self.subTest(part=part):
+                self.assertEqual(upload.replace("${{ matrix.part }}", part), f"bazel-bep-{part}")
+                status, machine = self.build(selection, part)
+                self.assertEqual(status, 0)
+                ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                for file in ("ci-failed-targets-build.json", "ci-failed-targets.json"):
+                    report = json.loads(Path(machine["RUNNER_TEMP"], "bazel-bep", file).read_text())
+                    self.assertEqual(report["run_id"], f"owner/repository/1/1/main-cache-{part}")
         for command in ("build", "test"):
             seen = [label for file in self.saw.glob(f"*.{command}") for label in file.read_text().split()]
             self.assertEqual(sorted(seen), ["//:all", "//lint:all", "//packages/daemon:all"])
@@ -417,7 +439,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(parts, ["rest"])
         for test_exit, want in ((4, 0), (0, 0), (3, 3)):
             with self.subTest(test_exit=test_exit):
-                self.assertEqual(self.build(selection, "rest", test_exit), want)
+                status, _ = self.build(selection, "rest", test_exit)
+                self.assertEqual(status, want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
 
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
@@ -490,6 +513,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 saved = self.saw / "saved-before-build.json"
                 if event == "pull_request" and tests[0] == "exited":
                     record = json.loads(saved.read_text())
+                    self.assertEqual(record["run_id"], "owner/repository/1/1/main-cache-rest")
                     self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", *tests))
                 saved.unlink(missing_ok=True)
 

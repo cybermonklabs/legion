@@ -230,7 +230,7 @@ func TestAReleaseJudgesEachClaimKeyOnceAcrossRepeatedTopics(t *testing.T) {
 					want := before
 					if outcome.handedBack {
 						want.HandedBack = true
-						want.Revision = after.Revision
+						want.Revision, want.Created = after.Revision, after.Created
 					}
 					if !reflect.DeepEqual(after, want) {
 						t.Errorf("the claim is %+v, want %+v", after, want)

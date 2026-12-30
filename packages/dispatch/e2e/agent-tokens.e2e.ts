@@ -8,6 +8,7 @@ import {
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_TOKEN_SCOPES,
   type DispatchTokenScope,
+  IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts";
 
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
@@ -1399,6 +1400,80 @@ async function tapLabelAwayFromMark(
       (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
     );
 }
+
+// SLOW(>=2s): three tokens minted behind a mint whose answer is lost, then two readings of the list.
+test("on a touch screen 1366 px wide, a touch near one button of the tokens a lost mint may have made never reaches the button or the date beside it", async ({
+  browser,
+}) => {
+  const label = "Lost planner";
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1366 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/me/agent-tokens", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      for (let made = 0; made < 3; made += 1) await mintAsAlice({ name: label });
+      return route.fulfill({
+        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the key's write was made" },
+        status: 409,
+      });
+    });
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const dialog = await openNewToken(page);
+    await dialog.getByLabel("Label", { exact: true }).fill(label);
+    await dialog.getByRole("button", { name: "Create token" }).click();
+    const offers = page.getByRole("button", { name: /^Revoke the one created/ });
+    await expect(offers).toHaveCount(3);
+
+    const list = page.getByRole("list").filter({ has: offers });
+    const read = () =>
+      list.evaluate((drawn) => {
+        drawn.scrollIntoView({ block: "center" });
+        const rows = [...drawn.querySelectorAll("li")].map((row) => {
+          const button = row.querySelector("button");
+          const date = row.querySelector("span");
+          if (button === null || date === null) throw new Error("a row needs a button and a date");
+          return { button, date };
+        });
+        const buttons = rows.map(({ button }) => button);
+        const touched = (x: number, y: number) => {
+          const hit = document.elementFromPoint(x, y);
+          const at = buttons.findIndex((button) => button.contains(hit));
+          return at === -1 ? "no button" : `button ${at + 1}`;
+        };
+        return rows.map(({ button, date }) => {
+          const face = button.getBoundingClientRect();
+          const line = date.getBoundingClientRect();
+          const x = face.left + face.width / 2;
+          const middle = face.top + face.height / 2;
+          return {
+            above: touched(x, middle - 21),
+            below: touched(x, middle + 21),
+            date: touched(line.left + line.width / 2, line.top + 1),
+            dateIsUnder: line.top >= face.bottom,
+          };
+        });
+      });
+    const own = (dateIsUnder: boolean) =>
+      [1, 2, 3].map((at) => ({
+        above: `button ${at}`,
+        below: `button ${at}`,
+        date: "no button",
+        dateIsUnder,
+      }));
+    expect(await read(), "21 px above and below each button's middle").toEqual(own(false));
+    await list.evaluate((drawn) => {
+      drawn.style.width = "200px";
+    });
+    expect(await read(), "the same with each date under its button").toEqual(own(true));
+  } finally {
+    await context.close();
+  }
+});
 
 test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
   page,

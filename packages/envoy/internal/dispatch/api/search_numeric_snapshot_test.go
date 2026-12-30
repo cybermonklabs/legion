@@ -106,7 +106,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		safeHorizon(t, served)
 		world.cut = databaseCut(t, database)
 		fillTextVersionsPast(t, database, world.cut)
-		versions, err := database.TextVersionsAt(t.Context(), world.cut.Time())
+		versions, err := database.TextVersionsAt(t.Context(), world.cut.Time(), store.RoleStatementTimeout)
 		if err != nil {
 			t.Fatalf("read the numeric fixture's keyword versions at %s: %v", world.cut, err)
 		}
