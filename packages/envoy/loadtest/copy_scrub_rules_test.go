@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestACopyGoesOnOnlyWithTheScrubThatWroteIt stops a copy between two tables of its scrub, stops one
@@ -41,7 +42,7 @@ func TestACopyGoesOnOnlyWithTheScrubThatWroteIt(t *testing.T) {
 				name, says, record string
 				change             func(*copyOptions)
 			}{
-				{name: "another private project", says: "other -private-projects", change: func(o *copyOptions) { o.PrivateProjects = []string{"PRVB", "PRVA"} }},
+				{name: "another private project", says: "other -private-projects; names that a scrub replaced cannot be classified again, and the same dump still calls the project public: delete this copy", change: func(o *copyOptions) { o.PrivateProjects = []string{"PRVB", "PRVA"} }},
 				{name: "another seed", says: "other -scrub-seed", change: func(o *copyOptions) { o.ScrubSeed = 7 }},
 				{name: "no record of its rules", says: "does not say which privacy rules", record: `delete from public.loadtest_copy_progress where step = 'scrub-rules'`},
 				{name: "the rules of another build", says: "other privacy rules", record: `update public.loadtest_copy_progress set record = record || '{"rules":"another"}' where step = 'scrub-rules'`},
@@ -80,6 +81,31 @@ func TestACopyGoesOnOnlyWithTheScrubThatWroteIt(t *testing.T) {
 				t.Errorf("-check-complete with no word of the private projects: %v", err)
 			}
 		})
+	}
+}
+
+// TestACopyIsCompleteAfterALaterBuildMigratedIt rolls a finished copy of a dump that Dispatch's image
+// migrated to a later build. Its own record says how it was made, so -check-complete needs no
+// -image-migrated, which takes only the migrations of the builds that a dump may come from.
+func TestACopyIsCompleteAfterALaterBuildMigratedIt(t *testing.T) {
+	t.Parallel()
+	c := openScrubRulesCopy(t)
+	if err := c.run(copyOptions{CopyID: "rolled", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	c.exec(`update public.loadtest_copy_progress set record = record || '{"image_migrated": true}' where step = $1`, copyStepCensus)
+	check := copyOptions{CopyID: "rolled", CheckComplete: true}
+	if err := c.run(check); err == nil || !strings.Contains(err.Error(), copyStepSearchFill) {
+		t.Errorf("-check-complete of a copy whose record says -image-migrated ended with %v, want its search fill asked for", err)
+	}
+	c.exec(`update public.loadtest_copy_progress set step = $1 where step = $2`, copyStepSearchFill, copyStepSearch)
+	c.exec(`insert into schema_migrations (version, name, checksum) select max(version) + 1, 'a later build', 'later' from schema_migrations`)
+	if err := c.run(check); err != nil {
+		t.Errorf("-check-complete of a copy that a later build migrated ended with %v", err)
+	}
+	check.ImageMigrated, check.AfterCopyFills = true, []string{"search_items"}
+	if err := c.run(check); err == nil || !strings.Contains(err.Error(), "migration ledger differs") {
+		t.Errorf("-check-complete -image-migrated of that copy ended with %v, want its migrations refused", err)
 	}
 }
 

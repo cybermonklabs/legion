@@ -50,6 +50,13 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"no list of the public projects", func(c *testCampaign) { c.start = dropFlags(c.start, "-public-projects") }, "-public-projects is required"},
+		{"a list of the public projects over 24 hours old", func(c *testCampaign) {
+			c.public = nil
+			if err := writeIndentedJSON(argAfter(c.start, "-public-projects"), publicProjects{ReadAt: c.clock.at.Add(-24*time.Hour - time.Second), Keys: testCopyProjects}); err != nil {
+				t.Fatal(err)
+			}
+		}, "not within the 24 hours before"},
 		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
 		{"no value of the version pass", func(c *testCampaign) { c.start = dropFlags(c.start, "-version-pass") }, "-version-pass is required"},
 		{"a version pass neither on nor off", func(c *testCampaign) { c.start = append(c.start, "-version-pass", "yes") }, "-version-pass \"yes\""},
@@ -488,7 +495,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
 	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
 	c.st.Config.PrewarmAt = campaignDuration(5 * time.Minute)
-	c.st.Config.PrepareArgs = []string{"--multiple", "10", "--private-projects", "ACME,BETA"}
+	c.st.Config.PrepareArgs, c.st.Config.PublicProjects = []string{"--multiple", "10", "--private-projects", "none"}, "inputs/public-projects.json"
 	c.st.Checks = &campaignChecks{BaseImage: "example.invalid/envoy@sha256:bb"}
 	ready := testCampaignSnapshot.Add(time.Hour)
 	d := &campaignDump{Index: 1, Copies: []*campaignCopy{
@@ -531,8 +538,8 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.shape, err)
 		}
-		if got := argAfter(args, "--private-projects"); got != "ACME,BETA" {
-			t.Errorf("%s's run holds its copy to the private projects %q, want -prepare-args' ACME,BETA, which its copy was scrubbed with", tc.shape, got)
+		if private, public := argAfter(args, "--private-projects"), argAfter(args, "--public-projects"); private != "none" || public != c.st.Config.PublicProjects {
+			t.Errorf("%s's run takes --private-projects %q and --public-projects %q, want none and the campaign's reading", tc.shape, private, public)
 		}
 		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
 			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)
