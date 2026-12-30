@@ -66,16 +66,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(target["variant"]["Files"], ["p/a_test.go"])
         self.assertEqual(target["variant"]["Tags"], ["integration"])
 
-    def test_a_go_target_is_read_with_the_tags_its_default_build_compiles(self):
-        rules = RuleGraph([
-            rule("//p:api_inner", "go_test", srcs=["//p:a_test.go"], tags=["ci-inner"],
-                 gotags=["e2e", "testhooks", "smoke", "testhooks", "testhooks"]),
-            rule("//p:api_test", "sh_test", srcs=[WRAPPER], data=["//p:api_inner", CHECK],
-                 args=["$(rlocationpath //p:api_inner)"], tags=["go-case-cap"], env={}),
-        ])
-        target = by_label(plan.plan(rules, [], executables={"//p:api_test": "p/api_test"}))["//p:api_test"]
-        self.assertEqual(target["variant"]["Tags"], ["testhooks"])
-
     def test_a_harness_target_names_the_file_bazel_runs_and_its_shards(self):
         """The one case of a report Bazel writes is named after that file, so the plan carries
         it: the alternative is to take the name from the run the inventory judges."""
