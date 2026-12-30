@@ -793,3 +793,54 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 		})
 	}
 }
+
+// At the containment cut the mark store sits in STORE, apart from CLIENTS, which holds no JetStream.
+// Dispatch and a listener, each a CLIENTS user under its rendered grant, read it through CLIENTS' two
+// imports: the stream's info, about that stream, and the stored-message get of a mark, which brings
+// the mark, each answered once with no JetStream API error. The host, a CLIENTS user whose grant holds
+// no read of the store, draws the server's permissions violation on each of the two reads.
+func TestDispatchAndTheListenerReadTheMarkStoreAtContainment(t *testing.T) {
+	t.Parallel()
+	stream := kvStream(native.MarksBucket)
+	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_session_marks", "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
+	l := natsLayout(t, natslayout.StepContainment)
+	sides, added := storeSides(t, l, stream)
+	require.Equal(t, natslayout.StoreAccount, sides[stream].account, "the containment cut's holder of %s", stream)
+	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
+	side := static(t, r.s.url, sides[stream].name, sides[stream].seed)
+	createIn(t, side.Conn, stream, "$KV."+native.MarksBucket+".>")
+	key := "$KV." + native.MarksBucket + ".mark.owner-a.ses_a"
+	seq := storeOn(t, side.Conn, key, "marked")
+
+	for _, name := range []string{rigDispatch, rigListener} {
+		t.Run(name, func(t *testing.T) {
+			c := static(t, r.s.url, name, r.hub.seeds[name])
+			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, c.Conn))
+			info := answered(t, c.Conn, reads[0], nil)
+			require.Len(t, info, 1, "%s's read of %s's info", name, stream)
+			require.Nil(t, apiErrorOf(info[0]), "%s's read of %s's info: %s", name, stream, info[0].Data)
+			require.Equal(t, stream, streamInfoName(t, info[0].Data))
+			got := answered(t, c.Conn, reads[1], []byte(`{"last_by_subj":"`+key+`"}`))
+			require.Len(t, got, 1, "%s's stored-message get of %s", name, key)
+			require.Nil(t, apiErrorOf(got[0]), "%s's stored-message get of %s: %s", name, key, got[0].Data)
+			var answer struct {
+				Message struct {
+					Subject string `json:"subject"`
+					Seq     uint64 `json:"seq"`
+					Data    []byte `json:"data"`
+				} `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal(got[0].Data, &answer))
+			require.Equal(t, key, answer.Message.Subject)
+			require.Equal(t, seq, answer.Message.Seq)
+			require.Equal(t, "marked", string(answer.Message.Data))
+		})
+	}
+	t.Run(rigHost, func(t *testing.T) {
+		c := static(t, r.s.url, rigHost, r.hub.seeds[rigHost])
+		require.Equal(t, natslayout.ClientsAccount, r.s.account(t, c.Conn))
+		for _, read := range reads {
+			requireRefusedPublish(t, c, read, natsgo.NewInbox(), nil)
+		}
+	})
+}

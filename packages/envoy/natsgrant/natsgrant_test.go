@@ -66,15 +66,15 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// Dispatch and the four listener grants read the session-marks bucket with exactly SessionMarkReads:
-// each read is allowed, a read of one mark is allowed, a put of a mark and a delete of the stream's
-// message are refused, and no other entry of theirs names the bucket. No other grant names it.
+// Dispatch and the four listener grants read the session-marks bucket with exactly SessionMarkReads,
+// the two reads of markstore.Store: each read is allowed, and every other form is refused by name, a
+// put of a mark, a delete of the stream's message, a purge, a consumer call and a direct get, with a
+// key or without. No other entry of theirs names the bucket, and no other grant names it.
 func TestDispatchAndTheListenersReadTheMarksBucketAlone(t *testing.T) {
 	const stream, keys = "KV_envoy_session_marks", "$KV.envoy_session_marks."
 	want := []string{
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 		"$JS.API.STREAM.INFO.KV_envoy_session_marks",
-		"$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 	}
 	require.Equal(t, want, natsgrant.SessionMarkReads())
 	namesBucket := func(grant natsgrant.Permissions) []string {
@@ -93,13 +93,24 @@ func TestDispatchAndTheListenersReadTheMarksBucketAlone(t *testing.T) {
 		"WebhookListener":     natsgrant.WebhookListener("m"),
 		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
 	}
+	refused := []string{
+		keys + "mark.ses_a",
+		"$JS.API.STREAM.MSG.DELETE." + stream,
+		"$JS.API.STREAM.PURGE." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream + ".reader",
+		"$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".reader",
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".reader",
+		"$JS.API.DIRECT.GET." + stream,
+		"$JS.API.DIRECT.GET." + stream + "." + keys + "mark.ses_a",
+	}
 	for name, grant := range readers {
 		require.Equal(t, want, namesBucket(grant), "%s's entries that name the marks bucket", name)
-		for _, read := range append(slices.Clone(want), "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.ses_a") {
+		for _, read := range want {
 			require.True(t, allowsSomeOf(grant, read), "%s does not allow %s", name, read)
 		}
-		for _, write := range []string{keys + "mark.ses_a", "$JS.API.STREAM.MSG.DELETE." + stream} {
-			require.False(t, allowsSomeOf(grant, write), "%s allows the write %s", name, write)
+		for _, form := range refused {
+			require.False(t, allowsSomeOf(grant, form), "%s allows %s", name, form)
 		}
 	}
 	// The grants that must never read the marks bucket: a session's, the daemon's, a host's and an

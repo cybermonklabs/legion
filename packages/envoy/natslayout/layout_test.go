@@ -1438,17 +1438,66 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
-func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+// The mark store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from JETSTREAM
+// carries the readers' reads of it, and in STORE at the containment cut, where CLIENTS imports from
+// STORE exactly the two reads of Dispatch and the listeners (natsgrant.SessionMarkReads), each
+// same-name, the stream's info and its stored-message get, whose exports answer once, as the control
+// store's do. No other form crosses into CLIENTS: a write of a mark, a delete or purge, a consumer
+// call, a direct get with a key or without, a flow control or an acknowledgement. Nothing of
+// envoy_session_ends, which left the layout, crosses at all. The reads are written here as literals.
+func TestTheMarkStoreCrossesIntoCLIENTSAsItsTwoReadsAloneAtContainment(t *testing.T) {
 	t.Parallel()
 	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
+	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_session_marks", "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
 	first := declared(t, StepFirstHold, Inputs{})
 	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
 	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
 		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 	}
-	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
-	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
+
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "STORE", holderOf(contained, stream), "the containment cut's holder of %s", stream)
+	clients := mustAccount(t, contained, "CLIENTS")
+	for _, read := range reads {
+		k := slices.IndexFunc(clients.ServiceImports, func(i ServiceImport) bool { return i.Subject == read })
+		require.GreaterOrEqual(t, k, 0, "CLIENTS imports no %s at containment", read)
+		require.Equal(t, ServiceImport{Subject: read, From: "STORE"}, clients.ServiceImports[k], "CLIENTS' import of %s", read)
+	}
+	services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
+	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, services, "CLIENTS' imports of %s's calls", stream)
 	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
+	store := mustAccount(t, contained, "STORE")
+	for _, read := range reads {
+		k := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read })
+		require.GreaterOrEqual(t, k, 0, "STORE exports no %s", read)
+		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
+		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
+	}
+	crosses := func(form string) bool {
+		return slices.ContainsFunc(clients.ServiceImports, func(i ServiceImport) bool {
+			return natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form)
+		}) || slices.ContainsFunc(clients.StreamImports, func(i StreamImport) bool {
+			return natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form)
+		})
+	}
+	for _, form := range []string{
+		"$KV." + bucket + ".mark.ses_a",
+		"$JS.API.STREAM.MSG.DELETE." + stream,
+		"$JS.API.STREAM.PURGE." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream,
+		"$JS.API.CONSUMER.CREATE." + stream + ".reader",
+		"$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".reader",
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".reader",
+		"$JS.API.DIRECT.GET." + stream,
+		"$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".mark.ses_a",
+		"$JS.FC." + stream + ".reader",
+		"$JS.ACK." + stream + ".reader",
+	} {
+		require.False(t, crosses(form), "CLIENTS imports %s at containment", form)
+	}
+	ends, endStreams := importsReaching(t, contained, "CLIENTS", "KV_envoy_session_ends", "$KV.envoy_session_ends.>")
+	require.Empty(t, ends, "CLIENTS' service imports that reach KV_envoy_session_ends")
+	require.Empty(t, endStreams, "CLIENTS' stream imports that reach KV_envoy_session_ends")
 }
 
 func storeCalls(stream string) []string {

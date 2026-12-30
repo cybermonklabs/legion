@@ -489,17 +489,12 @@ func DispatchControlReads() []string {
 	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
 }
 
-// SessionMarkReads are the three reads of the session-marks bucket (native.MarksBucket) that
-// Dispatch and the four listener grants hold, and no other grant: the stored-message get, which the
-// stream's leader answers; the stream's info, which proves that no message really means none; and
-// the direct get of a mark.<sid> record, for display. None of them writes, deletes or purges.
+// SessionMarkReads are the reads of the session-marks bucket (native.MarksBucket) that Dispatch and
+// the four listener grants hold, and no other grant: the two that markstore.Store makes, the
+// stream's info and its stored-message get, which the stream's leader answers (KVRead). None of
+// them writes, deletes, purges or makes a consumer, and no reader of theirs makes a direct get.
 func SessionMarkReads() []string {
-	stream := kvStream + native.MarksBucket
-	return []string{
-		jsAPI + "STREAM.MSG.GET." + stream,
-		jsAPI + "STREAM.INFO." + stream,
-		jsAPI + "DIRECT.GET." + stream + "." + kvSubjects + native.MarksBucket + "." + native.MarkKindMark + ".>",
-	}
+	return KVRead(native.MarksBucket)
 }
 
 func DispatchReservedDurables() []string {

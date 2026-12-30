@@ -146,9 +146,8 @@ var selectionBucketPublish = []string{
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
 var sessionMarkReads = []string{
-	"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 	"$JS.API.STREAM.INFO.KV_envoy_session_marks",
-	"$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 }
 
 var consumerRepairsPublish = []string{
