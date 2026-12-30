@@ -40,7 +40,6 @@ var copyMovedTimes = []copyStoredTime{
 	{Table: "legion_observations", Column: "value", By: "field", Is: []string{legion.FieldWaitingOn}, Paths: []string{"since", "answeredAt"}, Why: "the metrics cut a wait at answeredAt among spans of observed_at (legion/metrics/segments.go)"},
 	{Table: "pull_request_window_facts", Column: "github_readiness", Paths: []string{"rules.policy_at", "read_at"}, Why: "readiness is current only where policy_at equals the newest merge_window_readiness_policy_fences.recorded_at and read_at is after github_readiness_invalidated_at (workflowstore/task_pull_evidence.go, delivery/window_github_readiness_repair.go)"},
 	{Table: "workflow_task_github_readiness_owed", Column: "basis", Paths: []string{"14", "16"}, Why: "the readiness's policy_at and the newest policy's recorded_at, by their text: the next write of the readiness owes its issue an event where either differs (the function owe_workflow_task_readiness)"},
-	{Table: "merge_window_passes", Column: "missing_facts", Paths: []string{"judged_at", "since.*"}, Why: "how long a fact has been missing is counted from since to a later pass (mergewindow/decisions.go)"},
 	{Table: "merge_bot_merges", Column: "layers", Paths: []string{"*.landed_at"}, Why: "a day's journal takes a merge by this time or by its columns' (mergebot/mergebotstore/landing.go)"},
 	{Table: "merge_bot_merges", Column: "failure_plan", Paths: []string{"attempted_at"}, Why: "a failure check is posted again a set time after it (mergebot/landing.go)"},
 }
