@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: core.CallerRule{Kind: core.CallerNoticeDaemonForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
 		Sight: core.SightPathForAPI,
 		Description: "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. " +

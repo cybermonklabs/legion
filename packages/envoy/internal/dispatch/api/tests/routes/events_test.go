@@ -210,7 +210,7 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	if want := []string{child.Key, root.Key}; !slices.Equal(retitled.Ancestors, want) || retitled.ThreadLogins != nil {
 		t.Fatalf("a title-only PATCH's issue.updated = %#v, want ancestors %#v and no thread_logins", retitled, want)
 	}
-	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
+	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key, Project: &child.Project}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
 		t.Fatalf("a retitle's references_changed = %#v, want the parent whose panel shows the title, %#v", retitled.ReferencesChanged, want)
 	}
 	patch(map[string]any{"priority": 1})

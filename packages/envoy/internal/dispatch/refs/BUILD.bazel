@@ -181,6 +181,7 @@ go_test(
         "heads_test.go",
         "held_document_plan_test.go",
         "hidden_ends_test.go",
+        "hidden_saves_test.go",
         "hidden_targets_test.go",
         "issues_test.go",
         "item_block_nodes_test.go",
