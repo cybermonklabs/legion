@@ -129,6 +129,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
+	verificationAppIDs, err := contracts.ParseVerificationAppIDs(os.Getenv(VerificationAppEnvVar))
+	if err != nil {
+		return err
+	}
 	ciLane, err := onOrUnset(CILaneEnvVar)
 	if err != nil {
 		return err
@@ -142,15 +146,16 @@ func loadGitHub(cfg *WebhookConfig) error {
 		return err
 	}
 	cfg.GitHub = &GitHubWebhook{
-		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
-		MentionTrigger:    trigger,
-		VerdictAppID:      verdictAppID,
-		MergeWindowAppID:  mergeWindowAppID,
-		MergeBotAppID:     mergeBotAppID,
-		RepositoryRenames: renames,
-		CILane:            ciLane,
-		CICopies:          ciCopies,
-		Bodies:            bodies,
+		Secret:             strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
+		MentionTrigger:     trigger,
+		VerdictAppID:       verdictAppID,
+		MergeWindowAppID:   mergeWindowAppID,
+		MergeBotAppID:      mergeBotAppID,
+		VerificationAppIDs: verificationAppIDs,
+		RepositoryRenames:  renames,
+		CILane:             ciLane,
+		CICopies:           ciCopies,
+		Bodies:             bodies,
 	}
 	return nil
 }

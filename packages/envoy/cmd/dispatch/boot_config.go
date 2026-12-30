@@ -50,6 +50,7 @@ type bootConfig struct {
 	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
+	VerificationAppIDs            []string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string

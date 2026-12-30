@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const verificationName = checknames.DispatchVerificationCheck
@@ -53,7 +54,7 @@ func TestADispatchVerificationRunOfAnotherAppIsDropped(t *testing.T) {
 	if _, held := st.Checks[verificationName]; held || len(st.ChecksByApp[verificationName]) != 0 {
 		t.Fatalf("checks = %+v, by App %+v; want no Dispatch verification run of another App", st.Checks, st.ChecksByApp)
 	}
-	if sum := SummaryOf(st, true); sum.Failed.Count != 0 {
+	if sum := SummaryOf(st); sum.Failed.Count != 0 {
 		t.Fatalf("summary failed = %+v, want no failure", sum.Failed)
 	}
 }
@@ -88,7 +89,7 @@ func TestAMarkedVerificationFailureIsInNoGroup(t *testing.T) {
 		}
 	}
 	st, _ := recordRunsStored(t, store)
-	sum := SummaryOf(st, true)
+	sum := SummaryOf(st)
 	if sum.Failed.Count != 0 || len(sum.FailingChecks) != 0 {
 		t.Fatalf("failed = %+v, failing = %+v; want none", sum.Failed, sum.FailingChecks)
 	}
@@ -111,35 +112,8 @@ func TestAnUnmarkedVerificationRunCountsAsAnyRun(t *testing.T) {
 	if got := st.Checks[verificationName]; got.Verification {
 		t.Fatalf("stored run = %+v, want it unmarked", got)
 	}
-	if sum := SummaryOf(st, false); sum.Failed.Count != 1 || !slices.Equal(sum.Failed.Checks, []string{verificationName}) {
+	if sum := SummaryOf(st); sum.Failed.Count != 1 || !slices.Equal(sum.Failed.Checks, []string{verificationName}) {
 		t.Fatalf("failed = %+v, want Dispatch verification", sum.Failed)
-	}
-}
-
-// A store with the App named records a marked failed run beside ci-ok passed; the summary of a
-// caller that names the App has no failure, and that of a caller that names none lists the run in
-// Failed (the rollback's safeguard). The plan's TestAMarkedRunIsOrdinaryCIOnceTheAppIsUnset adds the
-// re-arm at start (Store.RearmMarkReads) on top of this.
-func TestASummaryReadsAMarkOnlyWhenItsCallerNamesTheApp(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	configured := openStore(t, conn, WithVerificationApps([]string{windowApp}))
-	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
-	marked := verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)
-	for _, observation := range []contracts.CIObservation{ciOK, marked} {
-		if _, err := configured.Record(t.Context(), observation); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st, _ := recordRunsStored(t, configured)
-	if got := st.Checks[verificationName]; !got.Verification {
-		t.Fatalf("stored run = %+v, want it marked", got)
-	}
-	if sum := SummaryOf(st, true); sum.Failed.Count != 0 {
-		t.Fatalf("configured summary failed = %+v, want none", sum.Failed)
-	}
-	if sum := SummaryOf(st, false); sum.Failed.Count != 1 || !slices.Contains(sum.FailedChecks(), verificationName) {
-		t.Fatalf("summary with the App unset failed = %+v, want Dispatch verification", sum.Failed)
 	}
 }
 
@@ -242,7 +216,126 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 	if got := st.Checks[verificationName]; got.Verification || got.CheckRunID != 4 {
 		t.Fatalf("stored run = %+v, want the ordinary run 4", got)
 	}
-	if got := SummaryOf(st, false).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
+	if got := SummaryOf(st).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
 		t.Fatalf("without configured Apps, failed checks = %+v, want Dispatch verification", got)
 	}
+}
+
+func (h *windowHead) verificationMarkLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var marked []map[string]any
+	for _, line := range logtest.JSONLines(t, h.logs.String()) {
+		if line["msg"] == "dispatch verification run marked" {
+			marked = append(marked, line)
+		}
+	}
+	return marked
+}
+
+// A marked Dispatch verification run, pending or failed, leaves a claimed head's snapshot and claim
+// as they were, so it never holds the head's settlement (spec R25b), and the listener logs one
+// "dispatch verification run marked" line naming the head and the run. A write of the same run
+// logs no second line.
+func TestAMarkedVerificationRunLeavesTheSnapshotAlone(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp, WithVerificationApps([]string{botApp}))
+	pending := verificationObservation(4, "in_progress", "", "2026-11-22T00:07:00Z", botApp)
+	h.observe(t, pending)
+	h.requireClaimStands(t, h.claimed, h.request, "the pending Dispatch verification run")
+	failed := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", botApp)
+	h.observe(t, failed)
+	waitHeadCached(t, func(st State) bool { return st.Checks[verificationName].Status == "completed" }, h.s)
+	h.requireClaimStands(t, h.claimed, h.request, "the failed Dispatch verification run")
+	st, _ := recordRunsStored(t, h.s)
+	if check := st.Checks[verificationName]; !check.Verification || check.MergeWindow || check.MergeBot || st.Hash() != h.claimed.Hash() {
+		t.Fatalf("the Dispatch verification run is held as %+v under snapshot %s; want it marked Dispatch's and out of the claim's snapshot %s", check, st.Hash(), h.claimed.Hash())
+	}
+	if wire := storedChecksWire(t, h.s)[verificationName]; wire["verification"] != true || wire["merge_window"] != nil || wire["merge_bot"] != nil {
+		t.Fatalf("the bucket holds the Dispatch verification run as %v; want verification true and no other mark", wire)
+	}
+	marked := h.verificationMarkLines(t)
+	if len(marked) != 1 || marked[0]["owner"] != recordRunsOwner || marked[0]["repo"] != recordRunsRepo || marked[0]["number"] != recordRunsNumber ||
+		marked[0]["sha"] != recordRunsSHA || marked[0]["check_run_id"] != float64(pending.CheckRunID) {
+		t.Fatalf("the listener logged %v; want one %q line naming the head %s and run %d", marked, verificationRunMarked, recordRunsSHA, pending.CheckRunID)
+	}
+
+	h.answer(t, h.request, h.ciOK, h.window, failed)
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("Dispatch's answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
+	}
+	sum := h.settlement(t)
+	if !slices.Equal(sum.Failed.Checks, []string{"merge-window"}) || slices.Contains(sum.FailingChecks, verificationName) {
+		t.Fatalf("the settlement fails %+v with failing checks %v; want only the window's failed run, not Dispatch verification", sum.Failed, sum.FailingChecks)
+	}
+	if !slices.Contains(sum.CheckRuns, CheckRunRef{Name: verificationName, ID: 4, Conclusion: "failure", AppID: 5341240}) {
+		t.Fatalf("the settlement names the check runs %+v; want the Dispatch verification run with its conclusion", sum.CheckRuns)
+	}
+	if marked := h.verificationMarkLines(t); len(marked) != 1 {
+		t.Fatalf("the listener logged %d %q lines in all, want 1: the run was marked once", len(marked), verificationRunMarked)
+	}
+}
+
+// A completed marked Dispatch verification run on a settled head re-arms the head, as the window's
+// run does, so the listener settles it again with no new verify request and a waiting merger wakes
+// (spec R25b). The new settlement names the run and fails nothing for it.
+func TestAMarkedVerificationRunSettlesASettledHeadAgain(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp, WithVerificationApps([]string{botApp}))
+	h.answer(t, h.request, h.ciOK, h.window)
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("the answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
+	}
+	first := h.settlement(t)
+
+	verified := verificationObservation(4, "completed", "failure", "2026-11-22T00:08:00Z", botApp)
+	h.observe(t, verified)
+	h.pass()
+	if h.pub.count() != 2 {
+		t.Fatalf("the Dispatch verification run on the settled head published %d settlements in all, want 2", h.pub.count())
+	}
+	again := h.settlement(t)
+	if want := []CheckRunRef{{Name: verificationName, ID: 4, Conclusion: "failure", AppID: 5341240}, {Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: "failure", AppID: 5341305}}; !sameCheckRuns(again.CheckRuns, want) {
+		t.Fatalf("the second settlement names the check runs %+v, want %+v", again.CheckRuns, want)
+	}
+	if !slices.Equal(again.Failed.Checks, first.Failed.Checks) || again.Generation <= first.Generation {
+		t.Fatalf("the second settlement is of generation %d and fails %+v; want a generation past the first's %d and the first's failed group %+v",
+			again.Generation, again.Failed, first.Generation, first.Failed)
+	}
+	if revision, held := heldRequest(t, h.s); held {
+		t.Fatalf("the second settlement wrote a verify request at %d, want none", revision)
+	}
+}
+
+// A new conclusion of a marked Dispatch verification run that the record holds, the same run id
+// rerun, re-arms a settled head again, so each completion of the check wakes a waiting merger
+// (spec R25b).
+func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp, WithVerificationApps([]string{botApp}))
+	failed := verificationObservation(4, "completed", "failure", "2026-11-22T00:07:00Z", botApp)
+	h.observe(t, failed)
+	h.answer(t, h.request, h.ciOK, h.window, failed)
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("the answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
+	}
+	passed := verificationObservation(4, "completed", "success", "2026-11-22T00:09:00Z", botApp)
+	h.observe(t, passed)
+	waitHeadCached(t, func(st State) bool { return st.Checks[verificationName].Conclusion == "success" }, h.s)
+	h.pass()
+	if h.pub.count() != 2 {
+		t.Fatalf("the Dispatch verification run's new conclusion published %d settlements in all, want 2", h.pub.count())
+	}
+	if again := h.settlement(t); !slices.Contains(again.CheckRuns, CheckRunRef{Name: verificationName, ID: 4, Conclusion: "success", AppID: 5341240}) {
+		t.Fatalf("the second settlement names the check runs %+v; want the Dispatch verification run's new conclusion", again.CheckRuns)
+	}
+	if st, _ := recordRunsStored(t, h.s); !st.Checks[verificationName].Verification {
+		t.Fatalf("the rerun is held as %+v; want its mark kept", st.Checks[verificationName])
+	}
+}
+
+func sameCheckRuns(a, b []CheckRunRef) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(run CheckRunRef) bool { return !slices.Contains(b, run) })
 }

@@ -130,12 +130,10 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
-// SummaryOf is the settlement summary of s. readVerificationMarks says whether its caller's process
-// names a verification App (WithVerificationApps, Dispatch's ENVOY_VERIFICATION_APP_ID): with true a
-// marked Dispatch verification run (Check.Verification) stays in CheckRuns and out of every group;
-// with false a finished marked run is grouped by its conclusion as any run, so it is ordinary CI
-// again once the App is unset, while an unfinished one still stays out of every group.
-func SummaryOf(s State, readVerificationMarks bool) Summary {
+// SummaryOf is the settlement summary of s. A marked run whose mark the summary does not group
+// (ownMark.grouped), Dispatch verification, stays in CheckRuns with its conclusion and out of every
+// group and FailingChecks, so it never holds, reddens or passes the settlement (spec R32, R25b).
+func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
@@ -147,6 +145,9 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		}
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
+		}
+		if !check.own().grouped() {
+			continue
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)

@@ -3,7 +3,13 @@ package main
 import (
 	"math"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func verificationAppIDs(env settingValues) ([]string, error) {
+	return contracts.ParseVerificationAppIDs(env.get(contracts.VerificationAppIDsSetting))
+}
 
 func verdictAppID(env settingValues) (string, error) {
 	id, set, err := integerSetting(env, "DISPATCH_VERDICT_APP_ID")
@@ -41,7 +47,11 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: mergeWindowContentsProfileSetting, Required: "when the broker-backed GitHub reader runs a merge window",
 			Description: "Separate secrets broker profile for the conflict worker's Git fetches. Use a direct installations release restricted to Contents read and implicit Metadata read, for the repository the GitHub reader names. Dispatch gives the conflict worker only this profile's token."},
 		{Name: "DISPATCH_APP_ID", Required: "no", Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the GitHub App's numeric ID"},
-			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener marks this App's `merge-window` runs as the merge window's own. Dispatch's CI reconcile marks no run: it keeps this App's `merge-window` runs, and the `merge-bot` runs of the merge bot's App (5341240), out of a record's runs by App (`checks_by_app`). A record's newest run of a name keeps the mark it holds at every write of the same `CheckRunID`, an absent mark included, so such a run first found by Dispatch stays ordinary while it is the newest run of its name; an older run the record keeps beside it takes the mark from any copy that carries one. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
+			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener marks this App's `merge-window` and `Legion merge order` runs as the merge window's own. Dispatch's CI reconcile marks none of them, nor a `merge-bot` run: it keeps this App's `merge-window` runs, and the `merge-bot` runs of the merge bot's App (5341240), out of a record's runs by App (`checks_by_app`). A record's newest run of a name keeps the mark it holds at every write of the same `CheckRunID`, an absent mark included, so such a run first found by Dispatch stays ordinary while it is the newest run of its name; an older run the record keeps beside it takes the mark from any copy that carries one. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
+		{Name: contracts.VerificationAppIDsSetting, Default: "no App", Required: "no",
+			Description: "Comma-separated numeric ids of the GitHub Apps that post Dispatch's own check run, `Dispatch verification`: set it to the listener's `ENVOY_VERIFICATION_APP_ID`, which lists the same Apps. " +
+				"With an App named, Dispatch's CI reconcile marks a new `Dispatch verification` run of one of these Apps as Dispatch's own, as the listener does, and keeps a record's mark at every write of the same `CheckRunID`, so a run that only the reconcile finds holds and reddens no settlement; it drops a run of that name from any other App, which then has no place in the record. " +
+				"Unset or blank, the reconcile records a `Dispatch verification` run as any other run. Each id is a whole number above 0 with no leading zero; any other entry, an empty one included, refuses startup."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no", Integer: verdictAppNumber,
 			Description: "The verdict App's numeric ID, the App that writes the `legion-verdict` check run: the merge window's view of a head's checks takes a `tester` or `architect` check run only from that App and no `legion-verdict` run from any App, as the listener does under `ENVOY_VERDICT_APP_ID`. Give it the listener's value so both programs accept `tester` and `architect` check runs from the same App. A value that is not a positive decimal number refuses startup. Unset or blank, the window takes no `tester` or `architect` run."},
 		{Name: "DISPATCH_APP_SLUG", Required: "no",

@@ -122,6 +122,7 @@ type DispatchArgs struct {
 	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	VerificationRepos                  []string          `pulumi:"verificationRepos,optional"`
+	VerificationAppIds                 []string          `pulumi:"verificationAppIds,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
@@ -449,6 +450,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, entry := range args.VerificationRepos {
 		if bus.HoldsSeed(entry) {
 			return fmt.Sprintf("verificationRepos[%d]", i), true
+		}
+	}
+	for i, id := range args.VerificationAppIds {
+		if bus.HoldsSeed(id) {
+			return fmt.Sprintf("verificationAppIds[%d]", i), true
 		}
 	}
 	for _, entry := range args.SessionMoveConsumers {
@@ -1008,6 +1014,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"verificationRepos", len(args.VerificationRepos) > 0},
+		{"verificationAppIds", len(args.VerificationAppIds) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
@@ -1778,6 +1785,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchVerificationRepos(args.VerificationRepos, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchVerificationAppIds(args.VerificationAppIds); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {

@@ -166,7 +166,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 	_, pemText := githubtest.Key(t)
 	const windowApp = 4242
 	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
-	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
+	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp, nil,
 		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
@@ -210,6 +210,71 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 				t.Errorf("the reconciler's writer filed App %s's own %s run %d among the other Apps' runs under App %s: %+v",
 					row.app, row.name, own.CheckRunID, filed, state.ChecksByApp)
 			}
+		}
+	}
+}
+
+// Boot hands ENVOY_VERIFICATION_APP_ID to the CI reconcile's record writer
+// (cistore.WithWriterVerificationApps): a Dispatch verification run of a named App that only the
+// reconcile finds is first-marked as Dispatch's own, and a run of that name from another App is
+// dropped. Negative control: cireconcile.go passing no WithWriterVerificationApps leaves the first
+// run unmarked and stores the second.
+func TestTheCIReconcilerGetsTheVerificationApps(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	bucket := ciStateBucket(t, natsURL)
+	_, pemText := githubtest.Key(t)
+	const verificationApp = "4343"
+	boot := resolveWith(t, map[string]string{contracts.VerificationAppIDsSetting: " " + verificationApp + " "})
+	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.cireconcile", PEM: pemText}
+	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp, boot.VerificationAppIDs,
+		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	if err != nil || reconciler == nil {
+		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
+	}
+	writer, err := reconciler.Open()
+	if err != nil {
+		t.Fatalf("bind the reconciler's CI record writer: %v", err)
+	}
+	at := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	for i, row := range []struct {
+		app  string
+		kept bool
+	}{{app: verificationApp, kept: true}, {app: "15368"}} {
+		number := strconv.Itoa(i + 1)
+		head := contracts.CIHead{Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA}
+		run := func(name, app string, id uint64, conclusion string) contracts.CIObservation {
+			return contracts.CIObservation{
+				Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA,
+				AppID: app, CheckName: name, CheckRunID: id, Status: "completed", Conclusion: conclusion,
+				ObservedAt: at, CompletedAt: at,
+			}
+		}
+		runs := []contracts.CIObservation{run("ci-ok", "15368", 100, "success"), run(checknames.DispatchVerificationCheck, row.app, 101, "failure")}
+		if _, err := writer.RecordHeadRuns(t.Context(), head, runs); err != nil {
+			t.Fatalf("record App %s's Dispatch verification run: %v", row.app, err)
+		}
+		entry, err := bucket.Get(cirecord.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
+		if err != nil {
+			t.Fatalf("read the record of App %s's run: %v", row.app, err)
+		}
+		var state cirecord.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			t.Fatalf("decode the record of App %s's run: %v", row.app, err)
+		}
+		got, held := state.Checks[checknames.DispatchVerificationCheck]
+		if row.kept && (!held || !got.Verification) {
+			t.Errorf("App %s's Dispatch verification run is %+v (held %t), want it marked as Dispatch's own", row.app, got, held)
+		}
+		if !row.kept && (held || len(state.ChecksByApp[checknames.DispatchVerificationCheck]) != 0) {
+			t.Errorf("App %s's Dispatch verification run is in the record (%+v, by App %+v), want it dropped", row.app, got, state.ChecksByApp)
+		}
+		if state.Checks["ci-ok"].CheckRunID != 100 {
+			t.Errorf("the record's ci-ok is %+v, want run 100", state.Checks["ci-ok"])
 		}
 	}
 }

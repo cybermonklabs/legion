@@ -77,6 +77,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.Push = collectPushSettings(env, problems)
 	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
+	boot.VerificationAppIDs, err = verificationAppIDs(env)
+	problems.invalid(contracts.VerificationAppIDsSetting, err)
 	boot.RedeliveryHook, err = redeliveryHook(env)
 	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
 	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)

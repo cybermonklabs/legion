@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1034,11 +1035,17 @@ func main() {
 		} else {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
+		verificationApps := webhookCfg.GitHub.VerificationAppIDs
+		if len(verificationApps) > 0 {
+			logger.Info(webhook.VerificationAppEnvVar+" set: a Dispatch verification check run of these Apps is Dispatch's own, holds and reddens no settlement and re-arms a settled head; a run of that name from any other App is dropped", slog.String("app_ids", strings.Join(verificationApps, ",")))
+		} else {
+			logger.Info(webhook.VerificationAppEnvVar + " unset: a Dispatch verification check run is recorded as any other run")
+		}
 		ciStore = openStartStore(client, logger, grantName(edge), "CI store", []string{bus.CIStateBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*cistore.Store, error) {
 			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
 				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 					cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+					cistore.WithVerificationApps(verificationApps), cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
 			})
 		})
 		if webhookCfg.GitHub.CILane {

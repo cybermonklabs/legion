@@ -1302,7 +1302,7 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	state.Checks = map[string]cistore.Check{contracts.CheckNameKey(apitest.CheckStatesJob): jobA, contracts.CheckNameKey(checkStatesJobB): jobB}
 	state.SettledHash = state.Hash()
 	records.Set(state, true, nil)
-	payload, err := json.Marshal(cistore.SummaryOf(state, false))
+	payload, err := json.Marshal(cistore.SummaryOf(state))
 	if err != nil {
 		t.Fatal(err)
 	}
