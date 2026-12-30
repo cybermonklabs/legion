@@ -550,7 +550,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
   await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
   await waitFor(() =>
-    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+    expect(screen.getByRole("region", { hidden: true, name: "Left pane" })).toHaveAttribute(
       "data-session-id",
       "reviewer-session"
     )

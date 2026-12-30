@@ -28,6 +28,21 @@ test("a card near the top keeps its width and its corners at every size", () => 
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
 });
 
+test("a narrow side sheet leaves some of the page beside it at every size", () => {
+  const sheet = classesOf({ placement: "right", width: "xs" });
+  expect(sheet).toContain("max-w-[min(var(--spacing)*80,100%_-_var(--spacing)*8)]");
+  expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+});
+
+test("a popup without the package's surface carries none of its colours", () => {
+  const own = classesOf({ className: "bg-page-pane", surface: false });
+  expect(own).toContain("bg-page-pane");
+  for (const colour of ["bg-surface", "border-border", "text-text"]) {
+    expect(own).not.toContain(colour);
+    expect(classesOf({})).toContain(colour);
+  }
+});
+
 test("a dialog whose owner draws again keeps its popup's ref", () => {
   const held: boolean[] = [];
   let drawn = 0;
