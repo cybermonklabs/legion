@@ -63,14 +63,23 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import {
+  countedImages,
+  describeImages,
+  heldImageData,
   type ImagePlace,
   imageCursor,
   imageData,
   imagePiece,
   isImageCursor,
+  type ListedImages,
+  listEventImages,
   listImages,
+  listRowImages,
   type MintImageCursor,
   readImageCursor,
+  rowImages,
+  withoutCardPictures,
+  withoutMadePictures,
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import {
@@ -181,6 +190,7 @@ interface AttachedHistory {
   readonly readImage: (place: ImagePlace) => Promise<ImageRead | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
+  readonly cursorPrefix: string;
   unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
 }
@@ -379,7 +389,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     }
     kept = parts;
   }
-  return {
+  const detachedHost = {
     role: host.role,
     id: host.id,
     origin: host.origin,
@@ -387,6 +397,8 @@ function detachedEvent(host: HostMessage): HostMessage {
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
   };
+  describeImages(detachedHost, content);
+  return detachedHost;
 }
 
 function detached(raw: unknown): unknown {
@@ -547,6 +559,12 @@ function* eventTexts(heading: string, readContent: () => unknown): Iterable<stri
 const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
 const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2;
 
+function listingBytes(listed: ListedImages): number {
+  return listed.images === undefined && listed.imagesOmitted === undefined
+    ? 0
+    : jsonBytes(listed) - 1;
+}
+
 type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
 
 function jsonCharacterBytes(code: number): number {
@@ -681,14 +699,19 @@ function frameFor(
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
-        ...listImages(content, historyTie(entry), images),
+        ...listRowImages(message.host, content, historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       v: AGENT_STREAM_PROTOCOL,
     };
   }
-  const blocks = message.role === "custom" ? splitCardBlocks(message.host.content) : undefined;
+  let bodyRead: { value: unknown } | undefined;
+  const eventContent = (): unknown => {
+    bodyRead ??= { value: message.host.content };
+    return bodyRead.value;
+  };
+  const blocks = message.role === "custom" ? splitCardBlocks(eventContent()) : undefined;
   const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
   const cardMessageId =
     card?.message === undefined
@@ -735,25 +758,32 @@ function frameFor(
           ? 0
           : jsonBytes(cleared) + 1);
     const frameBytes = jsonBytes(frame);
-    const room = budget - frameBytes;
+    let room = budget - frameBytes;
     const preserveWhole =
       readJobs !== undefined &&
       (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
     if (room < 0 && !preserveWhole) return undefined;
+    const whole = listEventImages(message.host, eventContent(), historyTie(entry), images);
+    const wholeBytes = listingBytes(whole);
+    const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
+    const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
+    const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
+    room -= listedBytes;
+    const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
     let texts: Iterable<string>;
     if (message.role === "event") {
       const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
       if (readJobs === undefined) {
-        texts = eventTexts(heading, () => message.host.content);
+        texts = eventTexts(heading, eventContent);
       } else {
-        const content = message.host.content;
+        const content = eventContent();
         const readContent = () => content;
         if (
           remainingBytes !== undefined &&
           !fillEventParts(
             parts,
             eventTexts(heading, readContent),
-            remainingBytes - frameBytes,
+            remainingBytes - frameBytes - listedBytes,
             false
           )
         ) {
@@ -774,7 +804,7 @@ function frameFor(
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
         const jobs = preserveWhole ? readJobs() : undefined;
         if (jobs !== undefined) {
-          const standaloneRoom = historyLimit - frameBytes;
+          const standaloneRoom = historyLimit - frameBytes - listedBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
           if (
             !completeFacts.backgroundJobsTruncated &&
@@ -785,7 +815,7 @@ function frameFor(
               false
             )
           ) {
-            return { ...frame, message: { ...frame.message, ...completeFacts } };
+            return { ...shownFrame, message: { ...shownFrame.message, ...completeFacts } };
           }
           parts.length = 0;
           if (room < 0) return undefined;
@@ -800,7 +830,7 @@ function frameFor(
         ) {
           return undefined;
         }
-        return { ...frame, message: { ...frame.message, ...facts } };
+        return { ...shownFrame, message: { ...shownFrame.message, ...facts } };
       }
     } else if (delivered !== undefined) {
       texts = formatAgentStreamDeliveredMessage(delivered.message);
@@ -814,7 +844,7 @@ function frameFor(
       ];
     }
     if (!fillEventParts(parts, texts, room)) return undefined;
-    return frame;
+    return shownFrame;
   }
   const content = message.host.content;
   return {
@@ -1011,7 +1041,8 @@ export class AgentStreamPublisher {
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
     hasEarlier: () => boolean = () => false,
-    secret: Uint8Array = randomBytes(32)
+    secret: Uint8Array = randomBytes(32),
+    cursorPrefix = ""
   ): void {
     this.#seq += 1;
     const history: AttachedHistory = {
@@ -1035,6 +1066,7 @@ export class AgentStreamPublisher {
         if (data === undefined || transcript.transcriptSources === undefined) return { data };
         return { data, transcriptSources: transcript.transcriptSources() };
       },
+      cursorPrefix,
       secret,
       sessionID,
       unwatchedThrough: this.#seq,
@@ -1802,6 +1834,8 @@ export class AgentStreamPublisher {
     if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
     else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
+    if (kept.role === "toolResult") kept = { ...kept, host: withoutMadePictures(kept.host) };
+    else if (kept.role === "custom") kept = { ...kept, host: withoutCardPictures(kept.host) };
     let at: number;
     const moved: RingEntry[] = [];
     if (given !== undefined) {
@@ -2085,7 +2119,8 @@ export class AgentStreamPublisher {
 
   #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
     if (history === undefined) return undefined;
-    return (tie, part, digest) => imageCursor(history.secret, { digest, offset: 0, part, tie });
+    return (tie, part, digest) =>
+      `${history.cursorPrefix}${imageCursor(history.secret, { digest, offset: 0, part, tie })}`;
   }
 
   #heldByTie(tie: string): RingEntry | undefined {
@@ -2102,15 +2137,18 @@ export class AgentStreamPublisher {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
     const held = this.#heldByTie(place.tie);
+    const inRing = held === undefined ? undefined : heldImageData(held.message.host, place);
     const read: ImageRead | undefined =
-      held === undefined
-        ? await history.readImage(place)
-        : { data: imageData(held.message.host.content, place) };
+      inRing === undefined ? await history.readImage(place) : { data: inRing };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
-    const piece = imagePiece(history.sessionID, read.data, place, (offset) =>
-      imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)
+    const piece = imagePiece(
+      history.sessionID,
+      read.data,
+      place,
+      (offset) =>
+        `${history.cursorPrefix}${imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)}`
     );
     return (
       piece && {
@@ -2139,7 +2177,7 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies(async (materialize) => {
       const body: unknown = await materialize(raw);
       return typeof body === "object" && body !== null && "content" in body
-        ? imageData(body.content, place)
+        ? imageData(rowImages(body, body.content), place)
         : undefined;
     });
   }
