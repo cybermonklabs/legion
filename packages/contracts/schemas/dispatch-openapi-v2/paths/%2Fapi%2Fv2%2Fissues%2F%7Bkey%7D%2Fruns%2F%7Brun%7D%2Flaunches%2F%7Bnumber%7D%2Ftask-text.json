@@ -107,6 +107,7 @@
       "no_command": "program-only:task-workflow"
     },
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
