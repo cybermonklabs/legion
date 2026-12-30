@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -744,16 +745,14 @@ func TestTheSessionsReadAsksInGroupsOfTheListenersBound(t *testing.T) {
 }
 
 func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
-	var body struct {
-		SessionID string   `json:"session_id"`
-		Topics    []string `json:"topics"`
-	}
+	var body []byte
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/interests/unsubscribe" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request body: %v", err)
+		var err error
+		if body, err = io.ReadAll(r.Body); err != nil {
+			t.Errorf("read request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"removed":["notifications.dispatch.issue.T-1.>"]}`))
@@ -761,13 +760,13 @@ func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
 	defer listener.Close()
 
 	removed, err := New(listener.URL).Unsubscribe(
-		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"},
+		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"}, Asker{SessionID: "s1"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body.SessionID != "s1" || !reflect.DeepEqual(body.Topics, []string{"notifications.dispatch.issue.T-1.>"}) {
-		t.Fatalf("request body = %#v", body)
+	if want := `{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.\u003e"]}`; string(body) != want {
+		t.Fatalf("request body = %s, want %s", body, want)
 	}
 	if !reflect.DeepEqual(removed, []string{"notifications.dispatch.issue.T-1.>"}) {
 		t.Fatalf("removed = %#v", removed)
@@ -780,7 +779,7 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}); !errors.Is(err, ErrUnavailable) {
+	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}, Asker{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -1662,7 +1661,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"unsubscribe": func(client *Client) error {
-			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"})
+			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"}, Asker{})
 			return err
 		},
 		"send": func(client *Client) error {
