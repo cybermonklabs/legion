@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func queueClose(t *testing.T, st *store.Store, write StatusWrite, lease string) OutboxRow {
@@ -162,5 +163,48 @@ func TestTheEndOfACloseRequestDropsTheOneQueuedBesideItAtThatMoment(t *testing.T
 	must(t, drop(held))
 	if got, want := left(), []int64{held.ID, look.ID, older.ID}; !slices.Equal(got, want) {
 		t.Fatalf("the rows left once the held request ended = %v, want %v: only the request of its generation goes", got, want)
+	}
+}
+
+func TestADropOfStatusRowsLocksThemInTheOrderTheyWereQueued(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	first := queueClose(t, st, CloseRequest("in_progress", "", 2), "5 minutes")
+	second := queueClose(t, st, CloseRequest("in_progress", "", 2), "")
+	_, err := st.Pool().Exec(ctx, "update outbox set lease_until = lease_until + interval '1 minute' where id = $1", first.ID)
+	must(t, err)
+
+	ending, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = ending.Rollback(ctx) }()
+	var holder int32
+	must(t, ending.QueryRow(ctx, "select pg_backend_pid() from outbox where id = $1 for update", first.ID).Scan(&holder))
+	dropped := make(chan error, 1)
+	go func() {
+		dropped <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "set local enable_indexscan = off; set local enable_bitmapscan = off"); err != nil {
+				return err
+			}
+			return records.DropStatusWrites(ctx, tx, "ACME-1")
+		})
+	}()
+	testwait.Eventually(t, "the drop to wait for the first row", func() bool {
+		var waiting bool
+		must(t, st.Pool().QueryRow(ctx, "select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))", holder).Scan(&waiting))
+		return waiting
+	})
+	if _, err := ending.Exec(ctx, "select 1 from outbox where id = $1 for update nowait", second.ID); err != nil {
+		t.Fatalf("lock the second row while the drop waits for the first = %v, want it free: the end of a run locks the first row and then the second", err)
+	}
+	_, err = ending.Exec(ctx, "update outbox set attempts = 1, lease_token = '', lease_until = null where id = $1", first.ID)
+	must(t, err)
+	must(t, ending.Commit(ctx))
+	must(t, testwait.Receive(t, "the drop to end", dropped))
+	var left int
+	must(t, st.Pool().QueryRow(ctx, "select count(*) from outbox").Scan(&left))
+	if left != 0 {
+		t.Fatalf("rows left after the drop = %d, want none, with the first row changed while the drop waited for it", left)
 	}
 }
