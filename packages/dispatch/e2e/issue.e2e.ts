@@ -1559,6 +1559,34 @@ test("by touch, the box of a one-line title is 44 px high and its words stay whe
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ship it" });
   const priority = await createPriority({ owner: "alice", title: "Ship it" });
+  test.setTimeout(240_000);
+  const seen = (part: Locator) =>
+    part.evaluate((at) => {
+      const { height, y } = at.getBoundingClientRect();
+      const bar = document.querySelector("header")?.getBoundingClientRect().height;
+      return { bar, bottom: y + height, height, inPage: y + window.scrollY, scrolled: window.scrollY, y };
+    });
+  for (const hasTouch of [true, false]) {
+    for (const height of [700, 800, 900, 1200]) {
+      const context = await asUser(browser, "alice", { hasTouch });
+      const page = await context.newPage();
+      await page.setViewportSize({ height, width: 1024 });
+      await page.goto(`/issues/${issue.key}`);
+      const header = page.getByTestId("issue-header");
+      const heading = header.getByRole("heading", { level: 1, name: "Ship it" });
+      const editor = header.getByRole("textbox", { name: "Issue title" });
+      await expect(heading).toBeVisible();
+      await setDefaultFont(page, 32);
+      await page.setViewportSize({ height, width: 280 });
+      await page.waitForTimeout(1500);
+      const closed = await seen(heading);
+      await header.getByRole("button", { name: "Edit title" }).click();
+      await expect(editor).toBeFocused();
+      const opened = await seen(editor);
+      console.log("TITLE", JSON.stringify({ hasTouch, height, foot: height - 160, closed, opened }));
+      await context.close();
+    }
+  }
   const place = (part: Locator) =>
     part.evaluate((at) => {
       const { height, width, x, y } = at.getBoundingClientRect();
