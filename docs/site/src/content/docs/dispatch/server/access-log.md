@@ -55,6 +55,37 @@ So two equal values mean the same search only within one process.
 To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
 Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
+### Where a document edit's time went
+
+The line of a `POST` to a document's `edits` route also has these fields:
+
+- `edit_queue_wait_ms`: the wait of an edit with operations or a `precondition` for its turn among the other such edits of its document in this process, without the load that follows.
+
+- `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue, from the request for the lock to the database's answer.
+
+- `edit_lock_held_ms`: the time from that answer to the end of its commit or its rollback, with its waits for any further locks.
+  The database can release the lock earlier when it aborts the transaction.
+
+- `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
+
+- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the answer of the process that owns it or to the end of the wait, including a failed send.
+  It asks only when another process owns the document.
+  An edit that writes text asks what that process holds of it.
+  An edit that replaces the stored history of a document past the decode limit asks whether the document is open there, and can also ask whether that process still runs.
+
+- `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
+
+- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for the lock.
+  A write that commits during that wait is not in it.
+
+A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+`edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
+An edit of an open document usually loads nothing.
+A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
+An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
+A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
+
 ## Access writer
 
 A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.

@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 type preloadedEdit struct {
@@ -25,7 +27,10 @@ type preloadedEditKey struct{}
 // each path that ends without that commit. Release is idempotent. A load that fails or panics
 // releases the turn before its error returns or its panic goes on.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
+	onLine := accesslog.EditOf(ctx)
+	answered := onLine.AwaitTurn()
 	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
+	answered()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -36,8 +41,11 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		}
 	}()
 	defer s.hooks.parkBeforeLock(s.logger, artifactID)
-	if s.srv.GetDoc(artifactID) == nil {
-		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+	if s.noteDocumentOpen(ctx, artifactID) == nil {
+		loaded, err := func() (LoadedDocument, error) {
+			defer onLine.Load()()
+			return s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+		}()
 		if err != nil {
 			err = clientEndedLoad(ctx, err)
 			if blamesDocument(err) {

@@ -186,6 +186,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",

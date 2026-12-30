@@ -806,6 +806,13 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
+// stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
+// anything, since a read uses it unlocked.
+func (s *Service) OnRowsBehindReadForTest(hook func(room string)) {
+	s.beforeRowsBehindRead = hook
+}
+
 // OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
 // has read the commit position and before it copies the document. nil clears it.
 func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
@@ -814,6 +821,17 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 		return
 	}
 	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
+// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// under the lock and decoded the result. It does not run where the store gives a document that the
+// edit can own. nil clears it.
+func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterColdForkDecoded.Store(nil)
+		return
+	}
+	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact

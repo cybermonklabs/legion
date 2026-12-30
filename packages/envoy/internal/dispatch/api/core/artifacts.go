@@ -2010,6 +2010,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		return
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
+	onLine := accesslog.StartEdit(r.Context())
 	release := func() {}
 	if len(input.Ops) != 0 || input.Precondition != nil {
 		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
@@ -2021,11 +2022,13 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		defer release()
 		r = r.WithContext(loaded)
 	}
-	tx, err := s.Begin(r.Context())
+	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
+	begun, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	tx := editTx{Tx: begun, onLine: onLine}
 	defer tx.Rollback(r.Context())
 	eventOwner := OwnerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
@@ -2184,6 +2187,40 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 		return InputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
 	}
 	return refusal
+}
+
+type editTx struct {
+	pgx.Tx
+	onLine accesslog.Edit
+}
+
+func (tx editTx) Commit(ctx context.Context) error {
+	defer tx.onLine.ReleaseLock()
+	return tx.Tx.Commit(ctx)
+}
+
+func (tx editTx) Rollback(ctx context.Context) error {
+	defer tx.onLine.ReleaseLock()
+	return tx.Tx.Rollback(ctx)
+}
+
+// An edit waits for this read, and only its request line uses the answer.
+const storedHistoryStatementTimeout = 250 * time.Millisecond
+
+const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+
+func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
+	var bytes int64
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
+	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if ctx.Err() == nil {
+			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
+		}
+		return
+	}
+	onLine.ReadHistory(bytes)
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

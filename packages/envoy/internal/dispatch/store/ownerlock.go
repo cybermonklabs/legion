@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
@@ -160,9 +162,11 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 	keys := lockKeys(owners)
 	batch := &LockBatch{}
 	var held []Owner
+	answered := accesslog.EditOf(ctx).AwaitLock()
 	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Query(func(rows pgx.Rows) error {
 		var err error
 		held, err = level.scan(rows, owners, keys)
+		answered(err == nil)
 		return err
 	})
 	readStarted := false
@@ -178,6 +182,8 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		})
 	}
 	if err := SendBatch(ctx, tx, batch); err != nil {
+		// A batch that fails before the lock's own reply runs no callback.
+		answered(false)
 		if !readStarted {
 			return nil, level.failed(owners, err)
 		}
