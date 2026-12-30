@@ -344,8 +344,9 @@ func (p *planner) mention(asked intent) error {
 	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
 		return nil
 	}
+	projects := p.projectOptions()
 	var candidates []Issue
-	for _, project := range slices.Sorted(maps.Keys(p.projectOptions())) {
+	for _, project := range slices.Sorted(maps.Keys(projects)) {
 		found, _, err := p.candidates(Filter{Project: project}, anyone)
 		if err != nil {
 			return err
@@ -365,10 +366,14 @@ func (p *planner) mention(asked intent) error {
 	if asked.create {
 		given++
 	}
-	if asked.titled && found == 0 && given < 2 {
+	switch {
+	case !asked.titled || found != 0 || given >= 2:
+		return nil
+	case len(projects) == 0:
+		return ask("Which issue do you mean? Give its key, or the project to look in.")
+	default:
 		return ask("I found no issue by that title. Which issue do you mean? Give its key.")
 	}
-	return nil
 }
 
 func (p *planner) match(candidates []Issue, prefix, question string, add func(string)) error {

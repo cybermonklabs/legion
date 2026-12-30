@@ -64,14 +64,13 @@ func asksForNew(words string) bool {
 		return slices.ContainsFunc(tokens[at+1:min(len(tokens), at+4)], issueNoun.MatchString)
 	}
 	for at, token := range tokens {
-		_, owns := owner(token)
 		switch {
 		case token == "new", strings.HasPrefix(token, "split"):
 			return true
-		case owns && noun(at):
-			return true
-		case slices.Contains(creating, token) && at+1 < len(tokens) && !refers(at+1):
-			return true
+		case slices.Contains(creating, token) && at+1 < len(tokens):
+			if _, owns := owner(tokens[at+1]); !refers(at+1) || owns && noun(at+1) && !slices.Contains(recasting, token) {
+				return true
+			}
 		case slices.Contains(counting, token) && !(refers(at-1) && at >= 2 && slices.Contains(recasting, tokens[at-2])) && noun(at):
 			return true
 		}

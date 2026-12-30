@@ -111,6 +111,8 @@ func TestTheWordsForANewIssue(t *testing.T) {
 		"make DEMO-2's priority P1":                     false,
 		"create DEMO-2's follow-up":                     true,
 		"file DEMO-2’s two docs tasks":                  true,
+		"make DEMO-2's sub-issues P1":                   false,
+		"make DEMO-2’s children P1":                     false,
 	} {
 		if got := asksForNew(words); got != want {
 			t.Errorf("asksForNew(%q) = %v, want %v", words, got, want)
@@ -263,6 +265,20 @@ func TestNoTitleIsSearchedWithoutAProjectToLookIn(t *testing.T) {
 	}
 	want := []string{`{"issue":"DEMO-3","parent":null}`}
 	if got := planned(t, source, Request{Words: "take this out from under its parent", Issue: "DEMO-3"}); !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestATitleWithNoProjectToLookInAsksForTheKeyOrTheProject(t *testing.T) {
+	t.Parallel()
+	source := scripted{
+		listed:  []Issue{{Key: "DEMO-7", Project: "DEMO", Title: "Navigation light test"}},
+		yes:     map[string]bool{"op:create": true, "titled": true, "titled:DEMO-7": true},
+		titles:  `{"issues":[{"title":"Check the battery"}]}`,
+		choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-7"},
+	}
+	want := []string{"Which issue do you mean? Give its key, or the project to look in."}
+	if got := planned(t, source, Request{Words: "file a follow-up under the Navigation light test issue for the battery check"}); !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 }
