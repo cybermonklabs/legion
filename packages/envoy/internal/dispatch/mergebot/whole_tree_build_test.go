@@ -21,6 +21,12 @@ func testWholeTreeBuildBase(t *testing.T) {
 	dropRecords := func(group, _ *mergebot.FailedTargetsFile) {
 		group.Targets[0].NamedPaths, group.Targets[0].Records = nil, nil
 	}
+	sameNeighbour := func(group, base *mergebot.FailedTargetsFile) {
+		for _, f := range []*mergebot.FailedTargetsFile{group, base} {
+			f.Targets = append(f.Targets, mergebot.FailedTarget{Label: "//packages/envoy/testwait:envoy_gofmt_test", Status: "FAILED",
+				Inputs: []string{"packages/envoy/testwait/BUILD.bazel"}, Records: []string{"gofmt: changed.go"}})
+		}
+	}
 	for _, tc := range []struct {
 		name        string
 		via         string
@@ -29,6 +35,9 @@ func testWholeTreeBuildBase(t *testing.T) {
 		badPart     bool
 		github      bool
 		otherCommit bool
+		otherBase   bool
+		notParent   bool
+		missing     bool
 		disagree    bool
 		mainPassed  bool
 		lands       bool
@@ -61,17 +70,22 @@ func testWholeTreeBuildBase(t *testing.T) {
 			base.Targets[0].Records = append(base.Targets[0].Records, wholeTreeLauncher+"\n@@ first\n+other line")
 			group.Targets[0].Records[0] = wholeTreeLauncher + "\n@@ first\n+same line"
 		}},
-		{name: "empty_records_not_same", via: viaPredecessor, baseOutcome: "failed", edit: dropRecords},
-		{name: "unplaced_line_not_same", via: viaPredecessor, baseOutcome: "failed", edit: func(group, base *mergebot.FailedTargetsFile) {
+		{name: "empty_records_not_same", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
+			dropRecords(group, base)
+			sameNeighbour(group, base)
+		}},
+		{name: "unplaced_line_not_same", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			dropRecords(group, base)
 			group.Reason = "Gazelle output contains a line before its first diff"
+			sameNeighbour(group, base)
 		}},
-		{name: "build_failure_not_left_out", via: viaPredecessor, baseOutcome: "failed", edit: func(group, base *mergebot.FailedTargetsFile) {
+		{name: "build_failure_not_left_out", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]
 				target.Status, target.Class, target.Exit, target.Log = "FAILED_TO_BUILD", "spawn.NON_ZERO_EXIT", 1, "compiler exited with an error"
 				target.NamedPaths = nil
 			}
+			sameNeighbour(group, base)
 		}},
 		{name: "base_same_failure_drops_defect", via: viaPredecessor, baseOutcome: "failed", change: wholeTreeMarkdown, lands: true},
 		{name: "leg_defect_still_incomplete", via: viaPredecessor, baseOutcome: "failed", change: wholeTreeMarkdown, compared: true, incomplete: true,
@@ -99,6 +113,10 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_github_run_not_used", github: true},
 		{name: "base_failed_part_unreadable_not_used", via: viaMain, baseOutcome: "failed", badPart: true},
 		{name: "base_other_commit_not_used", via: viaMain, baseOutcome: "failed", otherCommit: true},
+		{name: "base_predecessor_other_commit_not_used", via: viaPredecessor, baseOutcome: "failed", otherCommit: true},
+		{name: "base_main_other_base_not_used", via: viaMain, baseOutcome: "failed", otherBase: true},
+		{name: "base_main_not_parent_not_used", baseOutcome: "failed", notParent: true},
+		{name: "base_run_missing_none_started", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := markdownWholeTreeRig(t, 1)
@@ -108,6 +126,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 			r.setWholeTreeChange(1, change)
 			tester := &mergebot.BuildTester{Journal: r.s}
+			createdJobs := mergebot.RecordBuildJobsForTest(tester)
 			r.b.BuildTester = tester
 			staging := startWholeTreeBuildStaging(t, r)
 			group, base := wholeTreeLegFile(t), wholeTreeLegFile(t)
@@ -118,11 +137,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 				base.BazelOptions = append(base.BazelOptions, "--test_filter=other")
 			}
 			var baseRun mergebot.BuildRunRef
-			predecessor := map[string]mergebot.BuildRunRef{}
+			var predecessor mergebot.BuildPredecessor
 			mainRuns := map[string][]mergebot.BuildRunRef{}
 			switch {
+			case tc.missing:
 			case tc.name == "main_full_run_used":
 				baseRun = recordTesterBuildBase(t, r, base)
+			case tc.notParent:
+				baseRun = recordTesterBuildBaseOn(t, r, base, "not-the-parent")
 			case tc.github:
 				const githubRun = 701
 				r.recordBaseStagingRun(t, githubRun)
@@ -134,6 +156,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 				}
 				baseID := recordWholeTreeBuildBase(t, r, sha, baseJob)
 				baseRun = mergebot.BuildRunRef{Staging: baseID, Push: 1}
+				if tc.via == viaMain {
+					intentBase := "earlier-main"
+					if tc.otherBase {
+						intentBase = "another-parent"
+					}
+					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildMainIntent,
+						MainCommit: sha, MainBase: intentBase, MainTree: "base-tree"})
+				}
 				parts := []mergebot.BuildFailedPart{{Job: baseJob, File: base}}
 				if tc.badPart {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
@@ -146,16 +176,19 @@ func testWholeTreeBuildBase(t *testing.T) {
 					appendWholeTreeBuildEvent(t, r, result)
 				} else {
 					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildEvidence, Job: baseJob, GroupExit: "3",
-						Objects: []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}}})
+						Objects:     []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}},
+						FailedParts: parts})
 				}
 				switch tc.via {
 				case viaMain:
 					mainRuns[staging.BaseSHA] = []mergebot.BuildRunRef{{Staging: baseID, Push: 1}}
 				case viaPredecessor:
-					predecessor[sha] = mergebot.BuildRunRef{Staging: baseID, Push: 1}
+					predecessor = mergebot.BuildPredecessor{Run: baseRun, Commit: sha}
 				}
 				if tc.disagree || tc.mainPassed {
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
+					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildMainIntent,
+						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"})
 					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed",
 						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"}
 					if !tc.mainPassed {
@@ -171,14 +204,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 			tester.MainRunsAt = func(_ context.Context, _, sha string) ([]mergebot.BuildRunRef, error) {
 				return mainRuns[sha], nil
 			}
-			if tc.name == "main_full_run_used" {
+			if tc.name == "main_full_run_used" || tc.notParent {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
-			tester.PredecessorRunAt = func(_ context.Context, s mergebot.Staging) (mergebot.BuildRunRef, error) {
+			tester.PredecessorRunAt = func(_ context.Context, s mergebot.Staging) (mergebot.BuildPredecessor, error) {
 				if s.Repo != stagingRepo || s.ID != staging.ID {
 					t.Errorf("the predecessor seam was asked about staging %s of %q; want %s of %q", s.ID, s.Repo, staging.ID, stagingRepo)
 				}
-				return predecessor[s.BaseSHA], nil
+				return predecessor, nil
 			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
 				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
@@ -192,7 +225,8 @@ func testWholeTreeBuildBase(t *testing.T) {
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
 			}
-			push := r.first(t).Pushes
+			ended := r.first(t)
+			push := ended.Pushes
 			if len(push) != 1 || push[0].Run != 0 || push[0].SentAt.IsZero() ||
 				len(r.builder.sent) != 1 || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
 				t.Fatalf("pushes %+v, worker pushes %+v; want only the tested staging push", push, r.builder.sent)
@@ -210,6 +244,12 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 			if len(builds) != want || (want == 1 && builds[0] != baseRun) {
 				t.Fatalf("the recorded cause compared the base builds %+v; want %d with primary base %v", builds, want, baseRun)
+			}
+			for _, job := range createdJobs() {
+				if job.Commit == "" || job.Commit != ended.SHA {
+					t.Fatalf("the tester started Job %s (role %q) for commit %q; want Jobs for the staging's commit %q alone, none for its base %q",
+						job.Name, job.Role, job.Commit, ended.SHA, staging.BaseSHA)
+				}
 			}
 		})
 	}

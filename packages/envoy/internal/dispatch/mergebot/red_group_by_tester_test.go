@@ -898,6 +898,11 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 
 func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTargetsFile) mergebot.BuildRunRef {
 	t.Helper()
+	return recordTesterBuildBaseOn(t, r, file, "earlier")
+}
+
+func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedTargetsFile, mainBase string) mergebot.BuildRunRef {
+	t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	_, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings
 		(repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,started_mode,ended_mode,verdict,tester)
@@ -920,7 +925,7 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 	}
 	ref := mergebot.BuildRunRef{Staging: id, Push: 2}
 	intent := mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: ref.Push, Kind: mergebot.BuildMainIntent,
-		MainCommit: r.group.BaseSHA, MainBase: "earlier", MainTree: "base-tree"}
+		MainCommit: r.group.BaseSHA, MainBase: mainBase, MainTree: "base-tree"}
 	if err := r.s.AppendBuildEvent(t.Context(), intent); err != nil {
 		t.Fatal(err)
 	}

@@ -266,6 +266,12 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	return b.String()
 }
 
+// PartCommand is the command of the part Job named job: it tests part of parts on arch at commit,
+// for a staging on base, and hands the pinned writer the failed targets' outputs.
+func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, base string) string {
+	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base})
+}
+
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	template, runner := s.NativeJob, "native"
 	switch req.Arch {
