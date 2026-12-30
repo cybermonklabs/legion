@@ -11,6 +11,7 @@ import {
   getInbox,
   latestVersion,
   patchIssue,
+  renameArtifact,
   requestApproval,
   reviewArtifact,
   rewriteAsk,
@@ -1617,6 +1618,111 @@ for (const width of [1440, 390]) {
       await page.goBack();
       await expect(card.locator("[data-request-document]")).toHaveCount(2);
     }
+  });
+}
+
+const LONG_NAME = `${"x".repeat(197)}.md`;
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one approval over two documents seeded, the second renamed to 200 characters, its card read before and after that document is picked.
+  test(`at ${width} px a document name of 200 characters is cut in its tab and in the list of documents, with its version after it, and nothing of the card scrolls sideways${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    await createProject({ key: "LONG", name: "Long" });
+    const issue = await createIssue({
+      project: "LONG",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title: "Ledger cluster move",
+    });
+    const verification = await createIssueArtifact(
+      issue.key,
+      { content: "# Verification\n\nThe ledger reads each lease once.\n", name: "verification.md" },
+      agent
+    );
+    await renameArtifact(verification.artifact.id, { name: LONG_NAME }, agent);
+    const { ask } = withOpenedAsk(
+      await requestApproval(
+        issue.primary_artifact_id,
+        { include_verification: true, summary: "The mirror-first plan." },
+        agent
+      )
+    );
+    const card = await openCard(page, width, ask.id);
+    const tab = card.getByRole("tab", { exact: true, name: `${LONG_NAME} v1` });
+    const entry = card.locator("[data-request-document]").last();
+    await expect(tab, "the tab's whole name is its accessible name").toHaveCount(1);
+    await expect(entry.getByRole("link", { exact: true, name: LONG_NAME })).toHaveCount(1);
+    await page.waitForLoadState("networkidle");
+
+    const read = async (when: string) => {
+      expect
+        .soft(
+          await card.evaluate((element) => {
+            const above: Element[] = [];
+            for (let one = element.parentElement; one !== null; one = one.parentElement)
+              above.push(one);
+            return [element, ...element.querySelectorAll("*"), ...above]
+              .filter((one) => {
+                const { overflowX } = getComputedStyle(one);
+                const scrolls =
+                  overflowX === "auto" ||
+                  overflowX === "scroll" ||
+                  one === document.scrollingElement;
+                return (one === element || scrolls) && one.scrollWidth > one.clientWidth;
+              })
+              .map((one) => `${one.tagName} ${one.scrollWidth} > ${one.clientWidth}`);
+          }),
+          `${when} what scrolls sideways`
+        )
+        .toEqual([]);
+      const frame = await boxOf(card, `${when} the card`);
+      for (const [what, part] of [
+        ["its tab", tab],
+        ["the list of documents", entry],
+      ] as const) {
+        const at = `${when} in ${what}`;
+        const words = part.getByText(LONG_NAME, { exact: true });
+        const drawn = await boxOf(words, `${at} the name`);
+        const version = await boxOf(part.getByText("v1", { exact: true }), `${at} the version`);
+        expect(
+          await words.evaluate((element) => element.scrollWidth > element.clientWidth),
+          `${at} the name is cut`
+        ).toBe(true);
+        await expect(words, `${at} the whole name is in the tooltip`).toHaveAttribute(
+          "title",
+          LONG_NAME
+        );
+        expect(version.left, `${at} the version after the name`).toBeGreaterThanOrEqual(
+          drawn.right - 1
+        );
+        expect(
+          Math.abs(version.top + version.bottom - drawn.top - drawn.bottom) / 2,
+          `${at} the version on the name's line`
+        ).toBeLessThanOrEqual(2);
+        expect(version.right, `${at} the version inside the card`).toBeLessThanOrEqual(frame.right);
+      }
+    };
+    const places = async (when: string) => {
+      const frame = await boxOf(card, `${when} the card`);
+      return Promise.all(
+        [card.getByRole("tab").first(), tab].map(async (one, index) => {
+          const { left, right, top } = await boxOf(one, `${when} tab ${index + 1}`);
+          return [left - frame.left, right - frame.left, top - frame.top].map(Math.round);
+        })
+      );
+    };
+    await read("as the card opens,");
+    const drawn = await places("as the card opens,");
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      card.getByRole("heading", { exact: true, name: "Verification" }).first()
+    ).toBeVisible();
+    await read("with that document picked,");
+    expect(
+      await places("with that document picked,"),
+      "each tab's edges once the other document is picked"
+    ).toEqual(drawn);
   });
 }
 

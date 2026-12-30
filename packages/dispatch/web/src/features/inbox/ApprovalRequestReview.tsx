@@ -36,6 +36,7 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
+import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
@@ -197,7 +198,7 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 }
 
 const DOCUMENT_NAME =
-  "inline-flex items-center font-medium touch-floor:min-h-11 touch-floor:min-w-11";
+  "flex min-w-0 items-center font-medium touch-floor:min-h-11 touch-floor:min-w-11";
 const WIDEST_STATE_WORDS = [APPROVAL_REQUEST_WORDS.awaiting, "Changes requested"] as const;
 
 export function RequestDocumentList({
@@ -208,23 +209,31 @@ export function RequestDocumentList({
   return (
     <ul
       aria-label={APPROVAL_REQUEST_WORDS.documents}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs"
     >
       {documents.map(({ artifact, state, document }) => (
-        <li data-request-document={document.artifact_id} key={document.artifact_id}>
+        <li
+          className="flex min-w-0 max-w-full items-baseline"
+          data-request-document={document.artifact_id}
+          key={document.artifact_id}
+        >
           {artifact === undefined ? (
-            <span className={`${DOCUMENT_NAME} ${textSecondaryOnCanvas}`}>{document.name}</span>
+            <span className={`${DOCUMENT_NAME} ${textSecondaryOnCanvas}`}>
+              <DocumentName name={document.name} />
+            </span>
           ) : (
             <Link
               className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`}
               to={buildReferencePath(documentRoute(artifact, document.version))}
             >
-              {document.name}
+              <DocumentName name={document.name} />
             </Link>
-          )}{" "}
-          <span className={textMutedOnCanvas}>v{document.version}</span>
+          )}
+          <span className={`shrink-0 whitespace-pre ${textMutedOnCanvas}`}>
+            {` v${document.version}`}
+          </span>
           {documents.length < 2 ? null : (
-            <span className="inline-grid whitespace-pre *:col-start-1 *:row-start-1">
+            <span className="inline-grid shrink-0 whitespace-pre *:col-start-1 *:row-start-1">
               {WIDEST_STATE_WORDS.map((words) => (
                 <StripMeasure className="" key={words} text={` · ${words}`} />
               ))}

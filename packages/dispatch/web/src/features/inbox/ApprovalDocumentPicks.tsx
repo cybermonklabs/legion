@@ -3,11 +3,22 @@ import type { ReactNode } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
 import { StripMeasure } from "../../components/strip-text";
+import { TruncatedText } from "../../components/TruncatedText";
+import { useTooltips } from "../../components/tooltips";
 import { borderDefault } from "../../theme/shell-classes";
 
 export const REQUEST_DOCUMENTS_LABEL = "Document shown";
 
 export const DOCUMENT_READ_FAILED = "Could not open that version of the document.";
+
+export function DocumentName({ name }: { name: string }): ReactNode {
+  const tooltips = useTooltips();
+  return (
+    <TruncatedText className="min-w-0" title={tooltips ? name : undefined}>
+      {name}
+    </TruncatedText>
+  );
+}
 
 export function DocumentTabs({
   documents,
@@ -23,17 +34,21 @@ export function DocumentTabs({
     <Tabs value={shown}>
       <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
         {documents.map((document) => {
-          const words = `${document.name} v${document.version}`;
+          const version = ` v${document.version}`;
           return (
             <Tab
+              className="max-w-full"
               data-approval-document-tab={document.artifact_id}
               key={document.artifact_id}
               onClick={() => onPick(document.artifact_id)}
               value={document.artifact_id}
             >
-              <span className="inline-grid *:col-start-1 *:row-start-1">
-                <StripMeasure className="font-semibold" text={words} />
-                <span>{words}</span>
+              <span className="inline-grid min-w-0 *:col-start-1 *:row-start-1">
+                <StripMeasure className="truncate font-semibold" text={document.name + version} />
+                <span className="flex min-w-0">
+                  <DocumentName name={document.name} />
+                  <span className="shrink-0 whitespace-pre">{version}</span>
+                </span>
               </span>
             </Tab>
           );
