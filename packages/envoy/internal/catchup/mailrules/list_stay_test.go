@@ -4,19 +4,20 @@ import "testing"
 
 func TestEachAnswerNamesTheStayThatOwnsItsList(t *testing.T) {
 	old := List{LogID: "l", Name: 4, WriteID: "old", Kind: "list", CameBy: 2, BeforeMove: true}
-	facts := ListFacts{LogID: "l", Current: &old, AllSlicesPlaced: true, CameBy: 9, FirstAfterMove: true}
+	facts := ListFacts{LogID: "l", Current: &old, LastWrite: "old", AllSlicesPlaced: true, CameBy: 9, FirstAfterMove: true}
 	request := ListChange{Base: &LogPosition{"l", 4}, BaseWrite: "old", Start: true}
 	noList := ChangeList(facts, request, nil)
 	if noList.Status != "no_list" || noList.CameBy != 9 || noList.Lacks != nil {
 		t.Fatalf("no_list named the preceding stay: %+v", noList)
 	}
 	request.Whole = true
+	request.LastWrite = noList.LastWrite
 	stored := ChangeList(facts, request, nil)
 	if !stored.Write || stored.List.CameBy != 9 || stored.List.CameBack != nil {
 		t.Fatalf("the first list did not name its own stay: %+v", stored)
 	}
 	stored.List.Name, stored.List.WriteID = 7, "new"
-	facts.Current, facts.FirstAfterMove = stored.List, false
+	facts.Current, facts.LastWrite, facts.FirstAfterMove = stored.List, "new", false
 	changed := ChangeList(facts, request, nil)
 	if changed.Status != "changed" || changed.List.CameBy != 9 || changed.List.WriteID != "new" {
 		t.Fatalf("a restart with an unsaved first list lost the stay: %+v", changed)

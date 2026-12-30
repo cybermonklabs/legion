@@ -3,12 +3,8 @@
 # must fail: TestTheFirstListOfAStayDoesNotCarryReturnedRightsFromThePreviousStay/move_end
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -133,7 +133,7 @@
- 		if prior.Kind == "handover" && prior.OfList != 0 {
- 			number = prior.OfList
- 		}
--		next.CameBack = CameBack(prior.CameBack, prior.Rights, number, f.Rights, prior.LogID == f.LogID, f.FirstAfterMove)
-+		next.CameBack = CameBack(prior.CameBack, prior.Rights, number, f.Rights, prior.LogID == f.LogID, false)
+@@ -180,3 +180,3 @@
+ 	if prior := f.Current; prior != nil {
+-		next.CameBack = CameBack(prior.CameBack, prior.Rights, listName(prior.entry()), f.Rights, prior.LogID == f.LogID, f.FirstAfterMove)
++		next.CameBack = CameBack(prior.CameBack, prior.Rights, listName(prior.entry()), f.Rights, prior.LogID == f.LogID, false)
  	}
- 	if r.Start {
- 		next.ListID = f.NewListID

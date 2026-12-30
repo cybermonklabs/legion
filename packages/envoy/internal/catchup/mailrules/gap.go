@@ -151,12 +151,22 @@ func CombineGapDiscoveries(discoveries []Gap, id string) Gap {
 	return out
 }
 
-// LostGapStart accepts any preceding chain entry's stored time, including a fan-out gap.
+// LostGapStart uses the stored time of the newest taken entry that a later copy names,
+// including a fan-out gap, not simply the latest copy handed out.
+// If the reader's Behind names no such entry above after, the caller supplies the stored
+// time of after's predecessor when readable, otherwise nil. Nil opens the start at
+// 72 hours before now; the caller performs any reads.
 func LostGapStart(now int64, previousStoredAt *int64) (since int64, openStart bool) {
 	if previousStoredAt != nil {
 		return *previousStoredAt, false
 	}
 	return now - 259200000, true
+}
+
+// FanoutGapStart preserves the supplied gap-entry time and opens the start for every
+// reason except subagent_mail_before_list, including unknown reasons.
+func FanoutGapStart(reason string, entrySince int64) (since int64, openStart bool) {
+	return entrySince, reason != "subagent_mail_before_list"
 }
 
 // ConfirmGaps ends only the saved IDs, without interpreting their Session hints.

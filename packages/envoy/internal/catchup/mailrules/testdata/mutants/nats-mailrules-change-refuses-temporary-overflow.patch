@@ -1,0 +1,13 @@
+# nats-mailrules-change-refuses-temporary-overflow: an ordinary change is refused before later topic judgments free room.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAChangeFitsAfterItsRefusedWaitingTopicIsRemoved
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -241,4 +241,7 @@
+ 		if !slices.Contains(next.Topics, topic) {
+ 			next.Topics = append(next.Topics, topic)
++			if !r.Whole && topicBytes(next.TopicList) > 64000 {
++				return ListDecision{Status: "list_too_large"}
++			}
+ 			if r.Whole && topicBytes(next.TopicList) > 64000 {
+ 				next.Topics = next.Topics[:len(next.Topics)-1]

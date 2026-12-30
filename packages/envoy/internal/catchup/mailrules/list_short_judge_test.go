@@ -26,7 +26,7 @@ func (s St) rest(still, who, off int) shortEnding {
 			if p == 1 {
 				*q, s.Ot[1], s.Ow[1], s.Om[1], s.Og[1], s.Oq[1], s.On[1], s.Ox[1], s.Oy[1] = Prog{}, 0, 0, 0, 0, 0, 0, 0, 0
 			}
-			q.Up, q.C = 0, 0
+			q.Up, q.C, q.LastWrite = 0, 0, 0
 		} else if q.Up == 0 {
 			s.starts(p)
 		}
@@ -62,7 +62,11 @@ func (s St) rest(still, who, off int) shortEnding {
 			}
 			e := s.top()
 			if e.S == s.C.W.A {
-				e = s.add(s.C.W.E)
+				var f fault
+				e, f = s.store(s.C.W.E, s.C.W.LateWhole)
+				if f != "" {
+					return shortEnding{result: string(f)}
+				}
 				renewed = round
 			}
 			s.answer(e)

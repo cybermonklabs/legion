@@ -1,0 +1,10 @@
+# nats-mailrules-adopted-writing-loses-its-own-number: a base that names the finished entry by its own number counts as lost because the entry carries a first number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged/reappeared_number
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -201,3 +201,3 @@
+-	if entry := f.Finished; namesEntry(*base, f.BaseWrite, entry) && listWriteName(*entry) == f.BaseWrite && listName(*entry) != base.LogSeq {
++	if entry := f.Finished; false {
+ 		return &LogPosition{f.LogID, listName(*entry)}, false
+ 	}

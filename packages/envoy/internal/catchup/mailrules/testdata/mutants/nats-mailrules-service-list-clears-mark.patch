@@ -3,11 +3,10 @@
 # must fail: TestOnlyAProvedProgramListClearsTheWholeListMark
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -307,6 +307,6 @@
- func WholeWantedAfterList(mark *WholeWanted, finished, next ListEntry, programList bool) *WholeWanted {
--	if programList && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
-+	if next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
- 		return nil
+@@ -401,5 +401,5 @@
+ func WholeWantedAfterList(mark *WholeWanted, finished, next ListEntry, programList bool) (*WholeWanted, *int64) {
+-	if mark != nil && programList && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
++	if mark != nil && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
+ 		since := mark.Since
+ 		return nil, &since
  	}
- 	return mark
- }

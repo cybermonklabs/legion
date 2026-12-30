@@ -29,6 +29,7 @@ func (s *St) sign(q *Prog) {
 func (s *St) starts(p int) {
 	q := &s.P[p]
 	q.Up, q.C, q.Si = 1, 1, 0
+	q.LastWrite = 0
 	s.sign(q)
 	q.fresh()
 }
@@ -58,7 +59,7 @@ func (s *St) over(p int) {
 
 func (s *St) req(p int) Req {
 	q := s.P[p]
-	r := Req{N: q.N, G: q.G, L: q.L, D: q.D, J: q.J, Pr: int8(p + 1), V: q.Wide}
+	r := Req{N: q.N, G: q.G, L: q.L, D: q.D, J: q.J, LastWrite: q.LastWrite, Pr: int8(p + 1), V: q.Wide}
 	switch q.C {
 	case 1:
 		r.Start, r.Ad, r.Rm = 1, q.Ad, q.Rm
@@ -95,13 +96,14 @@ func (s *St) takes(p int, own int16) (f fault) {
 	s.hear(p, differ)
 	s.told(p, differ)
 	q.N, q.G, q.L, q.D, q.J = e.num(), s.C.G, e.L, e.D, e.write()
+	q.LastWrite = 0
 	return f
 }
 
 func (s *St) hears(p int, a int, lacks bool) (f fault) {
 	q, e := &s.P[p], s.C.E
 	switch {
-	case a == changed && s.Ns != 0 && !(q.G == s.C.G && q.N == e.num() && q.J == e.write() || q.G != s.C.G && q.N != 0 && (q.N <= s.Th || s.at(q.N).I != 0 && s.at(q.N).write() == q.J)):
+	case a == changed && s.Ns != 0 && !(q.G == s.C.G && q.N != 0 || q.G != s.C.G && q.N != 0 && (q.N <= s.Th || s.at(q.N).I != 0 && s.at(q.N).write() == q.J)):
 		return "UNDONE a program hears changed after both stores came back, and no program has stored a list since"
 	case a == changed && q.G == s.C.G && q.N > e.num() && !(s.marked() && s.C.WAb >= q.N):
 		return "UNHEARD a number above the newest one is answered with changed, and no gap is noted"

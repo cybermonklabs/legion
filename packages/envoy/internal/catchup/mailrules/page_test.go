@@ -196,6 +196,71 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 	}
 }
 
+func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
+	entry, last := Position{Seq: 7}, Position{9, "l", 12}
+	loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: 100, OpenStart: true}, Fanout: &entry}
+	noted := NoteMailboxLoss(MailboxNumbers{MailboxID: "m"}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{loss}})
+	if !noted.Write || len(noted.Record.Gaps) != 1 || !slices.Equal(noted.Record.NotedLost, []NumberRange{{7, 7}}) {
+		t.Fatalf("the gap entry was not noted by its own number: %+v", noted)
+	}
+	record := noted.Record
+	first, err := NewStretch("a", "m", Position{}, entry, []PageStep{{Position: entry, Disposition: "fanout_gap", Gap: &record.Gaps[0]}}, StretchComplete, record.NotedLost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{first})
+	if err != nil || !slices.Equal(page.Gaps, record.Gaps) {
+		t.Fatalf("the first page did not deliver the gap: %+v, %v", page, err)
+	}
+	receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Read: true, Newest: 9, NotedLost: record.NotedLost}}}, Receipt{MailboxID: "m", ContextID: "c", Gaps: gapReceipts(page.Gaps...)})
+	if receipt.Status != "stored" || len(receipt.Gaps) != 0 || receipt.Mailboxes[0].Place != (Position{}) || !slices.Equal(receipt.Mailboxes[0].NotedLost, []NumberRange{{7, 7}}) {
+		t.Fatalf("the gap-only receipt changed place or lost its evidence: %+v", receipt)
+	}
+	record.Gaps, record.NotedLost = receipt.Gaps, receipt.Mailboxes[0].NotedLost
+	if again := NoteMailboxLoss(record, MailboxLossFacts{ID: gapTwo, JoinedID: gapThree, Losses: []MailboxLoss{loss}}); again.Write {
+		t.Fatalf("the confirmed gap entry got a second gap: %+v", again)
+	}
+	steps := []PageStep{{Position: entry, Disposition: "noted_fanout_gap"}, {Position: last, Before: 7, Disposition: "copy", AnswerBytes: 10}}
+	next, err := NewStretch("a", "m", Position{}, last, steps, StretchComplete, record.NotedLost)
+	if err != nil {
+		t.Fatalf("the confirmed gap entry stopped later mail: %v", err)
+	}
+	if missing := next.Missing(); len(missing) != 0 {
+		t.Fatalf("a standing gap entry counted as a lost copy: %v", missing)
+	}
+	page, err = BuildPage(PageFacts{Own: "a", MailboxID: "m", EnvelopeBytes: 20}, []Stretch{next})
+	if err != nil || !slices.Equal(page.Through, []MailboxPlace{{"a", last}}) || !slices.Equal(page.Copies, []PageCopy{{"a", last}}) || len(page.Gaps) != 0 || page.More || page.RetryAfterMS != 0 || page.AnswerBytes != 30 {
+		t.Fatalf("the page did not advance beyond the confirmed gap entry: %+v, %v", page, err)
+	}
+}
+
+func TestANotedFanoutGapCoversOnlyItsOwnNumber(t *testing.T) {
+	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m"}
+	for _, tc := range []struct {
+		name        string
+		disposition string
+		gap         *Gap
+		noted       []NumberRange
+		want        bool
+	}{
+		{"its_own_number", "noted_fanout_gap", nil, []NumberRange{{7, 7}}, true},
+		{"a_wider_range", "noted_fanout_gap", nil, []NumberRange{{1, 9}}, true},
+		{"no_evidence", "noted_fanout_gap", nil, nil, false},
+		{"the_number_below", "noted_fanout_gap", nil, []NumberRange{{1, 6}}, false},
+		{"the_number_above", "noted_fanout_gap", nil, []NumberRange{{8, 8}}, false},
+		{"an_open_gap", "noted_fanout_gap", &gap, []NumberRange{{7, 7}}, false},
+		{"missing_copies_below_it", "noted_lost", nil, []NumberRange{{7, 7}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := PageStep{Position: Position{Seq: 7}, Disposition: tc.disposition, Gap: tc.gap}
+			stretch, err := NewStretch("a", "m", Position{}, step.Position, []PageStep{step}, StretchComplete, tc.noted)
+			if (err == nil) != tc.want {
+				t.Fatalf("coverage %v: stretch %+v, error %v", tc.noted, stretch, err)
+			}
+		})
+	}
+}
+
 func TestANotedLostStepRequiresCoverageOfItsWholeLoss(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

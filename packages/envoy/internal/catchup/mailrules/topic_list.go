@@ -75,5 +75,8 @@ func topicBytes(list TopicList) int {
 	for _, refusal := range list.TakenOff {
 		add(refusal.Topic)
 	}
+	for _, waiting := range list.Waiting {
+		add(waiting.Topic)
+	}
 	return total
 }

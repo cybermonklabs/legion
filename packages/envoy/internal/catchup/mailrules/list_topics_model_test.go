@@ -118,16 +118,16 @@ func (s *topicModel) reconcile(t *testing.T, base uint64, writeID string) {
 	}
 }
 
-func (s *topicModel) request(t *testing.T, base uint64, writeID string, add, remove []string, whole bool, writer uint8) ListDecision {
+func (s *topicModel) request(t *testing.T, base uint64, writeID string, add, remove []string, whole bool, lastWrite string, writer uint8) ListDecision {
 	t.Helper()
 	s.reconcile(t, base, writeID)
 	current := s.newest()
-	list := List{LogID: "l", Name: current.entry.Number, WriteID: current.entry.WriteID, Kind: "list", TopicList: TopicList{Topics: topicModelNames(current.topics)}}
+	list := List{LogID: "l", Name: current.entry.Number, WriteID: current.entry.WriteID, FirstWrite: current.entry.FirstWrite, Kind: "list", TopicList: TopicList{Topics: topicModelNames(current.topics)}}
 	var verdicts []TopicVerdict
 	for _, topic := range add {
 		verdicts = append(verdicts, TopicVerdict{Topic: topic})
 	}
-	got := ChangeList(ListFacts{Current: &list, LogID: "l", WholeWanted: s.mark(), AllSlicesPlaced: true}, ListChange{Base: &LogPosition{"l", base}, BaseWrite: writeID, Add: add, Remove: remove, Start: whole, Whole: whole}, verdicts)
+	got := ChangeList(ListFacts{Current: &list, LastWrite: LastListWrite(&current.entry), LogID: "l", WholeWanted: s.mark(), AllSlicesPlaced: true}, ListChange{Base: &LogPosition{"l", base}, BaseWrite: writeID, Add: add, Remove: remove, Start: whole, Whole: whole, LastWrite: lastWrite}, verdicts)
 	if !got.Write {
 		return got
 	}
@@ -145,7 +145,7 @@ func (s *topicModel) request(t *testing.T, base uint64, writeID string, add, rem
 	s.log[s.length] = topicModelEntry{found, topicModelBits(got.List.Topics)}
 	s.length++
 	s.next = found.Number + 10
-	if WholeWantedAfterList(&WholeWanted{}, current.entry, found, true) == nil {
+	if mark, _ := WholeWantedAfterList(&WholeWanted{}, current.entry, found, true); mark == nil {
 		s.marked, s.above = false, 0
 	}
 	if s.lost {
@@ -154,20 +154,20 @@ func (s *topicModel) request(t *testing.T, base uint64, writeID string, add, rem
 	return got
 }
 
-func (s *topicModel) ask(t *testing.T, program int, add, remove uint8, whole bool) string {
+func (s *topicModel) ask(t *testing.T, program int, add, remove uint8, whole bool, lastWrite string) ListDecision {
 	t.Helper()
 	host := &s.programs[program]
 	names := topicModelNames(add)
 	if whole {
 		names = topicModelNames(host.topics)
 	}
-	got := s.request(t, host.base, host.writeID, names, topicModelNames(remove), whole, 1<<program)
+	got := s.request(t, host.base, host.writeID, names, topicModelNames(remove), whole, lastWrite, 1<<program)
 	if got.Status == "stored" || got.Status == "changed" {
 		newest := s.newest()
 		host.told |= (host.topics ^ newest.topics) &^ (add | remove)
 		host.base, host.writeID, host.topics = newest.entry.Number, newest.entry.WriteID, newest.topics
 	}
-	return got.Status
+	return got
 }
 
 func (s topicModel) report(t *testing.T, program int) (topicModel, bool) {
@@ -176,9 +176,9 @@ func (s topicModel) report(t *testing.T, program int) (topicModel, bool) {
 	if s.programs[program].base == s.newest().entry.Number && s.programs[program].writeID == s.newest().entry.WriteID {
 		return s, s != before
 	}
-	if s.ask(t, program, 0, 0, false) == "no_list" {
-		if status := s.ask(t, program, 0, 0, true); status != "stored" {
-			t.Fatalf("the whole list on the lost base heard %s: %+v", status, s)
+	if answer := s.ask(t, program, 0, 0, false, ""); answer.Status == "no_list" {
+		if next := s.ask(t, program, 0, 0, true, answer.LastWrite); next.Status != "stored" {
+			t.Fatalf("the whole list on the lost base heard %s: %+v", next.Status, s)
 		}
 	}
 	return s, true
@@ -189,8 +189,8 @@ func (s topicModel) change(t *testing.T, program int, topic uint8, follow bool) 
 	if follow {
 		add, remove = topic, 0
 	}
-	if status := s.ask(t, program, add, remove, false); status != "stored" {
-		t.Fatalf("a change on the list in force heard %s: %+v", status, s)
+	if got := s.ask(t, program, add, remove, false, ""); got.Status != "stored" {
+		t.Fatalf("a change on the list in force heard %s: %+v", got.Status, s)
 	}
 	s.changes++
 	host := &s.programs[program]
@@ -218,7 +218,7 @@ func (s topicModel) lose(kept uint8, next uint64) topicModel {
 func (s topicModel) readFanout() (topicModel, bool) {
 	for _, found := range s.log[:s.length] {
 		if found.entry.Number > s.row.Number {
-			s.gap = s.gap || ListPredecessorLost(s.row.LogID, s.row.WriteID, found.entry)
+			s.gap = s.gap || ListPredecessorLost(s.row.LogID, s.row.WriteID, LogPosition{"l", 10}, found.entry)
 			s.row = found.entry
 			return s, true
 		}
@@ -233,7 +233,7 @@ func (s topicModel) lateRepeat(t *testing.T) topicModel {
 	if repeat.follow {
 		add, remove = repeat.topic, 0
 	}
-	if s.request(t, repeat.base, repeat.writeID, topicModelNames(add), topicModelNames(remove), false, topicModelLateWriter).Write && s.lost {
+	if s.request(t, repeat.base, repeat.writeID, topicModelNames(add), topicModelNames(remove), false, "", topicModelLateWriter).Write && s.lost {
 		s.followRepeated |= add
 	}
 	return s

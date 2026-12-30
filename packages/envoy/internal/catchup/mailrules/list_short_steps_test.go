@@ -37,10 +37,11 @@ func (s *St) steps(yield func(modelAction, St, fault)) (cut bool) {
 	if s.Fl != (Send{}) {
 		t := *s
 		t.Fl = Send{}
+		var f fault
 		if s.top().S == s.Fl.A {
-			t.add(s.Fl.E)
+			_, f = t.store(s.Fl.E, s.Fl.LateWhole)
 		}
-		yield(modelAction{kind: actionLateSend, number: s.Fl.A}, t, "")
+		yield(modelAction{kind: actionLateSend, number: s.Fl.A}, t, f)
 	}
 	if s.idle() {
 		s.service(yield)
@@ -189,7 +190,7 @@ func (s *St) host(p int, yield func(modelAction, St, fault)) {
 	}
 	if bound.stops && int(s.Re) < bound.resumes {
 		t := *s
-		t.P[p].Up, t.P[p].C, t.P[p].Si = 0, 0, 0
+		t.P[p].Up, t.P[p].C, t.P[p].Si, t.P[p].LastWrite = 0, 0, 0, 0
 		yield(modelAction{kind: actionStop, program: int8(p)}, t, "")
 	}
 	if q.C == 0 && s.idle() {
@@ -230,10 +231,12 @@ func (s *St) call(p int, yield func(modelAction, St, fault)) {
 	if int(s.Du) < bound.late && s.Q[1] == (Req{}) {
 		t := *s
 		t.Du++
+		r := s.req(p)
+		r.Late = 1
 		if t.Q[0] == (Req{}) {
-			t.Q[0] = s.req(p)
+			t.Q[0] = r
 		} else {
-			t.Q[1] = s.req(p)
+			t.Q[1] = r
 		}
 		do(t, int8(p+1), 2)
 	}
@@ -302,19 +305,20 @@ func (s *St) writing(yield func(modelAction, St, fault)) (cut bool) {
 	if int(s.Lf) < bound.latesend && s.Fl == (Send{}) {
 		late := t
 		late.Lf++
-		late.Fl = Send{E: late.C.W.E, A: late.C.W.A}
+		late.Fl = Send{E: late.C.W.E, A: late.C.W.A, LateWhole: late.C.W.LateWhole}
 		late.C.W.Tried = 1
 		yield(modelAction{kind: actionSendDelayed, number: late.C.W.A}, late, "")
 	}
 	t.C.W.Tried = 1
+	var f fault
 	if t.top().S != t.C.W.A {
 		t.Rp = t.top()
 	} else if int(t.N) == len(t.Log) {
 		return true
 	} else {
-		t.Rp = t.add(t.C.W.E)
+		t.Rp, f = t.store(t.C.W.E, t.C.W.LateWhole)
 	}
-	yield(modelAction{kind: actionWrite, number: t.C.W.A, other: t.Rp.S}, t, "")
+	yield(modelAction{kind: actionWrite, number: t.C.W.A, other: t.Rp.S}, t, f)
 	return false
 }
 

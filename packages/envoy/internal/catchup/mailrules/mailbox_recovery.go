@@ -12,11 +12,18 @@ type CopyQuestion struct {
 	Since int64
 }
 
+// MailboxSeq counts a copy number only under its mailbox identity.
+type MailboxSeq struct {
+	MailboxID string
+	Seq       uint64
+}
+
 // MailboxNumbers contains the record fields changed with a mailbox recovery gap.
 type MailboxNumbers struct {
 	MailboxID          string
 	Place              Position
 	OthersPlace        Position
+	MaybeUpTo          MailboxSeq
 	Gaps               []Gap
 	Refused            []RefusalReservation
 	Late               []LateCopy
@@ -36,11 +43,13 @@ type MailboxRecoveryPart struct {
 }
 
 // MailboxRecoveryFacts supplies only changed, settled identity parts and the gap written with their cuts.
+// Newest is the newest mailbox number read under MailboxID for this transition.
 type MailboxRecoveryFacts struct {
 	MailboxID string
 	Parts     []MailboxRecoveryPart
 	Gap       Gap
 	JoinedID  string
+	Newest    uint64
 }
 
 // MailboxRecoveryDecision bundles every cut and its gap for one conditional record write.
@@ -52,7 +61,7 @@ type MailboxRecoveryDecision struct {
 	GapsFull bool
 }
 
-// RecoverMailbox preserves gap names and clips copy evidence in one identity transition.
+// RecoverMailbox writes the identity, gap, copy cuts and MaybeUpTo together.
 func RecoverMailbox(record MailboxNumbers, f MailboxRecoveryFacts) MailboxRecoveryDecision {
 	if record.MailboxID == f.MailboxID {
 		return MailboxRecoveryDecision{Record: record}
@@ -63,6 +72,7 @@ func RecoverMailbox(record MailboxNumbers, f MailboxRecoveryFacts) MailboxRecove
 	}
 	through := mailboxRecoveryThrough(f.Parts)
 	out := record
+	out.MaybeUpTo = MailboxSeq{MailboxID: f.MailboxID, Seq: f.Newest}
 	out.MailboxID = f.MailboxID
 	out.Gaps = gap.Gaps
 	out.Place = clipMailboxPlace(record.Place, through)

@@ -48,6 +48,7 @@ type PageDecision struct {
 }
 
 // BuildPage ends at the first size, copy, mailbox or unread boundary.
+// At most 64 replaced mailboxes precede the own mailbox, which has a separate place.
 func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > 1048576 {
 		return PageDecision{}, errors.New("mailrules: page envelope exceeds the answer limit")
@@ -105,7 +106,7 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 		if stretch.session == f.Own && f.OwnBlocked {
 			return wait()
 		}
-		if i == 64 {
+		if i == 64 && stretch.session != f.Own {
 			return stop()
 		}
 		if stretch.session == f.Own {

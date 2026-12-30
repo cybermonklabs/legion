@@ -3,8 +3,11 @@
 # must fail: TestAProgramListTakeoverReturnsTheFinishingGap
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -157,4 +157,3 @@
- 		if since := WholeWantedGapSince(out.WholeWanted, finished, *out.Entry, f.ProgramList); since != nil {
--			out.owedGap = out.owedGap.join(owedListGap{true, *since, false})
- 			out.WholeWanted = nil
+@@ -171,6 +171,6 @@
+ 			var since *int64
+ 			out.WholeWanted, since = WholeWantedAfterList(out.WholeWanted, finished, *out.Entry, f.ProgramList)
+-			if since != nil {
++			if since != nil && out.WholeWanted != nil {
+ 				gap = gap.join(owedListGap{true, *since, false})
+ 			}
  		}

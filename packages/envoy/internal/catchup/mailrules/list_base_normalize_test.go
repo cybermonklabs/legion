@@ -19,7 +19,7 @@ func TestBaseNormalizationKeepsTheWritingAlongsideItsNumber(t *testing.T) {
 		{"older missing", LogPosition{"older", 2}, &ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}, false, "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Newest: &entry, Base: &tc.base, BaseWrite: "saved", AtBase: tc.read})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Finished: &entry, Base: &tc.base, BaseWrite: "saved", AtBase: tc.read})
 			if got.Status != tc.status || got.BaseWrite != "saved" || (got.Base != nil) != tc.wantBase || got.Base != nil && *got.Base != tc.base {
 				t.Fatalf("normalization separated the base number and writing: %+v", got)
 			}

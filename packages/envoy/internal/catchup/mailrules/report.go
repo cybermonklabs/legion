@@ -28,7 +28,7 @@ type ReportFacts struct {
 	SuspendedSince       int64
 	ListKnown            bool
 	ListKind             string
-	NoList               bool
+	ListBeforeMove       bool
 	HandoverTo           string
 	HandoverSince        int64
 	ListWriting          bool
@@ -130,7 +130,11 @@ func ReportReasons(f ReportFacts) []ReportReason {
 	if f.MoveKnown && f.MoveUnknown {
 		add("move_unknown")
 	}
-	if f.ListKnown && (f.NoList || f.ListKind == "" || f.ListKind == "session_end") && f.ListKind != "handover" && !f.OnOldPath && !f.Moving && !f.ListWriting {
+	var entry *ListEntry
+	if f.ListKind != "" {
+		entry = &ListEntry{Kind: f.ListKind, BeforeMove: f.ListBeforeMove}
+	}
+	if f.ListKnown && !listCounts(entry) && f.ListKind != "handover" && !f.OnOldPath && !f.Moving && !f.ListWriting {
 		direct := f.ListKind == "session_end"
 		out = append(out, ReportReason{Code: "no_list", DirectMail: &direct})
 	}

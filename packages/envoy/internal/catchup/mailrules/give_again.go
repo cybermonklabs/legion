@@ -19,6 +19,8 @@ type ReplayReceipt struct {
 }
 
 // GiveAgainFacts needs no copy read to mark a handled interval.
+// LastGivenAt is the last marked showing's time, even after it ends or the mailbox recovers.
+// It is zero when no showing has been marked.
 type GiveAgainFacts struct {
 	Now             int64
 	Session         string
@@ -27,6 +29,7 @@ type GiveAgainFacts struct {
 	OwnPlace        uint64
 	ReplacedMailbox bool
 	Open            *ReplayStretch
+	LastGivenAt     int64
 	Known           bool
 	NotKnownHere    bool
 	ReplacedBy      string
@@ -46,7 +49,7 @@ type GiveAgainDecision struct {
 }
 
 // SelectGiveAgain marks an interval without enumerating or counting its copies.
-// A new showing is dated after the open one, so no receipt of the open one can end it.
+// A new showing is dated after every earlier showing, so an old receipt cannot end it.
 func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	if !f.Known {
 		return GiveAgainDecision{Status: "unavailable"}
@@ -70,7 +73,7 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	if f.Place < from {
 		return GiveAgainDecision{Status: "nothing"}
 	}
-	givenAt := f.Now
+	givenAt := max(f.Now, f.LastGivenAt+1)
 	if f.Open != nil {
 		givenAt = max(givenAt, f.Open.GivenAt+1)
 	}
@@ -97,6 +100,7 @@ func AdvanceReplay(open *ReplayStretch, receipts []ReplayReceipt) *ReplayStretch
 }
 
 // ReplayCopyFacts supplies the current judgement, never a cached permission.
+// State is absent only when all three servers explicitly report that they lack the copy.
 type ReplayCopyFacts struct {
 	Seq        uint64
 	LogAt      int64
@@ -107,11 +111,12 @@ type ReplayCopyFacts struct {
 }
 
 // JudgeReplayCopy never gives old daemon instructions or project-removal commands again.
+// An absent copy is skipped; an unanswered copy waits regardless of its age.
 func JudgeReplayCopy(stretch ReplayStretch, copy ReplayCopyFacts) string {
 	if copy.Seq < stretch.Next || copy.Seq > stretch.To {
 		return "outside"
 	}
-	if copy.State == "ended" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
+	if copy.State == "ended" || copy.State == "absent" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
 		return "skip"
 	}
 	if copy.State != "present" || copy.LogAt == 0 {

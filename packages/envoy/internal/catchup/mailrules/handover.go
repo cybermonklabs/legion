@@ -10,6 +10,7 @@ type HandoverNode struct {
 }
 
 // ChainEnd distinguishes an unread chain from one that leads nowhere.
+// End is empty when the starting session has no handover to another session.
 type ChainEnd struct {
 	Known  bool
 	End    string
@@ -42,7 +43,9 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 		}
 		out.Places = append(out.Places, node.Name)
 		if node.To == "" {
-			out.End = node.Session
+			if node.Session != start {
+				out.End = node.Session
+			}
 			return out
 		}
 		previous = node.Name

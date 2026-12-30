@@ -3,7 +3,8 @@
 # must fail: TestEveryReconciliationGapKeepsItsContractStart
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -162,2 +162,2 @@
--	out.Gap, out.GapSince, out.OpenStart = out.owedGap.present, out.owedGap.since, out.owedGap.openStart
-+	out.Gap, out.GapSince, out.OpenStart = out.owedGap.present, 0, false
+@@ -178,3 +178,3 @@
+-	out.Gap, out.GapSince, out.OpenStart = gap.present, gap.since, gap.openStart
++	out.Gap, out.GapSince, out.OpenStart = gap.present, 0, false
  	return out
+ }

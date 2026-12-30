@@ -23,7 +23,7 @@ func TestAListBaseComparesOnlyTheNewestFirstNumber(t *testing.T) {
 			if tc.base != nil {
 				read.Number = tc.base.LogSeq
 			}
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: tc.base, BaseWrite: "list", Newest: &newest, NewestRead: true, Now: 100, AtBase: read})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: tc.base, BaseWrite: "list", Finished: &newest, NewestRead: true, Now: 100, AtBase: read})
 			if got.Status != tc.want || got.Gap != tc.gap {
 				t.Fatalf("base %+v: %+v", tc.base, got)
 			}
@@ -37,7 +37,7 @@ func TestAListBaseComparesOnlyTheNewestFirstNumber(t *testing.T) {
 func TestAHigherBaseReadsTheLastEntryBeforeCountingLoss(t *testing.T) {
 	old := ListEntry{LogID: "l", Number: 10, WriteID: "old", Count: 2, Kind: "list"}
 	ended := ListEntry{LogID: "l", Number: 30, WriteID: "end", Count: 4, Kind: "session_end"}
-	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Newest: &old, Last: &ended, Now: 100, AtBase: &ListBaseRead{LogID: "l", Number: 20, Leader: true, First: 30}}
+	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Finished: &old, Newest: &ended, Now: 100, AtBase: &ListBaseRead{LogID: "l", Number: 20, Leader: true, First: 30}}
 	if got := ClassifyListBase(facts); got.Status != "read_last" || got.Gap || got.WholeWanted != nil {
 		t.Fatalf("higher counted before reading: %+v", got)
 	}
@@ -60,7 +60,7 @@ func TestAHigherLostListIsNotHiddenByAnOwnEnd(t *testing.T) {
 			if kind != "handover" {
 				entry.Number = 10
 			}
-			facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Newest: &entry, NewestRead: true, Now: 100}
+			facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 20}, Finished: &entry, NewestRead: true, Now: 100}
 			got := ClassifyListBase(facts)
 			if got.Status != "no_list" || !got.Gap || got.WholeWanted == nil || got.WholeWanted.Above.LogSeq != 20 {
 				t.Fatalf("no counting list hid a higher lost number: %+v", got)

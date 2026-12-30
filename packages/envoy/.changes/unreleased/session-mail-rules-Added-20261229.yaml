@@ -4,6 +4,8 @@ body: |-
   pages, receipts, refusal reservations, handovers and operator reports.
   Reconciliation separates adopting a stored list from answering a request.
   Gaps have receipt ids, retain their loss ranges and appear before copies in a page.
+  Fan-out gap reasons determine whether their start is open. Replay skips copies
+  explicitly absent on all servers but waits for unanswered copies.
   The rules take store facts and time as values; the read service does not use them yet.
 time: 2026-12-29T07:00:00Z
 custom:
