@@ -93,10 +93,12 @@ func New(o Options) (*Closer, error) {
 
 // Run holds a connection to each server until ctx ends. It dials the hub until each server has one,
 // closes one that lands on a server that has one already, and dials again once one is lost. After five
-// tries for each server it pauses for half a minute, or until another connection is lost, and Look
-// works with what there is.
+// tries for each server it pauses, or until another connection is lost, and Look works with what there
+// is. The first pause is short, since a broker that has just started refuses each sign-in at once, and
+// each next one is twice as long, up to half a minute.
 func (c *Closer) Run(ctx context.Context) {
 	defer c.end()
+	pause := redialWait
 	for {
 		for range triesPerServer * len(c.o.Servers) {
 			if ctx.Err() != nil || len(c.unheld()) == 0 {
@@ -107,22 +109,24 @@ func (c *Closer) Run(ctx context.Context) {
 		if c.o.Clock.Sleep(ctx, redialWait) != nil {
 			return
 		}
-		c.awaitRedial(ctx)
+		pause = c.awaitRedial(ctx, pause)
 	}
 }
 
-func (c *Closer) awaitRedial(ctx context.Context) {
-	var pause <-chan time.Time
+func (c *Closer) awaitRedial(ctx context.Context, pause time.Duration) (next time.Duration) {
+	var over <-chan time.Time
+	next = redialWait
 	if len(c.unheld()) > 0 {
-		timer := c.o.Clock.NewTimer(redialPause)
+		timer := c.o.Clock.NewTimer(pause)
 		defer timer.Stop()
-		pause = timer.C()
+		over, next = timer.C(), min(2*pause, redialPause)
 	}
 	select {
 	case <-c.lost:
-	case <-pause:
+	case <-over:
 	case <-ctx.Done():
 	}
+	return next
 }
 
 func (c *Closer) dial() {
