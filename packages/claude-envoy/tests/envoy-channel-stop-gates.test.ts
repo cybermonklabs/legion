@@ -41,8 +41,9 @@ import {
   FakeNats,
   noInterest,
   openDelivery,
+  optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
-  sessionOptions,
   settled,
   useScratchState,
   waitFor,
@@ -106,7 +107,7 @@ async function boundClaim(unreachable: () => boolean = () => false) {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
       client,
       startSignal: booting.signal,
     }),
@@ -247,7 +248,7 @@ async function followingSession(session: string, topic: string) {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
   )
   expect(await channel.follow([topic])).not.toEqual([])
   return { deleting, calls, channel }
@@ -296,7 +297,7 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
 async function roleRestore(stopAtRemoval: boolean) {
   const stateDirectory = scratchState()
   const booting = new AbortController()
-  const options = sessionOptions(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
     client: recordingClient([], {
       getRole: async (role) => ({ role, holder: "ses_new", last_seen: 1, state: "live" }),
       subscribe: async (input) => noInterest(input.sessionID),
@@ -379,7 +380,7 @@ async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   await writePersistedRole(record, written)
   const booting = new AbortController()
   const calls: string[] = []
-  const options = sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
     client: recordingClient(calls),
     startSignal: booting.signal,
     title: () => {
@@ -441,7 +442,7 @@ async function failingDelivery() {
     },
   }
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       startSignal: booting.signal,
     }),
@@ -499,6 +500,53 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   }
 })
 
+test.each([
+  ["with no stop begun", 1],
+  ["once the stop has begun", 0],
+] as const)(
+  "with records, a relayed message whose write fails %s is named on stderr %i times",
+  async (when, times) => {
+    const booting = new AbortController()
+    const writing = held()
+    const failing = held()
+    const nats = new FakeNats()
+    const channel = await startChannelSession(
+      optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier: {
+          notification: async () => {
+            writing.resolve()
+            await failing.promise
+            throw new Error("the bridge did not take the message")
+          },
+        },
+        startSignal: booting.signal,
+      }),
+    )
+    const stderr = stderrWrites()
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: deliveryRaw,
+        reply: "_INBOX.1",
+      })
+      await waitSettled("the message reaching the failing notifier", writing.promise)
+      if (when === "once the stop has begun") booting.abort()
+      failing.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("nak")
+
+      const named = stderr.written.filter((line) =>
+        line.includes("the bridge did not take the message"),
+      )
+      expect(named).toHaveLength(times)
+    } finally {
+      stderr.restore()
+      await channel.shutdown()
+    }
+  },
+)
+
 async function heldFrameSession() {
   const booting = new AbortController()
   const writing = held()
@@ -528,7 +576,7 @@ async function heldFrameSession() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       client,
       startSignal: booting.signal,
@@ -601,7 +649,7 @@ class UnclosableNats extends FakeNats {
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       connection,
       client: recordingClient([], {
         unregisterSession: async () => {
