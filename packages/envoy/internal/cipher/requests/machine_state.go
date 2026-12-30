@@ -84,6 +84,12 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
+	// ErrAccountTokenLive means the account already has a live token. The error includes its expiry.
+	ErrAccountTokenLive = errors.New("a token for this Google service account is live")
+	// ErrAccountTokenPending means another release reserved the account and has not committed a token.
+	ErrAccountTokenPending = errors.New("a token mint for this Google service account is reserved")
+	// ErrDuplicateGoogleAccount means a request names more than one secret of a protected account.
+	ErrDuplicateGoogleAccount = errors.New("multiple names use one protected Google service account")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
 	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
@@ -168,6 +174,7 @@ var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrAccountTokenLive, ErrAccountTokenPending, ErrDuplicateGoogleAccount,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -445,6 +452,15 @@ type Machine struct {
 	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
 	// Empty holds no secret to it.
 	AzureLoginSecret string
+	// GoogleMintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES
+	// (policy.Configuration.GoogleMintSources), the map the Google minter reads too
+	// (secrets.GoogleServiceAccount.MintSources): each name to the account the minter impersonates
+	// before it mints the name's target token. A release of a google-service-account name with an
+	// entry reads that account's live token record before it mints, as it reads its target's
+	// (reserveGoogleToken): a live token of the source account refuses the release
+	// ErrAccountTokenLive, and a mint of it in progress ErrAccountTokenPending, tagged or not, as an
+	// untagged alias of a held account is refused. Nil names no minting source.
+	GoogleMintSources map[string]string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -524,8 +540,8 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
-	// the issuer the pod's enrollment recorded) or a machine's account to
+	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
+	// enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
@@ -1134,6 +1150,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
+	}
+	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
+		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	}); err != nil {
+		return Request{}, err
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
@@ -3165,6 +3186,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
 			return Decision{}, false, err
 		}
+		if approve && mayGrant && denied == nil {
+			duplicate, err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
+			if errors.Is(err, ErrDuplicateGoogleAccount) {
+				denied = &policyDenial{name: duplicate, reason: err.Error()}
+			} else if err != nil {
+				return Decision{}, false, err
+			}
+		}
 	}
 	switch {
 	case who.isJudge() && !held:
@@ -3433,7 +3462,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 				return fmt.Errorf("%w: %s is withheld from this session, and the judge settles no withheld name", record.ErrNotApprover, g.name)
 			}
 			if set.Secrets[g.name].PersonApprovesEveryRelease() {
-				return fmt.Errorf("%w: a person approves every release of %s, an administrator's or an Anthropic federation secret", record.ErrNotApprover, g.name)
+				return fmt.Errorf("%w: %s requires a person's approval", record.ErrNotApprover, g.name)
 			}
 		}
 	}
