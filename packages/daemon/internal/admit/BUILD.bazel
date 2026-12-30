@@ -98,6 +98,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
