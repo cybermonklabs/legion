@@ -301,15 +301,14 @@ function focusKeys(node: Element): readonly string[] {
             held.getAttribute("alt"),
           ];
   if (picture === null && reference === null) {
-    return [
-      JSON.stringify([
-        ...kind,
-        node.getAttribute("href"),
-        node.getAttribute("type"),
-        node.textContent,
-        ...shows,
-      ]),
+    const address = [
+      ...kind,
+      node.getAttribute("href"),
+      node.getAttribute("type"),
+      node.textContent,
     ];
+    const link = JSON.stringify(address);
+    return [held === null ? link : JSON.stringify([...address, ...shows]), link];
   }
   const words =
     picture === null
