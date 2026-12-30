@@ -822,6 +822,11 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			if !launch {
 				break
 			}
+			if r.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+				t.Errorf("native launch %s did not request durable reports", r.URL.Path)
+				http.Error(w, "bad task launch report route", http.StatusBadRequest)
+				return
+			}
 			var binding report.Binding
 			if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
 				t.Errorf("decode native launch %s: %v", r.URL.Path, err)
@@ -850,7 +855,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)
