@@ -55,6 +55,8 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-agent-place.e2e.ts` needs both switches: the card's Open in panel, the panel beside the page, and the context of a follow-up asked after a link in the answer opened its item. `//packages/dispatch:e2e_going_agent_place` runs it in CI. The panel rows of `e2e/going-agent-answer.e2e.ts` run in `//packages/dispatch:e2e_going_agent`.
 
+`e2e/going-plan-split.e2e.ts` needs both switches: a split request's plan drawn on the parent's issue list, on the parent's Children tab, and in the plan card from the Inbox, where an untick takes along the row that needs it and Enter runs exactly the ticked rows. `//packages/dispatch:e2e_going_plan_split` runs it in CI.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
 Run the local harness with its isolated database available:
