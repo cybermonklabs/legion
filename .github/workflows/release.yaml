@@ -120,7 +120,8 @@ jobs:
           name: legion-assets-${{ strategy.job-index }}
           path: assets/
           if-no-files-found: error
-      - *credential_tripwire
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   pi_envoy_build:
     needs: plan_and_reserve
