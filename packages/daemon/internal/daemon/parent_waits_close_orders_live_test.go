@@ -291,7 +291,7 @@ func (p *parentWaitsTree) deliver(tree *orderTree) {
 	case echoThenClose:
 		p.front.sendHeld(heldOf(tree.child))
 	case closeThenEcho:
-		p.front.sendHeld(heldOf(tree.child, "issue.closed"))
+		p.front.sendHeld(heldOf(tree.child, "issue.updated"))
 		p.front.sendHeld(heldOf(tree.child))
 	}
 	p.front.unhold(tree.child, tree.root)
