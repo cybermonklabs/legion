@@ -222,16 +222,26 @@ func TestAQueueReadWakesAHeldCheckWhenTheBranchReturnsToTheRecordedBase(t *testi
 	}
 	r.tip = r.base
 	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: apitest.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+mergewindowtest.Repo+"/rules/branches/main" {
+		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/repos/"+mergewindowtest.Repo+"/rules/branches/main") {
 			return nil, fmt.Errorf("fixture refused the rules read after the queue")
 		}
 		return http.DefaultTransport.RoundTrip(req)
 	})}))
-	window := delivery.NewWindowReconcile(r.f.Database.Pool, client, nil, []string{mergewindowtest.Repo}, nil)
+	window := delivery.NewWindowReconcile(r.f.Database.Pool, client, r.h.CI, []string{mergewindowtest.Repo}, nil)
 	readQueue := func() {
 		t.Helper()
+		before := len(r.h.GitHub.GraphQLQueries())
 		if err := window.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "fixture refused the rules read after the queue") {
 			t.Fatalf("the window pass answered %v, want the refusal after the queue read", err)
+		}
+		reads := 0
+		for _, query := range r.h.GitHub.GraphQLQueries()[before:] {
+			if strings.Contains(query, "mergeQueue") {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("the window pass made %d queue reads, want 1", reads)
 		}
 	}
 	readQueue()
