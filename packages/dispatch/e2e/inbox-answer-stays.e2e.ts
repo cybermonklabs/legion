@@ -23,6 +23,8 @@ import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { expect, test } from "./test";
 
+const PARTWAY_QUESTION = `Ship the release?\n\n${"The mirror replays the ledger from its last checkpoint before it takes a write. ".repeat(8)}`;
+
 for (const width of [390]) {
   for (const position of ["top", "partway"] as const) {
     // SLOW(>=2s): seed an ask, wait for its live reply, and send the answer.
@@ -33,7 +35,10 @@ for (const width of [390]) {
       const issue = await createIssue({ project: "STAY", title: "Release" });
       const ask = await createAsk(
         issue.key,
-        { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+        {
+          options: [{ label: "Ship" }, { label: "Hold" }],
+          question: position === "top" ? "Ship the release?" : PARTWAY_QUESTION,
+        },
         asSession()
       );
       await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
@@ -323,7 +328,7 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
     const text = "The release ledger is ready.";
     await createComment(issue.key, { ask_id: ask.id, body: text }, asSession());
     await expect(
-      card.locator("[data-ask-answer-thread]").getByText(text, { exact: true })
+      card.getByTestId(`thread-${ask.id}`).getByText(text, { exact: true })
     ).toBeVisible();
     await frameAndTask(page);
     const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
@@ -342,7 +347,7 @@ const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each 
 for (const width of [1280]) {
   // SLOW(>=2s): seed four read replies, two of them folded, then wait for the fifth to land.
   // If this test fails because it is brittle, delete it.
-  test(`a landing reply folds a longer one away no more and keeps Answer still at the column's top at ${width}px`, async ({
+  test(`a landing reply that folds a longer one away keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 1500 });
@@ -378,20 +383,16 @@ for (const width of [1280]) {
     await expect(readReply).toBeVisible();
     const top = (element: Element) => element.getBoundingClientRect().top;
     const answerBefore = await answer.evaluate(top);
-    const readBefore = await readReply.evaluate(top);
     await createComment(
       issue.key,
       { ask_id: ask.id, body: "The ledger is ready too." },
       asSession()
     );
     await expect(card.getByText("The ledger is ready too.", { exact: true })).toBeVisible();
-    await expect(fold).toHaveText("Show 2 earlier replies");
-    await expect(longReply).toBeVisible();
+    await expect(fold).toHaveText("Show 3 earlier replies");
+    await expect(longReply).toBeHidden();
+    await expect(readReply).toBeVisible();
     await frameAndTask(page);
-    expect(
-      Math.abs((await readReply.evaluate(top)) - readBefore),
-      "the landing reply leaves the replies above it in place"
-    ).toBeLessThanOrEqual(1);
     expect(
       Math.abs((await answer.evaluate(top)) - answerBefore),
       "the landing reply leaves Answer in place"

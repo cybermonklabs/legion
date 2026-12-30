@@ -12,6 +12,7 @@ import {
   inboxList,
   inboxPane,
   openCardMore,
+  openFootConversation,
   readingViewOf,
   selectedRow,
   selectRow,
@@ -159,10 +160,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-      const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
-      standing = (await restingColumn(page)).block;
-      expect(standing).not.toBeNull();
+      expect((await restingColumn(page)).block).toBe(standing);
     }
 
     const barBefore = run === "heading" ? await sectionBarTop(page) : 0;
@@ -276,14 +274,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         { ops: [{ find: ANCHORED_LINE, op: "delete" }], summary: "The anchored line goes" },
         session
       );
-      const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
+      const firstUnread = pane.locator("[data-held-foot] [data-inbox-thread-unread]").first();
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
-      await expect(firstUnread).toBeVisible();
+      await openFootConversation(pane);
       await expect(firstUnread).toContainText(THREAD_REPLY);
-      await expect
-        .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
-        .toBeLessThanOrEqual(8);
-      expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
     }
   } finally {
     await alice.close();
@@ -633,7 +627,8 @@ test("a thread whose replies are served after the placement opens at its anchore
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
     expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
     expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
-    expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(40);
+    await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+    expect(await offsetInColumn(page, "[data-inbox-thread-turn]")).toBeGreaterThan(40);
   } finally {
     await alice.close();
   }

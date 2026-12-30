@@ -208,8 +208,11 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
     await askBack(card, "Fresh reply");
-    await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply", "Fresh reply"]);
-    await expect(showMore).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
+    await expect(card.getByRole("button", { name: "Show 4 earlier replies" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
     await testInfo.attach(`ask thread after (${testInfo.project.name})`, {
