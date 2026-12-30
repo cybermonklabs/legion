@@ -482,12 +482,29 @@ class ActionBarController {
     if (this.defines) this.bar.appendChild(makeButton("Define", "define"));
     const quote = this.options.onQuoteReply;
     if (quote !== undefined) {
-      this.quoteButton = makeButton("Quote reply", () => {
+      const quoteSelection = () => {
         const range = documentQuoteRange(this.view.dom);
         if (range === undefined) return;
         this.hideBar();
         quote(this.view, range);
-      });
+      };
+      const button = makeButton("Quote reply", quoteSelection);
+      button.addEventListener(
+        "touchend",
+        (event) => {
+          if (!event.cancelable || event.touches.length !== 0 || event.changedTouches.length !== 1) {
+            return;
+          }
+          const touch = event.changedTouches.item(0);
+          if (touch === null) return;
+          const hit = button.ownerDocument.elementFromPoint(touch.clientX, touch.clientY);
+          if (!button.contains(hit)) return;
+          event.preventDefault();
+          quoteSelection();
+        },
+        { passive: false }
+      );
+      this.quoteButton = button;
       const shortcut = document.createElement("kbd");
       shortcut.textContent = "q";
       shortcut.setAttribute("aria-hidden", "true");

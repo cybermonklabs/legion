@@ -1477,14 +1477,19 @@ for (const saved of [false, true]) {
 
     await dragOver(page, table, "amber", "cobalt");
     await expect(table.locator(".selectedCell")).toHaveCount(0);
-    expect(await page.evaluate(() => getSelection()?.getRangeAt(0).toString())).toBe(
-      "amber tailRight cobalt"
-    );
-    await page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" }).click();
+    const selected = await page.evaluate(() => {
+      const selection = window.getSelection();
+      return selection?.rangeCount === 1 ? selection.getRangeAt(0).toString() : null;
+    });
+    expect(selected).toBe("amber tailRight cobalt");
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     const source = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}${saved ? "@v1" : ""}`;
-    const quote = `> amber tail | Right cobalt\n>\n> [Source document](${source})\n\n`;
+    const quote = `> amber tail\n>\n> Right cobalt\n>\n> [Source document](${source})\n\n`;
     await expectQuoted(field, quote);
     await page.keyboard.insertText("What connects these cells?");
     const sent = page.waitForResponse(
@@ -1495,6 +1500,15 @@ for (const saved of [false, true]) {
     await form.getByRole("button", { name: "Send", exact: true }).click();
     const response = await sent;
     expect(response.status()).toBe(201);
+    const { anchor } = response.request().postDataJSON();
+    if (saved) {
+      expect(anchor ?? null).toBeNull();
+    } else {
+      expect(anchor).toMatchObject({
+        artifact: artifact.id,
+        source_snapshot: expect.stringMatching(/.+/),
+      });
+    }
     expect(await response.json()).toMatchObject({
       anchor: null,
       body: `${quote}What connects these cells?`,
