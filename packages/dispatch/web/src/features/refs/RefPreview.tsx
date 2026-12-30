@@ -30,6 +30,7 @@ import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
+import { focusedCopyOf } from "./focus-copies";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
@@ -76,6 +77,7 @@ interface PreviewState {
 }
 
 let state: PreviewState | undefined;
+let dismissed: WeakRef<Element> | undefined;
 let openTimer = 0;
 let closeTimer = 0;
 const subscribers = new Set<() => void>();
@@ -85,6 +87,7 @@ function setState(next: PreviewState | undefined): void {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
+  if (next?.phase === "open" && next.target.anchor === dismissed?.deref()) dismissed = undefined;
   state = next;
   for (const notify of subscribers) {
     notify();
@@ -236,6 +239,11 @@ function attachTriggers(): () => void {
   const onFocusIn = (event: FocusEvent) => {
     const trigger = triggerOf(event.target);
     if (trigger === null || !trigger.matches(":focus-visible")) {
+      return;
+    }
+    const copied = focusedCopyOf(trigger);
+    if (copied !== undefined && copied === dismissed?.deref()) {
+      dismissed = new WeakRef(trigger);
       return;
     }
     const route = routeOf(trigger);
@@ -717,7 +725,9 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
         event.stopPropagation();
+        const anchor = state.target.anchor;
         closeRefPreview();
+        dismissed = new WeakRef(anchor);
       }
     };
     const onScroll = (event: Event) => {

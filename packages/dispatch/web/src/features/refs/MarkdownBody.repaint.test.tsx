@@ -1,17 +1,23 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { act, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { MemoryRouter } from "react-router-dom";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   type PaintMarkdown,
@@ -477,6 +483,140 @@ test("a body that paints anew leaves the focus off when an edit deletes the focu
   }
 });
 
+test("a body that paints anew leaves the focus off when an edit deletes the focused one of two links with the same address and words", async () => {
+  const view = mountPaint(
+    "[same](https://example.com/a) and [same](https://example.com/a).",
+    MarkdownBody
+  );
+  const links = () =>
+    Array.from(view.body.querySelectorAll<HTMLElement>('a[href="https://example.com/a"]'));
+  try {
+    await view.waitForPaint(0);
+    await waitFor(() => expect(links()).toHaveLength(2));
+    links()[0]?.focus();
+    expect(document.activeElement).toBe(links()[0]);
+    await view.waitForPaint(view.rerender("Only [same](https://example.com/a)."));
+    await waitFor(() => expect(links()).toHaveLength(1));
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back, and one the reader opened again opens again", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const issue = spyOn(api, "getIssue").mockImplementation(() => new Promise(() => {}));
+  const text = (tail: string) => `Read [the issue](dispatch://CORE-1).${tail}`;
+  const view = renderWithQueries(
+    <>
+      <MarkdownBody markdown={text("")} taskComments={WHOLE_TEXT} />
+      <RefPreviewHost />
+    </>,
+    { wrapper: MemoryRouter }
+  );
+  const link = () =>
+    view.container.querySelector<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]');
+  const redraw = async (tail: string, was: HTMLElement | null) => {
+    view.rerender(
+      <>
+        <MarkdownBody markdown={text(tail)} taskComments={WHOLE_TEXT} />
+        <RefPreviewHost />
+      </>
+    );
+    await waitFor(() => {
+      expect(view.container.textContent).toContain(tail.trim());
+      expect(link()).not.toBe(was);
+      expect(document.activeElement).toBe(link());
+    });
+  };
+  try {
+    await waitFor(() => expect(link()).not.toBeNull());
+    act(() => {
+      link()?.focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    await redraw(" Then more.", link());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    await userEvent.setup().keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await redraw(" Then more again.", link());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await redraw(" And once more.", link());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      link()?.blur();
+    });
+    act(() => {
+      link()?.focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    await redraw(" And the last.", link());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+  } finally {
+    view.unmount();
+    closeRefPreview();
+    issue.mockRestore();
+    summary.mockRestore();
+  }
+});
+
+test("a link's preview that the reader closed with Escape stays closed when the link's new copy takes the focus back after the pointer opened another link's preview", async () => {
+  const titles: Record<string, string> = { "CORE-1": "Core one", "CORE-2": "Core two" };
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+    ...CORE_ONE,
+    key,
+    title: titles[key] ?? key,
+  }));
+  const issue = spyOn(api, "getIssue").mockImplementation(() => new Promise(() => {}));
+  const text = (tail: string) =>
+    `Read [the issue](dispatch://CORE-1) and [the other](dispatch://CORE-2).${tail}`;
+  const view = renderWithQueries(
+    <>
+      <MarkdownBody markdown={text("")} taskComments={WHOLE_TEXT} />
+      <RefPreviewHost />
+    </>,
+    { wrapper: MemoryRouter }
+  );
+  const link = (key: string) =>
+    view.container.querySelector<HTMLElement>(`a[data-dispatch-ref="dispatch://${key}"]`);
+  try {
+    await waitFor(() => expect(link("CORE-2")).not.toBeNull());
+    act(() => {
+      link("CORE-1")?.focus();
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    await userEvent.setup().keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const other = link("CORE-2");
+    if (other === null) throw new Error("The other link was not drawn.");
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
+    fireEvent.pointerOver(other, { pointerType: "mouse" });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-2"));
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
+    fireEvent.pointerOut(other, { pointerType: "mouse", relatedTarget: document.body });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    const was = link("CORE-1");
+    expect(document.activeElement).toBe(was);
+    view.rerender(
+      <>
+        <MarkdownBody markdown={text(" Then more.")} taskComments={WHOLE_TEXT} />
+        <RefPreviewHost />
+      </>
+    );
+    await waitFor(() => {
+      expect(view.container.textContent).toContain("Then more.");
+      expect(link("CORE-1")).not.toBe(was);
+      expect(document.activeElement).toBe(link("CORE-1"));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  } finally {
+    view.unmount();
+    closeRefPreview();
+    issue.mockRestore();
+    summary.mockRestore();
+  }
+});
+
 test("a body that paints anew keeps focus on a picture's caption when an edit swaps two pictures of one artifact", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
   const shot = (caption: string) => `![${caption}](dispatch://CORE-1/artifact/shot-png@v1)`;
@@ -577,16 +717,39 @@ const paintWhole: PaintMarkdown = (element, parsed, { serializer }) => {
   element.replaceChildren(serializer.serializeFragment(parsed.content));
 };
 
-function GatedBody({ markdown, paints }: { markdown: string; paints: GatedPaints }): ReactNode {
+interface GatedOptions {
+  readonly keepsPlace?: boolean;
+  readonly onPaintFailed?: () => void;
+}
+
+function GatedBody({
+  markdown,
+  paints,
+  options = {},
+}: {
+  markdown: string;
+  paints: GatedPaints;
+  options?: GatedOptions;
+}): ReactNode {
   const root = useRef<HTMLDivElement>(null);
-  const { portals } = useRenderedMarkdown(root, markdown, undefined, paintWhole, {
-    paintInSlices: paints.paintInSlices,
-    taskComments: WHOLE_TEXT,
-  });
+  const { isPending, isSource, portals } = useRenderedMarkdown(
+    root,
+    markdown,
+    undefined,
+    paintWhole,
+    {
+      keepsPlace: options.keepsPlace,
+      onPaintFailed: options.onPaintFailed,
+      paintInSlices: paints.paintInSlices,
+      taskComments: WHOLE_TEXT,
+    }
+  );
   return (
     <>
       <button type="button">Elsewhere</button>
-      <div ref={root} />
+      <div data-gated-root ref={root} />
+      <span data-paint={isPending ? "pending" : "settled"} hidden />
+      <span data-shows={isSource ? "source" : "drawing"} hidden />
       {portals}
     </>
   );
@@ -598,18 +761,29 @@ const OPEN = 3;
 
 function mountGated(
   paints: GatedPaints,
-  text = (tail: string) => `${list(300)}\n\n[first](${FIRST}) and [second](${SECOND}).${tail}`
+  text = (tail: string) => `${list(300)}\n\n[first](${FIRST}) and [second](${SECOND}).${tail}`,
+  options: GatedOptions = {}
 ) {
   paints.opened[0] = OPEN;
-  const view = renderWithQueries(<GatedBody markdown={text("")} paints={paints} />);
+  const view = renderWithQueries(
+    <GatedBody markdown={text("")} options={options} paints={paints} />
+  );
   return {
     container: view.container,
     link: (href: string) => view.container.querySelector<HTMLElement>(`a[href="${href}"]`),
+    paint: () => view.container.querySelector("[data-paint]")?.getAttribute("data-paint"),
+    root: () => {
+      const found = view.container.querySelector<HTMLElement>("[data-gated-root]");
+      if (found === null) throw new Error("The gated body has no root.");
+      return found;
+    },
+    shows: () => view.container.querySelector("[data-shows]")?.getAttribute("data-shows"),
     painted: (words: string) =>
       waitFor(() => expect(view.container.textContent).toContain(words), { timeout: 10_000 }),
     reach: (paint: number, stage: string) =>
       waitFor(() => expect(paints.reached[paint]).toBe(stage), { timeout: 10_000 }),
-    rerender: (tail: string) => view.rerender(<GatedBody markdown={text(tail)} paints={paints} />),
+    rerender: (tail: string) =>
+      view.rerender(<GatedBody markdown={text(tail)} options={options} paints={paints} />),
     unmount: view.unmount,
   };
 }
@@ -728,17 +902,33 @@ test("a paint across tasks leaves the focus off a link after the reader's focus 
   }
 });
 
-function pageWatchers(calls: readonly (readonly unknown[])[]): unknown[] {
+type Watcher = readonly [unknown, unknown];
+
+function pageWatchers(calls: readonly (readonly unknown[])[]): Watcher[] {
   return calls
     .filter(
       ([type, , options]) => (type === "pointerdown" || type === "focusin") && options === true
     )
-    .map(([, listener]) => listener);
+    .map(([type, listener]) => [type, listener] as const);
 }
 
-test("a paint across tasks that throws partway takes its watchers off the page", async () => {
-  const paints = gatedPaints();
-  const body = mountGated(paints);
+function capturedWatchers(calls: readonly (readonly unknown[])[]): Watcher[] {
+  return calls
+    .filter(
+      ([, , options]) =>
+        options === true || (options as { capture?: unknown } | undefined)?.capture === true
+    )
+    .map(([type, listener]) => [type, listener] as const);
+}
+
+function unremoved(added: readonly Watcher[], removed: readonly Watcher[]): Watcher[] {
+  return added.filter(
+    ([type, listener]) =>
+      !removed.some(([gone, removedListener]) => gone === type && removedListener === listener)
+  );
+}
+
+function catchTaskErrors(): { readonly thrown: string[]; readonly restore: () => void } {
   const later = window.setTimeout;
   const thrown: string[] = [];
   window.setTimeout = ((run: () => void, wait?: number) =>
@@ -749,6 +939,18 @@ test("a paint across tasks that throws partway takes its watchers off the page",
         thrown.push(error instanceof Error ? error.message : String(error));
       }
     }, wait)) as typeof window.setTimeout;
+  return {
+    thrown,
+    restore: () => {
+      window.setTimeout = later;
+    },
+  };
+}
+
+test("a paint across tasks that throws partway takes its watchers off the page", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  const tasks = catchTaskErrors();
   const added = spyOn(document, "addEventListener");
   const removed = spyOn(document, "removeEventListener");
   try {
@@ -760,16 +962,207 @@ test("a paint across tasks that throws partway takes its watchers off the page",
     body.rerender(" More.");
     await body.reach(1, "detached");
     paints.failing[1] = true;
-    await waitFor(() => expect(thrown).toContain("the paint failed partway"), { timeout: 10_000 });
+    await waitFor(() => expect(tasks.thrown).toContain("the paint failed partway"), {
+      timeout: 10_000,
+    });
     const watching = pageWatchers(added.mock.calls);
-    const unwatched = pageWatchers(removed.mock.calls);
     expect(watching.length).toBeGreaterThan(0);
-    expect(watching.filter((listener) => !unwatched.includes(listener))).toEqual([]);
+    expect(unremoved(watching, pageWatchers(removed.mock.calls))).toEqual([]);
   } finally {
     body.unmount();
     removed.mockRestore();
     added.mockRestore();
-    window.setTimeout = later;
+    tasks.restore();
+  }
+});
+
+test("a paint across tasks that throws partway is no longer pending, lets go of the reader's place and says it failed", async () => {
+  const paints = gatedPaints();
+  let failures = 0;
+  const body = mountGated(paints, undefined, {
+    keepsPlace: true,
+    onPaintFailed: () => {
+      failures += 1;
+    },
+  });
+  const tasks = catchTaskErrors();
+  const keep = readersPlace.keepTheReadersPlace;
+  const places: { released: boolean }[] = [];
+  const keeper = spyOn(readersPlace, "keepTheReadersPlace").mockImplementation((drawn) => {
+    const place = { released: false };
+    places.push(place);
+    const release = keep(drawn);
+    return () => {
+      place.released = true;
+      release();
+    };
+  });
+  const added = spyOn(window, "addEventListener");
+  const removed = spyOn(window, "removeEventListener");
+  try {
+    await body.painted("second");
+    await waitFor(() => expect(body.paint()).toBe("settled"), { timeout: 10_000 });
+    places.length = 0;
+    added.mockClear();
+    removed.mockClear();
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    const watching = capturedWatchers(added.mock.calls);
+    expect({
+      paint: body.paint(),
+      places: places.map(({ released }) => released),
+      scrolls: watching.some(([type]) => type === "scroll"),
+    }).toEqual({ paint: "pending", places: [false], scrolls: true });
+    paints.failing[1] = true;
+    await waitFor(() => expect(tasks.thrown).toContain("the paint failed partway"), {
+      timeout: 10_000,
+    });
+    await waitFor(
+      () =>
+        expect({
+          failures,
+          paint: body.paint(),
+          places: places.map(({ released }) => released),
+          watching: unremoved(watching, capturedWatchers(removed.mock.calls)),
+        }).toEqual({ failures: 1, paint: "settled", places: [true], watching: [] }),
+      { timeout: 2_000 }
+    );
+  } finally {
+    body.unmount();
+    removed.mockRestore();
+    added.mockRestore();
+    keeper.mockRestore();
+    tasks.restore();
+  }
+});
+
+function failTheNextLayoutRead(element: HTMLElement): { mockRestore(): void } {
+  return spyOn(element, "getBoundingClientRect").mockImplementationOnce(() => {
+    throw new Error("the layout read failed");
+  });
+}
+
+test("a paint across tasks whose layout read throws after it took the old words down puts them back at once, settles and says it failed once", async () => {
+  const paints = gatedPaints();
+  let failures = 0;
+  const body = mountGated(paints, undefined, {
+    onPaintFailed: () => {
+      failures += 1;
+    },
+  });
+  const tasks = catchTaskErrors();
+  let layout: { mockRestore(): void } | undefined;
+  try {
+    await body.painted("second");
+    await waitFor(() => expect(body.paint()).toBe("settled"), { timeout: 10_000 });
+    const before = body.root().textContent;
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    expect(body.root().textContent).toBe("");
+    layout = failTheNextLayoutRead(body.root());
+    await waitFor(() => expect(tasks.thrown).toContain("the layout read failed"), {
+      timeout: 10_000,
+    });
+    expect(body.root().textContent).toBe(before);
+    await waitFor(
+      () =>
+        expect({ failures, paint: body.paint(), thrown: tasks.thrown }).toEqual({
+          failures: 1,
+          paint: "settled",
+          thrown: ["the layout read failed"],
+        }),
+      { timeout: 2_000 }
+    );
+  } finally {
+    body.unmount();
+    layout?.mockRestore();
+    tasks.restore();
+  }
+});
+
+const sourced = (tail: string) =>
+  `${list(500)}\n\n[first](${FIRST}) and [second](${SECOND}).${tail}`;
+
+async function failOverTheSource(onPaintFailed?: () => void) {
+  const paints = gatedPaints();
+  const worker = installFakeParseWorker();
+  const body = mountGated(paints, sourced, { onPaintFailed });
+  paints.opened[0] = 1;
+  const tasks = catchTaskErrors();
+  let layout: { mockRestore(): void } | undefined;
+  const end = () => {
+    body.unmount();
+    layout?.mockRestore();
+    tasks.restore();
+    restoreParseWorker();
+  };
+  try {
+    await waitFor(() =>
+      expect({ root: body.root().textContent, shows: body.shows() }).toEqual({
+        root: sourced(""),
+        shows: "source",
+      })
+    );
+    await act(() => worker.answer(0));
+    await body.reach(0, "detached");
+    await waitFor(() => expect(body.shows()).toBe("drawing"));
+    expect(body.root().textContent).toBe("");
+    layout = failTheNextLayoutRead(body.root());
+    await waitFor(() => expect(tasks.thrown).toContain("the layout read failed"), {
+      timeout: 10_000,
+    });
+  } catch (error) {
+    end();
+    throw error;
+  }
+  return { body, end, tasks, worker };
+}
+
+test("a paint across tasks over the text it showed as its source shows that source again, marked as source, when its layout read throws", async () => {
+  let failures = 0;
+  const { body, end, tasks } = await failOverTheSource(() => {
+    failures += 1;
+  });
+  try {
+    expect(body.root().textContent).toBe(sourced(""));
+    await waitFor(
+      () =>
+        expect({
+          failures,
+          paint: body.paint(),
+          shows: body.shows(),
+          thrown: tasks.thrown,
+        }).toEqual({
+          failures: 1,
+          paint: "settled",
+          shows: "source",
+          thrown: ["the layout read failed"],
+        }),
+      { timeout: 2_000 }
+    );
+  } finally {
+    end();
+  }
+});
+
+test("a paint across tasks that failed over the text it showed as its source lets a newer text whose parse is still out show as its source", async () => {
+  const { body, end, worker } = await failOverTheSource();
+  try {
+    expect(body.root().textContent).toBe(sourced(""));
+    body.rerender(" More.");
+    await worker.waitForRequests(2);
+    await waitFor(
+      () =>
+        expect({ root: body.root().textContent, shows: body.shows() }).toEqual({
+          root: sourced(" More."),
+          shows: "source",
+        }),
+      { timeout: 2_000 }
+    );
+  } finally {
+    end();
   }
 });
 

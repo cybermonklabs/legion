@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { focusLost } from "../../components/focus-place";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -24,6 +25,7 @@ import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
 import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
@@ -184,6 +186,13 @@ function paintAcrossTasks(
   onFail: () => void
 ): () => void {
   let timer: number | undefined;
+  const fail = (): void => {
+    try {
+      slices.return(undefined);
+    } finally {
+      onFail();
+    }
+  };
   const nextSlice = (): void => {
     try {
       beforeSlice();
@@ -192,7 +201,9 @@ function paintAcrossTasks(
         return;
       }
     } catch (error) {
-      onFail();
+      try {
+        fail();
+      } catch {}
       throw error;
     }
     timer = window.setTimeout(nextSlice, 0);
@@ -320,7 +331,7 @@ function focusTwin(
   for (const [rank, key] of keys.entries()) {
     const found = focusMatches(element, node.tagName, rank, key);
     const was = matches[rank] ?? [];
-    if (rank > 0 && (was.length !== 1 || found.length !== 1)) continue;
+    if (found.length !== was.length || (rank > 0 && was.length !== 1)) continue;
     const twin = found[was.indexOf(node)];
     if (twin !== undefined) return twin;
   }
@@ -368,10 +379,7 @@ function holdFocus(
     const now = page.activeElement;
     if (now instanceof HTMLElement && now !== element && element.contains(now)) {
       if (now !== held?.node) held = focusedNode(element, now);
-    } else if (
-      held?.node.isConnected === true ||
-      (now !== null && now !== page.body && now.isConnected)
-    ) {
+    } else if (held?.node.isConnected === true || !focusLost()) {
       drop();
     }
   };
@@ -390,13 +398,10 @@ function holdFocus(
     },
     restore: () => {
       if (held === undefined) return false;
-      const now = page.activeElement;
-      if (now === held.node || (now !== null && now !== page.body && now.isConnected)) {
-        return false;
-      }
+      if (page.activeElement === held.node || !focusLost()) return false;
       const match = element.contains(held.node) ? held.node : focusTwin(element, held);
       if (match === undefined) return true;
-      match.focus({ preventScroll: true });
+      focusCopy(match, held.node);
       return false;
     },
     sample,
@@ -898,6 +903,15 @@ export function useRenderedMarkdown(
           hold.release();
           if (focusHold.current?.hold === hold) focusHold.current = undefined;
         };
+        const fail = (): void => {
+          replacingPaint.current = undefined;
+          try {
+            markSource(restoresSource);
+            if (!settlePending()) onPaintFailedRef.current?.();
+          } finally {
+            letGo();
+          }
+        };
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           () => {
@@ -912,7 +926,7 @@ export function useRenderedMarkdown(
             finish();
           },
           hold.sample,
-          letGo
+          fail
         );
         if (running) {
           replacingPaint.current = () => {
