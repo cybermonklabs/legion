@@ -1,0 +1,25 @@
+# nats-session-path-number-in-every-answer: a client that sends no path field is answered the number, so its answer is not that of a broker without the question.
+# package: ./internal/cipher/oauth/
+# must fail: TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -70,6 +70,9 @@
+ 		}
+ 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
+ 	}
++	if told.Place != nil {
++		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)
++	}
+ 	if !answered {
+ 		return nil
+ 	}
+@@ -83,9 +86,6 @@
+ 	}
+ 	if told.Path != "" {
+ 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
+-	}
+-	if told.Place != nil {
+-		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)
+ 	}
+ 	if told.Problem != "" {
+ 		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
