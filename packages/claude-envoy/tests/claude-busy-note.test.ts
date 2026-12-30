@@ -26,10 +26,10 @@ import {
   createClaudeRecordRuntime,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import { takeOverClaudeRecords } from "../src/claude-record-takeover"
+import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
-import { attributeModRow, terminalNotifier } from "../src/envoy-channel-server"
+import { terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -176,9 +176,9 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       const uuid = await (options.append?.(store) ?? store())
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
-    async submit({ text, wait }) {
+    async submit({ asUser, text, wait }) {
       if (wait !== false) {
-        return options.isIdle === true ? await enter(text, "prompt") : { text }
+        return options.isIdle === true ? await enter(text, "prompt", asUser) : { text }
       }
       const { promise, resolve } = Promise.withResolvers<SubmitResult>()
       prompts.push({
@@ -194,7 +194,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     storeDelete: async () => undefined,
     storeKeys: async () => [],
   }
-  const enter = async (text: string, door: "delivery" | "prompt"): Promise<SubmitResult> => {
+  const enter = async (
+    text: string,
+    door: "delivery" | "prompt",
+    asUser?: true,
+  ): Promise<SubmitResult> => {
     const uuid = crypto.randomUUID()
     const claim = writer.claimRow([{ type: "text", text }])
     if (claim === undefined) throw new Error("the plugin awaits no row with these words")
@@ -209,7 +213,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     const row = { sessionId, uuid, text }
     const started = { type: "user", sessionId, uuid, origin: OWN }
     if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
-    else if (token === undefined) await at.add(storedRow("2.1.358", "prompt", row))
+    else if (asUser !== true) await at.add(storedRow("2.1.358", "prompt", row))
     else await at.add({ ...started, message: { role: "user", content: text } })
     writer.rowStored(claim, uuid)
     known.push(uuid)
@@ -227,11 +231,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const asked: ModRowAttribution[] = []
   const known: string[] = []
   const read: string[] = []
-  const host: Attribute = (row) =>
-    attributeModRow(row, {
-      attribute: (arrived) => session.attributeRow(arrived),
-      warn: () => undefined,
-    })
+  const host: Attribute = (row) => session.attributeRow(row)
   const attribute = options.attribute?.(host) ?? host
   const ask: Attribute = (row) => {
     asked.push(row)
@@ -295,8 +295,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     ...(options.showMs === undefined ? {} : { showMs: options.showMs }),
   })
   if (options.isIdle !== true) {
-    writer.stepRequested()
-    if (options.holdsRequests !== true) requests.add(setInterval(writer.stepRequested, 10))
+    writer.stepBegins()()
+    if (options.holdsRequests !== true) requests.add(setInterval(() => writer.stepBegins()(), 10))
   }
   const told: DeliveryReplyArgs[] = []
   const router = createUserTurnRouter({
@@ -410,7 +410,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         openDelivery,
       )
     },
-    request: () => writer.stepRequested(),
+    request: () => writer.stepBegins()(),
     owed: async () => (await runtime.read()).owed.map(({ identity }) => identity.eventId),
     outcomes: async () => (await runtime.read()).completions.map(({ outcome }) => outcome.kind),
     async named(messageId: string): Promise<string | undefined> {
@@ -854,6 +854,49 @@ test.each([
   },
 )
 
+test.each([
+  ["a person's message that shows as a card stays away", WORDS, 1],
+  ["an agent's card comes again", CARD_WORDS, 2],
+] as const)("after a Stop of the turn that it started, %s", async (_, words, rows) => {
+  const at = await conversation()
+  const running = busyProcess(at, IDLE)
+  if (words === WORDS) {
+    const identity = personIdentity(binding, FIRST, 1, "steer")
+    const tried = { identity, acceptedAt: running.runtime.now() }
+    await running.runtime.append([running.runtime.record("acceptance-attempt", tried)])
+    running.send(FIRST)
+  } else void running.card(words).catch(() => undefined)
+  await until("the prompt's row", () => running.known.length === 1)
+  const [started = ""] = running.known
+  running.writer.turnStarted(TURN)
+  at.takeBack(started)
+  await running.stop()
+  await running.writer.promptEnters()
+  const shown = (await at.showing(words)).map(({ text }) => text.includes("\n  mark: "))
+  expect(shown).toEqual(Array.from({ length: rows }, () => true))
+})
+
+test.each([
+  "stands",
+  "is gone",
+] as const)("a Stop just after a step began calls the outcome of its message not known where its line %s, and the message stays away", async (line) => {
+  const at = await conversation()
+  const running = busyProcess(at, IDLE)
+  const sent = running.send(FIRST)
+  await until("the prompt's row", () => running.known.length === 1)
+  const [started = ""] = running.known
+  running.writer.turnStarted(TURN)
+  running.writer.stepBegins()
+  if (line === "is gone") at.takeBack(started)
+  expect(await running.stop()).toEqual({ withdrawn: [], named: [] })
+  await sent.settled
+  expect(running.read).toEqual([])
+  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
+  expect(await running.outcomes()).toEqual(["stop-not-known"])
+  await running.writer.promptEnters()
+  expect(await at.showing(WORDS)).toHaveLength(1)
+})
+
 test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {
   const at = await conversation()
   const running = busyProcess(at, { holdsRequests: true })
@@ -1112,7 +1155,9 @@ test.each([
     const clock = { at: Date.now() }
     let isSilent = true
     let refusals = 0
-    let unanswered = 0
+    let isLeft = false
+    const left = Promise.withResolvers<never>()
+    left.promise.catch(() => undefined)
     const answers: boolean[] = []
     const dropped = Promise.withResolvers<SubmitResult>()
     const mod = await startMod({
@@ -1126,10 +1171,7 @@ test.each([
       submit: () => dropped.promise,
       observe: (event) => running.session.observe(event),
       async attribute(row) {
-        const answer = await attributeModRow(row, {
-          attribute: (arrived) => running.session.attributeRow(arrived),
-          warn: () => undefined,
-        })
+        const answer = await running.session.attributeRow(row)
         answers.push(answer.saved)
         return answer
       },
@@ -1147,13 +1189,14 @@ test.each([
       }),
       link: {
         connected: mod.server.connected,
-        request: (...call) =>
-          mod.server.request(...call).catch((error: unknown) => {
-            if (error instanceof ModRequestUnansweredError) unanswered += 1
-            throw error
-          }),
+        request: (...call) => {
+          const answer = mod.server.request(...call)
+          if (isPrompt || isLeft || call[0] !== "session.message") return answer
+          isLeft = true
+          answer.catch(() => undefined)
+          return left.promise
+        },
       },
-      ...(isPrompt ? {} : { showMs: 50 }),
     })
     const turnId = isPrompt ? "next" : TURN
     const carried = (isDone: () => boolean) =>
@@ -1174,8 +1217,9 @@ test.each([
       await mod.run("turn.complete", { ...aborted, turnId: TURN })
       await mod.run("turn.start", { text: "go on", turnId })
       await mod.request(turnId)
-    } else await until("the request to go unanswered", () => unanswered === 1)
+    }
     await until("the store to refuse the save twice", () => refusals > 1)
+    left.reject(new ModRequestUnansweredError("the mod did not answer in time"))
     clock.at += 75_000
     isSilent = false
     await until("the answer to the save", () => answers.length === 1)

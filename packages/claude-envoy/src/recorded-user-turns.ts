@@ -468,13 +468,11 @@ export function createRecordedUserTurns<Effort>(
               unsure?.outcome === "not-known" ? "not-known" : undefined
             if (stop === undefined) {
               const polling = new AbortController()
-              const row = (async (): Promise<DurableEffect | "withdrawn"> => {
-                if (
-                  end !== undefined &&
-                  (await runtime.carriedEnd(identity, end, checked, polling.signal)) === "withdrawn"
-                ) {
-                  return "withdrawn"
-                }
+              const row = (async (): Promise<DurableEffect | "withdrawn" | "not-known"> => {
+                const ended =
+                  end && (await runtime.carriedEnd(identity, end, checked, polling.signal))
+                if (ended === "withdrawn") return ended
+                if (ended === "let go") return "not-known"
                 return await runtime.row(identity, checked, polling.signal, isHeld)
               })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
@@ -496,7 +494,8 @@ export function createRecordedUserTurns<Effort>(
             }
             const isUnread = end !== undefined && !runtime.wasCarried(identity)
             if (stop === "withdrawn" && isUnread) return withdrawn()
-            const effect = await runtime.find(identity)
+            const isLetGo = (await Promise.race([end, undefined])) === "let go"
+            const effect = isLetGo ? undefined : await runtime.find(identity)
             if (effect !== undefined) return { kind: "conversation", shown: true, effect }
             if (stop === "withdrawn") return withdrawn()
             const answer = await postFinal({ error: CLAUDE_STOP_NOT_KNOWN })

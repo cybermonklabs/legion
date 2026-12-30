@@ -12,7 +12,10 @@ import {
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModContentBlock,
   type ModEvent,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
   type ModUnreadMessage,
+  unreadRowPrompt,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 
@@ -28,7 +31,9 @@ interface Submitted {
   readonly answer: (result: PromptSubmitResult) => void
 }
 
-function rig(claudeVersion: string) {
+type Attribute = (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+
+function rig(claudeVersion: string, attribute?: Attribute) {
   const appends: string[] = []
   const submits: Submitted[] = []
   const events: ModEvent[] = []
@@ -75,15 +80,20 @@ function rig(claudeVersion: string) {
     sessionId: () => "session",
     isSessionOver: async (sessionId) => sessionId === left,
     sleep: () => new Promise((resolve) => sleepers.push(resolve)),
-    attribute: NO_RECORDS,
+    attribute: attribute ?? NO_RECORDS,
   })
   const writer = {
     ...written,
+    stepRequested: () => written.stepBegins()(),
     claimRow(content: readonly ModContentBlock[], uuid: string) {
       const claim = written.claimRow(content)
       if (claim !== undefined) written.rowStored(claim, uuid)
       return claim?.stamp
     },
+  }
+  const refuseRow = (text: string): void => {
+    const claim = written.claimRow([{ type: "text", text }])
+    if (claim !== undefined) written.rowRefused(claim)
   }
   const write = (message: ModUnreadMessage, sessionId?: string, ...pictures: ModContentBlock[]) =>
     writer.writeMessage(engine, {
@@ -94,6 +104,7 @@ function rig(claudeVersion: string) {
   return {
     appends,
     events,
+    refuseRow,
     store,
     submits,
     write,
@@ -105,6 +116,7 @@ function rig(claudeVersion: string) {
       writer.writeOnce(engine, eventId, {
         content: [{ type: "text", text }],
         eventId,
+        ...(attribute === undefined ? {} : { attributionToken: eventId }),
         message: { kind: "person", messageId, text },
       }),
     older: (on: boolean) => {
@@ -618,6 +630,87 @@ test.each(["before it is written", "while Claude Code holds it"] as const)(
   },
 )
 
+test.each(["drops the prompt", "keeps the prompt"] as const)(
+  "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",
+  async (says) => {
+    const { appends, frame, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const words = "Ship it."
+    const first = frame("evt-1", "m1", words)
+    await settled()
+    if (says === "keeps the prompt") submits[0]?.answer({ text: words })
+    await settled()
+    refuseRow(words)
+    submits[0]?.answer({ drop: "its row was refused" })
+    expect(await first).toEqual({ as: "prompt", waits: true })
+
+    const again = frame("evt-1", "m1", words)
+    await settled()
+    expect(submits).toHaveLength(2)
+    writer.claimRow([{ type: "text", text: words }], "row-of-m1")
+    submits[1]?.answer({ text: words })
+    expect(await again).toEqual({ as: "row", uuid: "row-of-m1", waits: true })
+    await writer.promptEnters()
+    expect(appends).toEqual([])
+  },
+)
+
+test("a message held since an Escape starts no turn when it comes again", async () => {
+  const { appends, frame, stop, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  const first = frame("evt-1", "m1", "Not that file.")
+  await settled()
+  stop()
+  await writer.turnEnded("turn", "aborted")
+  await first
+  await settled()
+  const sent = submits.length
+  expect(await frame("evt-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
+  expect(submits).toHaveLength(sent)
+  await writer.promptEnters()
+  expect(appends).toEqual([expect.stringContaining("Not that file.")])
+})
+
+test("a Stop during the save of a held message takes its words back too", async () => {
+  const saved = Promise.withResolvers<ModRowAttributionAnswer>()
+  let isHeld = false
+  const { appends, arm, frame, keepRows, writer } = rig(LAST_BEFORE_TURN_PROMPTS, async () =>
+    isHeld ? await saved.promise : { saved: true },
+  )
+  writer.turnStarted("first")
+  await frame("evt-1", "m1", "Not that file.")
+  keepRows()
+  await writer.turnEnded("first", "aborted")
+  isHeld = true
+  writer.turnStarted("second")
+  writer.stepRequested()
+  await settled()
+  expect(arm("second")).toBe(true)
+  expect(await writer.turnEnded("second", "aborted")).toEqual({
+    token: "second",
+    withdrawn: ["m1"],
+  })
+  saved.resolve({ saved: true })
+  await writer.promptEnters()
+  expect(appends).toEqual([
+    expect.stringContaining("Not that file."),
+    expect.stringContaining("The person withdrew 1 message"),
+  ])
+})
+
+test("a card behind another append is not written once the session has ended", async () => {
+  const { appends, card, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const release = holdAppends()
+  writer.turnStarted("turn")
+  const first = card("The build is green.")
+  const second = card("The deploy is out.")
+  await settled()
+  writer.sessionEnded()
+  release()
+  await first
+  expect(await second).toEqual({ as: "prompt", waits: true })
+  expect(appends).toEqual(["The build is green."])
+})
+
 test("a new message that holds the words of one for an ended session keeps its own", async () => {
   const { person, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const words = (text: string) => [{ type: "text", text }] as const
@@ -646,9 +739,14 @@ async function startedPrompt(
   return await answer
 }
 
-test.each(["person", "card"] as const)(
-  "the prompt that a %s's message starts waits for its turn's first request, and comes again after a turn that sent none",
-  async (kind) => {
+test.each([
+  ["person", "had no step"],
+  ["person", "had a step that sent nothing"],
+  ["card", "had no step"],
+  ["card", "had a step that sent nothing"],
+] as const)(
+  "the prompt that a %s's message starts waits for its turn's first request, and comes again after an Escape where the turn %s",
+  async (kind, second) => {
     const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
     const { appends, events, writer } = running
     const starts = (uuid: string) => {
@@ -665,6 +763,7 @@ test.each(["person", "card"] as const)(
 
     await starts("p2")
     writer.turnStarted("two")
+    if (second === "had a step that sent nothing") writer.stepBegins()
     await writer.turnEnded("two", "aborted")
     expect(readRows(events)).toEqual(["p1"])
     expect(appends).toEqual([])
@@ -691,6 +790,25 @@ test("a prompt whose turn ends by itself before a request stands, and the next r
   expect(readRows(events)).toEqual(["p1"])
   expect(appends).toEqual([])
   expect(submits).toHaveLength(1)
+})
+
+test("a step that fails has read the rows it began with, and no prompt quotes them", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { card, events, submits, writer } = running
+  await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
+  writer.turnStarted("turn")
+  writer.stepBegins()
+  await card("The build is green.")
+  writer.stepBegins()
+  await card("The deploy is out.")
+  await writer.turnEnded("turn", "error")
+  expect(readRows(events)).toEqual(["p1", "row-1"])
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(submits.map(({ args }) => args.text)).toEqual([
+    "Ship it.",
+    unreadRowPrompt([{ kind: "card", text: "The deploy is out." }]),
+  ])
 })
 
 test("a Stop withdraws the message whose prompt started the turn, where no request has carried it", async () => {
