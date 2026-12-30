@@ -175,6 +175,7 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a relative directory", "directory", order(func(f *LauncherStart) { f.Agent.Directory = "work" })},
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
+		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},
 		{"an end without a session", "session", end(func(f *LauncherTurnEnded) { f.Session = "" })},

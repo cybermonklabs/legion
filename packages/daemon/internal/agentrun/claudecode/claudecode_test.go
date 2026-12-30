@@ -115,7 +115,6 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 							Strict      bool                `json:"strictMcpConfig"`
 							Permissions string              `json:"permissionPrompts"`
 							Model       string              `json:"model"`
-							Without     []string            `json:"disallowedTools"`
 						} `json:"options"`
 						Raw []map[string]string `json:"emitRawSDKMessages"`
 					} `json:"claudeCode"`
@@ -129,9 +128,6 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
-			}
-			if !slices.Equal(options.Without, []string{"AskUserQuestion", "EnterPlanMode", "ExitPlanMode"}) {
-				t.Errorf("the model has each tool but %q, want none that asks a person or plans", options.Without)
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {

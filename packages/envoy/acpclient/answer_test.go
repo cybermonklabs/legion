@@ -22,6 +22,10 @@ var calls = map[string]func(context.Context, *Conn, *Session) error{
 		_, err := c.Authenticate(ctx, acp.AuthenticateRequest{MethodId: "m"})
 		return err
 	},
+	acp.AgentMethodSessionList: func(ctx context.Context, c *Conn, _ *Session) error {
+		_, err := c.ListSessions(ctx, acp.ListSessionsRequest{})
+		return err
+	},
 	acp.AgentMethodSessionNew: func(ctx context.Context, c *Conn, _ *Session) error {
 		_, err := c.New(ctx, acp.NewSessionRequest{Cwd: "/w", McpServers: []acp.McpServer{}})
 		return err
