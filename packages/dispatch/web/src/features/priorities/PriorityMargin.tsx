@@ -53,7 +53,7 @@ interface PriorityMarginProps {
   readonly timeZone: string;
 }
 
-function PriorityHistory({ id, today }: PriorityMarginProps): ReactNode {
+function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
   if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
   if (history.isError)
@@ -62,6 +62,7 @@ function PriorityHistory({ id, today }: PriorityMarginProps): ReactNode {
         Could not load what happened to this priority.
       </p>
     );
+  const today = dateKey(new Date().toISOString());
   let day = "";
   return (
     <ol className="space-y-3">
@@ -91,14 +92,14 @@ function PriorityHistory({ id, today }: PriorityMarginProps): ReactNode {
   );
 }
 
-export const PriorityMargin = memo(function PriorityMargin(props: PriorityMarginProps): ReactNode {
+export const PriorityMargin = memo(function PriorityMargin({ id }: PriorityMarginProps): ReactNode {
   return (
     <aside
       aria-label="Margin"
       className={`w-full shrink-0 space-y-3 border-t pt-4 lg:w-70 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4 ${borderDefault}`}
       data-testid="priority-margin"
     >
-      <PriorityHistory {...props} />
+      <PriorityHistory id={id} />
     </aside>
   );
 });

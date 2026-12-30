@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -135,6 +135,16 @@ function entries(): { at: string; who: string; words: string }[] {
     });
 }
 
+function relativeDayHeadings(): { at: string; heading: string }[] {
+  const list = screen.getByRole("complementary", { name: "Margin" });
+  return within(list)
+    .getAllByText(/^(Today|Yesterday)$/)
+    .map((heading) => ({
+      at: heading.closest("li")?.querySelector("time")?.getAttribute("datetime") ?? "",
+      heading: heading.textContent ?? "",
+    }));
+}
+
 test("the margin lists the priority's own history, newest first, with each actor and time", async () => {
   const { history } = margin();
   await screen.findByText("retracted the relation to the issue CORE-4");
@@ -172,33 +182,68 @@ test("a work-list change does not recompute unchanged priority history", async (
   expect(entries()).toEqual(before);
 });
 
-test("a new history act appears without a parent work-list change", async () => {
-  const { client } = margin();
-  await screen.findByText("retracted the relation to the issue CORE-4");
-  const before = entries();
-  const newest: PriorityAct = {
-    actor: alice,
-    asserted: true,
-    at: "2026-11-13T10:00:00Z",
-    field: "title",
-    issue: "",
-    value: "Speed work completed",
-  };
+test.each([
+  {
+    name: "midnight",
+    at: "2026-11-13T08:00:00Z",
+    now: "2026-11-13T08:01:00Z",
+    zone: "America/Los_Angeles",
+    headings: [
+      { at: "2026-11-13T08:00:00Z", heading: "Today" },
+      { at: "2026-11-12T12:00:00Z", heading: "Yesterday" },
+    ],
+  },
+  {
+    name: "a zone change to the next calendar day",
+    at: "2026-11-12T19:00:00Z",
+    now: "2026-11-12T20:00:00Z",
+    zone: "Pacific/Auckland",
+    headings: [
+      { at: "2026-11-12T19:00:00Z", heading: "Today" },
+      { at: "2026-11-12T10:00:00Z", heading: "Yesterday" },
+    ],
+  },
+])(
+  "a new history act appears under current headings without a parent work-list change after $name",
+  async ({ at, now, zone, headings }) => {
+    const previousZone = process.env.TZ;
+    restores.push(() => {
+      setSystemTime();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    });
+    process.env.TZ = "America/Los_Angeles";
+    setSystemTime(new Date("2026-11-12T18:00:00Z"));
+    const { client } = margin();
+    await screen.findByText("retracted the relation to the issue CORE-4");
+    const before = entries();
+    expect(relativeDayHeadings()).toEqual([
+      { at: "2026-11-12T12:00:00Z", heading: "Today" },
+      { at: "2026-11-11T09:00:00Z", heading: "Yesterday" },
+    ]);
+    const newest: PriorityAct = {
+      actor: alice,
+      asserted: true,
+      at,
+      field: "title",
+      issue: "",
+      value: "Speed work completed",
+    };
 
-  await act(async () => {
-    client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest, ...HISTORY]);
-  });
+    process.env.TZ = zone;
+    setSystemTime(new Date(now));
+    await act(async () => {
+      client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest, ...HISTORY]);
+    });
 
-  await screen.findByText("wrote the title “Speed work completed”");
-  expect(entries()).toEqual([
-    {
-      at: "2026-11-13T10:00:00Z",
-      who: "alice",
-      words: "wrote the title “Speed work completed”",
-    },
-    ...before,
-  ]);
-});
+    await screen.findByText("wrote the title “Speed work completed”");
+    expect(entries()).toEqual([
+      { at, who: "alice", words: "wrote the title “Speed work completed”" },
+      ...before,
+    ]);
+    expect(relativeDayHeadings()).toEqual([...headings]);
+  }
+);
 
 test("the visibility a priority is written with is no entry of the margin", async () => {
   const visibility: PriorityAct = {

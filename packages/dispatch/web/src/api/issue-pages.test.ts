@@ -275,11 +275,11 @@ test("a failed page rejects while other pages stay held and its queued page neve
     expect(ended).toHaveLength(1);
     expect(ended[0]).toBe(failure);
     expect(pages.out).toHaveLength(3);
-    expect(pages.asked).toEqual([0, 249, 498, 747, 996]);
   } finally {
     await pages.answerEach();
     await walk;
   }
+  expect(pages.asked).toEqual([0, 249, 498, 747, 996]);
 });
 
 test("a failed first page keeps its error and starts no later page", async () => {
