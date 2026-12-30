@@ -295,7 +295,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
 
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
-    const linked = anchor.querySelector(LINKED_PICTURE);
+    const linked = anchor.matches(LINKED_PICTURE) ? anchor : anchor.querySelector(LINKED_PICTURE);
     if (reference !== null && linked === null && anchor.hasAttribute("href")) {
       writer.append(reference, ctx);
       return;
@@ -313,7 +313,10 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
         image?.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
       );
       const picture = `![${alt}](${destination(source)})`;
-      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx);
+      writer.append(
+        linked === anchor || href === "" ? picture : `[${picture}](${destination(href)})`,
+        ctx
+      );
       return;
     }
     const picture = anchor.querySelector("img");

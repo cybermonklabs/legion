@@ -50,6 +50,7 @@ declare module "@tanstack/react-table" {
     text?: boolean;
     numeric?: boolean;
     wrap?: boolean;
+    fillsByTouch?: boolean;
     value?: [TData, TValue];
   }
 }
@@ -67,18 +68,18 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
-const BOX_CELL = "flex any-pointer-coarse:-mr-2 any-pointer-coarse:justify-center";
+const BOX_CELL =
+  "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
 
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  showTitleDetails: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <span
-        className={`${BOX_CELL} min-w-0 flex-1 any-pointer-coarse:-ml-1 md:any-pointer-coarse:-ml-2`}
-      >
+      <span className={`${BOX_CELL} min-w-0 flex-1`}>
         <Checkbox
           checked={table.getIsAllPageRowsSelected()}
           label="Select every row on this page"
@@ -89,9 +90,7 @@ const renderings = (
       </span>
     ),
     cell: ({ row }) => (
-      <span
-        className={`${BOX_CELL} any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:h-11 any-pointer-coarse:items-center`}
-      >
+      <span className={BOX_CELL}>
         <Checkbox
           checked={row.getIsSelected()}
           label={`Select ${row.original.issue.key}`}
@@ -176,22 +175,24 @@ const renderings = (
             {row.original.issue.title}
           </span>
         </Link>
-        <span className="flex flex-wrap items-center gap-1">
-          {row.original.issue.open_asks > 0 ? (
-            <AttentionBadge count={row.original.issue.open_asks} />
-          ) : null}
-          <ProgressChips progress={row.original.issue.progress} />
-          <UnreachableRouteMarker issue={row.original.issue} />
-          {row.original.issue.parent ? (
-            <Link
-              className={`text-xs ${linkText} ${linkHoverText}`}
-              to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
-              {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
-            >
-              {row.original.issue.parent}
-            </Link>
-          ) : null}
-        </span>
+        {showTitleDetails ? (
+          <span className="flex flex-wrap items-center gap-1">
+            {row.original.issue.open_asks > 0 ? (
+              <AttentionBadge count={row.original.issue.open_asks} />
+            ) : null}
+            <ProgressChips progress={row.original.issue.progress} />
+            <UnreachableRouteMarker issue={row.original.issue} />
+            {row.original.issue.parent ? (
+              <Link
+                className={`text-xs ${linkText} ${linkHoverText}`}
+                to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
+                {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
+              >
+                {row.original.issue.parent}
+              </Link>
+            ) : null}
+          </span>
+        ) : null}
       </div>
     ),
   },
@@ -424,7 +425,7 @@ export function issueTableLayout(
       ...Object.fromEntries(set.map(([id, { min }]) => [id, min])),
       ...Object.fromEntries(fitted.map(([id]) => [id, 0])),
     },
-    ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
+    fits: { ...ISSUE_TABLE_COLUMNS.fits, ...Object.fromEntries(fitted) },
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
     ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
@@ -444,13 +445,15 @@ export function useIssueTableColumns(
   {
     priorityTitles,
     wrapTitles = false,
+    showTitleDetails = true,
   }: {
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
+    readonly showTitleDetails?: boolean;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -478,6 +481,7 @@ export function useIssueTableColumns(
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
           ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };
     });
@@ -495,5 +499,5 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, showTitleDetails]);
 }

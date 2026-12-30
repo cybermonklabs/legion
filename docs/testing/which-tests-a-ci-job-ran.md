@@ -22,6 +22,10 @@ The required check fails if a required test from the comparison base still exist
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
 `CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.
+It also fails if a change selects the census part and the census package does not exist.
+Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
+The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
 The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
 It also refuses to remove or demote an existing small test at either label when its own package changes.
 An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.
@@ -31,7 +35,7 @@ Remove the old test in the second merge.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
-A pull request from a branch of this repository, other than Dependabot's, has no parts: `ci` runs its whole selection.
+A pull request from a branch of this repository, other than Dependabot's, has no parts while the repository variable `LEGION_BUILD_SERVICE` is not `off`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
@@ -75,7 +79,7 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_BUILD_SERVICE` is `off`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.
@@ -165,4 +169,4 @@ bazel test --config=ci --nocache_test_results \
 
 Build inputs can still come from Bazel's cache.
 The event file has the same records as `bep.json` in the pull-request artifact.
-Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.
+Separately, the deployment runs [the full suite of `main`](../deployment.md#the-full-run-of-main).

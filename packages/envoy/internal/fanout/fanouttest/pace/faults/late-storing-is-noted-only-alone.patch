@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
 --- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
 +++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
-@@ -244,7 +244,7 @@
+@@ -316,7 +316,7 @@
  	case r.Judged.SentLate != "":
- 	case r.Judged.LoggedLate != "" && hadRoom:
+ 	case r.Judged.LoggedLate != "" && hadRoom && r.LogServers == nil:
  		r.Failures = append(r.Failures, r.Judged.FailuresFromSent...)
 -		if len(r.Failures) == 0 {
 +		if len(r.Failures) == 0 && r.Run.Stopped == "" {

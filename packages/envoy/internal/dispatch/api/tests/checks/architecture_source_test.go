@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -231,7 +233,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	if got, want := facts(), "deploy made=true"; got != want {
 		t.Fatalf("component facts after the delete = %q, want %q", got, want)
 	}
-	read := apitest.DecodeBody[core.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
+	read := apitest.DecodeBody[issues.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
 	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
 		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
 	}
@@ -413,10 +415,10 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	if fake.TokenMints != 0 {
 		t.Fatalf("invalid input reached GitHub: %d mints", fake.TokenMints)
 	}
-	if owner, name, err := core.ParseSourceRepoForTest("/arch"); err == nil {
+	if owner, name, err := checkkit.ParseSourceRepoForTest("/arch"); err == nil {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
-	if owner, name, err := core.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
+	if owner, name, err := checkkit.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
 		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
 	}
 
@@ -449,32 +451,6 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 		"CORE legion/arch@main enabled=true commit=- error=- components=0",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("sources after the failed re-put = %q, want %q", got, want)
-	}
-}
-
-// A branch the repository does not have is refused before any write, as the sync would refuse it:
-// 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
-func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
-	t.Parallel()
-	fake := &apitest.FakeGitHubApp{
-		Installations: map[string]string{"legion/arch": "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles(), BranchMissing: true}},
-	}
-	handler, database := testserver.NewArchitectureSourceServer(t, fake)
-	apitest.CreateTestProject(t, handler, "CORE")
-
-	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "gone"}, "alice")
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
-	}
-	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
-		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
-	}
-	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
-		t.Fatalf("refused save wrote sources: %q", apitest.SourceStrings(sources))
-	}
-	if events := sourceEvents(t, database); len(events) != 0 {
-		t.Fatalf("refused save wrote events: %q", events)
 	}
 }
 

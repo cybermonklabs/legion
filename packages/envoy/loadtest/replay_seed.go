@@ -94,7 +94,7 @@ func runReplaySeed(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	if err := checkStack(ctx, ep); err != nil {
+	if err := checkStackAt(ctx, ep, "/api/v1/projects"); err != nil {
 		return err
 	}
 	pool, err := workerPool(ctx, pgURL, *workers)
