@@ -32,7 +32,8 @@ type attendance func(ctx context.Context, session string) (lists.Attendance, err
 // Renewal renews every list that its age or the absence of its session asks for: at once when the duty is taken, and
 // then every 5 minutes. A pass has to come within the hour for which a presence stands. After that nobody can tell when
 // a session left, and its last renewal would be missing. A session whose presence cannot be read counts as present.
-// The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it.
+// The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it. A pass
+// goes in the order of the log, so that the server loads each block of the log once.
 func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
 	return renewal(c, k, seen)
 }

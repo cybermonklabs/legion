@@ -1,0 +1,14 @@
+# nats-lists-copy-found-meanwhile-is-passed-over: a copy that the comparison writes between two reads of a heartbeat is not seen, and the replaced session counts as one without a list.
+# package: ./internal/catchup/calls/
+# must fail: TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -86,7 +86,7 @@
+ 	if err != nil {
+ 		return k.failed(session, "the copy of the list was not read", err)
+ 	}
+-	if copyAt.Value.Data != nil {
++	if copyAt.Value.Data != nil && ctx.Err() != nil {
+ 		return &TryAgain{Why: "the session's list was found just now"}
+ 	}
+ 	return nil

@@ -1,6 +1,7 @@
 package duties
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,10 @@ type comparer interface {
 // of one session it can lack of others, whose agents may be suspended and ask nothing. The request is deleted only once
 // the key says that the run is over, since in the other order a stop between the two would lose it. The comparison rests
 // while serving returns an error.
+//
+// The sessions that the log or fan-out knows and that have no copy go first. Once each of them had its turn, the key
+// says so, and a new session need not wait for all others. Both groups go in the order of the log, several sessions at
+// once, so that the server loads each block of the log once.
 //
 // A list that cannot be compared is tried again until it can, and its session is named in the key as open. All others
 // count as compared, so that one key that nobody can read does not keep each new session out. Where more than
@@ -71,7 +76,9 @@ type run struct {
 	stores   stores.Compared
 	request  stores.Record
 	sessions int
+	uncopied []string
 	left     []string
+	ordered  bool
 	failed   int
 }
 
@@ -109,11 +116,12 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	if err := r.compare(ctx, store); err != nil {
 		return err
 	}
-	r.held.settings.Open(len(r.left))
+	left := len(r.uncopied) + len(r.left)
+	r.held.settings.Open(left)
 	if err := r.note(ctx); err != nil {
 		return err
 	}
-	if len(r.left) > 0 {
+	if left > 0 {
 		r.request = stores.Record{}
 		return nil
 	}
@@ -163,14 +171,16 @@ func (r *run) begin(ctx context.Context, store *stores.Store, now stores.Compare
 	default:
 		return false, nil
 	}
-	sessions := slices.Clone(duty.Open)
+	var uncopied []string
+	left := slices.Clone(duty.Open)
 	if named {
 		request = stores.Record{}
-		r.held.settings.Open(len(sessions))
-	} else if sessions, err = r.every(ctx, store); err != nil {
+		r.held.settings.Open(len(left))
+	} else if uncopied, left, err = r.every(ctx, store); err != nil {
 		return false, err
 	}
-	r.stores, r.request, r.sessions, r.left, r.named, r.failed = now, request, len(sessions), sessions, named, 0
+	r.stores, r.request, r.sessions, r.named, r.failed = now, request, len(uncopied)+len(left), named, 0
+	r.uncopied, r.left, r.ordered = uncopied, left, named
 	return true, nil
 }
 
@@ -206,28 +216,28 @@ func (r *run) everySliceHasAPlace(ctx context.Context, store *stores.Store, log 
 	return nil
 }
 
-func (r *run) every(ctx context.Context, store *stores.Store) ([]string, error) {
-	sessions, err := copied(ctx, r.clock, store)
+func (r *run) every(ctx context.Context, store *stores.Store) (uncopied, others []string, err error) {
+	others, err = copied(ctx, r.clock, store)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, index := range []func(context.Context) ([]string, error){store.FanoutSessions, store.ListedSessions} {
 		limited, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
 		more, err := index(limited)
 		cancel()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		sessions = append(sessions, more...)
+		uncopied = append(uncopied, more...)
 	}
-	slices.Sort(sessions)
-	sessions = inLogOrder(ctx, slices.Compact(sessions), func(session string) uint64 {
-		if seq := copyNumber(ctx, r.clock, store, session); seq != 0 {
-			return seq
-		}
-		return rowNumber(ctx, r.clock, store, session)
+	slices.Sort(others)
+	slices.Sort(uncopied)
+	uncopied = slices.DeleteFunc(slices.Compact(uncopied), func(session string) bool {
+		_, found := slices.BinarySearch(others, session)
+		return found
 	})
-	return sessions, ctx.Err()
+	uncopied = inLogOrder(ctx, uncopied, func(session string) uint64 { return rowNumber(ctx, r.clock, store, session) })
+	return uncopied, others, ctx.Err()
 }
 
 func rowNumber(ctx context.Context, c clock.Clock, store *stores.Store, session string) uint64 {
@@ -239,34 +249,94 @@ func rowNumber(ctx context.Context, c clock.Clock, store *stores.Store, session 
 	return 0
 }
 
-func (r *run) compare(ctx context.Context, store *stores.Store) error {
-	var failed []string
-	var first error
-	for len(r.left) > 0 {
-		if err := r.serves(ctx); err != nil {
-			r.left = append(r.left, failed...)
-			return err
+func (r *run) byCopy(ctx context.Context, store *stores.Store, sessions []string) []string {
+	return inLogOrder(ctx, sessions, func(session string) uint64 {
+		if seq := copyNumber(ctx, r.clock, store, session); seq != 0 {
+			return seq
 		}
-		session := r.left[0]
-		err := r.compareOne(ctx, store, session)
+		return rowNumber(ctx, r.clock, store, session)
+	})
+}
+
+func (r *run) compare(ctx context.Context, store *stores.Store) error {
+	first, err := r.group(ctx, store, &r.uncopied)
+	if err != nil {
+		return err
+	}
+	if err := r.mark(ctx); err != nil {
+		return err
+	}
+	if !r.ordered {
+		left := r.byCopy(ctx, store, r.left)
 		if ctx.Err() != nil {
-			r.left = append(r.left, failed...)
 			return ctx.Err()
 		}
-		if err != nil {
-			failed = append(failed, session)
-			if first == nil {
-				first = err
-			}
-		}
-		r.left = r.left[1:]
+		r.left, r.ordered = left, true
 	}
-	r.left = failed
-	if len(failed) > 0 && len(failed) != r.failed {
-		r.held.settings.Logger.Warn("catch-up could not compare the lists of some sessions and tries again", "sessions", r.sessions, "failed", len(failed), "error", first)
+	other, err := r.group(ctx, store, &r.left)
+	if err != nil {
+		return err
 	}
-	r.failed = len(failed)
+	failed := len(r.uncopied) + len(r.left)
+	if failed > 0 && failed != r.failed {
+		r.held.settings.Logger.Warn("catch-up could not compare the lists of some sessions and tries again", "sessions", r.sessions, "failed", failed, "error", cmp.Or(first, other))
+	}
+	r.failed = failed
 	return nil
+}
+
+func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string) (failed, err error) {
+	all := *sessions
+	going, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var failures failures
+	tried, compared := make([]bool, len(all)), make([]bool, len(all))
+	each(going, len(all), func(i int) {
+		if err := r.serves(going); err != nil {
+			stop(err)
+			return
+		}
+		err := r.compareOne(ctx, store, all[i])
+		if ctx.Err() != nil {
+			return
+		}
+		tried[i], compared[i] = true, err == nil
+		failures.add(err)
+	})
+	var left, again []string
+	for i, session := range all {
+		switch {
+		case !tried[i]:
+			left = append(left, session)
+		case !compared[i]:
+			again = append(again, session)
+		}
+	}
+	*sessions = append(left, again...)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	_, failed = failures.all()
+	return failed, context.Cause(going)
+}
+
+func (r *run) mark(ctx context.Context) error {
+	duty := r.held.Duty()
+	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
+		of, err := stores.DecodeCompared(said)
+		if err != nil || sameStores(of, r.stores) {
+			return err
+		}
+	}
+	if len(r.uncopied) > stores.DutyMaxOpen {
+		return nil
+	}
+	open := slices.Clone(r.uncopied)
+	marked, err := naming(duty.UncopiedFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
+	if err != nil {
+		return err
+	}
+	return r.held.Note(ctx, func(d *stores.Duty) { d.UncopiedFor, d.Open = marked, open })
 }
 
 func (r *run) compareOne(ctx context.Context, store *stores.Store, session string) error {
@@ -277,10 +347,10 @@ func (r *run) compareOne(ctx context.Context, store *stores.Store, session strin
 
 func (r *run) note(ctx context.Context) error {
 	duty := r.held.Duty()
-	if len(r.left) > stores.DutyMaxOpen || r.named && len(r.left) == len(duty.Open) {
+	open := slices.Concat(r.uncopied, r.left)
+	if len(open) > stores.DutyMaxOpen || r.named && len(open) == len(duty.Open) {
 		return nil
 	}
-	open := slices.Clone(r.left)
 	if r.named {
 		return r.held.Note(ctx, func(d *stores.Duty) { d.Open = open })
 	}

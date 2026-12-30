@@ -5,6 +5,7 @@ package calls
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -201,13 +202,24 @@ func (r *rig) lastNumber() uint64 {
 
 func (r *rig) saysCompared() {
 	r.t.Helper()
+	present := r.presentStores()
+	r.changeDuty(func(duty *stores.Duty) { duty.DoneFor, duty.FirstSeen = present, present })
+}
+
+func (r *rig) presentStores() json.RawMessage {
+	r.t.Helper()
+	present, err := stores.EncodeCompared(stores.Compared{LogID: logIdentity, RecordsID: recordsID})
+	require.NoError(r.t, err)
+	return present
+}
+
+func (r *rig) changeDuty(change func(*stores.Duty)) {
+	r.t.Helper()
 	ctx := testnats.Context(r.t)
 	at, duty, err := r.store.ReadDuty(ctx, "lists")
 	require.NoError(r.t, err)
 	duty.Holder, duty.Since = strings.Repeat("0", 32), 1
-	duty.DoneFor, err = stores.EncodeCompared(stores.Compared{LogID: logIdentity, RecordsID: recordsID})
-	require.NoError(r.t, err)
-	duty.FirstSeen = duty.DoneFor
+	change(&duty)
 	written, err := r.store.WriteDuty(ctx, time.Second, at, duty, false)
 	require.NoError(r.t, err)
 	require.Equal(r.t, stores.Stored, written.Operation)

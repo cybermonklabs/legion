@@ -33,6 +33,9 @@ const (
 // MoveUnknown is counted beside the cases of lists.
 const MoveUnknown lists.Case = "move_unknown"
 
+// ReplacedUnread keeps the whole mail part of a heartbeat unknown, for as long as it lasts.
+const ReplacedUnread lists.Case = "replaced_unread"
+
 const (
 	kindList     = "list"
 	kindOwnEnd   = "session_end"

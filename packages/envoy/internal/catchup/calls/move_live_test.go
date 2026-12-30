@@ -220,7 +220,7 @@ func TestASessionWithoutTheListOfItsStayHearsOfTheGap(t *testing.T) {
 
 func TestAMoveOfAnUnknownStartBringsItsGap(t *testing.T) {
 	r := startRig(t)
-	unknown, elsewhere := movesHere(7, 0), movesHere(7, 0)
+	unknown, elsewhere := movesHere(7, 3), movesHere(7, 3)
 	unknown.startKnown = false
 	elsewhere.start.LogID = "log-b." + lossValue
 	for session, record := range map[string]moveRecord{"ses_a": unknown, "ses_b": elsewhere} {
@@ -228,6 +228,9 @@ func TestAMoveOfAnUnknownStartBringsItsGap(t *testing.T) {
 		none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
 		r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
 		require.Len(t, r.gaps(session), 1, session)
+		_, entry := r.entry(session)
+		require.NotNil(t, entry.List.From, session)
+		require.Equal(t, record.start, mailrules.LogPosition{LogID: entry.List.From.LogID, LogSeq: entry.List.From.LogSeq}, session)
 	}
 }
 

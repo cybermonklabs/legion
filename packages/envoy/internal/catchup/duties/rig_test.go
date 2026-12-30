@@ -259,6 +259,7 @@ func replicaOn(conn *nats.Conn, digit string) *replica {
 			defer r.mu.Unlock()
 			r.opens = append(r.opens, sessions)
 		},
+		Unread: func(string, error) {},
 	}
 	return r
 }

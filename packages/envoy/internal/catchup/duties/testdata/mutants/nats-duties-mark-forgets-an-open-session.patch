@@ -1,0 +1,14 @@
+# nats-duties-mark-forgets-an-open-session: the end of the first group is written in each run, and a session that is open from before counts as compared until its turn comes.
+# package: ./internal/catchup/duties/
+# must fail: TestAnOpenSessionHoldsUpNoRequest
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -330,7 +330,7 @@
+ 	duty := r.held.Duty()
+ 	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
+ 		of, err := stores.DecodeCompared(said)
+-		if err != nil || sameStores(of, r.stores) {
++		if err != nil || sameStores(of, r.stores) && ctx.Err() != nil {
+ 			return err
+ 		}
+ 	}

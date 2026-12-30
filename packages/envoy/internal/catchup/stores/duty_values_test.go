@@ -32,6 +32,40 @@ func TestADutySaysForWhichStoresTheListsWereCompared(t *testing.T) {
 	require.Equal(t, `{"future":{ "x": 1 },"log_id":"l2","log_last":12,"records_id":"r"}`, string(duty.FirstSeen))
 }
 
+func TestADutySaysThatTheSessionsWithoutACopyWereCompared(t *testing.T) {
+	const (
+		lease    = `{"v":1,"holder":"11111111111111111111111111111111","since":1,"done_for":{"log_id":"l","records_id":"r"}`
+		uncopied = `{"log_id":"l2","records_id":"r"}`
+	)
+	older, err := DecodeDuty([]byte(lease + `}`))
+	require.NoError(t, err)
+	marked, err := DecodeCompared(older.UncopiedFor)
+	require.NoError(t, err)
+	require.Nil(t, marked, "the value of an older build says that nobody was looked for yet")
+
+	duty, err := DecodeDuty([]byte(lease + `,"uncopied_for":` + uncopied + `}`))
+	require.NoError(t, err)
+	marked, err = DecodeCompared(duty.UncopiedFor)
+	require.NoError(t, err)
+	require.Equal(t, "l2", marked.LogID)
+
+	var olderBuild struct {
+		Holder string   `json:"holder"`
+		Since  int64    `json:"since"`
+		Open   []string `json:"open,omitempty"`
+	}
+	fields, err := decodeValue("duty", []byte(lease+`,"uncopied_for":`+uncopied+`}`), &olderBuild)
+	require.NoError(t, err)
+	olderBuild.Since, olderBuild.Open = 9, []string{"ses_b"}
+	body, err := encodeValue(fields, olderBuild)
+	require.NoError(t, err)
+	duty, err = DecodeDuty(body)
+	require.NoError(t, err)
+	require.Equal(t, uncopied, string(duty.UncopiedFor), "a build that does not know the word keeps it")
+	require.Equal(t, int64(9), duty.Since)
+	require.Equal(t, []string{"ses_b"}, duty.Open)
+}
+
 func TestADutyNamesTheSessionsThatAreOpen(t *testing.T) {
 	const lease = `{"v":1,"holder":"11111111111111111111111111111111","since":1`
 	duty, err := DecodeDuty([]byte(lease + `,"open":["ses_b"],"future":{ "x": 1 }}`))

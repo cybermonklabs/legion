@@ -3,6 +3,7 @@
 package duties
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,27 @@ func (k *seenLists) each(during func(session string) error) {
 }
 
 func serves(context.Context) error { return nil }
+
+type gate struct{ reached, opens chan struct{} }
+
+func newGate() gate { return gate{make(chan struct{}, 1), make(chan struct{})} }
+
+type gatedLists struct {
+	*lists.Keeper
+	gates map[string]gate
+}
+
+func (k gatedLists) Compare(ctx context.Context, store *stores.Store, session string) error {
+	if gate, held := k.gates[session]; held {
+		gate.reached <- struct{}{}
+		select {
+		case <-gate.opens:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return k.Keeper.Compare(ctx, store, session)
+}
 
 func (r *replica) compares(t *testing.T, store *stores.Store, held *Held, work Work) {
 	t.Helper()
@@ -121,8 +143,18 @@ func TestAllListsAreComparedAtOnceForANewStore(t *testing.T) {
 	require.Empty(t, keeper.take(), "the place of a slice in an older log says nothing about this one")
 	hub.place(t, native.FanoutSlices-1, "1")
 	only.compareLooks(t)
-	require.Equal(t, []string{"ses_all", "ses_copy", "ses_row", "ses_later", "ses_log"}, keeper.take(), "each session once, by the number of its copy or of its row, and then those without one")
+	compared := keeper.take()
+	require.Len(t, compared, 5, "each session once")
+	require.ElementsMatch(t, []string{"ses_row", "ses_later", "ses_log"}, compared[:3], "those without a copy go first")
+	require.ElementsMatch(t, []string{"ses_all", "ses_copy"}, compared[3:])
+	order := &run{clock: only.clock}
+	uncopied, others, err := order.every(testnats.Context(t), hub.store)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ses_row", "ses_later", "ses_log"}, uncopied, "by the number of the row, and then those without one")
+	require.ElementsMatch(t, []string{"ses_all", "ses_copy"}, others)
+	require.Equal(t, []string{"ses_all", "ses_copy"}, order.byCopy(testnats.Context(t), hub.store, []string{"ses_copy", "ses_all"}), "by the number of the copy")
 	_, duty = hub.duty(t, "lists")
+	hub.requireStores(t, "uncopied_for", logName("1"), "records-a", duty.UncopiedFor)
 	hub.requireStores(t, "done_for", logName("1"), "records-a", duty.DoneFor)
 	require.Equal(t, only.clock.Now().UnixMilli(), *duty.LastRun)
 	seen, err := stores.DecodeCompared(duty.FirstSeen)
@@ -289,6 +321,7 @@ func TestAComparisonIsDoneOnlyWhenNoSessionIsLeft(t *testing.T) {
 		require.Len(t, keeper.take(), 101)
 		require.Equal(t, 101, only.lastOpen(t))
 		_, duty := hub.duty(t, "lists")
+		require.Nil(t, duty.UncopiedFor, "the sessions without a copy count as compared although a store is at fault")
 		require.Nil(t, duty.DoneFor, "the lists count as compared although a store is at fault")
 		require.Nil(t, duty.LastRun)
 		require.Empty(t, duty.Open)
@@ -301,6 +334,7 @@ func TestAComparisonIsDoneOnlyWhenNoSessionIsLeft(t *testing.T) {
 		})
 		only.compareLooks(t)
 		_, duty = hub.duty(t, "lists")
+		hub.requireStores(t, "uncopied_for", logName("1"), "records-a", duty.UncopiedFor)
 		hub.requireStores(t, "done_for", logName("1"), "records-a", duty.DoneFor)
 		require.Len(t, duty.Open, 100)
 		require.NotContains(t, duty.Open, "ses_007")
@@ -308,7 +342,114 @@ func TestAComparisonIsDoneOnlyWhenNoSessionIsLeft(t *testing.T) {
 	})
 }
 
+func TestANewSessionWaitsOnlyForTheSessionsWithoutACopy(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	for _, session := range []string{"ses_a", "ses_b"} {
+		hub.follow(t, session, nil)
+	}
+	lost := hub.list(t, "ses_lost")
+	hub.row(t, "ses_lost", lost)
+	hub.put(t, native.SessionListPrefix+"ses_bad", []byte("no list"))
+	hub.places(t, "1")
+	copies := make(chan struct{}, 1024)
+	_, err := hub.admin.Subscribe("$JS.API.STREAM.MSG.GET."+recordsStream, func(message *nats.Msg) {
+		if strings.Contains(string(message.Data), recordsPrefix+"list.ses_a") {
+			copies <- struct{}{}
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	asks := hub.replica(t, "c").keeper()
+	settle := func(session string) (lists.State, error) {
+		return asks.Settle(testnats.Context(t), hub.store, session, lists.Ask{AllSlices: true})
+	}
+	waits := func(session string) {
+		t.Helper()
+		_, err := settle(session)
+		var again *lists.TryAgain
+		require.ErrorAs(t, err, &again)
+	}
+	isNew := func(session string) {
+		t.Helper()
+		at, err := settle(session)
+		require.NoError(t, err)
+		require.True(t, at.NoList)
+	}
+	follows := func(session string, seq uint64) {
+		t.Helper()
+		at, err := settle(session)
+		require.NoError(t, err)
+		require.NotNil(t, at.Newest)
+		require.Equal(t, seq, at.Newest.Number)
+	}
+
+	first, gates := hub.replica(t, "a"), map[string]gate{"ses_lost": newGate(), "ses_bad": newGate(), "ses_a": newGate()}
+	login, leave := context.WithCancel(t.Context())
+	defer leave()
+	held, ended := first.take(t, "lists"), make(chan error, 1)
+	go func() {
+		ended <- comparison(first.clock, gatedLists{first.keeper(), gates}, serves)(login, hub.store, held)
+	}()
+	testwait.Receive(t, "a session without a copy to have its turn", gates["ses_lost"].reached)
+	testwait.Receive(t, "another one to have its turn beside it", gates["ses_bad"].reached)
+	_, duty := hub.duty(t, "lists")
+	require.Nil(t, duty.UncopiedFor, "a session without a copy has not had its turn yet")
+	require.Empty(t, copies, "the copies are read before those without one are through")
+	waits("ses_new")
+	waits("ses_lost")
+
+	close(gates["ses_lost"].opens)
+	close(gates["ses_bad"].opens)
+	testwait.Receive(t, "a session with a copy to have its turn", gates["ses_a"].reached)
+	_, duty = hub.duty(t, "lists")
+	hub.requireStores(t, "uncopied_for", logName("1"), "records-a", duty.UncopiedFor)
+	require.Nil(t, duty.DoneFor)
+	require.Equal(t, []string{"ses_bad"}, duty.Open)
+	isNew("ses_new")
+	waits("ses_bad")
+	follows("ses_lost", lost)
+	leave()
+	require.Error(t, testwait.Receive(t, "the holder to stop between the mark and the end", ended))
+
+	next := hub.replica(t, "b")
+	duty.Holder = next.settings.Holder
+	body, err := stores.EncodeDuty(duty)
+	require.NoError(t, err)
+	hub.put(t, recordsPrefix+"duty.lists", body)
+	taken, gates := next.take(t, "lists"), map[string]gate{"ses_bad": newGate(), "ses_b": newGate()}
+	next.start(t, "the comparison of the next holder", func(ctx context.Context) {
+		if err := comparison(next.clock, gatedLists{next.keeper(), gates}, serves)(ctx, hub.store, taken); err != nil && ctx.Err() == nil {
+			t.Errorf("the comparison ended: %v", err)
+		}
+	})
+	testwait.Receive(t, "the open session to have its turn again", gates["ses_bad"].reached)
+	isNew("ses_newer")
+	waits("ses_bad")
+	require.NoError(t, hub.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Subject: native.SessionListPrefix + "ses_bad"}))
+	repaired := hub.list(t, "ses_bad")
+	hub.row(t, "ses_bad", repaired)
+	hub.places(t, "1")
+	close(gates["ses_bad"].opens)
+	testwait.Receive(t, "a session with a copy to have its turn at the next holder", gates["ses_b"].reached)
+	_, duty = hub.duty(t, "lists")
+	require.Nil(t, duty.DoneFor)
+	follows("ses_bad", repaired)
+	close(gates["ses_b"].opens)
+	next.rests(t, 5*time.Second)
+	_, duty = hub.duty(t, "lists")
+	hub.requireStores(t, "done_for", logName("1"), "records-a", duty.DoneFor)
+	require.Empty(t, duty.Open)
+}
+
 func TestAnOpenSessionHoldsUpNoRequest(t *testing.T) {
+	t.Parallel()
+	t.Run("this build has marked those without a copy", func(t *testing.T) { anOpenSessionHoldsUpNoRequest(t, true) })
+	t.Run("an older build has compared all lists", func(t *testing.T) { anOpenSessionHoldsUpNoRequest(t, false) })
+}
+
+func anOpenSessionHoldsUpNoRequest(t *testing.T, marked bool) {
 	t.Parallel()
 	hub := startHub(t)
 	hub.createLists(t)
@@ -319,28 +460,41 @@ func TestAnOpenSessionHoldsUpNoRequest(t *testing.T) {
 	done, err := stores.EncodeCompared(stores.Compared{LogID: logName("1"), RecordsID: "records-a"})
 	require.NoError(t, err)
 	last := only.clock.Now().UnixMilli()
-	body, err := stores.EncodeDuty(stores.Duty{Holder: only.settings.Holder, DoneFor: done, LastRun: &last, Open: []string{"ses_b"}})
+	word := stores.Duty{Holder: only.settings.Holder, DoneFor: done, LastRun: &last, Open: []string{"ses_b"}}
+	if marked {
+		word.UncopiedFor = done
+	}
+	body, err := stores.EncodeDuty(word)
 	require.NoError(t, err)
 	hub.put(t, recordsPrefix+"duty.lists", body)
 	hub.ask(t, "ses_a")
 	var told []int
+	var during []string
+	names := func() error {
+		_, duty, err := hub.store.ReadDuty(testnats.Context(t), "lists")
+		during = duty.Open
+		return err
+	}
 	keeper := &seenLists{during: func(string) error {
 		told = only.opened()
-		return errors.New("the list cannot be read")
+		return cmp.Or(names(), errors.New("the list cannot be read"))
 	}}
 	only.compares(t, hub.store, only.take(t, "lists"), comparison(only.clock, keeper, serves))
 	require.Equal(t, []string{"ses_b"}, keeper.take(), "a new holder takes only what the one before it left open")
 	require.Equal(t, []int{1}, told, "the number of open sessions comes only after their next try")
+	require.Equal(t, []string{"ses_b"}, during, "an open session counts as compared while it has its turn")
 
+	during = nil
 	keeper.each(func(session string) error {
 		if session == "ses_b" {
 			return errors.New("the list cannot be read")
 		}
-		return nil
+		return names()
 	})
 	only.step(time.Hour)
 	only.compareLooks(t)
-	require.Equal(t, []string{"ses_a", "ses_b"}, keeper.take(), "a request waits for a list that nobody can read")
+	require.ElementsMatch(t, []string{"ses_a", "ses_b"}, keeper.take(), "a request waits for a list that nobody can read")
+	require.Equal(t, []string{"ses_b"}, during, "a session that is open from before counts as compared until its turn comes")
 	require.True(t, hub.asked(t), "the request was deleted with a session left")
 	keeper.each(nil)
 	only.compareLooks(t)
@@ -350,7 +504,7 @@ func TestAnOpenSessionHoldsUpNoRequest(t *testing.T) {
 	require.True(t, hub.asked(t), "what the log has lost since the last run over all lists is not compared")
 	only.step(time.Hour)
 	only.compareLooks(t)
-	require.Equal(t, []string{"ses_a", "ses_b"}, keeper.take())
+	require.ElementsMatch(t, []string{"ses_a", "ses_b"}, keeper.take())
 	require.False(t, hub.asked(t))
 }
 
@@ -358,8 +512,9 @@ func TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild(t *testing.T) 
 	t.Parallel()
 	hub := startHub(t)
 	hub.createLists(t)
-	for _, session := range []string{"ses_a", "ses_b", "ses_c"} {
-		hub.follow(t, session, nil)
+	const sessions = 40
+	for n := range sessions {
+		hub.follow(t, fmt.Sprintf("ses_%02d", n), nil)
 	}
 	only := hub.replica(t, "a")
 	var mu sync.Mutex
@@ -370,11 +525,13 @@ func TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild(t *testing.T) 
 		return refused
 	}
 	login, leave := context.WithCancel(t.Context())
+	var done []string
 	keeper := &seenLists{during: func(session string) error {
-		if session == "ses_b" {
+		if len(done) == sessions/2 {
 			leave()
 			return context.Canceled
 		}
+		done = append(done, session)
 		return nil
 	}}
 	work, held := comparison(only.clock, keeper, serving), only.take(t, "lists")
@@ -390,10 +547,14 @@ func TestAComparisonGoesOnWithTheNextLoginAndRestsOnARefusedBuild(t *testing.T) 
 	mu.Unlock()
 	only.clock.Advance(5 * time.Second)
 	require.Error(t, testwait.Receive(t, "the work to end with its login", first))
-	require.Equal(t, []string{"ses_a", "ses_b"}, keeper.take())
+	keeper.take()
 	keeper.each(nil)
 	only.compares(t, hub.store, held, work)
-	require.Equal(t, []string{"ses_b", "ses_c"}, keeper.take(), "the next login begins with what is left")
+	rest := keeper.take()
+	require.Less(t, len(rest), sessions, "the next login begins with what is left")
+	for n := range sessions {
+		require.Contains(t, append(done, rest...), fmt.Sprintf("ses_%02d", n))
+	}
 	_, duty := hub.duty(t, "lists")
 	hub.requireStores(t, "done_for", logName("1"), "records-a", duty.DoneFor)
 }

@@ -11,6 +11,7 @@ go_library(
         "inherited.go",
         "list.go",
         "move.go",
+        "planted.go",
         "request.go",
         "stands.go",
     ],

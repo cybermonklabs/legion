@@ -362,7 +362,7 @@ func TestTakingOverAListRequiresAnotherReconciliation(t *testing.T) {
 			if second.Status != tc.second || !second.Gap || second.GapSince != 640800000 || !second.OpenStart || second.BaseLost != tc.baseLost {
 				t.Fatalf("the second call did not expose the loss behind the takeover: %+v", second)
 			}
-			if tc.wantAbove != 0 && (second.WholeWanted == nil || second.WholeWanted.Above != (LogPosition{"l", tc.wantAbove})) {
+			if (tc.wantAbove != 0) != (second.WholeWanted != nil) || (second.WholeWanted != nil && second.WholeWanted.Above != (LogPosition{"l", tc.wantAbove})) {
 				t.Fatalf("the second call lost its whole-list fence: %+v", second)
 			}
 		})

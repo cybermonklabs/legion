@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/natsversion"
@@ -25,8 +26,13 @@ func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow
 	return newService(settings, logger, c, mayFollow)
 }
 
-// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as the next two.
+// AnswerBy has c answer what sessions ask about their mail. It is for before Run, as the next three.
 func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
+
+// PlantMoves has the calls go by what planted says of a session's move. It is for before Run, as the next two.
+func (s *Service) PlantMoves(t testing.TB, planted func(session string) (calls.PlantedMove, bool)) {
+	s.calls.(*calls.Calls).PlantMovesForTest(t, planted)
+}
 
 // GateBy has the gate go by rule in place of the hub's own one.
 func (s *Service) GateBy(t testing.TB, rule natsversion.HubRule) {
@@ -64,6 +70,15 @@ func fill(places chan struct{}) (release func()) {
 			<-places
 		}
 	}
+}
+
+// LeaveQueues has the replica take no further call and no further heartbeat. What it has taken goes on.
+func (s *Service) LeaveQueues() (err error) {
+	p := s.standing()
+	for _, sub := range append(p.subscriptions(), p.calls) {
+		err = errors.Join(err, sub.Unsubscribe())
+	}
+	return errors.Join(err, p.answer.Flush())
 }
 
 // CallsPending limits how many calls the NATS client of the standing login keeps, and tells how many it has dropped.

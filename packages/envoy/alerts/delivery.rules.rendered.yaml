@@ -38,6 +38,12 @@ groups:
         annotations:
           owner: catchup
           summary: For 10 minutes the read service has not been able to compare the lists of some sessions with the log, so the service can refuse these sessions a sign-in or a change of what they follow.
+      - alert: envoy_catchup_replaced_unread
+        expr: sum(increase(envoy_catchup_cases_total{case="replaced_unread"}[5m])) > 5
+        for: 10m
+        annotations:
+          owner: catchup
+          summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
       - alert: envoy_catchup_heartbeats_refused
         expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
         for: 0s

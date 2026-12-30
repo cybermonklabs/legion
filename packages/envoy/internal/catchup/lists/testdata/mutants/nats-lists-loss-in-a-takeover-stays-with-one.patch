@@ -1,0 +1,14 @@
+# nats-lists-loss-in-a-takeover-stays-with-one: a list that the log lacks is found while an unfinished entry is taken over, and nobody asks for the comparison of all lists, so an end that the log lost too is never written again.
+# package: ./internal/catchup/lists/
+# must fail: TestALossThatATakeoverFindsConcernsAllLists
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -299,7 +299,7 @@
+ 		return false, err
+ 	}
+ 	r.met = true
+-	if finished := r.inLog(); finished != nil && !c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
++	if finished := r.inLog(); finished != nil && c.holder && (r.landing == nil || r.landing.Number <= finished.Number && r.landing.WriteID != finished.WriteID) {
+ 		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
+ 			return false, err
+ 		}

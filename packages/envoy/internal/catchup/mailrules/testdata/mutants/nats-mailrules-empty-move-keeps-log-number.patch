@@ -3,7 +3,7 @@
 # must fail: TestAnEmptyMailboxAfterAMoveStartsAtZero
 --- a/packages/envoy/internal/catchup/mailrules/move.go
 +++ b/packages/envoy/internal/catchup/mailrules/move.go
-@@ -67,3 +67,3 @@
+@@ -69,3 +69,3 @@
 -		if out.Place.Seq == 0 {
 +		if false {
  			out.Place.LogSeq = 0

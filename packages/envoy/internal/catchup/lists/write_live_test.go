@@ -326,6 +326,42 @@ func TestAListThatTheLogLacksGoesBackAboveItsNumber(t *testing.T) {
 	require.False(t, late.NoList)
 }
 
+func TestALossThatATakeoverFindsConcernsAllLists(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopsIn := func(session string) State {
+		t.Helper()
+		before := r.stores(session, "one")
+		first := r.losing(native.SessionListPrefix+session, 0)
+		_, err := first.Write(r.short(), first.store, before, Next{List: before.NewestList, Kind: "list", Why: Renewal})
+		requireAgain(t, err)
+		r.clock.Advance(writerHas)
+		return before
+	}
+	stopsIn("ses_a")
+	_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	at, _, err := r.store.ReadComparison(r.ctx())
+	require.NoError(t, err)
+	require.Nil(t, at.Value.Data, "nothing is lost")
+
+	lost := stopsIn("ses_b")
+	r.others(1)
+	require.NoError(t, r.js.DeleteMsg(bus.Stream, lost.Newest.Number))
+	r.row("ses_b", 0, "")
+	r.places(r.last())
+	got, err := r.Settle(r.ctx(), r.store, "ses_b", Ask{AllSlices: true})
+	require.NoError(t, err)
+	require.Equal(t, lost.NewestList.ListID, got.NewestList.ListID)
+	require.Greater(t, got.Newest.Number, lost.Newest.Number)
+	_, _, gaps := r.recordOf("ses_b")
+	require.Len(t, gaps, 1)
+	_, asked, err := r.store.ReadComparison(r.ctx())
+	require.NoError(t, err)
+	require.Equal(t, "ses_b", asked.Session)
+	require.Equal(t, lost.Newest.Number, asked.ListSeq)
+}
+
 func TestAStopBeforeTheGapIsTold(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

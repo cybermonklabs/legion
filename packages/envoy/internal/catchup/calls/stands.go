@@ -29,6 +29,7 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 	}
 	behind, err := c.inherited(ctx, store, at)
 	if err != nil {
+		c.settings.Found(ReplacedUnread, session)
 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
 	}
 	entry := lastEntry(at, mailrules.ListRights{})

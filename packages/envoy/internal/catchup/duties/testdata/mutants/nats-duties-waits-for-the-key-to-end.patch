@@ -1,6 +1,8 @@
 # nats-duties-waits-for-the-key-to-end: a replica takes a duty only once its key has ended by its age of 72 hours.
 # package: ./internal/catchup/duties/
 # must fail: TestADutyMovesWhenItsKeyStandsStill
+# package: ./internal/catchup/
+# must fail: TestTheReaderAndEachDutyMoveWithin15Seconds
 --- a/packages/envoy/internal/catchup/duties/keep.go
 +++ b/packages/envoy/internal/catchup/duties/keep.go
 @@ -102,7 +102,7 @@

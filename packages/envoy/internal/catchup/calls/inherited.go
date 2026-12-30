@@ -82,12 +82,16 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 // link reads one session's copy. One that names other stores proves nothing until it is settled.
 func (c *Calls) link(ctx context.Context, store *stores.Store, at lists.State, name string) (link, error) {
 	for settled := false; ; settled = true {
-		_, copied, err := store.ReadListCopy(ctx, name)
+		copyAt, copied, err := store.ReadListCopy(ctx, name)
 		if err != nil {
 			return link{}, err
 		}
-		if copied.Newest == nil {
-			return linkOf(name, nil, listentry.List{}), nil
+		none := linkOf(name, nil, listentry.List{})
+		if copyAt.Value.Data == nil {
+			return none, c.settings.Keeper.WithoutCopy(ctx, store, at, name)
+		}
+		if copied.Newest == nil && copied.RecordsID == at.RecordAt.StoreID {
+			return none, nil
 		}
 		if copied.RecordsID == at.RecordAt.StoreID && copied.LogID == at.Log.Name {
 			entry, err := forms.Finished(copied.Newest, copied.LogID)

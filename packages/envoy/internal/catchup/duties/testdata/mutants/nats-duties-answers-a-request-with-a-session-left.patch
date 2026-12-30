@@ -3,10 +3,10 @@
 # must fail: TestAnOpenSessionHoldsUpNoRequest
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -114,7 +114,6 @@
- 		return err
- 	}
- 	if len(r.left) > 0 {
+@@ -123,7 +123,6 @@
+ 	if left > 0 {
+ 		// A session that asks while a request stands writes no other. So only a run that leaves nobody answers it: until
+ 		// the last one is compared, the log can have lost more than this run has seen.
 -		r.request = stores.Record{}
  		return nil
  	}

@@ -1,6 +1,48 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+
+# keep
+_GAPS = [
+    "TestEachLossIsToldOnce",
+    "TestListsFromABackup",
+    "TestTheLogLacksTheNewestList",
+]
+
+# keep
+_HEARTBEAT_MAIL = [
+    "TestAFaultOfTheMailPartLeavesThePresence",
+    "TestAHubWithoutTheSessionRecordsServesThePresencesAlone",
+    "TestARefusedBuildOrStoreStopsTheMailAlone",
+]
+
+# keep
+_LIST = [
+    "TestAFollowCountsFromItsAnswer",
+    "TestALateRequestUndoesNoNewerOne",
+    "TestAListAboveTheLimit",
+    "TestAWriteOutlivesTheLossOfItsLeader",
+    "TestTheCopyOfAListIsNeverBehindTheLog",
+]
+
+# keep
+_MOVE = [
+    "TestAMoveThatCannotBeRead",
+    "TestTheServicesPartOfAMove",
+    "TestWhichListIsTheFirstAfterAMove",
+]
+
+# keep
+_ORDERS_LISTS = ["TestTheOrdersOfListsThatTheLibraryKnows"]
+
+# keep
+_PROGRAM_TOPICS = ["TestSettingsCloseATopicAtTheNextHeartbeat"]
+
+# keep
+_RIGHTS = ["TestStatedRightsMustFitTheSubject"]
+
+# keep
+_TAKEOVER = ["TestTheReaderAndEachDutyMoveWithin15Seconds"]
 
 go_library(
     name = "catchup",
@@ -54,12 +96,20 @@ go_test(
         "attendance_live_test.go",
         "attendance_test.go",
         "export_test.go",
+        "gaps_cases_live_test.go",
+        "gaps_live_test.go",
         "heartbeat_live_test.go",
+        "heartbeat_mail_live_test.go",
         "heartbeat_reads_live_test.go",
         "heartbeat_test.go",
         "lifecycle_live_test.go",
+        "list_live_test.go",
         "list_test.go",
         "login_life_live_test.go",
+        "mail_rig_test.go",
+        "move_live_test.go",
+        "orders_lists_live_test.go",
+        "program_topics_live_test.go",
         "record_live_test.go",
         "record_places_live_test.go",
         "renewal_live_test.go",
@@ -68,6 +118,8 @@ go_test(
         "settings_test.go",
         "silence_live_test.go",
         "silent_cut_live_test.go",
+        "stated_rights_live_test.go",
+        "takeover_live_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":catchup"],
@@ -79,11 +131,14 @@ go_test(
         "//packages/envoy/internal/catchup/duties",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/catchup/topics",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -108,7 +163,113 @@ go_tagged_test(
     name = "catchup_natslive_test",
     size = "small",
     of = "catchup_test",
-    args = ["-test.parallel=8"],
+    args = [
+        "-test.parallel=8",
+        "-test.skip",
+        anchored(_GAPS + _HEARTBEAT_MAIL + _LIST + _MOVE + _ORDERS_LISTS + _PROGRAM_TOPICS + _RIGHTS + _TAKEOVER),
+    ],
     deadline = 60,
     tag = "natslive",
+)
+
+# keep
+go_test_part(
+    name = "gaps_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_GAPS),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "heartbeat_mail_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_HEARTBEAT_MAIL),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "list_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_LIST),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "move_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_MOVE),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "orders_lists_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_ORDERS_LISTS),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "program_topics_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_PROGRAM_TOPICS),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "rights_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_RIGHTS),
+    ],
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "takeover_live_test",
+    size = "small",
+    of = "catchup_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_TAKEOVER),
+    ],
+    deadline = 60,
 )

@@ -1,0 +1,14 @@
+# nats-catchup-unknown-start-is-not-named: the first list after a move with an unknown place tells the gap but names no start, so mail that the log still holds from before the sign-in never comes.
+# package: ./internal/catchup/
+# must fail: TestWhichListIsTheFirstAfterAMove
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -172,7 +172,7 @@
+ 		return native.SessionListResult{}, err
+ 	}
+ 	next := *decision.List
+-	if came.First {
++	if came.First && !came.Gap {
+ 		next.From = came.From
+ 	}
+ 	by := forms.Author{Scope: scope, Owner: c.caller.Scope.Owner, SignIn: c.request.Start}
