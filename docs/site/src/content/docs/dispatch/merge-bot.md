@@ -682,8 +682,19 @@ each unit not merged yet it:
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
    of the staging's last push, whose result the staging ended on. The title stays the
    repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
-   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
-   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   14, exactly one of each). A pull request with the label `urgent-release`, in any capitals, gets
+   a last line `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the
+   message, in any capitals and with LF, CR or CRLF after it or nothing, so the title, a line
+   with more words, or a marker line that other lines follow does not count. The bot always
+   sends its own `commit_message`, so pull request text never reaches the message body, and the
+   pull request title, the first line, never counts: GitHub writes the body from the repository's
+   squash setting only when the request carries none. Such a push
+   runs its release in `release.yaml`'s second group, beside the release build under way.
+   Planning, and each package's publication, Legion's included, still run one release at a time
+   across both groups. Where that push has no run, the `commit_message` is the `Train-Member`
+   line, and the `Release-Lane: urgent` line after it for such a pull request, and the bot logs
+   at Info before the call that the merge goes with no `Train-Run` trailer. GitHub squashes onto
+   the branch as it stands at
    the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
    the merge is still the bot's own, and the landing stops there. The bot records that merge and the
    stop together, also after it lost the lease, so no later pass merges the next unit on that commit.
@@ -691,13 +702,17 @@ each unit not merged yet it:
    through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
    and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
    one message for every layer, so it cannot name each layer's member, and the layers' squash
-   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
+   commits carry no trailers. GitHub writes each layer's body from the repository's squash
+   setting, so a stack layer never takes the urgent release lane while that setting writes no
+   pull request text (`BLANK` in cybermonklabs/legion). The bot logs that at Info before the
+   call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
-   on the expected base, it checks the squash commit messages it already read. If a message
-   does not end with that pull request's trailer pair, it logs `a pull request landed with no
+   on the expected base, it checks the squash commit messages it already read. If a message,
+   without a last `Release-Lane: urgent` line, does not end with that pull request's trailer
+   pair, or the staging's last push has no run, it logs `a pull request landed with no
    Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
-   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   a run, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
    sweep or rollback confirms such a merge first, then reads its staging for the run. Where
    that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
    staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
