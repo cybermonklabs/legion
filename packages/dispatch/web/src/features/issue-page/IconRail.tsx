@@ -13,18 +13,21 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
+import type { ShellSearch } from "../shell/shell-navigation";
 
 export function IconRail({
   inboxCount,
   navigationOpen,
   onOpenNavigation,
   project,
+  search,
   user,
 }: {
   inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   project: string | undefined;
+  search: ShellSearch;
   user: AuthenticatedUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);
@@ -43,6 +46,17 @@ export function IconRail({
       >
         <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
       </Link>
+      {/* biome-ignore lint/plugin/native-control: the icon rail draws its own controls, as its Open navigation button does; the design Button takes no className, so it cannot draw this control */}
+      <button
+        aria-expanded={search.open}
+        aria-haspopup="dialog"
+        aria-label="Search and actions"
+        className={`flex h-10 w-full shrink-0 items-center justify-center ${iconRailHoverBg} ${focusVisibleRing}`}
+        onClick={search.onOpen}
+        type="button"
+      >
+        {SEARCH_ICON}
+      </button>
       <RailLink
         icon={INBOX_ICON}
         label={inboxCount === undefined || inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}
@@ -143,3 +157,6 @@ const SETTINGS_ICON = icon(
   </>
 );
 const EXPAND_ICON = icon(<path d="M7 5l5 5-5 5" />);
+const SEARCH_ICON = icon(
+  <path d="M8.75 3.5a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5ZM12.6 12.6l3.9 3.9" />
+);
