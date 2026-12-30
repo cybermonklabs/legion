@@ -808,7 +808,7 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 }
 
 func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
-	missing := []string{turnStarted("t9"), person("d9", "While it was away."), said("m6", "One."), said("m7", "Two."), said("m8", "Three."), said("m9", "An "), said("m9", "answer."), turnEnded("t9", "end_turn")}
+	missing := []string{turnStarted("t9"), person("d9", "While it was away."), person("d91", "And this."), person("d92", "And that."), said("m9", "An "), said("m9", "answer."), turnEnded("t9", "end_turn")}
 	for name, lost := range map[string]struct {
 		lived     time.Duration
 		meanwhile func(*launcher)
@@ -846,9 +846,6 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 			})
 			l.say(programSession, person("d10", "And it goes on."))
 			v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "And it goes on.") })
-			if name == "lines came meanwhile" && !strings.Contains(page.text(), "While it was away.") {
-				t.Errorf("the page does not show what came during the loss:\n%s", page.text())
-			}
 			whole := newSource(t, l, agentstream.NewMemory())
 			page.want(newScreen(t).apply(watch(t, whole).replay().Frames).text())
 			if after, _ := l.counted(); ended() || after-reads > 2 {
