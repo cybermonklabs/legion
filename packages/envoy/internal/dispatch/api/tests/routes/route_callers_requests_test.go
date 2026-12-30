@@ -165,7 +165,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + testserver.ReceivingRequestKey(t, w.served, "caller-") + "/received"}
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + apitest.ReceivingRequestKey(t, w.Set, "caller-") + "/received"}
 			})
 		}
 	}

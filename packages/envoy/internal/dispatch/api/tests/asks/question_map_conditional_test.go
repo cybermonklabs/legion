@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -24,73 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-type conditionalQuestionMapServer struct {
-	handler  http.Handler
-	database *store.Store
-	served   *api.ServerForTest
-	sent     *storetest.SentStatements
-}
-
-func newConditionalQuestionMapServer(t *testing.T, opts testserver.TestServerOptions) conditionalQuestionMapServer {
+func require304(t *testing.T, s testserver.ConditionalQuestionMapServer, login, kind, id, tag, what string) {
 	t.Helper()
-	database := opts.Store
-	if database == nil {
-		database = storetest.Open(t)
-	}
-	sent := &storetest.SentStatements{}
-	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, &questionMapTracer{}, nil)}
-	opts.Store = traced
-	if opts.Identity == nil {
-		opts.Identity = apitest.HeaderIdentity(database)
-	}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, opts)
-	return conditionalQuestionMapServer{
-		handler:  handler,
-		database: database,
-		served:   served,
-		sent:     sent,
-	}
-}
-
-func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
-	t.Helper()
-	return s.pollPath(t, login, "/api/v1/references/questions?kind="+url.QueryEscape(kind)+"&id="+url.QueryEscape(id), ifNoneMatch...)
-}
-
-func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
-	t.Helper()
-	before := len(s.sent.Statements())
-	rec, read := countedMapRequest(context.Background(), s.handler, login, target, ifNoneMatch...)
-	var statements []storetest.SentStatement
-	for _, statement := range ranStatements(t, s.sent, before, read) {
-		if !transactionControl(statement.SQL) {
-			statements = append(statements, statement)
-		}
-	}
-	return rec, statements
-}
-
-func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string, ifNoneMatch ...string) *httptest.ResponseRecorder {
-	t.Helper()
-	target := "/api/v1/references/questions?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
-	req := httptest.NewRequest(http.MethodGet, target, nil)
-	req.Header.Set("Authorization", "Bearer agent-token")
-	for _, value := range ifNoneMatch {
-		req.Header.Add("If-None-Match", value)
-	}
-	rec := httptest.NewRecorder()
-	s.handler.ServeHTTP(rec, req)
-	return rec
-}
-
-func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, tag, what string) {
-	t.Helper()
-	res, statements := s.poll(t, login, kind, id, tag)
+	res, statements := s.Poll(t, login, kind, id, tag)
 	if res.Code != http.StatusNotModified {
 		t.Fatalf("%s: status=%d body=%s, want 304", what, res.Code, res.Body.String())
 	}
@@ -104,7 +42,7 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 	if len(statements) != 1 {
 		t.Fatalf("%s: 304 ran %d statements beside access, want one revision read: %+v", what, len(statements), statements)
 	}
-	requireRevisionOnlySQL(t, s.database, statements[0].SQL, what)
+	requireRevisionOnlySQL(t, s.Database, statements[0].SQL, what)
 	if got := res.Header().Get("Cache-Control"); got != api.TaggedAnswerCacheControlForTest {
 		t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, api.TaggedAnswerCacheControlForTest)
 	}
@@ -145,9 +83,9 @@ func requireRevisionOnlySQL(t *testing.T, db *store.Store, sql, what string) {
 	}
 }
 
-func requireFreshTag(t *testing.T, s conditionalQuestionMapServer, login, kind, id, what string) (string, questionMapAnswer) {
+func requireFreshTag(t *testing.T, s testserver.ConditionalQuestionMapServer, login, kind, id, what string) (string, questionMapAnswer) {
 	t.Helper()
-	res, _ := s.poll(t, login, kind, id)
+	res, _ := s.Poll(t, login, kind, id)
 	if res.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s, want 200", what, res.Code, res.Body.String())
 	}
@@ -158,13 +96,13 @@ func requireFreshTag(t *testing.T, s conditionalQuestionMapServer, login, kind, 
 	return etag, apitest.DecodeBody[questionMapAnswer](t, res)
 }
 
-func requireInvalidatedMatchesNoTag(t *testing.T, s conditionalQuestionMapServer, login, kind, id, oldTag, what string, wantStatus int, want questionMapAnswer, before *questionMapAnswer, wantETag bool) string {
+func requireInvalidatedMatchesNoTag(t *testing.T, s testserver.ConditionalQuestionMapServer, login, kind, id, oldTag, what string, wantStatus int, want questionMapAnswer, before *questionMapAnswer, wantETag bool) string {
 	t.Helper()
 	if before != nil && before.Document == want.Document && slices.Equal(before.Questions, want.Questions) {
 		t.Fatalf("%s: expected map %+v must differ from the retained before-map %+v", what, want, *before)
 	}
-	withTag, _ := s.poll(t, login, kind, id, oldTag)
-	noTag, _ := s.poll(t, login, kind, id)
+	withTag, _ := s.Poll(t, login, kind, id, oldTag)
+	noTag, _ := s.Poll(t, login, kind, id)
 	for _, read := range []struct {
 		name string
 		res  *httptest.ResponseRecorder
@@ -214,19 +152,6 @@ func qmIssueMap(document, issue string, blockAsks ...string) questionMapAnswer {
 	return answer
 }
 
-func qmInsertVersion(t *testing.T, db *store.Store, artifactID, markdown string) int {
-	t.Helper()
-	var num int
-	if err := db.Pool.QueryRow(context.Background(), `
-		insert into artifact_versions (artifact_id, number, markdown)
-		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
-		returning number
-	`, artifactID, markdown).Scan(&num); err != nil {
-		t.Fatalf("insert version for %s: %v", artifactID, err)
-	}
-	return num
-}
-
 func qmSeedBlockAndCopyTuple(t *testing.T, db *store.Store, artifactID, blockID, blockType, nodeAddr, sourceAskID string, asserted bool) {
 	t.Helper()
 	apitest.SeedExec(t, db, "block graph_node "+nodeAddr, `
@@ -244,31 +169,6 @@ func qmSeedBlockAndCopyTuple(t *testing.T, db *store.Store, artifactID, blockID,
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('block', $1, 'copied_from', 'ask', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, $3)
 	`, nodeAddr, sourceAskID, asserted)
-}
-
-func qmCreateIssue(t *testing.T, handler http.Handler, db *store.Store, project, title, spec string) struct {
-	Key               string `json:"key"`
-	PrimaryArtifactID string `json:"primary_artifact_id"`
-} {
-	t.Helper()
-	projRes := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": project, "name": project + " project",
-	}, "alice")
-	if projRes.Code != http.StatusCreated && projRes.Code != http.StatusConflict {
-		t.Fatalf("create project %s: status=%d body=%s", project, projRes.Code, projRes.Body.String())
-	}
-	issRes := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": project, "title": title, "spec": spec, "force": true,
-	}, "alice")
-	if issRes.Code != http.StatusCreated {
-		t.Fatalf("create issue in %s: status=%d body=%s", project, issRes.Code, issRes.Body.String())
-	}
-	issue := apitest.DecodeBody[struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}](t, issRes)
-	testserver.AwaitSettled(t, db, issue.PrimaryArtifactID)
-	return issue
 }
 
 func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey, label string) string {
@@ -291,17 +191,17 @@ func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey
 
 func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{BuildCommit: "build-v1"})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{BuildCommit: "build-v1"})
+	db := srv.Database
+	handler := srv.Handler
 
-	issue := qmCreateIssue(t, handler, db, "QMC1", "Conditional map primary", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
+	issue := testserver.QmCreateIssue(t, handler, db, "QMC1", "Conditional map primary", "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?"))
 	specID := issue.PrimaryArtifactID
 	apitest.AwaitIndexedAskBlock(t, handler, specID, "q1", "First question?")
 	askQ1 := apitest.BlockAskID(t, handler, issue.Key, "q1")
 
 	copyDoc := qmNewDocument(t, handler, db, issue.Key, "copy")
-	qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "First question?"))
+	apitest.QmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "First question?"))
 	copyDocRef := apitest.QmArtifactRefKey(t, db, copyDoc)
 	copyBlockAddr := copyDocRef + "#cq1"
 	qmSeedBlockAndCopyTuple(t, db, copyDoc, "cq1", "ask", copyBlockAddr, askQ1, true)
@@ -344,11 +244,11 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, askQ2)
 		tag, before := requireFreshTag(t, srv, "alice", "artifact", specID, "before new version")
 		requireQuestionMap(t, before, wantQ1, "before new version")
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?")+"\n"+apitest.QuestionBlockText("q2", "Second question?"))
+		apitest.QmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "First question?")+"\n"+apitest.QuestionBlockText("q2", "Second question?"))
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "new version of document", http.StatusOK, qmIssueMap(specID, issue.Key, "q1", askQ1, "q2", askQ2), &before, true)
 
 		tag, before = requireFreshTag(t, srv, "alice", "artifact", specID, "before question text version")
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via version?"))
+		apitest.QmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via version?"))
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "question text via new version", http.StatusOK, wantQ1, &before, true)
 
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", specID, "before PATCH ask question")
@@ -371,7 +271,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "block ask answered", http.StatusOK, wantQ1, nil, true)
 
 		askQRes := uuid.NewString()
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via PATCH?")+"\n"+apitest.QuestionBlockText("qres", "Resolve me?"))
+		apitest.QmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via PATCH?")+"\n"+apitest.QuestionBlockText("qres", "Resolve me?"))
 		apitest.SeedExec(t, db, "block ask qres", `
 			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
 			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Resolve me?', $3::uuid, 'qres')
@@ -392,7 +292,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Moved?')
 		`, freeAsk, issue.Key)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, freeAsk)
-		qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via PATCH?")+"\n"+apitest.QuestionBlockText("qmove", "Moved?"))
+		apitest.QmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via PATCH?")+"\n"+apitest.QuestionBlockText("qmove", "Moved?"))
 		tag, before = requireFreshTag(t, srv, "alice", "artifact", specID, "before ask moved into block")
 		apitest.SeedExec(t, db, "move ask into block", `update asks set block_artifact_id = $1::uuid, block_id = 'qmove' where id = $2::uuid`, specID, freeAsk)
 		withMoved := qmIssueMap(specID, issue.Key, "q1", askQ1, "qmove", freeAsk)
@@ -400,7 +300,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "move ask out of block", `update asks set block_artifact_id = null, block_id = null where id = $1::uuid`, freeAsk)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "ask moved out of block", http.StatusOK, wantQ1, &withMoved, true)
 
-		qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "First?")+"\n"+apitest.QuestionBlockText("cq2", "Second?"))
+		apitest.QmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "First?")+"\n"+apitest.QuestionBlockText("cq2", "Second?"))
 		copyAddr2 := copyDocRef + "#cq2"
 		tag, before = requireFreshTag(t, srv, "alice", "artifact", copyDoc, "before copy tuple asserted")
 		qmSeedBlockAndCopyTuple(t, db, copyDoc, "cq2", "ask", copyAddr2, askQ1, true)
@@ -413,7 +313,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", copyDoc, tag, "copy tuple retracted", http.StatusOK, qmIssueMap(copyDoc, issue.Key, "cq1", askQ1), &withCopies, true)
 
 		renDoc := qmNewDocument(t, handler, db, issue.Key, "ren")
-		qmInsertVersion(t, db, renDoc, "# RenCopy\n\n"+apitest.QuestionBlockText("rc1", "Copied ask?"))
+		apitest.QmInsertVersion(t, db, renDoc, "# RenCopy\n\n"+apitest.QuestionBlockText("rc1", "Copied ask?"))
 		renAddr := apitest.QmArtifactRefKey(t, db, renDoc) + "#rc1"
 		qmSeedBlockAndCopyTuple(t, db, renDoc, "rc1", "ask", renAddr, askQ1, true)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", renDoc, "before raw rename copying doc")
@@ -427,7 +327,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", renDoc, tag, "tuple retracted at stored address after rename", http.StatusOK, qmIssueMap(renDoc, issue.Key), &renamedCopy, true)
 
 		bidDoc := qmNewDocument(t, handler, db, issue.Key, "bid")
-		qmInsertVersion(t, db, bidDoc, "# BidCopy\n\n"+apitest.QuestionBlockText("cb1", "Copied?"))
+		apitest.QmInsertVersion(t, db, bidDoc, "# BidCopy\n\n"+apitest.QuestionBlockText("cb1", "Copied?"))
 		bidAddr := apitest.QmArtifactRefKey(t, db, bidDoc) + "#cb1"
 		qmSeedBlockAndCopyTuple(t, db, bidDoc, "cb1", "ask", bidAddr, askQ1, true)
 		tag, before = requireFreshTag(t, srv, "alice", "artifact", bidDoc, "before block_id changed")
@@ -435,7 +335,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", bidDoc, tag, "copy block_id changed", http.StatusOK, qmIssueMap(bidDoc, issue.Key), &before, true)
 
 		ntDoc := qmNewDocument(t, handler, db, issue.Key, "nonask")
-		qmInsertVersion(t, db, ntDoc, "# NonAskType\n\n"+apitest.QuestionBlockText("nt1", "Copied?"))
+		apitest.QmInsertVersion(t, db, ntDoc, "# NonAskType\n\n"+apitest.QuestionBlockText("nt1", "Copied?"))
 		ntAddr := apitest.QmArtifactRefKey(t, db, ntDoc) + "#nt1"
 		qmSeedBlockAndCopyTuple(t, db, ntDoc, "nt1", "paragraph", ntAddr, askQ1, true)
 		tag, beforeNT := requireFreshTag(t, srv, "alice", "artifact", ntDoc, "non-ask document_blocks row")
@@ -444,7 +344,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", ntDoc, tag, "non-ask document_blocks row deleted", http.StatusOK, qmIssueMap(ntDoc, issue.Key), &beforeNT, true)
 
 		srcDoc := qmNewDocument(t, handler, db, issue.Key, "src")
-		qmInsertVersion(t, db, srcDoc, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Source ask?"))
+		apitest.QmInsertVersion(t, db, srcDoc, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Source ask?"))
 		srcAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "source ask", `
 			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
@@ -452,7 +352,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		`, srcAsk, issue.Key, srcDoc)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, srcAsk)
 		dstDoc := qmNewDocument(t, handler, db, issue.Key, "dst")
-		qmInsertVersion(t, db, dstDoc, "# Dst\n\n"+apitest.QuestionBlockText("dq1", "Source ask?"))
+		apitest.QmInsertVersion(t, db, dstDoc, "# Dst\n\n"+apitest.QuestionBlockText("dq1", "Source ask?"))
 		qmSeedBlockAndCopyTuple(t, db, dstDoc, "dq1", "ask", apitest.QmArtifactRefKey(t, db, dstDoc)+"#dq1", srcAsk, true)
 		testserver.AwaitSettledDocuments(t, db)
 		tag, _ = requireFreshTag(t, srv, "alice", "artifact", dstDoc, "before source ask answered")
@@ -468,7 +368,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", dstDoc, tag, "copied ask source document renamed", http.StatusOK, wantDestination, nil, true)
 
 		altDoc := qmNewDocument(t, handler, db, issue.Key, "alt")
-		qmInsertVersion(t, db, altDoc, "# Alt\n\n"+apitest.QuestionBlockText("aq1", "Alt?"))
+		apitest.QmInsertVersion(t, db, altDoc, "# Alt\n\n"+apitest.QuestionBlockText("aq1", "Alt?"))
 		altChain := replyChain(t, db, issue.Key, altDoc, 1)
 		movableReply := uuid.NewString()
 		apitest.SeedExec(t, db, "movable reply", `
@@ -494,9 +394,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "bob", "comment", chain[3], bobChainTag, "middle comment reserved for author", http.StatusNotFound, questionMapAnswer{}, nil, false)
 		apitest.QmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 
-		issueSwap := qmCreateIssue(t, handler, db, "QMC1", "Swap primary", "# Spec A")
+		issueSwap := testserver.QmCreateIssue(t, handler, db, "QMC1", "Swap primary", "# Spec A")
 		otherSpec := qmNewDocument(t, handler, db, issueSwap.Key, "other-spec")
-		qmInsertVersion(t, db, otherSpec, "# Spec B\n\n"+apitest.QuestionBlockText("sb1", "Spec B?"))
+		apitest.QmInsertVersion(t, db, otherSpec, "# Spec B\n\n"+apitest.QuestionBlockText("sb1", "Spec B?"))
 		swapBlockAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "ask on replacement spec", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Spec B?', $3::uuid, 'sb1')`, swapBlockAsk, issueSwap.Key, otherSpec)
 		apitest.SeedAskOpenedEvent(t, db, issueSwap.Key, swapBlockAsk)
@@ -517,8 +417,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "ask", swapAsk, tagAsk, "primary spec swapped (doc-less ask)", http.StatusOK, wantSwapped, &beforeAsk, true)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "comment", swapComment, tagCmt, "primary spec swapped (doc-less comment)", http.StatusOK, wantSwapped, &beforeCmt, true)
 
-		issueMoveFrom := qmCreateIssue(t, handler, db, "QMC1", "Move spec from", "# MoveFrom")
-		issueMoveTo := qmCreateIssue(t, handler, db, "QMC1", "Move spec to", "# MoveTo")
+		issueMoveFrom := testserver.QmCreateIssue(t, handler, db, "QMC1", "Move spec from", "# MoveFrom")
+		issueMoveTo := testserver.QmCreateIssue(t, handler, db, "QMC1", "Move spec to", "# MoveTo")
 		moveMsg := uuid.NewString()
 		apitest.SeedExec(t, db, "moveMsg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, moveMsg, issueMoveFrom.Key)
 		tagMoveMsg, _ := requireFreshTag(t, srv, "alice", "message", moveMsg, "move primary spec before")
@@ -526,8 +426,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "move primary spec to other issue", `update artifacts set slug = 'moved-spec', issue_key = $1 where id = $2::uuid`, issueMoveTo.Key, issueMoveFrom.PrimaryArtifactID)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "message", moveMsg, tagMoveMsg, "primary spec moved to another issue", http.StatusNotFound, questionMapAnswer{}, nil, false)
 
-		issueA := qmCreateIssue(t, handler, db, "QMC1", "Issue A", "# Spec A")
-		issueB := qmCreateIssue(t, handler, db, "QMC1", "Issue B", "# Spec B")
+		issueA := testserver.QmCreateIssue(t, handler, db, "QMC1", "Issue A", "# Spec A")
+		issueB := testserver.QmCreateIssue(t, handler, db, "QMC1", "Issue B", "# Spec B")
 		doclessAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "docless ask on A", `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, doclessAsk, issueA.Key)
 		apitest.SeedAskOpenedEvent(t, db, issueA.Key, doclessAsk)
@@ -536,7 +436,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "move docless ask A->B", `update asks set issue_key = $1 where id = $2::uuid`, issueB.Key, doclessAsk)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "ask", doclessAsk, tagDocless, "docless ask moved A->B", http.StatusOK, qmIssueMap(issueB.PrimaryArtifactID, issueB.Key), &beforeDocless, true)
 
-		issueDel := qmCreateIssue(t, handler, db, "QMC1", "Del spec", "# Del")
+		issueDel := testserver.QmCreateIssue(t, handler, db, "QMC1", "Del spec", "# Del")
 		delMsg := uuid.NewString()
 		apitest.SeedExec(t, db, "delMsg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, delMsg, issueDel.Key)
 		tagDelMsg, _ := requireFreshTag(t, srv, "alice", "message", delMsg, "before spec deleted")
@@ -548,7 +448,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "message", delMsg, tagDelMsg, "spec deleted under message", http.StatusNotFound, questionMapAnswer{}, nil, false)
 
 		visDoc := qmNewDocument(t, handler, db, issue.Key, "vis")
-		qmInsertVersion(t, db, visDoc, "# Vis\n\n"+apitest.QuestionBlockText("vq1", "Visible?"))
+		apitest.QmInsertVersion(t, db, visDoc, "# Vis\n\n"+apitest.QuestionBlockText("vq1", "Visible?"))
 		visAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "vis ask", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Visible?', $3::uuid, 'vq1')`, visAsk, issue.Key, visDoc)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, visAsk)
@@ -557,7 +457,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", visDoc, bobVisTag, "document reserved for author", http.StatusOK, qmIssueMap(visDoc, issue.Key), &beforeVis, false)
 
 		resDoc := qmNewDocument(t, handler, db, issue.Key, "res")
-		qmInsertVersion(t, db, resDoc, "# ResAsk\n\n"+apitest.QuestionBlockText("rq1", "Secret?"))
+		apitest.QmInsertVersion(t, db, resDoc, "# ResAsk\n\n"+apitest.QuestionBlockText("rq1", "Secret?"))
 		resAskID := uuid.NewString()
 		apitest.SeedExec(t, db, "secret ask", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Secret?', $3::uuid, 'rq1')`, resAskID, issue.Key, resDoc)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, resAskID)
@@ -568,14 +468,14 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireQuestionMap(t, authorMap, qmIssueMap(resDoc, issue.Key, "rq1", resAskID), "author's reserved ask")
 		require304(t, srv, "alice", "artifact", resDoc, aliceTag, "author reads with own tag")
 		requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", resDoc, aliceTag, "other reader presents author's tag", http.StatusOK, qmIssueMap(resDoc, issue.Key), &authorMap, true)
-		unprovedRes := srv.pollAsAgent(t, "artifact", resDoc, aliceTag)
+		unprovedRes := srv.PollAsAgent(t, "artifact", resDoc, aliceTag)
 		if unprovedRes.Code != http.StatusOK {
 			t.Fatalf("unproved caller presenting author's tag: status=%d body=%s, want 200", unprovedRes.Code, unprovedRes.Body.String())
 		}
 
 		tagBuild1, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "build-v1 tag")
-		srvBuild2 := newConditionalQuestionMapServer(t, testserver.TestServerOptions{Store: db, BuildCommit: "build-v2"})
-		resBuild2, _ := srvBuild2.poll(t, "alice", "artifact", specID, tagBuild1)
+		srvBuild2 := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{Store: db, BuildCommit: "build-v2"})
+		resBuild2, _ := srvBuild2.Poll(t, "alice", "artifact", specID, tagBuild1)
 		if resBuild2.Code != http.StatusOK {
 			t.Fatalf("build-v1 tag on build-v2 server: status=%d body=%s, want 200", resBuild2.Code, resBuild2.Body.String())
 		}
@@ -587,7 +487,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			{"anchor json number 5", `5`},
 		} {
 			anchorDoc := qmNewDocument(t, handler, db, issue.Key, "anchor")
-			qmInsertVersion(t, db, anchorDoc, "# WeirdAnchor\n\n"+apitest.QuestionBlockText("wa1", "Weird?"))
+			apitest.QmInsertVersion(t, db, anchorDoc, "# WeirdAnchor\n\n"+apitest.QuestionBlockText("wa1", "Weird?"))
 			waAsk := uuid.NewString()
 			apitest.SeedExec(t, db, "block ask "+tc.name, `
 				insert into asks (id, issue_key, author, question, block_artifact_id, block_id, anchor)
@@ -626,8 +526,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", untouchedDoc, tagRem, "DELETE untouched doc", http.StatusOK, qmIssueMap(untouchedDoc, issue.Key), nil, false)
 
-		messageFrom := qmCreateIssue(t, handler, db, "QMC1", "Message from", "# Message from")
-		messageTo := qmCreateIssue(t, handler, db, "QMC1", "Message to", "# Message to")
+		messageFrom := testserver.QmCreateIssue(t, handler, db, "QMC1", "Message from", "# Message from")
+		messageTo := testserver.QmCreateIssue(t, handler, db, "QMC1", "Message to", "# Message to")
 		movedMessage := uuid.NewString()
 		apitest.SeedExec(t, db, "message before move", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, movedMessage, messageFrom.Key)
 		movedMessageTag, beforeMovedMessage := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before move")
@@ -644,11 +544,11 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	})
 
 	t.Run("non-input writes stay 304", func(t *testing.T) {
-		issueStayA := qmCreateIssue(t, handler, db, "STAY1", "Stay A", "# Stay A\n\n"+apitest.QuestionBlockText("stay", "Keep this map?"))
+		issueStayA := testserver.QmCreateIssue(t, handler, db, "STAY1", "Stay A", "# Stay A\n\n"+apitest.QuestionBlockText("stay", "Keep this map?"))
 		apitest.AwaitIndexedAskBlock(t, handler, issueStayA.PrimaryArtifactID, "stay", "Keep this map?")
 		stayAsk := apitest.BlockAskID(t, handler, issueStayA.Key, "stay")
 		wantStay := qmIssueMap(issueStayA.PrimaryArtifactID, issueStayA.Key, "stay", stayAsk)
-		issueStayB := qmCreateIssue(t, handler, db, "STAY2", "Stay B", "# Stay B")
+		issueStayB := testserver.QmCreateIssue(t, handler, db, "STAY2", "Stay B", "# Stay B")
 
 		unrelDocA := qmNewDocument(t, handler, db, issueStayA.Key, "unrel-a")
 		unrelDocB := qmNewDocument(t, handler, db, issueStayB.Key, "unrel-b")
@@ -660,10 +560,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 
 		tagSpecA, stayMap := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other doc version")
 		requireQuestionMap(t, stayMap, wantStay, "stay before unrelated writes")
-		qmInsertVersion(t, db, otherDocA, "# Other\n\nUpdated.")
+		apitest.QmInsertVersion(t, db, otherDocA, "# Other\n\nUpdated.")
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "new version of unrelated doc of same issue")
 
-		qmInsertVersion(t, db, otherDocA, "# Other\n\n"+apitest.QuestionBlockText("oq1", "Other?"))
+		apitest.QmInsertVersion(t, db, otherDocA, "# Other\n\n"+apitest.QuestionBlockText("oq1", "Other?"))
 		otherAskA := uuid.NewString()
 		apitest.SeedExec(t, db, "other ask on otherDocA", `
 			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
@@ -679,7 +579,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "answer of ask on unrelated doc of same issue")
 
 		askOnB := uuid.NewString()
-		qmInsertVersion(t, db, issueStayB.PrimaryArtifactID, "# Stay B\n\n"+apitest.QuestionBlockText("bq1", "B?"))
+		apitest.QmInsertVersion(t, db, issueStayB.PrimaryArtifactID, "# Stay B\n\n"+apitest.QuestionBlockText("bq1", "B?"))
 		apitest.SeedExec(t, db, "ask on B", `
 			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
 			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'B?', $3::uuid, 'bq1')
@@ -702,7 +602,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, api.ServerDepsForTest(srv.served).Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
+			_, _, err := access.PutGroup(ctx, tx, api.ServerDepsForTest(srv.Served).Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup add bob: %v", err)
@@ -715,15 +615,15 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		bobMessageTag, bobMessageMap := requireFreshTag(t, srv, "bob@example.com", "message", msgStayA, "bob's source before PutGroup removal")
 		requireQuestionMap(t, bobMessageMap, wantStay, "bob's source before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.PutGroup(ctx, tx, api.ServerDepsForTest(srv.served).Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
+			_, _, err := access.PutGroup(ctx, tx, api.ServerDepsForTest(srv.Served).Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, aliceTag, "the owner's tag after PutGroup removes another reader")
 		gone := uuid.NewString()
-		removed, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
-		missing, _ := srv.poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
+		removed, _ := srv.Poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		missing, _ := srv.Poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
 		for _, read := range []struct {
 			name, document string
 			res            *httptest.ResponseRecorder
@@ -780,37 +680,37 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			}
 		}
 
-		res, _ := srv.poll(t, "alice", "artifact", specID[:8])
+		res, _ := srv.Poll(t, "alice", "artifact", specID[:8])
 		requireNoETag(res, http.StatusOK, "prefix id")
 
 		olDoc := qmNewDocument(t, handler, db, issue.Key, "opening-line")
-		qmInsertVersion(t, db, olDoc, fmt.Sprintf("# OL\n\n:::ask{#ol1 copied_from=%q}\nCopied?\n:::\n", askQ1))
-		res, _ = srv.poll(t, "alice", "artifact", olDoc)
+		apitest.QmInsertVersion(t, db, olDoc, fmt.Sprintf("# OL\n\n:::ask{#ol1 copied_from=%q}\nCopied?\n:::\n", askQ1))
+		res, _ = srv.Poll(t, "alice", "artifact", olDoc)
 		requireNoETag(res, http.StatusOK, "opening-line-only copy")
 
-		unbIssue := qmCreateIssue(t, handler, db, "QMC1", "Unbacked dest", "# Dest")
+		unbIssue := testserver.QmCreateIssue(t, handler, db, "QMC1", "Unbacked dest", "# Dest")
 		unbSrcDoc := qmNewDocument(t, handler, db, issue.Key, "unb-src")
 		unbAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "unbAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Unb?', $3::uuid, 'uq1')`, unbAsk, issue.Key, unbSrcDoc)
 		unbCopyDoc := qmNewDocument(t, handler, db, issue.Key, "unb-copy")
-		qmInsertVersion(t, db, unbCopyDoc, "# UnbCopy\n\n"+apitest.QuestionBlockText("uc1", "Unb?"))
+		apitest.QmInsertVersion(t, db, unbCopyDoc, "# UnbCopy\n\n"+apitest.QuestionBlockText("uc1", "Unb?"))
 		qmSeedBlockAndCopyTuple(t, db, unbCopyDoc, "uc1", "ask", apitest.QmArtifactRefKey(t, db, unbCopyDoc)+"#uc1", unbAsk, true)
 		tagBeforeMove, _ := requireFreshTag(t, srv, "alice", "artifact", unbCopyDoc, "copy before source ask moved off doc")
 		apitest.SeedExec(t, db, "move source ask off doc", `update asks set block_artifact_id = null, block_id = null, issue_key = $1 where id = $2::uuid`, unbIssue.Key, unbAsk)
-		res, _ = srv.poll(t, "alice", "artifact", unbCopyDoc, tagBeforeMove)
+		res, _ = srv.Poll(t, "alice", "artifact", unbCopyDoc, tagBeforeMove)
 		requireNoETag(res, http.StatusOK, "copy with docless source ask (with prior tag)")
 		ans := apitest.DecodeBody[questionMapAnswer](t, res)
 		if len(ans.Questions) != 1 || ans.Questions[0].Ask != unbAsk {
 			t.Fatalf("docless source ask copy should still show, got %+v", ans)
 		}
-		res, _ = srv.poll(t, "alice", "artifact", unbCopyDoc)
+		res, _ = srv.Poll(t, "alice", "artifact", unbCopyDoc)
 		requireNoETag(res, http.StatusOK, "copy with docless source ask (no tag)")
 
 		missingAskID := uuid.NewString()
 		missDoc := qmNewDocument(t, handler, db, issue.Key, "miss")
-		qmInsertVersion(t, db, missDoc, "# Miss\n\n"+apitest.QuestionBlockText("mc1", "Missing?"))
+		apitest.QmInsertVersion(t, db, missDoc, "# Miss\n\n"+apitest.QuestionBlockText("mc1", "Missing?"))
 		qmSeedBlockAndCopyTuple(t, db, missDoc, "mc1", "ask", apitest.QmArtifactRefKey(t, db, missDoc)+"#mc1", missingAskID, true)
-		res, _ = srv.poll(t, "alice", "artifact", missDoc)
+		res, _ = srv.Poll(t, "alice", "artifact", missDoc)
 		requireNoETag(res, http.StatusOK, "copy naming missing ask")
 		if got := apitest.DecodeBody[questionMapAnswer](t, res); len(got.Questions) != 0 {
 			t.Fatalf("missing copy ask should not appear, got %+v", got)
@@ -825,25 +725,25 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}
 		require304(t, srv, "alice", "artifact", missDoc, restoredTag, "restored copy ask 304")
 
-		issueXA := qmCreateIssue(t, handler, db, "QMC1", "Cross A", "# XA")
-		issueXB := qmCreateIssue(t, handler, db, "QMC1", "Cross B", "# XB")
+		issueXA := testserver.QmCreateIssue(t, handler, db, "QMC1", "Cross A", "# XA")
+		issueXB := testserver.QmCreateIssue(t, handler, db, "QMC1", "Cross B", "# XB")
 		xAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "xAsk on XA", `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Cross?')`, xAsk, issueXA.Key)
 		xComment := uuid.NewString()
 		apitest.SeedExec(t, db, "xComment on XA replying to xAsk", `insert into comments (id, issue_key, author, body, ask_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Reply', $3::uuid)`, xComment, issueXA.Key, xAsk)
 		xTagBefore, _ := requireFreshTag(t, srv, "alice", "comment", xComment, "cross-owner ask comment before move")
 		apitest.SeedExec(t, db, "move xAsk XA->XB", `update asks set issue_key = $1 where id = $2::uuid`, issueXB.Key, xAsk)
-		res, _ = srv.poll(t, "alice", "comment", xComment, xTagBefore)
+		res, _ = srv.Poll(t, "alice", "comment", xComment, xTagBefore)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment with old tag")
-		res, _ = srv.poll(t, "alice", "comment", xComment)
+		res, _ = srv.Poll(t, "alice", "comment", xComment)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment with no tag")
 		apitest.SeedExec(t, db, "anchor xAsk to XB spec", `update asks set anchor = jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm1') where id = $2::uuid`, issueXB.PrimaryArtifactID, xAsk)
-		res, _ = srv.poll(t, "alice", "comment", xComment, xTagBefore)
+		res, _ = srv.Poll(t, "alice", "comment", xComment, xTagBefore)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment after anchor on B")
 		bComment := uuid.NewString()
 		apitest.SeedExec(t, db, "insert B comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'b')`, bComment, issueXB.Key)
 		apitest.SeedExec(t, db, "delete B comment", `delete from comments where id = $1::uuid`, bComment)
-		res, _ = srv.poll(t, "alice", "comment", xComment, xTagBefore)
+		res, _ = srv.Poll(t, "alice", "comment", xComment, xTagBefore)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment after B comment deleted")
 
 		parentOnB := uuid.NewString()
@@ -852,19 +752,19 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "child comment on XA", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'child A')`, childOnA, issueXA.Key)
 		xReplyTag, _ := requireFreshTag(t, srv, "alice", "comment", childOnA, "cross-owner reply before reparent")
 		apitest.SeedExec(t, db, "reparent childOnA to parentOnB", `update comments set reply_to = $1::uuid where id = $2::uuid`, parentOnB, childOnA)
-		res, _ = srv.poll(t, "alice", "comment", childOnA, xReplyTag)
+		res, _ = srv.Poll(t, "alice", "comment", childOnA, xReplyTag)
 		requireNoETag(res, http.StatusOK, "cross-owner reply_to with old tag")
 		bComment2 := uuid.NewString()
 		apitest.SeedExec(t, db, "insert B comment 2", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'b2')`, bComment2, issueXB.Key)
 		apitest.SeedExec(t, db, "delete B comment 2", `delete from comments where id = $1::uuid`, bComment2)
-		res, _ = srv.poll(t, "alice", "comment", childOnA, xReplyTag)
+		res, _ = srv.Poll(t, "alice", "comment", childOnA, xReplyTag)
 		requireNoETag(res, http.StatusOK, "cross-owner reply_to after B comment deleted")
 
-		res, _ = srv.poll(t, "alice", "message", uuid.NewString())
+		res, _ = srv.Poll(t, "alice", "message", uuid.NewString())
 		requireNoETag(res, http.StatusNotFound, "404 unknown message")
 
 		v1Tag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "v1 tag for v2 check")
-		res, _ = srv.pollPath(t, "alice", "/api/v2/asks?source=artifact:"+specID, v1Tag)
+		res, _ = srv.PollPath(t, "alice", "/api/v2/asks?source=artifact:"+specID, v1Tag)
 		requireNoETag(res, http.StatusOK, "GET /api/v2/asks?source= with v1 tag")
 		v2Page := apitest.DecodeBody[struct {
 			Items []struct {
@@ -894,19 +794,19 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	t.Parallel()
 	harness := newQuestionMapSnapshotHarness(t)
 	srv := harness.srv
-	db := srv.database
-	handler := srv.handler
+	db := srv.Database
+	handler := srv.Handler
 	pauseDuringRead := func(t *testing.T, hook *func(), login, kind, id string, mutate func()) *httptest.ResponseRecorder {
 		t.Helper()
 		return harness.pause(t, hook, func() *httptest.ResponseRecorder {
-			res, _ := srv.poll(t, login, kind, id)
+			res, _ := srv.Poll(t, login, kind, id)
 			return res
 		}, mutate)
 	}
 
 	t.Run("between scope and map: new version of document", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP1", "Snap version", "# V1")
-		qmInsertVersion(t, db, issue.PrimaryArtifactID, "# V1\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Snap version", "# V1")
+		apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# V1\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 		ask1 := uuid.NewString()
 		apitest.SeedExec(t, db, "ask1", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q1?', $3::uuid, 'q1')`, ask1, issue.Key, issue.PrimaryArtifactID)
 		ask2 := uuid.NewString()
@@ -915,7 +815,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		apitest.SeedExec(t, db, "msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, msg, issue.Key)
 
 		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "message", msg, func() {
-			qmInsertVersion(t, db, issue.PrimaryArtifactID, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
+			apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
 		})
 		if res.Code != http.StatusOK {
 			t.Fatalf("paused read status=%d body=%s", res.Code, res.Body.String())
@@ -931,8 +831,8 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 
 	for _, kind := range []string{"message", "comment"} {
 		t.Run("between scope and map: doc reserved under "+kind, func(t *testing.T) {
-			issue := qmCreateIssue(t, handler, db, "SNAP1", "Snap vis "+kind, "# Vis")
-			qmInsertVersion(t, db, issue.PrimaryArtifactID, "# Vis\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+			issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Snap vis "+kind, "# Vis")
+			apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# Vis\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 			ask1 := uuid.NewString()
 			apitest.SeedExec(t, db, "ask1", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q1?', $3::uuid, 'q1')`, ask1, issue.Key, issue.PrimaryArtifactID)
 			srcID := uuid.NewString()
@@ -957,7 +857,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	}
 
 	t.Run("between scope and map: reply chain changed", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP1", "Snap reply", "# Spec")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Snap reply", "# Spec")
 		otherDoc := qmNewDocument(t, handler, db, issue.Key, "other")
 		rootSpec := uuid.NewString()
 		apitest.SeedExec(t, db, "rootSpec", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'r1')`, rootSpec, issue.Key)
@@ -978,13 +878,13 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	})
 
 	t.Run("between map and copy: source ask answered", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP1", "Snap copy", "# Src")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Snap copy", "# Src")
 		srcAsk := uuid.NewString()
-		qmInsertVersion(t, db, issue.PrimaryArtifactID, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Src?"))
+		apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Src?"))
 		apitest.SeedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Src?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, srcAsk)
 		copyDoc := qmNewDocument(t, handler, db, issue.Key, "copy")
-		qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "Src?"))
+		apitest.QmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "Src?"))
 		qmSeedBlockAndCopyTuple(t, db, copyDoc, "cq1", "ask", apitest.QmArtifactRefKey(t, db, copyDoc)+"#cq1", srcAsk, true)
 		msg := uuid.NewString()
 		apitest.SeedExec(t, db, "msg on issue", `insert into comments (id, issue_key, author, body, anchor) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c', jsonb_build_object('artifact_id', $3::text))`, msg, issue.Key, copyDoc)
@@ -1005,17 +905,17 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	})
 
 	t.Run("cold document with copy: new version between probe and tx", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP1", "Cold copy", "# Src")
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Cold copy", "# Src")
 		srcAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Src?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)
 		copyDoc := qmNewDocument(t, handler, db, issue.Key, "cold-copy")
-		qmInsertVersion(t, db, copyDoc, "# V1\n\n"+apitest.QuestionBlockText("cq1", "Src?"))
+		apitest.QmInsertVersion(t, db, copyDoc, "# V1\n\n"+apitest.QuestionBlockText("cq1", "Src?"))
 		qmSeedBlockAndCopyTuple(t, db, copyDoc, "cq1", "ask", apitest.QmArtifactRefKey(t, db, copyDoc)+"#cq1", srcAsk, true)
 		ownAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "ownAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Own?', $3::uuid, 'oq2')`, ownAsk, issue.Key, copyDoc)
 
 		res := pauseDuringRead(t, &harness.hooks.BeforeCopySnapshot, "alice", "artifact", copyDoc, func() {
-			qmInsertVersion(t, db, copyDoc, "# V2\n\n"+apitest.QuestionBlockText("cq1", "Src?")+"\n"+apitest.QuestionBlockText("oq2", "Own?"))
+			apitest.QmInsertVersion(t, db, copyDoc, "# V2\n\n"+apitest.QuestionBlockText("cq1", "Src?")+"\n"+apitest.QuestionBlockText("oq2", "Own?"))
 		})
 		if res.Code != http.StatusOK {
 			t.Fatalf("cold copy read status=%d body=%s", res.Code, res.Body.String())
@@ -1030,8 +930,8 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 	})
 
 	t.Run("comment read paused across same-number markdown rewrite with concurrent cache reader", func(t *testing.T) {
-		issue := qmCreateIssue(t, handler, db, "SNAP1", "Cache stamp snap", "# Initial")
-		vNum := qmInsertVersion(t, db, issue.PrimaryArtifactID, "# V\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
+		issue := testserver.QmCreateIssue(t, handler, db, "SNAP1", "Cache stamp snap", "# Initial")
+		vNum := apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# V\n\n"+apitest.QuestionBlockText("q1", "Q1?"))
 		ask1 := uuid.NewString()
 		apitest.SeedExec(t, db, "ask1", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q1?', $3::uuid, 'q1')`, ask1, issue.Key, issue.PrimaryArtifactID)
 		ask2 := uuid.NewString()
@@ -1045,7 +945,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 				update artifact_versions set markdown = $1
 				where artifact_id = $2::uuid and number = $3
 			`, "# V\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"), issue.PrimaryArtifactID, vNum)
-			secondRes, _ = srv.poll(t, "alice", "artifact", issue.PrimaryArtifactID)
+			secondRes, _ = srv.Poll(t, "alice", "artifact", issue.PrimaryArtifactID)
 		})
 
 		if secondRes.Code != http.StatusOK || oldRes.Code != http.StatusOK {
@@ -1057,7 +957,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		requireQuestionMap(t, oldBody, qmIssueMap(issue.PrimaryArtifactID, issue.Key, "q1", ask1), "older snapshot")
 		requireQuestionMap(t, secondBody, want, "newer snapshot")
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "comment", cmt, oldRes.Header().Get("ETag"), "older snapshot tag invalidated", http.StatusOK, want, &oldBody, true)
-		thirdRes, _ := srv.poll(t, "alice", "artifact", issue.PrimaryArtifactID)
+		thirdRes, _ := srv.Poll(t, "alice", "artifact", issue.PrimaryArtifactID)
 		if thirdRes.Code != http.StatusOK {
 			t.Fatalf("third read status=%d body=%s", thirdRes.Code, thirdRes.Body.String())
 		}
@@ -1074,31 +974,31 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 		t.Fatalf("ParseSigningKeys: %v", err)
 	}
 
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		BuildCommit:         "commit-A",
 		QuestionMapETagKeys: key1.Derive(api.QuestionMapETagKeyInfo),
 	})
-	db := srv.database
-	handler := srv.handler
+	db := srv.Database
+	handler := srv.Handler
 
-	issue := qmCreateIssue(t, handler, db, "FORGE", "Forge tests", "# Spec")
+	issue := testserver.QmCreateIssue(t, handler, db, "FORGE", "Forge tests", "# Spec")
 	specID := issue.PrimaryArtifactID
-	qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q?"))
+	apitest.QmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Q?"))
 	askID := uuid.NewString()
 	apitest.SeedExec(t, db, "ask", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'q1')`, askID, issue.Key, specID)
 	otherDoc := qmNewDocument(t, handler, db, issue.Key, "other")
 
 	staleTag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "stale tag v1")
-	qmInsertVersion(t, db, specID, "# Spec v2\n\n"+apitest.QuestionBlockText("q1", "Q?"))
+	apitest.QmInsertVersion(t, db, specID, "# Spec v2\n\n"+apitest.QuestionBlockText("q1", "Q?"))
 	currentTag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "current tag v2")
 
-	srvOtherKey := newConditionalQuestionMapServer(t, testserver.TestServerOptions{
+	srvOtherKey := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-A",
 		QuestionMapETagKeys: key2.Derive(api.QuestionMapETagKeyInfo),
 	})
 	otherKeyTag, _ := requireFreshTag(t, srvOtherKey, "alice", "artifact", specID, "other key tag")
-	if res, _ := srv.poll(t, "alice", "artifact", specID, otherKeyTag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID, otherKeyTag); res.Code != http.StatusOK {
 		t.Errorf("tag sealed under another key: status=%d, want 200", res.Code)
 	}
 
@@ -1109,61 +1009,61 @@ func TestAForgedQuestionMapTagIsNotAnswered304(t *testing.T) {
 	} else {
 		flipped[mid] = 'A'
 	}
-	if res, _ := srv.poll(t, "alice", "artifact", specID, string(flipped)); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID, string(flipped)); res.Code != http.StatusOK {
 		t.Errorf("tag with flipped byte: status=%d, want 200", res.Code)
 	}
 
-	if res, _ := srv.poll(t, "alice", "ask", askID, currentTag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "ask", askID, currentTag); res.Code != http.StatusOK {
 		t.Errorf("artifact tag sent for ask source: status=%d, want 200", res.Code)
 	}
-	if res, _ := srv.poll(t, "alice", "artifact", otherDoc, currentTag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "artifact", otherDoc, currentTag); res.Code != http.StatusOK {
 		t.Errorf("tag sent for other doc: status=%d, want 200", res.Code)
 	}
 
-	if res, _ := srv.poll(t, "bob", "artifact", specID, currentTag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "bob", "artifact", specID, currentTag); res.Code != http.StatusOK {
 		t.Errorf("alice's tag sent by bob: status=%d, want 200", res.Code)
 	}
 
-	srvBuildB := newConditionalQuestionMapServer(t, testserver.TestServerOptions{
+	srvBuildB := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-B",
 		QuestionMapETagKeys: key1.Derive(api.QuestionMapETagKeyInfo),
 	})
-	if res, _ := srvBuildB.poll(t, "alice", "artifact", specID, currentTag); res.Code != http.StatusOK {
+	if res, _ := srvBuildB.Poll(t, "alice", "artifact", specID, currentTag); res.Code != http.StatusOK {
 		t.Errorf("commit-A tag sent to commit-B: status=%d, want 200", res.Code)
 	}
 
-	srvRotated := newConditionalQuestionMapServer(t, testserver.TestServerOptions{
+	srvRotated := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{
 		Store:               db,
 		BuildCommit:         "commit-A",
 		QuestionMapETagKeys: rotated.Derive(api.QuestionMapETagKeyInfo),
 	})
 	require304(t, srvRotated, "alice", "artifact", specID, currentTag, "two-key rotation accepts second key")
 
-	res, _ := srv.poll(t, "alice", "artifact", specID, staleTag+", "+currentTag)
+	res, _ := srv.Poll(t, "alice", "artifact", specID, staleTag+", "+currentTag)
 	if res.Code != http.StatusNotModified || res.Header().Get("ETag") != currentTag {
 		t.Fatalf("stale + current list: status=%d etag=%q, want 304 with %q", res.Code, res.Header().Get("ETag"), currentTag)
 	}
 
-	res, _ = srv.poll(t, "alice", "artifact", specID, staleTag+", W/"+currentTag)
+	res, _ = srv.Poll(t, "alice", "artifact", specID, staleTag+", W/"+currentTag)
 	if res.Code != http.StatusNotModified || res.Header().Get("ETag") != currentTag {
 		t.Fatalf("stale + W/current list: status=%d etag=%q, want 304 with %q", res.Code, res.Header().Get("ETag"), currentTag)
 	}
 
-	if res, _ := srv.poll(t, "alice", "artifact", specID, staleTag+", "+staleTag); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID, staleTag+", "+staleTag); res.Code != http.StatusOK {
 		t.Errorf("two stale tags: status=%d, want 200", res.Code)
 	}
 
 	nine := strings.Repeat(staleTag+", ", 8) + currentTag
-	if res, _ := srv.poll(t, "alice", "artifact", specID, nine); res.Code != http.StatusOK {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID, nine); res.Code != http.StatusOK {
 		t.Errorf("nine tags with current last: status=%d, want 200", res.Code)
 	}
 
-	if res, _ := srv.poll(t, "alice", "artifact", specID, "*"); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID, "*"); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 		t.Errorf("If-None-Match: * on tagged map: status=%d etag=%q, want 200 with ETag", res.Code, res.Header().Get("ETag"))
 	}
 
-	if res, _ := srv.poll(t, "alice", "artifact", specID[:8], "*"); res.Code != http.StatusOK || res.Header().Get("ETag") != "" {
+	if res, _ := srv.Poll(t, "alice", "artifact", specID[:8], "*"); res.Code != http.StatusOK || res.Header().Get("ETag") != "" {
 		t.Errorf("If-None-Match: * on untagged map: status=%d etag=%q, want 200 with no ETag", res.Code, res.Header().Get("ETag"))
 	}
 }
@@ -1266,14 +1166,14 @@ func runTwoConnsInBothOrders(
 
 func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
 	runTwoConnsInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
-		issue := qmCreateIssue(t, handler, db, "CORDER", "Copy commit order", "# Src")
+		issue := testserver.QmCreateIssue(t, handler, db, "CORDER", "Copy commit order", "# Src")
 		srcDoc := issue.PrimaryArtifactID
-		qmInsertVersion(t, db, srcDoc, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Q?"))
+		apitest.QmInsertVersion(t, db, srcDoc, "# Src\n\n"+apitest.QuestionBlockText("sq1", "Q?"))
 		srcAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, srcDoc)
 		copyDoc := qmNewDocument(t, handler, db, issue.Key, "copy")
@@ -1320,16 +1220,16 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 
 func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
 	runTwoConnsInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
-		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
+		issue := testserver.QmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)
 		copyDoc := qmNewDocument(t, handler, db, issue.Key, "copy")
-		qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "Q?"))
+		apitest.QmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "Q?"))
 		storedAddr := apitest.QmArtifactRefKey(t, db, copyDoc) + "#cq1"
 		qmSeedBlockAndCopyTuple(t, db, copyDoc, "cq1", "ask", storedAddr, srcAsk, true)
 
@@ -1367,16 +1267,16 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 
 func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
-	_ = qmCreateIssue(t, handler, db, "PJC", "Seed project", "# Seed")
+	_ = testserver.QmCreateIssue(t, handler, db, "PJC", "Seed project", "# Seed")
 	docA := testserver.CreateProjectDocument(t, handler, "PJC", "doc-a.md", "# A\n")
 	docB := testserver.CreateProjectDocument(t, handler, "PJC", "doc-b.md", "# B\n")
 	testserver.AwaitSettled(t, db, docA.ID, docB.ID)
-	qmInsertVersion(t, db, docA.ID, "# A\n\n"+apitest.QuestionBlockText("pq1", "Project question?"))
-	qmInsertVersion(t, db, docB.ID, "# B\n\n"+apitest.QuestionBlockText("pb1", "Project question?"))
+	apitest.QmInsertVersion(t, db, docA.ID, "# A\n\n"+apitest.QuestionBlockText("pq1", "Project question?"))
+	apitest.QmInsertVersion(t, db, docB.ID, "# B\n\n"+apitest.QuestionBlockText("pb1", "Project question?"))
 
 	askA := uuid.NewString()
 	apitest.SeedExec(t, db, "project ask on docA", `
@@ -1399,7 +1299,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 		t.Errorf("B's sealed tag leaked docA or askA uuid in clear: %s", bobHiddenTag)
 	}
 
-	qmInsertVersion(t, db, docA.ID, "# A v2\n\n"+apitest.QuestionBlockText("pq1", "Project question?"))
+	apitest.QmInsertVersion(t, db, docA.ID, "# A v2\n\n"+apitest.QuestionBlockText("pq1", "Project question?"))
 	bobAfterA := requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, "new version of A while askA hidden", http.StatusOK, hidden, nil, true)
 
 	apitest.QmSetNodeVisibility(t, db, graphstore.KindAsk, askA, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
@@ -1407,7 +1307,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 
 	tagA, _ := requireFreshTag(t, srv, "alice", "artifact", docA.ID, "A before B's new copy tuple")
 	tagB, before := requireFreshTag(t, srv, "alice", "artifact", docB.ID, "B before B's new copy tuple")
-	qmInsertVersion(t, db, docB.ID, "# B\n\n"+apitest.QuestionBlockText("pb1", "Project question?")+"\n"+apitest.QuestionBlockText("pb2", "Project question?"))
+	apitest.QmInsertVersion(t, db, docB.ID, "# B\n\n"+apitest.QuestionBlockText("pb1", "Project question?")+"\n"+apitest.QuestionBlockText("pb2", "Project question?"))
 	qmSeedBlockAndCopyTuple(t, db, docB.ID, "pb2", "ask", apitest.QmArtifactRefKey(t, db, docB.ID)+"#pb2", askA, true)
 	wantCopies := questionMapAnswer{Document: docB.ID, Questions: []questionMapEntry{
 		{BlockID: "pb1", Ask: askA, Reference: "dispatch://PJC/artifact/" + docA.Slug + "/ask/" + askA},
@@ -1419,16 +1319,16 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 
 func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
 	runTwoConnsInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
-		issue := qmCreateIssue(t, handler, db, "MORDER", "Move vs vis", "# A")
+		issue := testserver.QmCreateIssue(t, handler, db, "MORDER", "Move vs vis", "# A")
 		docA := issue.PrimaryArtifactID
 		docB := qmNewDocument(t, handler, db, issue.Key, "doc-b")
-		qmInsertVersion(t, db, docA, "# A\n\n"+apitest.QuestionBlockText("q1", "Q?"))
-		qmInsertVersion(t, db, docB, "# B\n\n"+apitest.QuestionBlockText("q1", "Q?"))
+		apitest.QmInsertVersion(t, db, docA, "# A\n\n"+apitest.QuestionBlockText("q1", "Q?"))
+		apitest.QmInsertVersion(t, db, docB, "# B\n\n"+apitest.QuestionBlockText("q1", "Q?"))
 		askID := uuid.NewString()
 		apitest.SeedExec(t, db, "ask on A", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'q1')`, askID, issue.Key, docA)
 
@@ -1470,11 +1370,11 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 
 func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
-	issue := qmCreateIssue(t, handler, db, "MANY17", "17 copies", "# Spec")
+	issue := testserver.QmCreateIssue(t, handler, db, "MANY17", "17 copies", "# Spec")
 
 	const numCopies = 17
 	srcDocs := make([]string, numCopies)
@@ -1484,7 +1384,7 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	for i := range numCopies {
 		doc := qmNewDocument(t, handler, db, issue.Key, fmt.Sprintf("src-%d", i))
 		bid := fmt.Sprintf("src%d", i)
-		qmInsertVersion(t, db, doc, "# Src\n\n"+apitest.QuestionBlockText(bid, fmt.Sprintf("Question %d?", i)))
+		apitest.QmInsertVersion(t, db, doc, "# Src\n\n"+apitest.QuestionBlockText(bid, fmt.Sprintf("Question %d?", i)))
 		askID := uuid.NewString()
 		apitest.SeedExec(t, db, fmt.Sprintf("src ask %d", i), `
 			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
@@ -1497,7 +1397,7 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	}
 
 	copyDoc := qmNewDocument(t, handler, db, issue.Key, "many-copies")
-	qmInsertVersion(t, db, copyDoc, copyMD.String())
+	apitest.QmInsertVersion(t, db, copyDoc, copyMD.String())
 	copyRef := apitest.QmArtifactRefKey(t, db, copyDoc)
 	for i := range numCopies {
 		bid := fmt.Sprintf("cp%d", i)
@@ -1524,9 +1424,9 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 
 func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
 	for _, renameFirst := range []bool{true, false} {
 		name := "visibility then rename"
@@ -1534,9 +1434,9 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 			name = "rename then visibility"
 		}
 		t.Run(name, func(t *testing.T) {
-			issue := qmCreateIssue(t, handler, db, "RENVIS", name, "# Spec")
+			issue := testserver.QmCreateIssue(t, handler, db, "RENVIS", name, "# Spec")
 			doc := qmNewDocument(t, handler, db, issue.Key, "doc")
-			qmInsertVersion(t, db, doc, "# Doc\n\n"+apitest.QuestionBlockText("q1", "Q?"))
+			apitest.QmInsertVersion(t, db, doc, "# Doc\n\n"+apitest.QuestionBlockText("q1", "Q?"))
 			askID := uuid.NewString()
 			apitest.SeedExec(t, db, "ask", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'q1')`, askID, issue.Key, doc)
 
@@ -1565,13 +1465,13 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 
 func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
-	db := srv.database
-	handler := srv.handler
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db := srv.Database
+	handler := srv.Handler
 
 	answer := func(id string, tags ...string) string {
 		t.Helper()
-		res, _ := srv.poll(t, "bob", "artifact", id, tags...)
+		res, _ := srv.Poll(t, "bob", "artifact", id, tags...)
 		body := strings.ReplaceAll(strings.TrimSpace(res.Body.String()), id, "<id>")
 		return fmt.Sprintf("%d %s etag=%q cache-control=%q vary=%q",
 			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
@@ -1587,9 +1487,9 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		return id
 	}
 
-	issue := qmCreateIssue(t, handler, db, "HIDE", "Hidden map", "# Spec")
+	issue := testserver.QmCreateIssue(t, handler, db, "HIDE", "Hidden map", "# Spec")
 	doc := qmNewDocument(t, handler, db, issue.Key, "hidden")
-	qmInsertVersion(t, db, doc, "# Hidden\n\n"+apitest.QuestionBlockText("hq1", "Hidden?"))
+	apitest.QmInsertVersion(t, db, doc, "# Hidden\n\n"+apitest.QuestionBlockText("hq1", "Hidden?"))
 	firstAsk := askOn(t, issue.Key, doc, "hq1")
 	refKey := apitest.QmArtifactRefKey(t, db, doc)
 	missing := uuid.NewString()
@@ -1614,7 +1514,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		t.Errorf("control: alice reads %+v of the document hidden from bob, want hq1's ask", own)
 	}
 
-	qmInsertVersion(t, db, doc, "# Hidden v2\n\n"+apitest.QuestionBlockText("hq1", "Hidden?")+"\n"+apitest.QuestionBlockText("hq2", "Hidden?"))
+	apitest.QmInsertVersion(t, db, doc, "# Hidden v2\n\n"+apitest.QuestionBlockText("hq1", "Hidden?")+"\n"+apitest.QuestionBlockText("hq2", "Hidden?"))
 	askOn(t, issue.Key, doc, "hq2")
 	if got := answer(doc); got != missingAnswer {
 		t.Errorf("bob's read of the hidden document after it changed answers %s, want %s, as a document no row holds answers", got, missingAnswer)
@@ -1632,13 +1532,13 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		t.Fatalf("bob reads %+v once he may see the document again, want hq1 and hq2", shown)
 	}
 	require304(t, srv, "bob", "artifact", doc, shownTag, "bob's tag once he may see the document again")
-	if res, _ := srv.poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
+	if res, _ := srv.Poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 		t.Errorf("bob's tag from before the document was hidden: status=%d ETag=%q, want 200 with a fresh ETag", res.Code, res.Header().Get("ETag"))
 	}
 
 	requireNotFound := func(t *testing.T, kind, id, what string, tags ...string) {
 		t.Helper()
-		res, _ := srv.poll(t, "bob", kind, id, tags...)
+		res, _ := srv.Poll(t, "bob", kind, id, tags...)
 		if code := apitest.ResponseCode(t, res); res.Code != http.StatusNotFound || code != "NOT_FOUND" {
 			t.Errorf("%s: status=%d code=%q body=%s, want 404 NOT_FOUND", what, res.Code, code, res.Body.String())
 		}
@@ -1652,9 +1552,9 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 
 	for _, kind := range []string{"ask", "comment", "message"} {
 		t.Run(kind, func(t *testing.T) {
-			owner := qmCreateIssue(t, handler, db, "HIDE", "Hidden "+kind+" map", "# Spec")
+			owner := testserver.QmCreateIssue(t, handler, db, "HIDE", "Hidden "+kind+" map", "# Spec")
 			spec := owner.PrimaryArtifactID
-			qmInsertVersion(t, db, spec, "# Hidden spec\n\n"+apitest.QuestionBlockText("sq1", "Hidden?"))
+			apitest.QmInsertVersion(t, db, spec, "# Hidden spec\n\n"+apitest.QuestionBlockText("sq1", "Hidden?"))
 			specAsk := askOn(t, owner.Key, spec, "sq1")
 			var source string
 			switch kind {
@@ -1684,7 +1584,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 				t.Errorf("control: alice reads %+v of the %s whose spec is hidden from bob, want sq1's ask", own, kind)
 			}
 
-			qmInsertVersion(t, db, spec, "# Hidden spec v2\n\n"+apitest.QuestionBlockText("sq1", "Hidden?")+"\n"+apitest.QuestionBlockText("sq2", "Hidden?"))
+			apitest.QmInsertVersion(t, db, spec, "# Hidden spec v2\n\n"+apitest.QuestionBlockText("sq1", "Hidden?")+"\n"+apitest.QuestionBlockText("sq2", "Hidden?"))
 			askOn(t, owner.Key, spec, "sq2")
 			requireNotFound(t, kind, source, "bob's read of the "+kind+" after its hidden spec changed")
 			requireNotFound(t, kind, source, "bob's read of the "+kind+" after its hidden spec changed, with his old tag", visibleTag)
@@ -1695,7 +1595,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 				t.Fatalf("bob reads %+v of the %s once he may see the spec again, want spec %s with sq1 and sq2", shown, kind, spec)
 			}
 			require304(t, srv, "bob", kind, source, shownTag, "bob's "+kind+" tag once he may see the spec again")
-			if res, _ := srv.poll(t, "bob", kind, source, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
+			if res, _ := srv.Poll(t, "bob", kind, source, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
 				t.Errorf("bob's %s tag from before the spec was hidden: status=%d ETag=%q, want 200 with a fresh ETag", kind, res.Code, res.Header().Get("ETag"))
 			}
 		})
