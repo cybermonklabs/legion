@@ -114,8 +114,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
-                if "infra" in groups:
-                    self.assertIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
+                self.assertEqual(("attest", "infra-assets/*.tar.gz") in run.ledger("attest"), "infra" in groups or name == "infra-notes")
                 if name == "nats-readback":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
@@ -130,7 +129,6 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 if name in ("infra-leg-build", "infra-leg-after-upload", "infra-smoke", "infra-check"):
                     # The failed job fails the run, and nothing of envoy-infra is attested or released.
                     self.assertEqual(run.results["infra_check" if name == "infra-check" else "infra_build"]["result"], "failure")
-                    self.assertNotIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
-                if name in ("infra-archive", "infra-extra-file", "infra-extra-artifact"):
-                    self.assertNotIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
+                if name == "infra-smoke":
+                    self.assertNotIn("envoy-infra-assets-0", run.artifacts)

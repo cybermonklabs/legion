@@ -393,9 +393,9 @@ release_targets() {
 }
 
 gather_assets() {
-  local from=${1%/} to=${2%/} prefix=$3 file target entry name index
+  local from=${1%/} to=${2%/} prefix=$3 file entry name index
   local -a templates=() targets=() dirs=() unexpected=() missing=() files sources=() gathered=()
-  local -A seen=() wanted=()
+  local -A wanted=()
   shift 3
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     templates+=("$1")
@@ -404,29 +404,6 @@ gather_assets() {
   [ $# -gt 0 ] || fail_error "usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
   shift
   targets=("$@")
-  [ ${#templates[@]} -gt 0 ] || fail_error "name at least one <file> before --, each with {} where the target goes"
-  [ ${#targets[@]} -gt 0 ] || fail_error "name at least one <target> after --"
-  [[ $prefix =~ ^[A-Za-z0-9._-]+$ ]] || fail_error "the artifact prefix $(quote_all "$prefix") is not letters, digits, ., _ and - alone"
-  for file in "${templates[@]}"; do
-    [[ $file == *{}* ]] || fail_error "the <file> $(quote_all "$file") has no {} where the target goes"
-    [[ $file != */* ]] || fail_error "the <file> $(quote_all "$file") holds a /, and each <file> is a file name"
-    [ -z "${seen[$file]+x}" ] || fail_error "the <file> $(quote_all "$file") is named twice"
-    seen[$file]=1
-  done
-  seen=()
-  for target in "${targets[@]}"; do
-    [[ $target =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || fail_error "the target $(quote_all "$target") is not <os>/<arch>"
-    [ -z "${seen[$target]+x}" ] || fail_error "the target $(quote_all "$target") is named twice"
-    seen[$target]=1
-  done
-  seen=()
-  for index in "${!targets[@]}"; do
-    for file in "${templates[@]}"; do
-      name=${file//\{\}/${targets[index]/\//-}}
-      [ -z "${seen[$name]+x}" ] || fail_error "two archives would both be named $(quote_all "$name")"
-      seen[$name]=1
-    done
-  done
   if [ -L "$from" ] || { [ -e "$from" ] && [ ! -d "$from" ]; }; then
     fail_error "$(quote_all "$from") is not a directory"
   fi

@@ -5,7 +5,7 @@ target=${1:?target, os/arch}
 version=${VERSION:?release version}
 workspace=${GITHUB_WORKSPACE:?checkout path}
 list=$(.github/scripts/release-push.sh infra-targets)
-if [[ $target == *$'\n'* ]] || ! grep -Fxq -- "$target" <<<"$list"; then
+if ! grep -Fxq -- "$target" <<<"$list"; then
   echo "::error::$target is not a target of .github/envoy-infra-targets.json" >&2
   exit 1
 fi

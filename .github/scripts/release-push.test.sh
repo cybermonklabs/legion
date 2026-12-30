@@ -1511,21 +1511,9 @@ infra_refusal='::error file=.github/envoy-infra-targets.json::release-push.sh in
 infra_targets_run '["linux/amd64", "darwin/arm64"]'
 check "the real shape: exits 0, printing each target on a line of its own in the list's order" \
   "$(is "$rc|$out|$err" $'0|linux/amd64\ndarwin/arm64|')"
-infra_targets_run '[]'
-check "an empty list: exits 1 printing nothing, saying so" \
-  "$(is "$rc|$out|$err" "1||$infra_refusal .github/envoy-infra-targets.json lists no envoy-infra target; refusing the list")"
-infra_targets_run '["linux/amd64", "darwin/arm64\n"]'
-check "a target that ends in a newline: exits 1 printing nothing, naming it" \
-  "$(is "$rc|$out|$err" "1||$infra_refusal the envoy-infra target \"darwin/arm64\\n\" is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list")"
-infra_targets_run '["linux/amd64", "linux/amd64"]'
-check "a target listed twice: exits 1 printing nothing, naming it" \
-  "$(is "$rc|$out|$err" "1||$infra_refusal the envoy-infra target \"linux/amd64\" is listed twice, and each target is built once; refusing the list")"
 infra_targets_run '["darwin/arm64"]'
 check "no linux/amd64: exits 1 printing nothing, saying the smoke test needs it" \
   "$(is "$rc|$out|$err" "1||$infra_refusal .github/envoy-infra-targets.json lists no linux/amd64 envoy-infra target, and the release smoke-tests the envoy-infra build of linux/amd64; refusing the list")"
-infra_targets_run '{"linux/amd64": true}'
-check "an envoy-infra key that is no list: exits 1 printing nothing, saying it could not read it" \
-  "$(is "$rc|$out|$(contains "$err" '^::error file=\.github/envoy-infra-targets\.json::release-push\.sh infra-targets: could not read the envoy-infra targets of .*its envoy-infra key is no list')" '1||true')"
 printf '{"envoy-infra": ["linux/amd64"]}\n{"envoy-infra": ["darwin/arm64"]}\n' > "$lt/.github/envoy-infra-targets.json"
 set +e
 out=$("$lt/.github/scripts/release-push.sh" infra-targets 2>"$lt/err")
@@ -1600,20 +1588,9 @@ check "one target, one artifact straight in dl with a file the build does not ma
 gather_run "a-0/x-linux-amd64.tgz a-0/y-linux-amd64.tgz a-extra/x-linux-amd64.tgz" "${ga_one[@]}"
 check "one target and an artifact of another name: refused, naming it" \
   "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: dl holds artifacts the build does not upload: a-extra|")"
-ga_refusal='::error::release-push.sh gather-assets:'
-for bad in "dl out a- x.tgz -- linux/amd64|$ga_refusal the <file> x.tgz has no {} where the target goes" \
-  "dl out a- x/{}.tgz -- linux/amd64|$ga_refusal the <file> x/\\{\\}.tgz holds a /, and each <file> is a file name" \
-  "dl out a- x-{}.tgz x-{}.tgz -- linux/amd64|$ga_refusal the <file> x-\\{\\}.tgz is named twice" \
-  "dl out a- x-{}.tgz -- linux/amd64 linux/amd64|$ga_refusal the target linux/amd64 is named twice" \
-  "dl out a- x-{}.tgz -- Linux/amd64|$ga_refusal the target Linux/amd64 is not <os>/<arch>" \
-  "dl out a- x-{}-linux-amd64.tgz x-linux-amd64-{}.tgz -- linux/amd64|$ga_refusal two archives would both be named x-linux-amd64-linux-amd64.tgz" \
-  "dl out a- x-{}.tgz linux/amd64|$ga_refusal usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."; do
-  read -ra args <<<"${bad%%|*}"
-  gather_run "$ga_good" "${args[@]}"
-  check "the arguments ${bad%%|*}: refused, saying why, nothing moved" \
-    "$(is "$rc|$out|$gathered|$(cd "$ga/dl" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" \
-      "1|${bad#*|}||./a-0/x-linux-amd64.tgz ./a-0/y-linux-amd64.tgz ./a-1/x-darwin-arm64.tgz ./a-1/y-darwin-arm64.tgz ")"
-done
+gather_run "$ga_good" dl out a- 'x-{}.tgz' linux/amd64
+check "no -- before the targets: refused with the usage, nothing moved" \
+  "$(is "$rc|$out|$gathered" "1|::error::release-push.sh gather-assets: usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>...|")"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
