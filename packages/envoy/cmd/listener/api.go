@@ -169,11 +169,14 @@ func writeToldAnswer(w http.ResponseWriter, r *http.Request, answer listenerwire
 	if _, err := w.Write(body); err != nil {
 		return
 	}
-	if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		return
+	gap := answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
+	if gap || told != nil {
+		if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return
+		}
+		recordRegistrationAnswer(w)
 	}
-	recordRegistrationAnswer(w)
-	sent(answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap)
+	sent(gap)
 	if told != nil && r.Context().Err() == nil {
 		told()
 	}
