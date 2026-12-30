@@ -51,6 +51,7 @@ const (
 	copyStepTitleCheck  = "title-check"
 	copyStepDropIndex   = "dropindex"
 	copyStepTexts       = "texts"
+	copyStepSpans       = "number spans"
 	copyStepPause       = "pause triggers"
 	copyStepResume      = "resume triggers"
 	copyStepReplicate   = "replicate"
@@ -787,6 +788,11 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		indexAllowance = 0
 	}
 	if mp.rec.Multiple > 1 {
+		if !indexesBuilt {
+			if err := mp.reserveNumbers(ctx, tables); err != nil {
+				return err
+			}
+		}
 		if err := mp.cutReplicas(ctx, opts, tables); err != nil {
 			return err
 		}
@@ -825,6 +831,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	if !indexesBuilt {
+		if err := mp.rebuildNumberKeys(ctx, logger, tupleIndexes); err != nil {
+			return err
+		}
 		if err := mp.buildIndexes(ctx, logger, opts.EndBy, tupleIndexes, vectorIndexes); err != nil {
 			return err
 		}
@@ -1048,11 +1057,6 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
 			}
 		}
-		if slices.Contains(tables, "workflow_run_reports") {
-			if err := reserveReportOrder(ctx, tx, mp.rec.Multiple); err != nil {
-				return err
-			}
-		}
 		if err := setConstraintsAside(ctx, tx); err != nil {
 			return err
 		}
@@ -1117,18 +1121,6 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		return nil
 	})
 	return err
-}
-
-func reserveReportOrder(ctx context.Context, tx pgx.Tx, multiple int) error {
-	if _, err := tx.Exec(ctx, `create table loadtest_copy.report_order as select coalesce(max(seq), 0) as span from workflow_run_reports`); err != nil {
-		return fmt.Errorf("measure the order of the run reports: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `select setval(s.seq, greatest(o.span * $1::integer, pg_sequence_last_value(s.seq)))
-		from loadtest_copy.report_order o cross join (select pg_get_serial_sequence('public.workflow_run_reports', 'seq')::regclass as seq) s
-		where o.span > 0`, multiple); err != nil {
-		return fmt.Errorf("reserve the order of the replicas' run reports: %w", err)
-	}
-	return nil
 }
 
 func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
@@ -1418,10 +1410,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "", false
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
-	case table == "workflow_run_reports" && c.Name == "seq":
-		return "t.seq + $1::integer * (select o.span from loadtest_copy.report_order o)", true
 	case c.Serial:
-		return "", false
+		return fmt.Sprintf("%s + $1::integer * (select n.span from loadtest_copy.number_spans n where n.table_name = %s and n.column_name = %s)",
+			col, store.QuoteLiteral(table), store.QuoteLiteral(c.Name)), true
 	case table == "issues" && c.Name == "number":
 		return col + " + $1 * lp.n_p", true
 	case table == "issues" && c.Name == "rank":
@@ -1551,7 +1542,7 @@ func (meta *copyTableMeta) replicaFrom() string {
 func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string, shift, rows string) string {
 	var cols, exprs []string
 	var overriding string
-	pkWritten := len(meta.PK) > 0
+	upsert := len(meta.PK) > 0
 	for _, c := range meta.Columns {
 		expr, ok := columnExpr(meta.Name, rule, c)
 		if ok && slices.Contains(deferred, c.Name) {
@@ -1559,7 +1550,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		}
 		if !ok {
 			if slices.Contains(meta.PK, c.Name) {
-				pkWritten = false
+				upsert = false
 			}
 			continue
 		}
@@ -1593,6 +1584,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		}
 		if c.Serial {
 			overriding = " overriding system value"
+			if meta.Name != "events" && slices.Contains(meta.PK, c.Name) {
+				upsert = false
+			}
 		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
@@ -1609,7 +1603,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		where += " and (" + rule.ReplicaWhere + ")"
 	}
 	stmt := fmt.Sprintf("insert into %s (%s)%s select %s %s where %s", quoteIdent(meta.Name), strings.Join(cols, ", "), overriding, strings.Join(exprs, ", "), from, where)
-	if !pkWritten {
+	if !upsert {
 		return stmt
 	}
 	var sets []string
@@ -1779,6 +1773,52 @@ func (mp *copyMultiplier) finishSeed(ctx context.Context) error {
 		}
 		mp.rec.OneSourceSeed = &seed
 		return mp.progress.mark(ctx, tx, copyStepCensus, "", 0, mp.rec)
+	})
+	return err
+}
+
+func (mp *copyMultiplier) reserveNumbers(ctx context.Context, tables []string) error {
+	_, err := mp.runStep(ctx, copyStepSpans, "", 0, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `create table loadtest_copy.number_spans (table_name text, column_name text, span bigint)`); err != nil {
+			return fmt.Errorf("make the table of the replicas' number spans: %w", err)
+		}
+		for _, table := range tables {
+			for _, c := range mp.meta[table].Columns {
+				if !c.Serial || table == "events" {
+					continue
+				}
+				var some, all bool
+				if err := tx.QueryRow(ctx, `select count(*) > 0, coalesce(bool_or(step = $3::text and replica = $4::integer), false)
+					from public.loadtest_copy_progress
+					where copy_id = $1 and split_part(table_name, '#', 1) = $2 and step in ($3::text, $3::text || ' shard')`,
+					mp.progress.copyID, table, copyStepReplicate, mp.rec.Multiple-1).Scan(&some, &all); err != nil {
+					return fmt.Errorf("read which replicas of %s are written: %w", table, err)
+				}
+				if all {
+					continue
+				}
+				if some {
+					return fmt.Errorf("the copy holds some of the replicas of %s, not all, and their rows are numbered in the order they were written: copy the dump again from its start", table)
+				}
+				var seq *string
+				if err := tx.QueryRow(ctx, `select pg_get_serial_sequence($1, $2)`, "public."+quoteIdent(table), c.Name).Scan(&seq); err != nil {
+					return fmt.Errorf("sequence of %s.%s: %w", table, c.Name, err)
+				}
+				if seq == nil {
+					return fmt.Errorf("%s.%s takes its numbers from a sequence that is not its own, so the copy cannot keep its replicas' numbers in their source's order", table, c.Name)
+				}
+				var span int64
+				if err := tx.QueryRow(ctx, fmt.Sprintf(`insert into loadtest_copy.number_spans select $1, $2, coalesce(max(%s), 0) from %s returning span`,
+					quoteIdent(c.Name), quoteIdent(table)), table, c.Name).Scan(&span); err != nil {
+					return fmt.Errorf("record the span of %s.%s: %w", table, c.Name, err)
+				}
+				if _, err := tx.Exec(ctx, `select setval($1::regclass, greatest($2::bigint, pg_sequence_last_value($1::regclass), 1))`,
+					*seq, span*int64(mp.rec.Multiple)); err != nil {
+					return fmt.Errorf("move the sequence of %s.%s above its replicas: %w", table, c.Name, err)
+				}
+			}
+		}
+		return nil
 	})
 	return err
 }
