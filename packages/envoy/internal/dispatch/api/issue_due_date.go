@@ -5,10 +5,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
-	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return nil, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" or null`)

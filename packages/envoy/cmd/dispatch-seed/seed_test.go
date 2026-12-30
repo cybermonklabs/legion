@@ -227,7 +227,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 

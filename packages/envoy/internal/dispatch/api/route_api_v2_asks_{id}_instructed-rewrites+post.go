@@ -4,13 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
-
-const rewriteInstructionsMax = 2_000
-
-type askRewriteInput struct {
-	Instructions string `json:"instructions"`
-}
 
 var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsOverBound, Code: apicode.RewriteInstructionsTooLong}
 
@@ -23,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and answers as it does: 202 at once with {ask_id, started, rewrite}. The body is optional: no body, {} and " +
 			"instructions of white space alone rewrite with none. A member the body does not declare is 400 INVALID_JSON " +
 			"naming it, and instructions of null 400 INVALID_JSON, before the ask is read. More than " +
-			routeDescriptionNumbers.Sprintf("%d", rewriteInstructionsMax) + " characters, counted as code points once the " +
+			routeDescriptionNumbers.Sprintf("%d", askroutes.MaxInstructions) + " characters, counted as code points once the " +
 			"white space at both ends is trimmed, is 400 REWRITE_INSTRUCTIONS_TOO_LONG before any run starts. A run's " +
 			"instructions are its rewrite's instructions in every ask read, and the reason of its applied rewrite's " +
 			"ask.edited; a run with instructions that a rule of what a rewrite keeps stopped has a reason that starts " +
@@ -39,8 +34,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"hooks that lists the model it names (DISPATCH_TEST_MODELS).",
 		Handler:  s.rewriteAskWithInstructions,
 		Resource: "instructed-rewrites", Kind: kindCollection,
-		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		Body:  requestBody{Kind: bodyJSON, Type: askRewriteInput{}, Optional: true},
+		Shape: routeShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
+		Body:  requestBody{Kind: bodyJSON, Type: askroutes.AskRewriteInput{}, Optional: true},
 		Scope: scopeProject, ProjectOf: projectPathAsk,
 		GoingExempt: goingWriteNoToolYet,
 		IDs:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},

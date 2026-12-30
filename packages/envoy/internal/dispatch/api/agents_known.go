@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -38,7 +39,7 @@ const knownSessionsStatement = `
 	   or exists (select 1 from comment_deliveries c
 	              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
+	   or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.session_id = asked.id)
 	order by asked.position`
 
 const knownSessionIDMax = text.MaxTargetBytes

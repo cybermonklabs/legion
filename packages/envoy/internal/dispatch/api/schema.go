@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type blockSchemaRead struct {
@@ -103,14 +104,14 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(ctx, texttrees.Wanted(r))
 	answer.LensKinds = readLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []lensKindRead {
+func readLensKinds(catalogue []refs.CatalogueKind, reader *texttrees.Reader) []lensKindRead {
 	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
 		read := &answer[index]
@@ -118,15 +119,15 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
-		reader.text(&read.WordsTree, read.Words)
+		reader.Text(&read.WordsTree, read.Words)
 		for at, source := range kind.Sources {
 			held := &read.Sources[at]
 			*held = lensKindSourceRead{
 				ID: source.ID, Ref: refs.StoreRef(graphstore.KindConstraint, source.ID),
 				Standard: source.Standard, Reference: source.Reference,
 			}
-			reader.text(&held.StandardTree, held.Standard)
-			reader.text(&held.ReferenceTree, held.Reference)
+			reader.Text(&held.StandardTree, held.Standard)
+			reader.Text(&held.ReferenceTree, held.Reference)
 		}
 	}
 	return answer

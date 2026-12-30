@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var routePostV1AsksIdResolve = declareRoute(routeDecl{
@@ -22,12 +24,12 @@ var routePostV1AsksIdResolve = declareRoute(routeDecl{
 		"409 ASK_RESOLVED to every caller. A refused close leaves the approval request open in the person's " +
 		"Inbox. The successor PUT /api/v2/asks/{id}/state accepts resolved or retracted and holds an approval " +
 		"request to the same author rule (403 NOT_AUTHOR).",
-	Handler:    (*server).resolveAsk,
+	Handler:    askRoute((*askroutes.Routes).Resolve),
 	Successor:  successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:   missingRowV1,
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: resolveAskInput{}},
+	Shape:      routeShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.ResolveAskInput{}},
 
 	DecisionBlockExempt: "a resolution's reason is a person's or a session's own wording on an ask that already reached a person",
 })

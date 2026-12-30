@@ -17,10 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,7 +74,7 @@ type projectV2 struct {
 	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
-const projectV2Query = `
+var projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
 		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
@@ -333,7 +336,7 @@ func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
 	return stored.Enabled &&
-		putChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, noSetterRecorded, "")
+		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
 type architectureSyncV2Input struct {
@@ -619,9 +622,9 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 		slices.Reverse(acts)
 	}
 	page := pageOf(acts, query.pageQuery)
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, page)
 }
 
@@ -674,7 +677,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := s.relatedChecksReportOf(r.Context(), &report, filter); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.deps.Store.Pool, &report, filter); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
