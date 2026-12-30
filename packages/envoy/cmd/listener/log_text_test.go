@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,13 +53,26 @@ func logTextUnreadableAs(eventID, topic, field string) []byte {
 		eventID, topic, logTextWords, logTextWords, field)
 }
 
+func requireNoLogText(t *testing.T, logs map[string]string) {
+	t.Helper()
+	for log, text := range logs {
+		for line := range strings.Lines(text) {
+			for _, mark := range []string{logTextWords, logTextNumber, logTextRune} {
+				if strings.Contains(line, mark) {
+					t.Errorf("the listener's %s holds %q of a message: %s", log, mark, line)
+				}
+			}
+		}
+	}
+}
+
 // The listener's whole log is its own logger at every level, the process's default logger, which
-// the bus client writes to, and its event lines. Each way the listener takes a message, hands it on,
-// keeps it or refuses it runs once with a marked message, and the frame, the answer or the line the
-// way ends with is awaited, or the message's settlement where the way ends with none of them. A
-// message carries three marks: a run of words in its summary and its payload, and, where it does not
-// decode, a number or one character that no line of the listener writes, which are what a JSON
-// decoder quotes of the text it refuses.
+// the bus client writes to, and its event lines. Marked messages take the listener's ways to
+// receive, hand on, keep and refuse one, and the test awaits the frame, the answer or the line that
+// each ends with, or the message's settlement where it ends with none of them. A message carries
+// three marks: a run of words in its summary and its payload, and, where it does not decode, a number
+// or one character that no line of the listener writes, which are what a JSON decoder quotes of the
+// text it refuses. A way with a line of its own needs a message of its own here.
 //
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
@@ -84,6 +97,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.deps.confirmed = newConfirmedRecord(t)
+	rig.relays.receiptWait = math.MaxInt64
 	rig.relays.setOwned(true)
 	cfg := *rig.deps.delivery
 	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
@@ -91,17 +105,6 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		return testwait.Until(t, fmt.Sprintf("%d lines %q with %v", n, line, where), func() ([]map[string]any, bool) {
 			found := linesIn(logs.String(), line, where)
 			return found, len(found) >= n
-		})
-	}
-
-	awaitAnswered := func() {
-		t.Helper()
-		testwait.Until(t, "the listener's durable to answer every message the stream holds", func() (string, bool) {
-			info, err := client.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(cfg.machineID))
-			if err != nil {
-				return err.Error(), false
-			}
-			return fmt.Sprintf("%d pending, %d unanswered", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
 		})
 	}
 
@@ -175,20 +178,15 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	storeBytes(followed, logTextUnreadable(followed, logTextRune))
 	storeBytes(followed, marshalListenerEnvelope(t, refused))
 	lane(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + held, Data: logTextUnreadableAs(misnumberedLane, contracts.RoleTopicPrefix+held, `"holder_epoch":`+logTextNumber)})
-	awaitAnswered()
 	for _, want := range []struct{ topic, event, reason string }{
 		{followed, misnumbered, "is no int64"},
 		{followed, "", "the JSON is malformed at byte"},
 		{followed, refused.EventID, "dedupe_key is required"},
 		{contracts.RoleTopicPrefix + held, misnumberedLane, "is no int64"},
 	} {
-		undecoded := linesIn(logs.String(), "listener decode failed", map[string]any{"topic": want.topic})
-		if !slices.ContainsFunc(undecoded, func(line map[string]any) bool {
-			event, _ := line["event_id"].(string)
-			reason, _ := line["error"].(string)
-			return event == want.event && strings.Contains(reason, want.reason)
-		}) {
-			t.Errorf("no line of a message that does not decode names the topic %s, the event %q and %q: %v", want.topic, want.event, want.reason, undecoded)
+		line := awaitLines("listener decode failed", map[string]any{"topic": want.topic, "event_id": want.event}, 1)[0]
+		if reason, _ := line["error"].(string); !strings.Contains(reason, want.reason) {
+			t.Errorf("the line of the message %q on %s that does not decode says %q, want %q", want.event, want.topic, reason, want.reason)
 		}
 	}
 
@@ -335,7 +333,27 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		}
 	}
 
-	repairs, repairTopic := &ciRepairs{logger: cfg.logger.Slog()}, contracts.GithubCIRepairSubject("acme", "widgets")
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the listener's durable to have acknowledged through %d", stream.State.LastSeq), func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(cfg.machineID))
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= stream.State.LastSeq
+	})
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
+}
+
+//nolint:paralleltest // logtest.SetDefault changes the process.
+func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
+	every := &slog.HandlerOptions{Level: slog.LevelDebug}
+	defaults, logs := &cmdtest.LockedBuffer{}, &cmdtest.LockedBuffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
+	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	repairs, repairTopic := &ciRepairs{logger: logger.Slog()}, contracts.GithubCIRepairSubject("acme", "widgets")
 	repair := func(payload string) []byte {
 		item := logTextMessage(repairTopic)
 		item.Payload = payload
@@ -363,7 +381,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		{read(contracts.GithubWorkflowRun, `"body":`+pastEveryFloat), eventline.AckGiveUp, "is no float64", contracts.GithubWorkflowRun, nil},
 		{read(contracts.GithubStatusKind, `"body":{"statuses":[`+pastEveryFloat+`]}`), eventline.AckGiveUp, "is no float64", contracts.GithubStatusKind, nil},
 		{read(contracts.GithubCheckRun, `"body":{"head_sha":"abc","id":{"text":"`+logTextWords+`"}}`), eventline.AckAck, "", contracts.GithubCheckRun, nil},
-		{read(contracts.GithubLaneStartCoverKind, `"head_sha":"`+commit+`","body":{}`), eventline.AckAck, "", contracts.GithubLaneStartCoverKind, commit},
+		{read(contracts.GithubLaneStartCoverKind, `"head_sha":"`+commit+`","object_name":"`+logTextWords+`","body":{}`), eventline.AckAck, "", contracts.GithubLaneStartCoverKind, commit},
 		{read(contracts.GithubStatusKind, `"head_sha":"`+logTextWords+`"`), eventline.AckAck, "", contracts.GithubStatusKind, nil},
 		{read(logTextWords, `"body":{}`), eventline.AckAck, "", "unknown", nil},
 	} {
@@ -388,15 +406,5 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	if !strings.Contains(defaults.String(), "github ci check run skipped") {
 		t.Fatalf("UNKNOWN: no line says that a check run without a usable id was left out: %s", defaults.String())
 	}
-
-	awaitAnswered()
-	for log, text := range map[string]string{"own logger": logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())} {
-		for line := range strings.Lines(text) {
-			for _, mark := range []string{logTextWords, logTextNumber, logTextRune} {
-				if strings.Contains(line, mark) {
-					t.Errorf("the listener's %s holds %q of a message: %s", log, mark, line)
-				}
-			}
-		}
-	}
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String()})
 }

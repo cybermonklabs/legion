@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,6 +35,12 @@ func DispatchCIFilterSubjects() []string {
 		filters = append(filters, prefix+event+".>")
 	}
 	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
+}
+
+// CILaneKind reports whether an answer on the CI lane can be of this kind: a CI event that Dispatch
+// reads, or the cover of a lane start.
+func CILaneKind(kind string) bool {
+	return kind == GithubLaneStartCoverKind || slices.Contains(dispatchCIEvents, kind)
 }
 
 const CIRepairSource = "dispatch-repair"

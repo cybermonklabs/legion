@@ -309,14 +309,13 @@ func (a ciAnswer) attributes() []any {
 		return attributes
 	}
 	kind := a.Kind
-	switch kind {
-	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowRun, contracts.GithubWorkflowJob,
-		contracts.GithubLaneStartCoverKind:
-	default:
+	if !contracts.CILaneKind(kind) {
 		kind = "unknown"
 	}
-	attributes = append(attributes, "kind", kind, "repo", a.Repo, "object_id", a.ObjectID, "object_name", a.ObjectName,
-		"reason", a.Reason, "status", a.Status, "attempt", a.Attempt)
+	attributes = append(attributes, "kind", kind, "repo", a.Repo, "object_id", a.ObjectID, "reason", a.Reason, "status", a.Status, "attempt", a.Attempt)
+	if namedByItsHead := kind == contracts.GithubLaneStartCoverKind; !namedByItsHead {
+		attributes = append(attributes, "object_name", a.ObjectName)
+	}
 	if contracts.ValidCommitID(a.HeadSHA) {
 		attributes = append(attributes, "head_sha", a.HeadSHA)
 	}

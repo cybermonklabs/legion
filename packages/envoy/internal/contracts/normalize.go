@@ -906,13 +906,10 @@ func nestedNumberString(body map[string]any, keys ...string) string {
 	if v == nil {
 		return ""
 	}
-	text := fmt.Sprintf("%v", v)
 	if f, ok := v.(float64); ok {
-		if !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
-			return strconv.FormatFloat(f, 'f', -1, 64)
-		}
-		return text
+		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
+	text := fmt.Sprintf("%v", v)
 	if digits := strings.TrimPrefix(text, "-"); digits == "" || strings.Trim(digits, "0123456789") != "" {
 		return notANumber
 	}
