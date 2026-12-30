@@ -562,7 +562,7 @@ func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	}
 	storeForAll := func(i int) uint64 {
 		project := fmt.Sprintf("P%c%c", 'A'+i/26, 'A'+i%26)
-		return rig.storeRaw(t, topic, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), topic, ""))
+		return rig.storeRaw(t, topic, dispatchComment(t, project, "a comment", topic, ""))
 	}
 	var last uint64
 	for i := range messages {

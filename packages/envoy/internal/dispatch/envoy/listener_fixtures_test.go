@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -31,6 +33,9 @@ type listenerFrames struct {
 	Events           map[string]string          `json:"events"`
 	QueuedMessage    queuedMessage              `json:"queued_message"`
 	Requests         map[string]listenerRequest `json:"requests"`
+	Actors           map[string]string          `json:"actors"`
+	PayloadTypes     map[string]string          `json:"payload_types"`
+	Payloads         map[string]string          `json:"payloads"`
 }
 
 type listenerRequest struct {
@@ -107,7 +112,7 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 		if err := call(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		requests[name] = <-made
+		requests[name] = testwait.Receive(t, "the listener to receive the client's request for "+name, made)
 	}
 	return requests
 }
@@ -123,19 +128,21 @@ type queuedMessage struct {
 }
 
 const (
-	frameSession   = "ses_v"
-	framePrivRole  = "legion-priv-priv-1-tester"
-	frameMessage   = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
-	frameParent    = "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b"
-	frameBroadcast = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"
-	frameComment   = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-	frameDocument  = "6c1f3a52-0000-4000-8000-000000000001"
-	withheldMark   = "WITHHELD-PAYLOAD-MARK"
+	frameSession    = "ses_v"
+	framePrivRole   = "legion-priv-priv-1-tester"
+	frameMessage    = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	frameParent     = "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b"
+	frameBroadcast  = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"
+	frameComment    = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+	frameDocument   = "6c1f3a52-0000-4000-8000-000000000001"
+	frameDefinition = "3b8e5f2a-7c41-4d9e-a2b6-5e8f1c0d7a93"
+	withheldMark    = "WITHHELD-PAYLOAD-MARK"
 )
 
 var (
-	framePerson  = model.Actor{Kind: "user", ID: "alice"}
-	frameCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
+	framePerson   = model.Actor{Kind: "user", ID: "alice"}
+	frameReviewer = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
+	frameCreated  = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
 )
 
 func frameJSON(t *testing.T, v any) string {
@@ -229,9 +236,6 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	for _, p := range []string{"PUB", "PRIV"} {
 		issue := p + "-1"
 		ownComment := frameIssueEvent(p, "comment.created", frameCommentPayload(issue, p+"'s comment"))
-		reply := frameCommentPayload(issue, "a reply")
-		root := frameComment
-		reply.ReplyTo = &root
 		documentMention := frameAPIEvent("", "comment.created", frameCommentPayload("", "@ses_v please look"))
 		artifact := frameDocument
 		documentMention.ArtifactID, documentMention.Project = &artifact, p
@@ -242,9 +246,6 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 				frameIssueEvent(p, "issue.updated", map[string]any{"status": "in_progress"}), own, "", ""),
 			"primary document author: " + p + "'s document's comment": routedFrame(t,
 				frameDocumentEvent(p, "comment.created", frameCommentPayload("", "a note")), own, "", ""),
-			"author route: a reply in " + p + "'s thread": routedFrame(t, frameIssueEvent(p, "comment.created", reply), own, "", ""),
-			"follower: " + p + "'s ask answered": routedFrame(t,
-				frameIssueEvent(p, "ask.answered", map[string]any{"id": "ask-1", "answer": "yes"}), own, "", ""),
 			"previous claimant: " + p + "'s issue claimed by another": routedFrame(t, frameIssueEvent(p, "issue.claimed",
 				map[string]any{"previous_claim": map[string]any{"kind": "session", "id": frameSession}}), own, "", ""),
 			"mention, the outbox's copy: " + p + "'s comment": routedFrame(t, ownComment, own, mentionKey, ""),
@@ -351,15 +352,6 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 			Text: "- PRIV-2 moved from `triage` to `done` (`include_children`)", Quote: new("triage"),
 		},
 	}}), alpha("comment.created"), "", "")
-	const reopenedBody = "Dispatch reopened this issue because PRIV-2 is open."
-	reopened := frameIssueEvent("ALPHA", "comment.created", map[string]any{"id": frameComment, "author": statusActor, "body": reopenedBody})
-	reopened.Actor = statusActor
-	var summarized contracts.Envelope
-	if err := json.Unmarshal([]byte(routedFrame(t, reopened, alpha("comment.created"), "", "")), &summarized); err != nil {
-		t.Fatal(err)
-	}
-	summarized.PayloadSummary = contracts.DispatchPayloadSummary("ALPHA-1", reopened.Type, reopenedBody)
-	frames["the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary"] = frameJSON(t, summarized)
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -418,6 +410,107 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		"a comment mention on another project's document":                                   documentMention("PUB"),
 	} {
 		frames[name] = frame
+	}
+	maps.Copy(frames, directPostFrames(t))
+	maps.Copy(frames, privateActorFrames(t))
+	maps.Copy(frames, projectFrames(t))
+	return frames
+}
+
+func privateActorFrames(t *testing.T) map[string]string {
+	t.Helper()
+	const daemon = "legion-daemon:PRIV"
+	taken := frameIssueEvent("ALPHA", "workflow.task.changed", map[string]string{"task": "default/work"})
+	taken.Actor = model.Actor{Kind: "session", ID: daemon, Project: new("PRIV"), Proven: true,
+		Act: &model.ActorAct{Session: daemon, SessionProven: true}}
+	frames := map[string]string{
+		"workflow.task.changed on ALPHA-1, by PRIV's daemon": routedFrame(t, taken,
+			contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", taken.Type), "", ""),
+	}
+	for _, kind := range []string{"workflow.task.changed", "plan.recorded"} {
+		event := frameIssueEvent("PUB", kind, map[string]string{"issue": "PUB-1", "work": "completed"})
+		event.Actor = model.Actor{Kind: "session", ID: daemon, Proven: true}
+		frames[kind+" on PUB-1, by PRIV's daemon"] = routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")
+	}
+	writer := model.Actor{Kind: "session", ID: "session-private-document-writer", Project: new("PRIV"), Proven: true}
+	sourceAuthor := model.Actor{Kind: "session", ID: "session-source-document-writer", Project: new("PUB"), Proven: true}
+	artifact := model.Artifact{
+		ID: frameDocument, IssueKey: new("PUB-1"), Project: "PUB", RefKey: "PUB-1/plan-md",
+		Slug: "plan-md", Name: "plan.md", Kind: "doc", Role: model.ArtifactRolePlan,
+		CreatedBy: writer, CreatedAt: frameCreated,
+		Versions: []model.Version{{Number: 1, Authors: []model.Actor{writer}, CreatedAt: frameCreated}},
+	}
+	revision := model.Version{
+		Number: 2, Named: true, Summary: new("Revised the plan."),
+		Authors: []model.Actor{writer, sourceAuthor}, CreatedAt: frameCreated,
+	}
+	for kind, payload := range map[string]map[string]any{
+		"artifact.created": {"artifact": artifact},
+		"artifact.renamed": {"artifact": artifact, "previous_name": "old-plan.md"},
+		"artifact.removed": {"artifact": artifact},
+		"artifact.version": {"artifact_id": artifact.ID, "name": artifact.Name, "version": revision},
+	} {
+		event := frameIssueEvent("PUB", kind, payload)
+		event.Actor = writer
+		frames[kind+" on PUB-1, by a session of PRIV"] = routedFrame(t, event, contracts.DispatchIssueSubject("PUB", "PUB-1", kind), "", "")
+	}
+	return frames
+}
+
+// directPostFrames are the frames of a post to one session, which a later release of Dispatch writes
+// as a comment on no issue and no document. No type here has its direct_session_id, so the payload is
+// written out, with this build's types for the event, the mention and the attempts.
+func directPostFrames(t *testing.T) map[string]string {
+	t.Helper()
+	target, session := "session:"+frameSession, frameSession
+	key := contracts.AgentSendDedupeKey(frameSession, model.CommentMentionIdempotencyKey(frameComment, target, "steer", 1))
+	attempt := func(number int, mode, state string) model.CommentDelivery {
+		return model.CommentDelivery{CommentID: frameComment, Target: target, Attempt: number, Delivery: mode, SessionID: &session, State: state}
+	}
+	type change func(event *model.Event, payload, delivery map[string]any)
+	sideQuestion := func(id, body string, attempts ...model.CommentDelivery) change {
+		return func(event *model.Event, payload, delivery map[string]any) {
+			event.Actor, event.Notify = frameReviewer, false
+			payload["id"], payload["thread_root_id"], delivery["comment_id"] = id, id, id
+			payload["author"], payload["body"] = frameReviewer, body
+			payload["mentions"] = []model.Mention{{Target: target, Delivery: "btw", SessionID: &session}}
+			payload["deliveries"] = append([]model.CommentDelivery{}, attempts...)
+			delivery["mode"] = "btw"
+		}
+	}
+	frames := map[string]string{}
+	for name, edit := range map[string]change{
+		"the post that starts the session's conversation": func(*model.Event, map[string]any, map[string]any) {},
+		"a reply in the conversation": func(_ *model.Event, payload, _ map[string]any) {
+			payload["reply_to"], payload["answers"], payload["thread_root_id"] = frameParent, frameParent, frameParent
+		},
+		"a broadcast's copy to the session": func(_ *model.Event, payload, _ map[string]any) {
+			payload["broadcast_id"] = frameBroadcast
+		},
+		"an Ask Rewrite side question": sideQuestion(frameComment, "Which word reads plainer here?", attempt(1, "btw", "sent")),
+		"a Define side question, which records no attempt": func(event *model.Event, payload, delivery map[string]any) {
+			sideQuestion(frameDefinition, "What does lease mean here?")(event, payload, delivery)
+			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
+		},
+		"the attempt of a carried direct message": func(event *model.Event, payload, delivery map[string]any) {
+			event.ID, event.Seq, event.Notify = 0, 0, false
+			payload["deliveries"] = []model.CommentDelivery{attempt(1, "steer", "failed"), attempt(2, "steer", "pending")}
+			delivery["attempt"] = 2
+		},
+	} {
+		payload := map[string]any{
+			"id": frameComment, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": frameSession,
+			"broadcast_id": nil, "author": framePerson, "body": "Look at the build.", "body_truncated": false,
+			"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": frameComment, "created_at": frameCreated,
+			"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+			"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &session}},
+			"deliveries":  []model.CommentDelivery{attempt(1, "steer", "sent")},
+			"reply_block": nil,
+		}
+		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
+		event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: framePerson, Notify: true, CreatedAt: frameCreated, Payload: payload}
+		edit(&event, payload, delivery)
+		frames["a direct post: "+name] = sentFrame(t, event, delivery, key, "")
 	}
 	return frames
 }
@@ -498,6 +591,7 @@ func queuedCopyMessage() queuedMessage {
 
 func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	t.Parallel()
+	types, payloads := listenerPayloads(t)
 	holdListenerFixture(t, listenerFramesFixture, listenerFrames{
 		EventKeys:        jsonKeysOf(reflect.TypeFor[model.Event]()),
 		MessageEventKeys: jsonKeysOf(reflect.TypeFor[model.MessageEventPayload]()),
@@ -505,6 +599,9 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 		Events:           listenerEvents(t),
 		QueuedMessage:    queuedCopyMessage(),
 		Requests:         clientRequests(t),
+		Actors:           listenerActors(t),
+		PayloadTypes:     types,
+		Payloads:         payloads,
 	})
 }
 
