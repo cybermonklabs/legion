@@ -128,7 +128,7 @@ Review the exact tested joined head.
 	requireAttestationResult(t, waiting, "a", firstA)
 	requireAttestationResult(t, waiting, "b", firstB)
 	requireAttestationGateHeld(t, waiting)
-	recordAttestationCheck(r, oldHead, "fail")
+	oldFail := recordAttestationCheck(r, oldHead, "fail")
 	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
 	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
@@ -168,10 +168,8 @@ Review the exact tested joined head.
 			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
 	})
 
-	// Keep genuine passing evidence for the old tree. It must not satisfy the
-	// corrected tree's report, even when both belong to the same pull request.
 	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
 	corrected := mergeAttestationInput(r, joinedBranch, branchA)
 	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
@@ -195,7 +193,7 @@ Review the exact tested joined head.
 	requireAttestationResult(t, view, "a", fixReceipt)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationGateHeld(t, view)
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
 	_, err = fresh.send(t, client, stale)
@@ -208,6 +206,10 @@ Review the exact tested joined head.
 
 	result := report.Facts{Summary: "Both inputs pass on the repaired join.", Commit: corrected, Verdict: "pass", Body: "{}"}
 	if control == "old-test-pass" {
+		r.person(http.MethodPost, "/api/v1/results/"+oldFail+"/retract", map[string]string{
+			"reason": "Treat the old joined head as passing for the old-test-pass control.",
+		}, http.StatusCreated, nil)
+		awaitAttestationCheck(r, client, oldHead, "yes", "")
 		plantOldAttestationHead(r, provider, fresh, corrected, oldHead)
 		result.Summary, result.Commit = "Credit the old tester pass.", oldHead
 	}
@@ -618,13 +620,22 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	}
 }
 
-func recordAttestationCheck(r *tasksRig, head, verdict string) {
+func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 	r.t.Helper()
+	var recorded struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",
-	}, http.StatusCreated, nil)
+	}, http.StatusCreated, &recorded)
+	if recorded.Result.ID == "" {
+		r.t.Fatalf("Dispatch recorded the %s result at %s without its id", verdict, head)
+	}
+	return recorded.Result.ID
 }
 
 func awaitAttestationCheck(r *tasksRig, client *dispatch.HTTPClient, head, state, reason string) dispatch.WorkflowCheckSet {
