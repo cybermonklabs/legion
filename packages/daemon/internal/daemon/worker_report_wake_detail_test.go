@@ -69,12 +69,12 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 			t.Logf("a worker report: %s", report)
 		}
 	})
-	requireTasked := func(issue idleRigIssue, marker string) {
+	requireTasked := func(issue idleRigIssue, words string) {
 		t.Helper()
 		if !testwait.Holds(time.Minute, idleRigPoll, func() bool {
-			return slices.ContainsFunc(rig.newPrompts(issue), func(prompt idleRigMessage) bool { return strings.Contains(prompt.Text, marker) })
+			return slices.ContainsFunc(rig.newPrompts(issue), func(prompt idleRigMessage) bool { return strings.Contains(prompt.Text, words) })
 		}) {
-			t.Errorf("no task of %s holds %q within a minute of its wake", issue.name, marker)
+			t.Errorf("no task of %s holds %q within a minute of its wake", issue.name, words)
 		}
 	}
 
@@ -88,16 +88,17 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 	}
 	publishEnvelopeOn(t, rig.js, topic, "dispatch", "dispatch-9001", string(comment))
 	rig.awaitResumed(byDocument, 2)
-	requireTasked(byDocument, slugMarker)
+	requireTasked(byDocument, topic)
 
 	group := func(names ...string) map[string]any {
-		return map[string]any{"names": append([]string{}, names...), "truncated": false}
+		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	settlement, err := json.Marshal(map[string]any{
 		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(idleRigPullNumber(byCheck.key)), "sha": idleRigHead(byCheck.key),
 		"check_runs": []map[string]any{{"name": checkMarker, "id": 1}}, "generation": 1,
 		"snapshot": byCheck.key + "-settled", "settled_at": time.Now().UnixMilli(),
 		"failed": group(checkMarker), "passed": group(), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
+		"failing_checks": []string{checkMarker},
 	})
 	if err != nil {
 		t.Fatalf("encode the settlement: %v", err)
@@ -105,7 +106,7 @@ func TestNoWorkerReportHoldsTheDetailOfAWake(t *testing.T) {
 	rig.publish(fmt.Sprintf("notifications.github.%s.pr.%d.checks", strings.ReplaceAll(liveRepo, "/", "."), idleRigPullNumber(byCheck.key)),
 		"github", "checks-"+byCheck.key, string(settlement))
 	rig.awaitResumed(byCheck, 2)
-	requireTasked(byCheck, checkMarker)
+	requireTasked(byCheck, idleRigHead(byCheck.key)[:12]+" failed "+checkMarker)
 
 	wakes := []struct{ kind, marker string }{{"wake followed_topic", slugMarker}, {"wake checks", checkMarker}}
 	var reports []string
