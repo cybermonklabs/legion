@@ -1838,3 +1838,64 @@ func TestTheReadingWritesThePointBound(t *testing.T) {
 		}
 	}
 }
+
+func paidByRateReadings(t *testing.T, repositories, passes int) int {
+	t.Helper()
+	start := time.Now()
+	fake, _ := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, tokenLife: time.Minute})
+	github := &githubtest.ETags{Next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/installation/repositories" {
+			fake.serve(w, r)
+			return
+		}
+		w.Header().Set("Link", `<`+r.URL.Path+`?per_page=1&page=2>; rel="next"`)
+		_, _ = fmt.Fprintf(w, `{"total_count":%d,"repositories":[{"full_name":"acme/widgets"}]}`, repositories)
+	})}
+	base := githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
+	var written logtest.Buffer
+	if lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: passes}); len(installationsOf(lines)) != passes {
+		t.Fatalf("%d passes read installation 101 %d times: %s", passes, len(installationsOf(lines)), written.String())
+	}
+	paid, tokens := 0, map[string]bool{}
+	for _, request := range github.Take() {
+		if strings.HasPrefix(request.Authorization, "Bearer eyJ") || request.Path == "/rate_limit" {
+			continue
+		}
+		tokens[request.Authorization] = true
+		if request.Paid() {
+			paid++
+		}
+	}
+	if len(tokens) != passes {
+		t.Fatalf("%d passes used %d installation tokens, want a new one for each", passes, len(tokens))
+	}
+	return paid
+}
+
+func TestARateReadingsCallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	const repositories, laterPasses = 40, 2
+	line := func(t *testing.T, rest int) {
+		printed, err := json.Marshal(map[string]any{"caller": rateReadingCaller, "unit": "pass", "open": 0, "rest": rest, "graphql": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s", printed)
+	}
+	start, tenTimes := paidByRateReadings(t, repositories, 1), paidByRateReadings(t, 10*repositories, 1)
+	t.Run("a start", func(t *testing.T) {
+		line(t, start)
+		if start != 2 || tenTimes != start {
+			t.Errorf("the first reading of a process paid %d requests with %d repositories and %d with ten times as many, want 2 each", start, repositories, tenTimes)
+		}
+	})
+	t.Run("a pass", func(t *testing.T) {
+		later := paidByRateReadings(t, repositories, 1+laterPasses) - start
+		more := paidByRateReadings(t, 10*repositories, 1+laterPasses) - tenTimes
+		line(t, later/laterPasses)
+		if later != 0 || more != 0 {
+			t.Errorf("%d readings with new tokens after the first paid %d requests with %d repositories and %d with ten times as many, want none", laterPasses, later, repositories, more)
+		}
+	})
+}

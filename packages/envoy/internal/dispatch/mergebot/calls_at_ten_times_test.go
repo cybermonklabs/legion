@@ -165,3 +165,48 @@ func TestTheMergeBotsFirstSweepCallsAtTenTimes(t *testing.T) {
 		})
 	}
 }
+
+func logBotCalls(t *testing.T, rest int) {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{"caller": mergebot.GitHubCaller, "unit": "event", "open": 0, "rest": rest, "graphql": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s", line)
+}
+
+func TestAHeadsOwnCICallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	const heads = 30
+	w := newOwnCIPaidWorld(t)
+	for number := 1; number <= heads; number++ {
+		id, head := int64(1000+number), ownCIHeadOf(number)
+		w.finished(ownCIRunEnded(id, 1, head, "success", time.Hour), ciJobs(1, head, "success", id+7, passedSteps...))
+	}
+	for process, want := range []int{2 * heads, 0} {
+		reads := w.startProcess(t)
+		for number := 1; number <= heads; number++ {
+			if got := reads.OwnCI(t.Context(), ownCIRepo, number, ownCIHeadOf(number), "main"); got.State != mergebot.OwnCIPassed {
+				t.Errorf("process %d reads #%d's own ci as %+v, want passed", process+1, number, got)
+			}
+		}
+		_, lists := w.take("runs")
+		_, jobs := w.take("jobs")
+		if lists+jobs != want {
+			t.Errorf("process %d paid %d run lists and %d job lists for %d heads, want %d together", process+1, lists, jobs, heads, want)
+		}
+		if process == 0 {
+			logBotCalls(t, (lists+jobs)/heads)
+		}
+	}
+}
+
+func TestACheckBeforeAStagingCallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	const callsAMember = 3
+	r := newStagingCheckRig(t)
+	r.pend(t, "an input that the window has not decided on")
+	r.wantStep(t, "the first refused start", callsAMember*len(r.group.Members))
+	r.wantStep(t, "a later refused start", 0)
+	logBotCalls(t, callsAMember)
+}

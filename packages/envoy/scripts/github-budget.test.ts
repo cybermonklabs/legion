@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -27,6 +28,7 @@ type Measured = {
   unit: "event" | "pass";
   rest: readonly [number, number];
   graphql: readonly [number, number];
+  open?: 0;
 };
 
 const COMPLETE_READ = "TestTheWindowsCompleteReadCallsAtTenTimes";
@@ -70,8 +72,8 @@ const MEASURED: readonly Measured[] = [
   {
     test: "TestTheDeliveryReconcileCallsAtTenTimes",
     caller: "delivery_reconcile",
-    unit: "pass",
-    rest: [5, 50],
+    unit: "event",
+    rest: [1, 1],
     graphql: [0, 0],
   },
   {
@@ -99,20 +101,21 @@ const MEASURED: readonly Measured[] = [
 
 function linesLog(measured: readonly Measured[] = MEASURED, open = 1707): string {
   const tests = [...new Set(measured.map(({ test }) => test))];
+  const printed = (line: Measured, size: 0 | 1) =>
+    `    calls_at_ten_times_test.go:9: ${JSON.stringify({ caller: line.caller, unit: line.unit, open: line.open ?? (size === 0 ? open : 10 * open), rest: line.rest[size], graphql: line.graphql[size] })}`;
   return tests
-    .flatMap((test) => [
-      `=== RUN   ${test}`,
-      ...[0, 1].flatMap((size) => [
-        `=== NAME  ${test}/${size === 0 ? open : 10 * open}_open`,
-        ...measured
-          .filter((line) => line.test === test)
-          .map(
-            (line) =>
-              `    calls_at_ten_times_test.go:9: ${JSON.stringify({ caller: line.caller, unit: line.unit, open: size === 0 ? open : 10 * open, rest: line.rest[size], graphql: line.graphql[size] })}`
-          ),
-      ]),
-      `--- PASS: ${test.split("/")[0]} (0.10s)`,
-    ])
+    .flatMap((test) => {
+      const lines = measured.filter((line) => line.test === test);
+      return [
+        `=== RUN   ${test}`,
+        ...lines.filter((line) => line.open === 0).map((line) => printed(line, 0)),
+        ...([0, 1] as const).flatMap((size) => [
+          `=== NAME  ${test}/${size === 0 ? open : 10 * open}_open`,
+          ...lines.filter((line) => line.open !== 0).map((line) => printed(line, size)),
+        ]),
+        `--- PASS: ${test.split("/")[0]} (0.10s)`,
+      ];
+    })
     .join("\n");
 }
 
@@ -168,7 +171,7 @@ const EVENTS = {
   window_passes: counted(10),
   readiness_sweeps: counted(11),
   parent_passes: counted(12),
-  delivery_passes: counted(12),
+  reconcile_heads: counted(60),
 };
 
 function inputs() {
@@ -229,6 +232,8 @@ function inputs() {
         },
       },
       measured: {} as Record<string, unknown>,
+      changed: {} as Record<string, unknown>,
+      by_hand: {} as Record<string, unknown>,
     },
     prices: Object.fromEntries(
       ["merge_state", "merge_window", "merge_window_list", "merge_bot"].map((caller) => [
@@ -279,11 +284,14 @@ function written(given: Inputs, into = directory()): { args: string[]; ratio: st
   return { args, ratio: join(into, "ratio.json") };
 }
 
-async function table(change: (given: Inputs) => void = () => {}): Promise<Run & { ratio: string }> {
+async function table(
+  change: (given: Inputs) => void = () => {},
+  more: string[] = []
+): Promise<Run & { ratio: string }> {
   const given = inputs();
   change(given);
   const { args, ratio } = written(given);
-  return { ...(await run(["table", ...args, "--take-ratio", ratio])), ratio };
+  return { ...(await run(["table", ...args, "--take-ratio", ratio, ...more])), ratio };
 }
 
 function row(stdout: string, installation: string, budget: string, name: string): string[] {
@@ -325,9 +333,10 @@ describe("the table", () => {
   test("takes a timed row's passes once and an event's ten times", async () => {
     const { stdout } = await table((given) => {
       given.hour.installations.A.rest.requests.delivery_reconcile = 60;
+      given.events.installations.A.rest.events.reconcile_heads = counted(70);
       given.events.installations.A.rest.events.parent_passes = counted(12, { most: 24 });
     });
-    expect(row(stdout, "A", "REST", "delivery_reconcile").slice(2, 4)).toEqual(["60", "600"]);
+    expect(row(stdout, "A", "REST", "delivery_reconcile").slice(2, 4)).toEqual(["70", "700"]);
     expect(row(stdout, "A", "REST", "parent_pull_requests").slice(2, 4)).toEqual(["24", "480"]);
     expect(
       row(
@@ -340,17 +349,15 @@ describe("the table", () => {
   });
 
   test("counts a row that reads every repository at their open pull requests together", async () => {
-    const everyRepository = ["delivery_reconcile", "parent_pull_requests"];
     const { stdout } = await table((given) => {
       given.events.installations.A.rest.open_in_all = 2800;
-      const larger = MEASURED.filter(({ caller }) => everyRepository.includes(caller));
+      const larger = MEASURED.filter(({ caller }) => caller === "parent_pull_requests");
       given.lines += `\n${linesLog(
         larger.map((line) => ({ ...line, rest: [7, 70] })),
         2824
       )}`;
     });
-    for (const name of everyRepository)
-      expect(row(stdout, "A", "REST", name).slice(2, 4)).toEqual(["84", "840"]);
+    expect(row(stdout, "A", "REST", "parent_pull_requests").slice(2, 4)).toEqual(["84", "840"]);
     expect(row(stdout, "A", "GraphQL", "merge_window_list")[2]).toBe("180");
     expect(stdout).toContain("1,600 open pull requests in the largest repository and 2,800 in all");
   });
@@ -687,6 +694,109 @@ describe("the ratio", () => {
   });
 });
 
+describe("a caller that a cut changed", () => {
+  const IMPORT = "TestAnImportsCallsAtTenTimes";
+  const per = (name: string, rest: number): Measured => ({
+    test: `${IMPORT}/${name}`,
+    caller: "architecture_import",
+    unit: "event",
+    rest: [rest, rest],
+    graphql: [0, 0],
+    open: 0,
+  });
+
+  function history() {
+    const repo = directory();
+    const git = (...args: string[]) => {
+      const done = spawnSync(
+        "git",
+        ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@example.com", ...args],
+        { encoding: "utf8" }
+      );
+      if (done.status !== 0) throw new Error(done.stderr);
+      return done.stdout.trim();
+    };
+    git("init", "--quiet");
+    git("commit", "--quiet", "--allow-empty", "-m", "the cut");
+    const cut = git("rev-parse", "HEAD");
+    git("commit", "--quiet", "--allow-empty", "-m", "the head");
+    const elsewhere = git("commit-tree", `${cut}^{tree}`, "-m", "another history");
+    return { cut, elsewhere, options: ["--head", git("rev-parse", "HEAD"), "--repo", repo] };
+  }
+
+  function cutImport(given: Inputs, commit: string) {
+    const { rest } = given.events.installations.A;
+    given.hour.installations.A.rest.requests.architecture_import = 285;
+    given.events.changed = { architecture_import: { rest: { commit, why: "free lists" } } };
+    rest.counts.architecture_import = counted(3);
+    rest.events.pushes_without_a_changed_note = counted(20);
+    rest.events.pushes_with_changed_notes = counted(3);
+    rest.events.changed_notes = counted(71);
+    given.lines = linesLog([
+      ...MEASURED,
+      per("a_push_that_changes_no_note", 0),
+      per("the_lists_of_a_push_that_changes_notes", 2),
+      per("a_changed_note", 1),
+    ]);
+  }
+
+  test("takes the calls of its tests at the hour's events, beside production's count", async () => {
+    const { cut, options } = history();
+    const { stdout, stderr } = await table((given) => cutImport(given, cut), options);
+    expect(stderr).toBe("");
+    const rows = (name: string) =>
+      row(stdout, "A", "REST", `architecture_push (${IMPORT}/${name})`).slice(2, 4);
+    expect(rows("a_push_that_changes_no_note")).toEqual(["0", "0"]);
+    expect(rows("the_lists_of_a_push_that_changes_notes")).toEqual(["6", "60"]);
+    expect(rows("a_changed_note")).toEqual(["71", "710"]);
+    expect(row(stdout, "A", "REST", "architecture_import").slice(2, 4)).toEqual(["3", "30"]);
+    expect(stdout).toContain(`| architecture_import | ${cut} | 285 | 80 | free lists |`);
+  });
+
+  test("fails without a line, an own count or a bound for each row", async () => {
+    const { cut, options } = history();
+    const uncounted = await table((given) => {
+      cutImport(given, cut);
+      delete given.events.installations.A.rest.counts.architecture_import;
+    }, options);
+    expect(uncounted.code).toBe(2);
+    expect(uncounted.stderr).toContain("its row architecture_import has no line of a test");
+    const unmeasured = await table((given) => {
+      cutImport(given, cut);
+      given.lines = linesLog();
+    }, options);
+    expect(unmeasured.code).toBe(2);
+    expect(unmeasured.stderr).toContain(IMPORT);
+    const bare = await table((given) => {
+      given.events.changed = { proxy: { rest: { commit: cut, why: "stored answers" } } };
+    }, options);
+    expect(bare.code).toBe(2);
+    expect(bare.stderr).toContain("proxy");
+  });
+
+  test("fails for a commit that is not in the head's history", async () => {
+    const { cut, elsewhere, options } = history();
+    const strange = await table((given) => cutImport(given, elsewhere), options);
+    expect(strange.code).toBe(2);
+    expect(strange.stderr).toContain(elsewhere);
+    const headless = await table((given) => cutImport(given, cut));
+    expect(headless.code).toBe(2);
+    expect(headless.stderr).toContain("--head");
+  });
+
+  test("prints a count by hand beside its row and leaves it out of the total", async () => {
+    const plain = await table();
+    const { stdout } = await table((given) => {
+      given.events.by_hand = { merge_window_list: { graphql: { count: 560, source: "cut 3" } } };
+    });
+    expect(row(stdout, "A", "GraphQL", "merge_window_list").at(-1)).toContain(
+      "by hand 560, not in the total: cut 3"
+    );
+    const totals = (said: string) => said.split("\n").filter((line) => line.startsWith("Total"));
+    expect(totals(stdout)).toEqual(totals(plain.stdout));
+  });
+});
+
 describe("the hour", () => {
   let server: ReturnType<typeof Bun.serve> | undefined;
   afterEach(async () => {
@@ -694,53 +804,65 @@ describe("the hour", () => {
     server = undefined;
   });
 
-  type Series = {
-    installation: string;
-    resource: string;
-    caller: string;
-    at: Record<number, number>;
-  };
   const from = Date.parse("2026-01-05T00:00:00Z") / 1000;
+  const HOUR = 3600;
 
-  function prometheus(hours: Series[], minutes: Series[] = []) {
-    const asked: { path: string; authorization: string | null; query: string }[] = [];
-    server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: async (request) => {
-        const form = new URLSearchParams(await request.text());
-        const query = form.get("query") ?? "";
-        asked.push({
-          path: new URL(request.url).pathname,
-          authorization: request.headers.get("authorization"),
-          query,
-        });
-        const [start, end, step] = ["start", "end", "step"].map((name) => Number(form.get(name)));
-        if (start === undefined || end === undefined || step === undefined)
-          return new Response("no range", { status: 400 });
-        const result = (step === 3600 ? hours : minutes).map(({ at, ...metric }) => ({
-          metric,
-          values: Array.from({ length: (end - start) / step + 1 }, (_, place) => [
-            start + place * step,
-            String(at[place] ?? 0),
-          ]),
-        }));
-        return Response.json({
-          status: "success",
-          data: { resultType: "matrix", result: result.length === 0 ? null : result },
-        });
-      },
-    });
-    return { asked, endpoint: `http://127.0.0.1:${server.port}` };
+  type Sent = {
+    at: number;
+    caller: string;
+    status?: number;
+    resource?: string;
+    api?: "rest" | "graphql";
+    credential?: string;
+    installation?: string;
+  };
+
+  function receipts(process: string, sent: Sent[], ends: "close" | "checkpoint" = "checkpoint") {
+    const records: Record<string, unknown>[] = [];
+    const add = (kind: string, at: number, more: Record<string, unknown> = {}) =>
+      records.push({
+        schema: "github-native-cost-receipt/v1",
+        program: "dispatch",
+        process,
+        instance: `${process}-1`,
+        revision: "a-build",
+        sequence: records.length + 1,
+        kind,
+        at: new Date((from + at) * 1000).toISOString(),
+        ...more,
+      });
+    add("open", -10, { open: 0 });
+    const checkpoints: { at: number; caller?: undefined }[] = Array.from(
+      { length: 24 },
+      (_, hour) => ({ at: hour * HOUR + 1800 })
+    );
+    for (const each of [...checkpoints, ...sent].sort((one, other) => one.at - other.at)) {
+      if (each.caller === undefined) {
+        add("checkpoint", each.at, { open: 0 });
+        continue;
+      }
+      const { at, caller, status, resource, api = "rest", credential = "installation" } = each;
+      const attempt = records.length + 1;
+      const installation =
+        credential === "installation" ? { installation: each.installation ?? "11" } : {};
+      add("attempt", at, { attempt, caller, credential, api, ...installation });
+      if (status === undefined) add("unanswered", at + 1, { attempt, outcome: "timeout" });
+      else add("answer", at + 1, { attempt, status, ...(resource ? { resource } : {}) });
+    }
+    add(ends, ends === "close" ? 23 * HOUR + 1900 : 24 * HOUR, { open: 0 });
+    return records;
   }
 
-  function argv(endpoint: string, out: string, more: string[] = []) {
+  function file(records: Record<string, unknown>[]): string {
+    const path = join(directory(), "receipts.jsonl");
+    writeFileSync(path, records.map((record) => JSON.stringify(record)).join("\n"));
+    return path;
+  }
+
+  function argv(files: string[], out: string, more: string[] = []) {
     return [
       "hour",
-      "--metrics-endpoint",
-      endpoint,
-      "--project",
-      "a-project",
+      ...files.flatMap((path) => ["--receipts", path]),
       "--installation",
       "A=11",
       "--from",
@@ -749,77 +871,185 @@ describe("the hour", () => {
       "2026-01-06T00:00:00Z",
       "--leaves",
       "ci_reconcile",
-      "--build",
-      "a-build",
       "--out",
       out,
       ...more,
     ];
   }
 
-  test("is the one with the most requests of the callers that stay, for each budget", async () => {
-    const { asked, endpoint } = prometheus(
-      [
-        { installation: "11", resource: "core", caller: "ci_reconcile", at: { 3: 9000 } },
-        { installation: "11", resource: "core", caller: "merge_window", at: { 3: 10, 9: 40 } },
-        { installation: "11", resource: "none", caller: "merge_window", at: { 9: 2 } },
-        { installation: "11", resource: "graphql", caller: "merge_state", at: { 14: 70 } },
-        { installation: "app-7", resource: "core", caller: "other", at: { 5: 6 } },
-      ],
-      [{ installation: "11", resource: "search", caller: "proxy", at: { 61: 3 } }]
-    );
+  const many = (times: number, sent: Sent): Sent[] =>
+    Array.from({ length: times }, (_, place) => ({ ...sent, at: sent.at + place }));
+  const core = { status: 200, resource: "core" };
+  const graphql = { status: 200, resource: "graphql", api: "graphql" as const };
+
+  test("sums what GitHub charged over every process, for each budget", async () => {
+    const one = receipts("one", [
+      ...many(9, { at: 3 * HOUR, caller: "ci_reconcile", ...core }),
+      ...many(4, { at: 9 * HOUR, caller: "merge_window", ...core }),
+      ...many(8, { at: 5 * HOUR, caller: "merge_window", status: 304, resource: "core" }),
+      { at: 9 * HOUR + 60, caller: "merge_window" },
+      { at: 9 * HOUR + 70, caller: "merge_window", api: "graphql" },
+      { at: 9 * HOUR + 200, caller: "rate_reading", ...core },
+      { at: 9 * HOUR + 201, caller: "rate_reading", ...core },
+      { at: 9 * HOUR + 230, caller: "rate_reading", ...core },
+      { at: 9 * HOUR + 231, caller: "rate_reading", ...core },
+      { at: 9 * HOUR + 500, caller: "rate_reading", status: 304, resource: "core" },
+      { at: 9 * HOUR + 501, caller: "rate_reading", ...core },
+      ...many(3, { at: 5 * HOUR, caller: "webhook_redelivery", status: 202, credential: "app" }),
+    ]);
+    const two = receipts("two", [
+      ...many(2, { at: 9 * HOUR, caller: "api", ...core }),
+      ...many(7, {
+        at: 14 * HOUR,
+        caller: "merge_state",
+        api: "graphql",
+        status: 200,
+        resource: "graphql",
+      }),
+      ...many(3, { at: HOUR + 60, caller: "proxy", status: 200, resource: "search" }),
+    ]);
     const out = join(directory(), "hour.json");
-    const { code, stderr } = await run(argv(endpoint, out), { METRICS_ACCESS_TOKEN: "a-token" });
+    const again = file(one.slice(3, 9));
+    const { code, stderr } = await run(argv([file(one), file(two), again], out));
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const hour = JSON.parse(readFileSync(out, "utf8"));
     expect(hour.installations.A).toEqual({
-      rest: { at: "2026-01-05T09:00:00.000Z", requests: { merge_window: 42 }, left_out: {} },
-      graphql: { at: "2026-01-05T14:00:00.000Z", requests: { merge_state: 70 }, left_out: {} },
+      rest: {
+        at: "2026-01-05T09:00:00.000Z",
+        requests: { merge_window: 6, rate_reading: 2, api: 2 },
+        left_out: {},
+      },
+      graphql: { at: "2026-01-05T14:00:00.000Z", requests: { merge_state: 7 }, left_out: {} },
       search: { at: "2026-01-05T01:01:00.000Z", requests: { proxy: 3 }, left_out: {} },
     });
-    expect(hour.unjudged["app-7"].rest).toEqual({
+    expect(hour.unjudged.app.rest).toEqual({
       at: "2026-01-05T05:00:00.000Z",
-      requests: { other: 6 },
+      requests: { webhook_redelivery: 3 },
       left_out: {},
     });
     expect(hour.build).toBe("a-build");
-    expect(asked.map(({ path }) => path)).toEqual(
-      Array(2).fill("/v1/projects/a-project/location/global/prometheus/api/v1/query_range")
-    );
-    expect(asked[0]?.authorization).toBe("Bearer a-token");
-    expect(asked[0]?.query).toContain("envoy_dispatch_github_requests_total");
-    expect(from).toBeGreaterThan(0);
+    expect(hour.unclosed).toEqual([]);
   });
 
-  test("reads the null of Managed Prometheus as no request", async () => {
-    const { endpoint } = prometheus([
-      { installation: "11", resource: "core", caller: "api", at: { 1: 1 } },
-    ]);
+  test("fails where receipts are missing, and names a process that ended without a close", async () => {
+    const sent = many(3, { at: 9 * HOUR, caller: "api", ...core });
+    const whole = receipts("one", sent);
     const out = join(directory(), "hour.json");
-    const { code, stderr } = await run(argv(endpoint, out), { METRICS_ACCESS_TOKEN: "a-token" });
-    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    expect(JSON.parse(readFileSync(out, "utf8")).installations.A.search.requests).toEqual({});
+    const said = async (records: Record<string, unknown>[]) =>
+      await run(argv([file(records)], out));
+    const gap = await said(whole.filter((_, place) => place !== 12));
+    expect(gap.code).toBe(2);
+    expect(gap.stderr).toContain("the receipts of one lack 1 records");
+    const late = await said(whole.slice(5));
+    expect(late.code).toBe(2);
+    expect(late.stderr).toContain("begin with record 6");
+    const short = await said(whole.slice(0, 8));
+    expect(short.code).toBe(2);
+    expect(short.stderr).toContain("hold nothing in");
+    const files = [file(whole), file(receipts("two", sent).slice(0, 8))];
+    expect((await run(argv(files, out))).code).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8")).unclosed).toEqual([
+      "two 2026-01-05T06:30:00.000Z",
+    ]);
+    const closed = [file(whole), file(receipts("two", sent, "close"))];
+    expect((await run(argv(closed, out))).code).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8")).unclosed).toEqual([]);
   });
 
-  test("fails for an installation with no name, a short range and a missing token", async () => {
-    const { endpoint } = prometheus([
-      { installation: "12", resource: "core", caller: "api", at: { 1: 1 } },
-    ]);
+  test("fails for an installation with no name, a short range and no receipts", async () => {
     const out = join(directory(), "hour.json");
-    const unnamed = await run(argv(endpoint, out), { METRICS_ACCESS_TOKEN: "a-token" });
+    const path = file(receipts("one", [{ at: 9, caller: "api", ...core, installation: "12" }]));
+    const unnamed = await run(argv([path], out));
     expect(unnamed.code).toBe(2);
     expect(unnamed.stderr).toContain("12");
     const short = await run(
-      argv(endpoint, out).map((word) =>
+      argv([path], out).map((word) =>
         word === "2026-01-06T00:00:00Z" ? "2026-01-05T23:00:00Z" : word
-      ),
-      { METRICS_ACCESS_TOKEN: "a-token" }
+      )
     );
     expect(short.code).toBe(2);
     expect(short.stderr).toContain("24 hours");
-    const secret = await run(argv(endpoint, out));
+    const none = await run(argv([], out));
+    expect(none.code).toBe(2);
+    expect(none.stderr).toContain("--receipts");
+  });
+
+  test("takes the hours that it is told to", async () => {
+    const out = join(directory(), "hour.json");
+    const path = file(
+      receipts("one", [
+        ...many(9, { at: 3 * HOUR, caller: "api", ...core }),
+        ...many(4, { at: 9 * HOUR, caller: "merge_bot", ...core }),
+        ...many(5, { at: 3 * HOUR, caller: "merge_state", ...graphql }),
+        ...many(2, { at: 8 * HOUR, caller: "merge_window", ...graphql }),
+      ])
+    );
+    const hours = [
+      "--rest-hour",
+      "A=2026-01-05T09:00:00Z",
+      "--graphql-hour",
+      "A=2026-01-05T08:00:00Z",
+    ];
+    const taken = await run(argv([path], out, hours));
+    expect(taken).toEqual({ code: 0, stdout: "", stderr: "" });
+    const { rest, graphql: points } = JSON.parse(readFileSync(out, "utf8")).installations.A;
+    expect(rest).toEqual({
+      at: "2026-01-05T09:00:00.000Z",
+      requests: { merge_bot: 4 },
+      left_out: {},
+    });
+    expect([points.at, points.requests]).toEqual(["2026-01-05T08:00:00.000Z", { merge_window: 2 }]);
+    for (const option of ["--rest-hour", "--graphql-hour"])
+      for (const given of ["B=2026-01-05T09:00:00Z", "A=2026-01-06T00:00:00Z", "A=09:00", "A"]) {
+        const wrong = await run(argv([path], out, [option, given]));
+        expect(wrong.code).toBe(2);
+        expect(wrong.stderr).toContain(`${option} ${given}`);
+      }
+  });
+
+  test("keeps the metric's count of the same hour beside the receipts", async () => {
+    const asked: string[] = [];
+    const series = (installation: string, caller: string, sent: number) => ({
+      metric: { installation, resource: "core", caller },
+      values: [[from + 10 * HOUR, String(sent)]],
+    });
+    let result: unknown = [series("11", "api", 5), series("app-7", "webhook_redelivery", 90)];
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        asked.push(new URLSearchParams(await request.text()).get("query") ?? "");
+        return Response.json({ status: "success", data: { resultType: "matrix", result } });
+      },
+    });
+    const out = join(directory(), "hour.json");
+    const sent = [
+      ...many(6, { at: 9 * HOUR, caller: "api", ...core }),
+      { at: 9 * HOUR, caller: "merge_bot", ...core, credential: "app" },
+    ];
+    const endpoint = `http://127.0.0.1:${server.port}`;
+    const given = argv([file(receipts("one", sent))], out, [
+      "--metrics-endpoint",
+      endpoint,
+      "--project",
+      "a-project",
+    ]);
+    const secret = await run(given);
     expect(secret.code).toBe(2);
     expect(secret.stderr).toContain("METRICS_ACCESS_TOKEN");
+    expect((await run(given, { METRICS_ACCESS_TOKEN: "a-token" })).code).toBe(0);
+    const hour = JSON.parse(readFileSync(out, "utf8"));
+    expect(hour.installations.A.rest.requests).toEqual({ api: 6 });
+    expect(hour.installations.A.rest.metric).toEqual({ api: 5 });
+    expect(hour.unjudged.app.rest.metric).toEqual({ webhook_redelivery: 90 });
+    expect(asked[0]).toContain("envoy_dispatch_github_requests_total");
+    const { stdout } = await table((inputs) => {
+      Object.assign(inputs.hour.installations.A.rest, { metric: { api: 5 } });
+    });
+    expect(stdout).toContain("envoy_dispatch_github_requests_total 5.");
+    result = null;
+    expect((await run(given, { METRICS_ACCESS_TOKEN: "a-token" })).code).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8")).installations.A.rest.metric).toEqual({});
   });
 });
 

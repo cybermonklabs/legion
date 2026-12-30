@@ -500,10 +500,13 @@ func TestTheDeliveryReconcileCallsAtTenTimes(t *testing.T) {
 		if stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(stale) > 0 {
 			t.Fatalf("the pass left %d heads unread, %v", len(stale), err)
 		}
-		counted := counts.log(t, "pass", open, string(githubreads.DeliveryReconcile))
-		if calls := counted[string(githubreads.DeliveryReconcile)].rest; calls < len(stale) {
-			t.Errorf("a pass read %d heads in %d calls", len(stale), calls)
+		caller := string(githubreads.DeliveryReconcile)
+		calls := counts.of[caller].rest
+		if calls != unread {
+			t.Errorf("a pass read %d heads in %d calls, want one for each", unread, calls)
 		}
+		counts.of[caller] = gitHubCalls{rest: calls / unread}
+		counts.log(t, "event", open, caller)
 	})
 }
 
@@ -568,4 +571,30 @@ func TestAPushsIntakeCallsAtTenTimes(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheShadowReportsCallsAtTenTimes(t *testing.T) {
+	t.Parallel()
+	const hundreds, caller = 5, "api"
+	day := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	runs := repeatRunItems(100*hundreds, 1)
+	for i, run := range runs {
+		run["created_at"] = day.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)
+	}
+	slices.Reverse(runs)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		page := onePage(w, r, runs)
+		mustEncode(t, w, map[string]any{"total_count": len(runs), "workflow_runs": page})
+	})
+	calls := &gitHubCallCounts{}
+	listed, err := ListWorkflowEventRuns(githubrate.WithCaller(t.Context(), caller), calls.client(fake), "acme", "widgets", "ci.yaml", "merge_group", day, day.Add(24*time.Hour-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked := calls.of[caller].rest; len(listed) != len(runs) || asked != hundreds {
+		t.Errorf("listed %d of %d runs in %d requests, want one for each hundred", len(listed), len(runs), asked)
+	}
+	calls.of[caller] = gitHubCalls{rest: calls.of[caller].rest / hundreds}
+	calls.log(t, "event", 0, caller)
 }

@@ -41,6 +41,7 @@ go_library(
 go_test(
     name = "architecture_test",
     srcs = [
+        "calls_at_ten_times_test.go",
         "ci_checks_map_test.go",
         "importer_changed_notes_test.go",
         "importer_content_failure_test.go",
