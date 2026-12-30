@@ -602,13 +602,13 @@ func TestAnAgentWhoseConnectionBreaksDoesNotEndAsAWholeOne(t *testing.T) {
 	require.NotErrorIs(t, err, io.EOF)
 }
 
-// Dispatch's connection stands still while each agent answers its viewer. NATS keeps it, because what
-// waits there is no more than the room of the viewers.
-func TestTwoHundredViewersFitOnOneConnection(t *testing.T) {
+// Dispatch's connection stands still while each agent answers its viewer, and then goes on. NATS keeps
+// it. Each answer is much longer than the room: NATS counts the most while the readers give new room.
+func TestAHundredViewersFitOnOneConnection(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	answer := strings.Repeat("0123456789abcdef", 2*roomEach/16)
+	answer := strings.Repeat("0123456789abcdef", 6*roomEach/16)
 	answering := make(chan struct{})
 	for i := range 4 {
 		nc := testnats.Connect(t, url)
@@ -623,7 +623,7 @@ func TestTwoHundredViewersFitOnOneConnection(t *testing.T) {
 	}
 	dispatch := testnats.Connect(t, proxy.URL())
 	var viewers []io.ReadWriteCloser
-	for i := range 200 {
+	for i := range 100 {
 		viewer, err := Dial(t.Context(), dispatch, fmt.Sprint(session, "-", i%4))
 		require.NoError(t, err)
 		viewers = append(viewers, viewer)

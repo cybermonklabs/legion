@@ -38,8 +38,10 @@ const (
 	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
 	// roomEach is what a side may send before the other one took it. All viewers of all agents share
-	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait: 200 viewers fit. A round
-	// trip between Dispatch and an agent can take 50 ms, so with less room a long answer would be slow.
+	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait. It counts what it is just
+	// writing until all of it is written, and the readers give new room meanwhile: so twice the room of
+	// all viewers, and 100 viewers fit. A round trip between Dispatch and an agent can take 50 ms, so with
+	// less room a long answer would be slow.
 	roomEach = 256 << 10
 
 	answerWait = 10 * time.Second
