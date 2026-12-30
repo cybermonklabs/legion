@@ -690,8 +690,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     graphcensus.InNoTerm,
+			{refs.BlockNodeKind, graphstore.AttributeProject}:        graphcensus.InNoTerm,
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},

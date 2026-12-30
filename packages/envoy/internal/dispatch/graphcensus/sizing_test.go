@@ -783,9 +783,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Name: archiveIndexDrive, Sites: []string{"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
 		Database: database, Drive: func(t *testing.T) { indexTheArchive(t, database) },
 		Counts: map[StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}: InNoTerm,
 			{refs.BlockNodeKind, graphstore.AttributeState}:      {"block", "block_restored", "block_gone"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:    InNoTerm,
 			{refs.BlockNodeKind, refs.TupleInDocument}:           {"block", "block_restored"},
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block", "block_restored", movedParents},
 			{refs.BlockNodeKind, "mentions"}:                     {"block_ref"},
@@ -802,9 +802,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
 		}),
 		Counts: map[StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}: InNoTerm,
 			{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:    InNoTerm,
 			{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
 		},
 	}, {
@@ -1131,7 +1131,8 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 // verdict low. The test takes its list of kinds from the writers themselves: it drives every site
 // the register of the store's writers lists (writeTheStore), the real site each time, and
 // requires each kind of tuple each drive appended to be counted by a term the sizing prints (each
-// drive's Counts), naming the drive and the kind where none does. The outbox's record of a batch
+// drive's Counts), or named as one it leaves out (InNoTerm), naming the drive and the kind where
+// neither holds. The outbox's record of a batch
 // is driven twice, once over the bus's delivery of a comment and once over the receipt of its
 // mention, so the delivered_to of a comment event the bus delivers and that of a mention's attempt
 // are each held to a term of their own.
@@ -1169,8 +1170,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 	for _, written := range slices.SortedFunc(maps.Keys(countedBy), compareWritten) {
 		if appended[written] == 0 {
-			t.Errorf("this test says %s appends %s tuples out of a %s node, which term %s counts, and it appended none",
-				written.writer, written.kind, written.from, strings.Join(countedBy[written], " and "))
+			t.Errorf("this test says %s appends %s tuples out of a %s node, which the terms %q count, and it appended none",
+				written.writer, written.kind, written.from, countedBy[written])
 		}
 	}
 	want := map[string]sizedTerm{

@@ -80,29 +80,32 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 		map[string]any{"body": "It rests on " + public.target + " and " + private.target + "."}, "alice")
 
 	var reads []blockRead
-	add := func(route string, targets ...string) {
+	add := func(private bool, route string, targets ...string) {
 		for _, target := range targets {
-			reads = append(reads, blockRead{route: route, when: "now", target: target})
+			reads = append(reads, blockRead{route: route, when: "now", target: target, private: private})
 		}
 	}
 	for _, row := range testserver.AsOfEqualityRows {
 		for _, read := range row.Reads(world) {
-			add(row.Route, read.Target)
+			add(false, row.Route, read.Target)
 		}
 	}
-	documents := []string{"dispatch://" + world.Parent + "/spec", "dispatch://" + world.Parent}
-	for _, w := range []written{public, private} {
-		documents = append(documents, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
-		add("GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
-		add("GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
-		add("GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
-	}
-	for _, version := range []string{"v1", "v2"} {
-		for _, direction := range []string{"to", "from"} {
-			for _, address := range documents {
-				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
+	references := func(private bool, addresses ...string) {
+		for _, version := range []string{"v1", "v2"} {
+			for _, direction := range []string{"to", "from"} {
+				for _, address := range addresses {
+					add(private, "GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
+				}
 			}
 		}
+	}
+	references(false, "dispatch://"+world.Parent+"/spec", "dispatch://"+world.Parent)
+	for _, w := range []written{public, private} {
+		private := w == private
+		references(private, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
+		add(private, "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
+		add(private, "GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
+		add(private, "GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
 	}
 
 	rig.Settle(t)
@@ -119,13 +122,8 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 
 	for _, read := range slices.Clone(reads) {
 		if !strings.HasSuffix(read.route, "/references") {
-			reads = append(reads, blockRead{route: read.route, when: "in the past", target: testserver.WithAsOf(t, read.target, cut)})
+			reads = append(reads, blockRead{route: read.route, when: "in the past", target: testserver.WithAsOf(t, read.target, cut), private: read.private})
 		}
-	}
-	for index := range reads {
-		reads[index].private = slices.ContainsFunc([]string{private.issue, private.spec, private.blocks}, func(name string) bool {
-			return strings.Contains(reads[index].target, name)
-		})
 	}
 	return writtenBlocks{rig: rig, spec: public.spec, reads: reads}
 }
@@ -144,8 +142,12 @@ func (w writtenBlocks) answers(t *testing.T, what string, rig *testserver.AsOfRi
 					if answer.Status == http.StatusBadRequest {
 						t.Fatalf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
 					}
-					if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
-						t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
+					want := http.StatusOK
+					if caller.Login == "" {
+						want = http.StatusNotFound
+					}
+					if one.private && answer.Status != want {
+						t.Errorf("GET %s, %s, answers %d, want %d: a private project's document is there for its owner and its member alone: %s", one.target, one.when, answer.Status, want, answer.Body)
 					}
 					read[index][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
 				}

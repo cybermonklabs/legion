@@ -21,7 +21,10 @@ type retiredIndex struct {
 	replacementDefinition string
 	definition            string
 	build                 string
+	unique                bool
 }
+
+const graphTuplesRepeatKey = `CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (source_event, ((md5((((((((((((((((octet_length(from_kind))::text || ' '::text) || (octet_length(from_id))::text) || ' '::text) || (octet_length(kind))::text) || ' '::text) || (octet_length(to_kind))::text) || ' '::text) || (asserted)::text) || ' '::text) || from_kind) || from_id) || kind) || to_kind) || to_id)))::uuid)) WHERE (source_event <> 0)`
 
 var retiredIndexes = []retiredIndex{{
 	schema:     "public",
@@ -45,6 +48,24 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)",
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
+}, {
+	schema:                "public",
+	table:                 "graph_tuples",
+	name:                  "graph_tuples_once",
+	replacement:           "graph_tuples_repeat_key",
+	replacementDefinition: graphTuplesRepeatKey,
+	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, source_event, asserted) WHERE ((to_kind <> 'value'::text) AND (source_event <> 0))",
+	build:                 "(from_kind, from_id, kind, to_kind, to_id, source_event, asserted) where to_kind <> 'value' and source_event <> 0",
+	unique:                true,
+}, {
+	schema:                "public",
+	table:                 "graph_tuples",
+	name:                  "graph_tuples_value_once",
+	replacement:           "graph_tuples_repeat_key",
+	replacementDefinition: graphTuplesRepeatKey,
+	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0))",
+	build:                 "(from_kind, from_id, kind, md5(to_id), source_event, asserted) where to_kind = 'value' and source_event <> 0",
+	unique:                true,
 }}
 
 func (r retiredIndex) qualified(name string) string {

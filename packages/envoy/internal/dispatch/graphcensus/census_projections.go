@@ -478,6 +478,7 @@ func documentBlockCensus() projection {
 		join graph_nodes document on document.kind = '` + graphstore.KindArtifact + `' and document.id = ` + document + `
 		where ` + blocks,
 		mayBeEmpty: true,
+		leftOut:    `select from graph_nodes n where ` + blocks + ` and n.state <> '` + graphstore.StateGone + `'`,
 	}
 }
 

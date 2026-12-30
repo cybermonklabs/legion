@@ -52,8 +52,7 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 				       '`+KindValue+`', coalesce(project_key, array_to_string(parties, ' ')),
 				       made_at, made_by, source_event, null::bigint, true
 				from filled
-				order by kind, id
-				on conflict do nothing
+				order by kind, id`+repeatKey+`
 			)
 			select count(*) from filled
 		`, kinds, ids, projects, parties).QueryRow(func(row pgx.Row) error { return row.Scan(&filled) })

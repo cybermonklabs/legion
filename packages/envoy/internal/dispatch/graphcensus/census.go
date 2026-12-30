@@ -109,6 +109,7 @@ type projection struct {
 	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
 	// and project kind of a document's blocks are such kinds.
 	mayBeEmpty bool
+	leftOut    string
 }
 
 // KindReport is one kind's census: how many rows and how many present nodes it read, and what
@@ -135,7 +136,8 @@ type KindReport struct {
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
-	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
+	// MayBeEmpty is the kind's projection.mayBeEmpty, unless its rows left every node of it out
+	// (projection.leftOut): zero rows of it refuse nothing.
 	MayBeEmpty bool
 }
 
@@ -654,6 +656,13 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 		(`+unmarked+`)`, args...,
 	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
+	}
+	if kind.Rows == 0 && held.leftOut != "" {
+		var missed bool
+		if err := tx.QueryRow(ctx, `select exists (`+held.leftOut+`)`).Scan(&missed); err != nil {
+			return KindReport{}, fmt.Errorf("census of %s: look for the nodes its rows leave out: %w", held.name, err)
+		}
+		kind.MayBeEmpty = !missed
 	}
 	var err error
 	if kind.RowDifferences > 0 {

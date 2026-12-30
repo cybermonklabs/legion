@@ -33,7 +33,11 @@ func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+		create := "create index"
+		if index.unique {
+			create = "create unique index"
+		}
+		statements[i] = create + " concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
 	}
 	return statements
 }

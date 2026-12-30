@@ -283,10 +283,16 @@ The three share one module, which pins their dependency versions, and one image;
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
   The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
-  A block can still have both rows of its own: one that an earlier build wrote, and one that is written together with its document.
+  A block can still have both rows of its own: one that an earlier build wrote, and one whose document had no node when the block was written, as in the backfill, which writes the blocks before the documents.
   This rests on two of these rules: a document never changes its project, and it cannot be reserved for its author.
   A change that breaks one of the two first writes the rows of that document's blocks.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
+
+- `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
+  The unique index `graph_tuples_repeat_key` keeps that rule with a digest of them, and a write that says a thing again adds no row.
+  In the servers, only `internal/dispatch/graphstore` writes the table, and each of its writes ends in one conflict clause, `repeatKey`.
+  The clause names no column, no index and no constraint, so servers of two releases can write while one unique index takes over from another.
+  A write that names one fails on each database that does not have it.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.

@@ -403,7 +403,7 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // "C"`), so that no index can key it and the read stays keyed on the far end whatever the
 // statistics say: it answers what the default collation answers, which is deterministic, and
 // every index of graph_tuples that the near end could key leads with from_kind under the default
-// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_once). Were it keyable, a
+// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_values). Were it keyable, a
 // plan under statistics taken before the store held a block, which read `from_kind = 'block'` as
 // about one row, would key graph_tuples_as_of_out on the kind alone and read and sort every block
 // tuple once for each current part an ask's count reads (blockTupleArm), where the far end reaches

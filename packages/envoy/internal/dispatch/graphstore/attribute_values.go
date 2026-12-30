@@ -38,6 +38,8 @@ func CheckAttributeValue(attribute, value string) error {
 	return &InvalidAttributeValueError{Attribute: attribute, Value: value}
 }
 
+var errClaimOfAValue = errors.New("graphstore: a claim points at a node; a tuple states a value")
+
 func checkBaseValues(nodes []Node, tuples []Tuple, claims []Claim) error {
 	for index := range nodes {
 		node := &nodes[index]
@@ -60,9 +62,7 @@ func checkBaseValues(nodes []Node, tuples []Tuple, claims []Claim) error {
 	}
 	for index := range claims {
 		if claim := &claims[index]; claim.ToKind == KindValue {
-			if err := CheckAttributeValue(claim.Kind, claim.ToID); err != nil {
-				return err
-			}
+			return fmt.Errorf("%w: %s of %s %s", errClaimOfAValue, claim.Kind, claim.FromKind, claim.FromID)
 		}
 	}
 	return nil

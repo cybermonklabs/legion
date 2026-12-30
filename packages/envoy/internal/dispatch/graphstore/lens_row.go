@@ -97,8 +97,7 @@ var lensArtifactIDsStatement = `
 		       coalesce(changed.standing_row, changed.held_row), changed.at, changed.who, changed.source_event,
 		       null, changed.standing_row is not null
 		from changed
-		order by changed.lens
-		on conflict do nothing
+		order by changed.lens` + repeatKey + `
 	)
 	select placements.lens, placements.to_kind, placements.to_id from placements
 	where placements.on_document and placements.standing_row is null

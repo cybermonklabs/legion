@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,5 +82,31 @@ func TestTheCensusHoldsADocumentsBlocksToWhatTheLogSaysOfThem(t *testing.T) {
 	if held.RowDifferences != 4 || held.NodeDifferences != 0 {
 		t.Errorf("the census names %d rows and %d nodes, want the four broken blocks alone: %+v and %+v",
 			held.RowDifferences, held.NodeDifferences, held.ReportedRows, held.ReportedNodes)
+	}
+}
+
+func TestTheCensusRefusesAStoreWhoseBlocksAllMissTheirDocuments(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const kind = "block_visibility_project"
+	refuses := func() bool {
+		t.Helper()
+		return slices.Contains(storeCensusOf(t, database).Unpopulated(), kind)
+	}
+	if refuses() {
+		t.Error("the census refuses a store that holds no block for the blocks it lacks")
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(t.Context(), tx, []graphstore.Node{{
+			Kind: refs.BlockNodeKind, ID: "CDB-1/spec#b1", Supertag: refs.BlockNodeKind,
+			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CDB",
+			MadeAt: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"},
+			SourceEvent: graphstore.NoEvent,
+		}}, nil)
+	}); err != nil {
+		t.Fatalf("write a block without its document: %v", err)
+	}
+	if !refuses() {
+		t.Error("the census refuses nothing where the store's one block names a document that it does not hold")
 	}
 }

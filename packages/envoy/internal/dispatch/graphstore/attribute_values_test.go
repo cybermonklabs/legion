@@ -94,13 +94,6 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			func(ctx context.Context, tx pgx.Tx, node Node) error {
 				return runArms(ctx, tx, []Node{node}, []Tuple{stateTuple(node, misspelledState)}, nil)
 			}},
-		{"WriteArms, a claim of a state it does not take", AttributeState, misspelledState,
-			func(ctx context.Context, tx pgx.Tx, node Node) error {
-				return runArms(ctx, tx, nil, nil, []Claim{{
-					FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: misspelledState,
-					At: at, Who: who, SourceEvent: NoEvent,
-				}})
-			}},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			node := IssueNode("REFUSED-"+string(rune('A'+index)), "CORE", who, at)
@@ -126,6 +119,19 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 	if carrying != 0 {
 		t.Errorf("%d tuples carry %q or %q, want none", carrying, misspelledState, misspelledVisibility)
 	}
+
+	t.Run("WriteArms, a claim that points at a value", func(t *testing.T) {
+		claim := Claim{
+			FromKind: KindIssue, FromID: "REFUSED-CLAIM", Kind: AttributeState, ToKind: KindValue, ToID: StateLive,
+			At: at, Who: who, SourceEvent: NoEvent,
+		}
+		if _, _, err := WriteArms(1, nil, nil, []Claim{claim}); !errors.Is(err, errClaimOfAValue) {
+			t.Errorf("WriteArms of a claim that points at the value %q = %v, want errClaimOfAValue", StateLive, err)
+		}
+		if _, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim}); !errors.Is(err, errClaimOfAValue) {
+			t.Errorf("WriteArmsUncaused of a claim that points at the value %q = %v, want errClaimOfAValue", StateLive, err)
+		}
+	})
 
 	t.Run("VisibilityFor, a visibility the store does not hold", func(t *testing.T) {
 		visibility, err := VisibilityFor(misspelledVisibility, who)

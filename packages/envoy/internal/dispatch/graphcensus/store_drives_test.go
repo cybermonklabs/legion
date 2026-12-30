@@ -50,10 +50,14 @@ type StoreDrive struct {
 	Ready func(*testing.T)
 	// Drive runs the writers, and answers once everything they write has committed.
 	Drive func(*testing.T)
-	// Counts is, for each kind of tuple the drive appends, the terms of the sizing that count it.
-	// Every kind the drive appends must be here, and every kind here must be one it appended.
+	// Counts is, for each kind of tuple the drive appends, the terms of the sizing that count it, or
+	// InNoTerm. Every kind the drive appends must be here, and every kind here must be one it appended.
 	Counts map[StoredKind][]string
 }
+
+// InNoTerm is a StoreDrive's Counts of a kind of tuple that the sizing leaves out: the project and
+// the visibility of a block, which a write states only where the block's document has no node yet.
+var InNoTerm []string
 
 // ImportedDrives builds the drives this package's external test package runs on one rig: the
 // API's and the document service's. Its value is set by this package's external test package as

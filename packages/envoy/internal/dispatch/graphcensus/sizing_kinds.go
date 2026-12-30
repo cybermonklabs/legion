@@ -120,11 +120,12 @@ const movedParents = "block_parent_moved"
 //     kind, a constraint and a risk (#b-r-interaction, #b-r-lens, #b-r-lens-catalogue,
 //     #b-r-constraint-risk), every one of them assumed.
 //
-// Every node of an issue, a document, an ask, a message, a comment and a block states its project
-// or its parties beside its visibility and state, written by the create that makes it, but for a
-// block, which leaves out the project and the visibility that its document states: each of those
-// kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
-// already. The parties of a block of a session's document are in no term.
+// Every node of an issue, a document, an ask, a message and a comment states its project or its
+// parties beside its visibility and state, written by the create that makes it: each of those kinds'
+// terms counts that tuple, and none has a second term for its node, which its own term counts
+// already. A block leaves out the project and the visibility that its document states, so the term
+// block counts neither, nor the two of a block whose document had no node yet, nor the parties of a
+// block of a session's document.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,

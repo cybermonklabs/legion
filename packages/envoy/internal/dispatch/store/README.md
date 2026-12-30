@@ -707,7 +707,9 @@ The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement
 
 ## Retired indexes
 
-Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+A unique index can go this way only where another unique index keeps its rule, which its entry then names as its `replacement`.
+No running server, and none that can come back, may name its columns as a conflict target: once it is gone, such a write fails with SQLSTATE `42P10`.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 Do not queue a concurrent drop behind an index build of the same table: the drop holds an older snapshot while waiting for the build's table lock, and the build can wait for that snapshot, forming a deadlock.
@@ -807,6 +809,30 @@ It replays each covering index build before the corresponding narrow index drop,
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
+
+### Retire the two older repeat keys of graph_tuples
+
+**`graph_tuples_once` and `graph_tuples_value_once` are retired.**
+[`20261109013400`](migrations/20261109013400_graph_store.up.sql) creates them and stays unchanged.
+`graph_tuples_repeat_key` keeps their rule, one row for each thing that an event says, and is the `replacement` of both in [`retired_indexes.go`](retired_indexes.go).
+
+Deploy the retiring release in this order:
+
+1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target.
+   `92a17173` is the first commit whose writes name none.
+   No controller template or rollback target may name an earlier build.
+   Beside the new index such a build's write can fail with SQLSTATE `23505`, and after the drop each of its writes fails with `42P10`.
+
+2. On a database whose `graph_tuples` is large, run the statement of [`20261230182000`](migrations/20261230182000_graph_tuples_repeat_key.up.sql) by hand on the primary, outside a transaction, with `statement_timeout` and `lock_timeout` at 0.
+   Then confirm that the index is valid, ready and live in `pg_index`, and that `pg_get_indexdef` returns the `replacementDefinition` with the index's name filled in.
+   The migration then finds the index and only records itself, so no process waits for the build at its start.
+   If the build fails, drop the INVALID index `concurrently` and start again.
+
+3. Roll out the retiring release and let the store drop the two older indexes.
+
+4. On the primary, check that both are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
+
+A rollback to a build whose writes name no conflict target needs neither index back.
 
 ## Repacking search_items after a bm25 index build
 
