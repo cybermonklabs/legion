@@ -434,7 +434,8 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver:     s.startHorizonObserver,
+		StartSocketAccessRefresh: s.startSocketAccessRefresh,
 	}
 }
 
@@ -523,6 +524,11 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
+	// live socket is open, whether anything is restricted, and if so has each socket read its reader
+	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
+	// on a server registered with a Store.
+	StartSocketAccessRefresh func()
 }
 
 func (s *server) stopAdmission() {
@@ -574,6 +580,7 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "fetches", work: &s.GithubSnippets.Running},
 		{kind: "workers", work: &s.ReadWork},
 		{kind: "horizon", work: &s.HorizonObserver},
+		{kind: "socket_access", work: &s.SocketAccessRefresh},
 	}
 	return append(kinds, s.testHookKinds()...)
 }

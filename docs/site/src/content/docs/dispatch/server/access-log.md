@@ -73,7 +73,7 @@ Shutdown gives application requests and documents their drain budgets before clo
 It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
 That endpoint stays available until the process exits, without waiting for a scraper, but when the server's listener itself has failed, `/metrics` ends with it.
 A SIGKILL, an out-of-memory kill or a crash from a panic loses queued lines and counts none.
-At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
+A stop first switches the default diagnostic logger to a separate, empty stop-report queue and only then ends the server's jobs, so a full request-diagnostic queue does not cost a job its last lines, also before the server opens its routes.
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.

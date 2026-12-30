@@ -319,6 +319,8 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
 	}
