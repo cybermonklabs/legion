@@ -778,7 +778,10 @@ sh_test rule //pkg/new:moved
     def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual(['pull_request'], list(full[True]))
+        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
+        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
@@ -801,6 +804,45 @@ sh_test rule //pkg/new:moved
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+
+    def test_migration_only_change_requires_both_migration_checks(self):
+        self.check_migration_selection(change_envoy=False)
+
+    def test_migration_checks_already_selected_by_the_package_run_once(self):
+        self.check_migration_selection(change_envoy=True)
+
+    def check_migration_selection(self, *, change_envoy):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        store = 'packages/envoy/internal/cipher/store'
+        migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
+        self.write('packages/envoy/BUILD.bazel')
+        self.write(f'{store}/BUILD.bazel')
+        self.write(migration, 'SELECT 1;\n')
+        self.base = self.commit()
+        self.write(migration, '-- edited\nSELECT 1;\n')
+        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n'
+        if change_envoy:
+            self.write('packages/envoy/README.md')
+            rows += ('source file //packages/envoy:BUILD.bazel\n'
+                     'sh_test rule //packages/envoy:edited_migrations\n'
+                     'sh_test rule //packages/envoy:squawk_migrations\n')
+        head = self.commit()
+        self.comparison(rows)
+        self.results(rows)
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        select, = [step for step in steps if step.get('id') == 'affected']
+        runner = self.root / 'runner'
+        runner.mkdir()
+        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
+                                env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
+                                         LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
+                                         RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
+                                         LEGION_BASE_SHA=self.base, TESTED_SHA=head))
+        self.assertEqual(0, result.returncode, result.stderr)
+        labels = (runner / 'affected-targets.txt').read_text().splitlines()
+        for target in ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
+                       f'//{store}:store_test'):
+            self.assertEqual(1, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
