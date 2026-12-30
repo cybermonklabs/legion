@@ -889,6 +889,7 @@ func TestAnOlderClientIsToldAgainAfterAnAnswerThatDidNotReachIt(t *testing.T) {
 				lost := rig.store(t, rig.inbox())
 				if standIn != nil {
 					standIn.receive(t, 1)
+					rig.awaitStartJudged(t)
 				}
 				rig.pass(t, walkedAge)
 				rig.ageOut(t, lost)
