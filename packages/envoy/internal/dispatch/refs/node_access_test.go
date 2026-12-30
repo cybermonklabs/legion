@@ -350,7 +350,7 @@ func TestTheRegistryRefusesAResolvedKindWithNoAccessRule(t *testing.T) {
 }
 
 func readsANode(statement string) bool {
-	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) &&
+	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) && statement != shortCardEvidenceSQL &&
 		!strings.Contains(statement, EdgesTag) && statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
 }
 
@@ -359,12 +359,13 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	outsider := replayReader(t, ctx, database.Pool, model.BrowserActor("bob"))
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+	run, _ := seedShortCardReplayRun(t, ctx, tx, outsider)
 	if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, run, accessIssue); err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +388,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 				return err
 			},
 			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
-				_, err := ShortCardSourcesReadable(ctx, q, *who.Viewer, run)
+				_, err := ShortCardSourcesReadable(ctx, q, who, run)
 				return err
 			},
 			"interactionFrames": func(q *recordingQueryer) error {
@@ -421,7 +422,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			}
 		}
 	}
-	for read, statements := range record(accessOutsider) {
+	for read, statements := range record(outsider) {
 		nodeReads := 0
 		for index, statement := range statements {
 			if !readsANode(statement) {

@@ -11,12 +11,33 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)))
+
+type interactionStatements struct {
+	everyRow, viewed string
+}
+
+var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
+	everyRow := `
+		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'` + graphstore.AttributeWords + `', '')
+		from graph_nodes held
+		where kind = $1 and id = any($2) and state <> $3 and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+	return interactionStatements{
+		everyRow: everyRow,
+		viewed: everyRow + ` and ` + access.StoreNodeClause("held.project_key", "held.parties", "$5") + `
+			and (held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.SourceGoingRequests + `'
+				or exists (select from (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
+					join going_requests r on r.id = run.id
+					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4") + `
+						and ` + access.StoredRowReadable("going_requests", "r", "$5") + `))`,
+	}
+})
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
@@ -38,15 +59,17 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
 func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}
-	readable, err := heldAccess(&args, read.who, graphstore.KindInteraction, "held.id", false)
+	argument, err := readerAccess(read.who)
 	if err != nil {
 		return err
 	}
-	read.queue(graphstore.KindInteraction, `
-		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
-		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
+	statement := interactionNodesStatements().everyRow
+	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	if argument != nil {
+		statement = interactionNodesStatements().viewed
+		args = append(args, argument)
+	}
+	read.queue(graphstore.KindInteraction, statement, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindInteraction}
 		var madeBy []byte
 		var madeAt time.Time
@@ -68,26 +91,33 @@ func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes 
 	return nil
 }
 
-// interactionWithdrawalSequence is the sequence the stream writes the withdrawal of the run whose
-// uuid is run.id at (api's goingWithdrawal): its stored ending's (graphstore.RunEndingSQL), or,
-// where it has stored none, the one its ending takes when the stream stores it
-// (graphstore.RunNextSequenceSQL, through api's endGoingRun).
-var interactionWithdrawalSequence = `coalesce(` + graphstore.RunEndingSQL("run.id") + `, ` + graphstore.RunNextSequenceSQL("run.id") + `)`
+type interactionFrameSelections struct {
+	everyRow, viewed string
+}
 
-var (
-	interactionFramesOf     = sync.OnceValue(func() string { return interactionFramesFor(nil) })
-	heldInteractionFramesOf = sync.OnceValue(func() string { return interactionFramesFor(func() string { return "$8" }) })
-)
+var interactionFramesSelected = sync.OnceValue(func() interactionFrameSelections {
+	return interactionFrameSelections{
+		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id")+` or not (`+shortCardSourcesStand("run.id")+`)`,
+			`coalesce(`+graphstore.RunEndingSQL("run.id")+`, `+graphstore.RunNextSequenceSQL("run.id")+`)`),
+		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer") +
+			` and ` + access.StoreNodeClause("held.project_key", "held.parties", "$9"),
+	}
+})
 
-func interactionFramesFor(viewer func() string) string {
-	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
-		when ` + graphstore.RunWithdrawnSQL("run.id") + ` or not (` + shortCardSourcesReadable("run.id", viewer) + `)
-		then jsonb_build_array(` + graphstore.FrameValueSQL(interactionWithdrawalSequence, "$6::text", "$7::jsonb") + `::jsonb)
+func interactionFramesSQL(withdrawn, ending string) string {
+	return `(case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+		when ` + withdrawn + `
+		then jsonb_build_array(` + graphstore.FrameValueSQL(ending, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
-		end`
+		end)::text
+		from graph_nodes held
+		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
+		where held.kind = $1 and held.id = $2 and held.state <> $3
+			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
+			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
 }
 
 // interactionFrames is the frames of the run whose uuid is id, for who, which a read of the run's
@@ -101,7 +131,7 @@ func interactionFramesFor(viewer func() string) string {
 // A run's saved answer can quote an input without citing it. A deleted post or a source
 // the current viewer cannot read therefore withdraws every frame, using the stream's
 // stored ending sequence or its next sequence without writing a new frame.
-// Source access, deletion, ending and frame payload are read in one statement snapshot.
+// Source access, deletion, ending and frame payload are read in one snapshot.
 //
 // A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
 // the release before removes that row an hour after the run was asked, and leaves the node live.
@@ -114,23 +144,28 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	if err != nil {
 		return nil, err
 	}
-	args := []any{graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
-		graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData}
-	framesOf := interactionFramesOf()
-	if argument != nil {
-		args = append(args, argument)
-		framesOf = heldInteractionFramesOf()
-	}
 	var frames *string
-	err = q.QueryRow(ctx, `
-		select (`+framesOf+`)::text
-		from graph_nodes held
-		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3
-			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
-			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"), args...).Scan(&frames)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	read := func(ctx context.Context, q store.Queryer, selected string, who model.Actor, args ...any) error {
+		err := q.QueryRow(ctx, `
+		select `+selected, append([]any{
+			graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
+			graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData,
+		}, args...)...).Scan(&frames)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if argument == nil {
+		err = read(ctx, q, interactionFramesSelected().everyRow, who)
+	} else {
+		err = inShortCardSnapshot(ctx, q, who, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+			sources, ending, admitted, err := shortCardEvidence(ctx, q, who, id)
+			if err != nil || !admitted {
+				return err
+			}
+			return read(ctx, q, interactionFramesSelected().viewed, who, sources, access.VisibilityArgument(*who.Viewer), ending)
+		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the frames of interaction %s: %w", id, err)

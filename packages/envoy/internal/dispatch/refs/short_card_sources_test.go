@@ -10,10 +10,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func replayReader(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor) model.Actor {
+	t.Helper()
+	viewer, err := access.Resolve(ctx, q, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	who.Viewer = &viewer
+	return who
+}
 
 func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author model.Actor) (string, []model.GraphFrame) {
 	t.Helper()
@@ -51,6 +63,8 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 	ctx := t.Context()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	author := replayReader(t, ctx, database.Pool, model.BrowserActor("alice"))
+	outsider := replayReader(t, ctx, database.Pool, model.BrowserActor("bob"))
 	everyAuthor := accessInsider
 	everyAuthor.Viewer = &model.Viewer{Open: true}
 	everyOutsider := accessOutsider
@@ -125,7 +139,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				want bool
 			}{{accessOutsider, false}, {accessInsider, one.insider}, {model.ServerReader, one.insider},
 				{everyAuthor, one.insider}, {everyOutsider, one.insider}} {
-				got, err := ShortCardSourcesReadable(ctx, tx, *reader.who.Viewer, run)
+				got, err := ShortCardSourcesReadable(ctx, tx, reader.who, run)
 				if err != nil || got != reader.want {
 					t.Errorf("%s replays source %v/%v: readable %t, error %v, want %t", reader.who.ID, one.kind, one.id, got, err, reader.want)
 				}
@@ -155,7 +169,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+			run, _ := seedShortCardReplayRun(t, ctx, tx, outsider)
 			for _, source := range []string{input, post} {
 				if _, err := tx.Exec(ctx, source, run, one.kind, one.id); err != nil {
 					t.Fatalf("record the %s as given to the model: %v", one.kind, err)
@@ -163,8 +177,8 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			requireReadable := func(when string, want bool) {
 				t.Helper()
-				for _, who := range []model.Actor{accessOutsider, everyOutsider} {
-					if got, err := ShortCardSourcesReadable(ctx, tx, *who.Viewer, run); err != nil || got != want {
+				for _, who := range []model.Actor{outsider, everyOutsider} {
+					if got, err := ShortCardSourcesReadable(ctx, tx, who, run); err != nil || got != want {
 						t.Errorf("%s the delete of the %s its model was given, the run is readable %t to the viewer %+v, error %v, want %t",
 							when, one.kind, got, *who.Viewer, err, want)
 					}
@@ -177,7 +191,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 		})
 	}
 	t.Run("no sources", func(t *testing.T) {
-		for _, who := range []model.Actor{accessOutsider, accessInsider, everyOutsider, everyAuthor} {
+		for _, who := range []model.Actor{outsider, author, everyOutsider, everyAuthor} {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -187,7 +201,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ShortCardSourcesReadable(ctx, database.Pool, *who.Viewer, run); err != nil || !got {
+			if got, err := ShortCardSourcesReadable(ctx, database.Pool, who, run); err != nil || !got {
 				t.Errorf("a run with no source for %s replays %t, error %v, want true", who.ID, got, err)
 			}
 			if got, err := interactionFrames(ctx, database.Pool, who, run); err != nil || !reflect.DeepEqual(got, original) {
@@ -195,7 +209,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
-			if got, err := ShortCardSourcesReadable(cancelled, database.Pool, *who.Viewer, run); !errors.Is(err, context.Canceled) || got {
+			if got, err := ShortCardSourcesReadable(cancelled, database.Pool, who, run); !errors.Is(err, context.Canceled) || got {
 				t.Errorf("a failed source read replays %t, error %v, want context cancellation", got, err)
 			}
 			if got, err := interactionFrames(cancelled, database.Pool, who, run); !errors.Is(err, context.Canceled) || len(got) != 0 {
@@ -204,15 +218,18 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			if _, err := database.Pool.Exec(ctx, `delete from going_requests where id = $1`, run); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ShortCardSourcesReadable(ctx, database.Pool, *who.Viewer, run); err != nil || got {
+			if got, err := ShortCardSourcesReadable(ctx, database.Pool, who, run); err != nil || got {
 				t.Errorf("a missing run for %s replays %t, error %v, want false", who.ID, got, err)
 			}
 			if got, err := interactionFrames(ctx, database.Pool, who, run); err != nil || len(got) != 0 {
 				t.Errorf("a missing run for %s replays frames %+v, error %v, want none", who.ID, got, err)
 			}
 			node, found, err := Node(ctx, database.Pool, who, graphstore.KindInteraction, run, false)
-			if err != nil || !found || len(node.Frames) != 0 {
-				t.Errorf("a rowless interaction for %s: found %t, frames %+v, error %v, want a node with no frames", who.ID, found, node.Frames, err)
+			if every := access.SeesEveryRow(*who.Viewer); err != nil || found != every || len(node.Frames) != 0 {
+				t.Errorf("a rowless interaction for %s: found %t, frames %+v, error %v, want a node with no frames %t", who.ID, found, node.Frames, err, every)
+			}
+			if got, err := ShortCardSourcesReadable(ctx, database.Pool, model.Actor{Kind: who.Kind, ID: who.ID}, run); !errors.Is(err, ErrNoViewer) || got {
+				t.Errorf("a reader with no viewer replays %t, error %v, want ErrNoViewer", got, err)
 			}
 			unresolved := who
 			unresolved.Viewer = nil
@@ -264,11 +281,13 @@ func TestClaimantSourcesKeepPublicReplayAndRequireTheirProjectsInPrivate(t *test
 			}{
 				{"public deployment", model.Viewer{Open: true}, true},
 				{"server", *model.ServerViewer, true},
-				{"outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
-				{"insider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
-				{"limited outsider", model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"outsider", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
+				{"insider", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"PUB", "PRIV"}}, source.insider},
+				{"limited outsider", model.Viewer{Person: "alice", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}, source.outsider},
 			} {
-				if got, err := ShortCardSourcesReadable(ctx, tx, reader.viewer, run); err != nil || got != reader.want {
+				who := accessInsider
+				who.Viewer = &reader.viewer
+				if got, err := ShortCardSourcesReadable(ctx, tx, who, run); err != nil || got != reader.want {
 					t.Errorf("%s replays %s: %t, %v, want %t", reader.name, source.name, got, err, reader.want)
 				}
 			}
