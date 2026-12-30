@@ -1959,46 +1959,47 @@ test.each(lanePicks)(
 );
 
 test.each([
-  ["the reader's own pick lands", "3"],
-  ["another person changes it", ""],
-])(
+  ["a pick that Dispatch refuses puts it back", "refused"],
+  ["another person changes it", "changed"],
+] as const)(
   "with lanes on, a card that leaves its lane under its open priority list, as %s, takes the focus to its own Priority trigger in the lane it ends in",
-  async (_how, pick) => {
+  async (_how, how) => {
     const user = userEvent.setup();
     const save = Promise.withResolvers<Issue>();
     const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-    const list = [ownP0];
     const { cleanup, listIssues, queryClient } = renderBoard(
       {},
       undefined,
-      list,
+      [ownP0],
       "/projects/CORE",
       true
     );
+    const controlIn = async (lane: string) =>
+      within(await screen.findByRole("region", { name: lane })).findByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
     try {
-      const before = await screen.findByRole("region", { name: "P0 lane" });
-      const trigger = within(before).getByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
-      });
-      act(() => trigger.focus());
+      const own = await controlIn("P0 lane");
+      act(() => own.focus());
       await user.keyboard("{Enter}");
-      if (pick !== "") await user.keyboard(`${pick}{Enter}`);
-      const box = screen.getByRole("combobox", { name: "Search priorities" });
-      expect(box).toHaveFocus();
-      const moved = { ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 } as const;
-      listIssues.mockResolvedValue([moved]);
+      if (how === "refused") await user.keyboard("3{Enter}");
+      const opened = await controlIn(how === "refused" ? "P3 lane" : "P0 lane");
+      expect(opened).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveFocus();
+      if (how === "changed") {
+        listIssues.mockResolvedValue([
+          { ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 },
+        ]);
+      }
       await act(async () => {
-        if (pick === "") await queryClient.invalidateQueries();
-        else save.resolve({ ...patched, ...moved });
+        if (how === "changed") await queryClient.invalidateQueries();
+        else save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
       });
-      const after = await screen.findByRole("region", { name: "P3 lane" });
-      const landed = await within(after).findByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
-      });
-      expect(trigger).not.toBeInTheDocument();
+      const landed = await controlIn(how === "refused" ? "P0 lane" : "P3 lane");
+      expect(opened).not.toBeInTheDocument();
       await waitFor(() => expect(landed, `Focus was ${boardFocus()}`).toHaveFocus());
       expect(landed).toHaveAttribute("aria-expanded", "false");
-      expect(patchIssue).toHaveBeenCalledTimes(pick === "" ? 0 : 1);
+      expect(patchIssue).toHaveBeenCalledTimes(how === "refused" ? 1 : 0);
     } finally {
       cleanup();
       patchIssue.mockRestore();
