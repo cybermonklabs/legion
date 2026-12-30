@@ -52,10 +52,10 @@ func TestCoveredCopyMakesAStandingGapRow(t *testing.T) {
 		name, logID, reason          string
 		change, copy, lastLost, want uint64
 	}{
-		{name: "match", logID: "log", change: 3, copy: 1, reason: native.FanoutGapLogLost, lastLost: 50, want: 50},
-		{name: "other-log", logID: "old-log", change: 3, copy: 1, reason: native.FanoutGapLogLost, lastLost: 50},
-		{name: "other-change", logID: "log", change: 1, copy: 1, reason: native.FanoutGapLogLost, lastLost: 50},
-		{name: "empty-row", reason: native.FanoutGapLogLost, lastLost: 50, want: 50},
+		{name: "match", logID: "log", change: 3, copy: 1, reason: native.FanoutGapListChainBroken, lastLost: 50, want: 50},
+		{name: "other-log", logID: "old-log", change: 3, copy: 1, reason: native.FanoutGapListChainBroken, lastLost: 50},
+		{name: "other-change", logID: "log", change: 1, copy: 1, reason: native.FanoutGapListChainBroken, lastLost: 50},
+		{name: "empty-row", reason: native.FanoutGapListChainBroken, lastLost: 50, want: 50},
 		{name: "subagent-before-list", logID: "log", change: 3, copy: 1, reason: native.FanoutGapSubagentMailBeforeList},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

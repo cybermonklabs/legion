@@ -242,15 +242,13 @@ type State struct {
 	matched    []string
 	recipients map[string]recipient
 	order      []string
-	told       []string
 	held       Counts
 }
 
 type session struct {
-	current    *ListEntry
-	patterns   []string
-	toldLost   bool
-	bucketLost bool
+	current  *ListEntry
+	patterns []string
+	toldLost bool
 }
 
 // New is a State that knows no entry yet.
@@ -283,14 +281,6 @@ func (s *State) Load(entries []ListEntry) {
 	}
 }
 
-// BucketLost marks a session whose row was lost with fan-out's bucket, or came back from a backup.
-// Route writes it a bucket_lost gap before its first copy, or with its next entry if that comes
-// first, and that entry makes no second gap for the same loss.
-func (s *State) BucketLost(sessionID string) {
-	ss := s.sessionOf(sessionID)
-	ss.bucketLost, ss.toldLost = true, true
-}
-
 // ToldLost marks a session whose newest entry a gap has already told lost, so the next entry that
 // follows another one than route holds makes no second gap for that loss.
 func (s *State) ToldLost(sessionID string) {
@@ -299,8 +289,8 @@ func (s *State) ToldLost(sessionID string) {
 
 // Apply takes the next message of the log. A message on a session's list subject changes that
 // session's entry from its own number on and gives no copy, but a gap where the list's chain broke
-// or the session's row was lost (one that follows another entry than route holds, unless it is that
-// same entry written back), and a project_removed word for each project the entry's rights drop.
+// (unless it is that same entry written back), and a project_removed word for each project the
+// entry's rights drop.
 // Every other message gives its Verdict. An error is an entry that cannot be read, or a judgement
 // visible could not make, and the message can be applied again.
 func (s *State) Apply(m Message) (Verdict, error) {
@@ -364,15 +354,12 @@ func (s *State) applyEntry(listed string, m Message) (Verdict, error) {
 	e.Seq, e.StoredAt = m.Seq, m.StoredAt
 	ss := s.sessionOf(listed)
 	prev := ss.current
-	told, lost := ss.toldLost, ss.bucketLost
-	ss.toldLost, ss.bucketLost = false, false
+	told := ss.toldLost
+	ss.toldLost = false
 	s.setCurrent(listed, ss, &e)
 	var verdict Verdict
 	var reason string
-	switch {
-	case lost:
-		reason = native.FanoutGapBucketLost
-	case prev != nil && prev.WriteID != e.WriteID && e.WriteBefore != prev.WriteID && !told:
+	if prev != nil && prev.WriteID != e.WriteID && e.WriteBefore != prev.WriteID && !told {
 		reason = native.FanoutGapListChainBroken
 	}
 	dropped := droppedProjects(prev, &e)

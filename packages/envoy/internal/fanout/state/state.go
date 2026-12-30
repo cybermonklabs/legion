@@ -81,7 +81,7 @@ func (s *State) WriteRow(ctx context.Context, slice int, session string, row nat
 	return s.write(ctx, key, body, key, revision)
 }
 
-// WritePlace writes only while the owner's revision still names this slice's owner.
+// WritePlace preserves the slice's first place and writes only under its answered owner claim.
 func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner Owner) (Answer, error) {
 	key, err := native.FanoutPlaceKey(slice)
 	if err != nil {
@@ -90,12 +90,23 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	if owner.Revision == 0 || owner.Process == "" {
 		return Answer{Outcome: Unknown}, errors.New("state: a place requires an answered owner claim")
 	}
+	condition, _ := native.FanoutOwnerKey(slice)
+	defer s.lock(key)()
+	defer s.lock(condition)()
+	previous, _, err := s.ReadPlace(ctx, slice)
+	switch {
+	case err == nil:
+		place.Began = previous.Began
+	case errors.Is(err, nats.ErrKeyNotFound):
+		place.Began = native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
+	default:
+		return Answer{Outcome: Unknown}, err
+	}
 	body, err := place.Encode()
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
-	condition, _ := native.FanoutOwnerKey(slice)
-	return s.write(ctx, key, body, condition, owner.Revision)
+	return s.writeLocked(ctx, key, body, condition, owner.Revision)
 }
 
 // TakeOwner replaces a slice's owning process on the owner's own revision.
@@ -121,6 +132,10 @@ func (s *State) write(ctx context.Context, key string, body []byte, condition st
 	if condition != key {
 		defer s.lock(condition)()
 	}
+	return s.writeLocked(ctx, key, body, condition, revision)
+}
+
+func (s *State) writeLocked(ctx context.Context, key string, body []byte, condition string, revision uint64) (Answer, error) {
 	s.mu.Lock()
 	previous, unsettled := s.pending[key]
 	s.mu.Unlock()

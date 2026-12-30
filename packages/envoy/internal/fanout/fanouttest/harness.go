@@ -295,11 +295,14 @@ func (s *sliceRun) place() {
 	defer ticker.Stop()
 	var written uint64
 	write := func(ctx context.Context) {
-		passed, mailbox, named, namedAt := s.front.place()
+		passed, logAt, mailbox, named, namedAt := s.front.place()
 		if passed == written || passed < s.cfg.LogFirst {
 			return
 		}
-		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
+		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
+		if named != 0 {
+			place.NamedLogID = s.logID
+		}
 		answer, err := s.states.WritePlace(ctx, s.n, place, s.owner)
 		switch {
 		case err == nil && answer.Outcome == state.Stored:
@@ -345,6 +348,7 @@ type frontier struct {
 	head     int
 	open     []frontEntry
 	passed   uint64
+	logAt    int64
 	copies   int64
 	mailbox  uint64
 	rowless  []uint64
@@ -409,6 +413,7 @@ func (f *frontier) advanceLocked() {
 		f.head++
 		f.base++
 		f.passed++
+		f.logAt = e.storedAt
 		f.copies += int64(e.copies)
 		f.mailbox = max(f.mailbox, e.copyMax)
 		if e.copies > 0 {
@@ -453,7 +458,7 @@ func (f *frontier) waitRoom(ctx context.Context, seq uint64) error {
 	}
 }
 
-func (f *frontier) place() (passed, mailbox, named uint64, namedAt int64) {
+func (f *frontier) place() (passed uint64, logAt int64, mailbox, named uint64, namedAt int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for len(f.rowless) > 0 && f.rowed[f.rowless[0]] {
@@ -464,7 +469,7 @@ func (f *frontier) place() (passed, mailbox, named uint64, namedAt int64) {
 	if len(f.rowless) > 0 && f.rowless[0] <= mailbox {
 		mailbox = f.rowless[0] - 1
 	}
-	return f.passed, mailbox, f.named, f.namedAt
+	return f.passed, f.logAt, mailbox, f.named, f.namedAt
 }
 
 func (f *frontier) passedAll() bool {

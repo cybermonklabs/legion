@@ -123,7 +123,7 @@ func TestMessageIDs(t *testing.T) {
 	data := envelope(idSubject)
 	sum := sha256.Sum256(data)
 	gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, Since: 1798000000000}
-	lost := native.FanoutGap{Reason: native.FanoutGapLogLost, LastLostLogSeq: 500, Since: 1798000000000}
+	lost := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 500, Since: 1798000000000}
 	with := func(g native.FanoutGap, change func(*native.FanoutGap)) native.FanoutGap {
 		change(&g)
 		return g
@@ -159,7 +159,7 @@ func TestMessageIDs(t *testing.T) {
 		{"a gap with its last lost number",
 			func(*testing.T) string { return gapID("ses_a", lost, "log-a", 3) },
 			func(*testing.T) string {
-				return refID("envoy-marker-id-v1", "gap", "ses_a", "log_lost", uint64(1798000000000), "log-a", uint64(3), uint64(500))
+				return refID("envoy-marker-id-v1", "gap", "ses_a", "list_chain_broken", uint64(1798000000000), "log-a", uint64(3), uint64(500))
 			}, true},
 		{"route's gap where a list's chain broke",
 			func(t *testing.T) string { return brokenChainGap(t).MessageID },
@@ -226,7 +226,7 @@ func TestMessageIDs(t *testing.T) {
 		{"two reasons",
 			func(*testing.T) string { return gapID("ses_a", gap, "log-a", 3) },
 			func(*testing.T) string {
-				return gapID("ses_a", with(gap, func(g *native.FanoutGap) { g.Reason = native.FanoutGapBucketLost }), "log-a", 3)
+				return gapID("ses_a", with(gap, func(g *native.FanoutGap) { g.Reason = native.FanoutGapBeforeFirstCopy }), "log-a", 3)
 			}, false},
 		{"two since values",
 			func(*testing.T) string { return gapID("ses_a", gap, "log-a", 3) },

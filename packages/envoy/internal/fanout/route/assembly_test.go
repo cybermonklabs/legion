@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -16,8 +17,8 @@ func TestDispatchLaneNamesOnlyItsDirectRecipient(t *testing.T) {
 		name, subject string
 		want          []string
 	}{
-		{"named-session", "notifications.dispatch.agent.ACME.ses_a", []string{"ses_a"}},
-		{"other-session", "notifications.dispatch.agent.ACME.ses_c", nil},
+		{"named-session", must(native.DispatchAgentSubject("ACME", "ses_a")), []string{"ses_a"}},
+		{"other-session", must(native.DispatchAgentSubject("ACME", "ses_c")), nil},
 		{"missing-project", "notifications.dispatch.agent.ses_a", nil},
 		{"extra-token", "notifications.dispatch.agent.ACME.ses_a.extra", nil},
 		{"invalid-project", "notifications.dispatch.agent.bad.ses_a", nil},
@@ -36,6 +37,84 @@ func TestDispatchLaneNamesOnlyItsDirectRecipient(t *testing.T) {
 				t.Fatalf("Dispatch lane lost its stored subject: %+v", v.Copies[0])
 			}
 		})
+	}
+}
+
+func TestDispatchLaneFollowsTheChainAtTheLogPlace(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.list("ses_a")
+	w.list("ses_b")
+	w.list("ses_c", "notifications.dispatch.>")
+	subject := must(native.DispatchAgentSubject("ACME", "ses_a"))
+	before := w.send(subject)
+	if got := copied(before); !slices.Equal(got, []string{"ses_a"}) || before.Copies[0].Context != "ctx-ses_a" {
+		t.Fatalf("Dispatch lane before handover: copies=%+v, want ses_a's rights", before.Copies)
+	}
+	w.handover("ses_a", "ses_b")
+	after := w.send(subject)
+	if got := copied(after); !slices.Equal(got, []string{"ses_b"}) || after.Copies[0].Context != "ctx-ses_b" || after.Copies[0].ListSeq != 2 {
+		t.Fatalf("Dispatch lane did not follow handover: copies=%+v, want ses_b's rights", after.Copies)
+	}
+	asked := w.vis.asked[len(w.vis.asked)-1]
+	if asked.Session != "ses_b" || asked.Named != "ses_a" || asked.Rights != rights("ctx-ses_b") {
+		t.Fatalf("Dispatch lane used another session's rights: %+v", asked)
+	}
+}
+
+func TestDispatchLaneGoesByTheRightsAtTheEndOfTheChain(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, judgedByRights)
+	w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: "ctx-replaced", Projects: []string{"ACME"}})
+	w.entry(entryText{Session: "ses_b", Kind: EntryList, Context: "ctx-end", Projects: []string{"OTHER"}})
+	w.dispatchLane("project form before the handover", dispatchA, "ses_a in ctx-replaced")
+	w.dispatchLane("no-project form before the handover", dispatchNoProjectA, "ses_a in ctx-replaced")
+	w.entry(entryText{Session: "ses_a", Kind: EntryHandover, Successor: "ses_b", Context: "ctx-replaced", Projects: []string{"ACME"}})
+	w.dispatchLane("no-project form after the handover", dispatchNoProjectA, "ses_b in ctx-end")
+	w.dispatchLane("project form after the handover", dispatchA, "ses_b withheld")
+}
+
+func TestDispatchLaneGoesByTheRightsOfTheListThatCounts(t *testing.T) {
+	t.Parallel()
+	ordinary := "notifications.dispatch.project.ACME.updated"
+	w := newWorld(t, judgedByRights)
+	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{ordinary}, Context: "ctx-older", Projects: []string{"ACME"}})
+	w.dispatchLane("ordinary project copy under the older list", ordinary, "ses_a in ctx-older")
+	w.dispatchLane("project form under the older list", dispatchA, "ses_a in ctx-older")
+	w.dispatchLane("no-project form under the older list", dispatchNoProjectA, "ses_a in ctx-older")
+	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{ordinary}, Context: "ctx-newer", Projects: []string{"OTHER"}})
+	w.dispatchLane("ordinary project copy under the newer list", ordinary, "ses_a withheld")
+	w.dispatchLane("no-project form under the newer list", dispatchNoProjectA, "ses_a in ctx-newer")
+	w.dispatchLane("project form under the newer list", dispatchA, "ses_a withheld")
+}
+
+var dispatchNoProjectA = must(native.DispatchAgentSubject(contracts.NoProject, "ses_a"))
+
+type rightsJudge struct{}
+
+func (rightsJudge) Judge(j Judgement) (Answer, []byte, error) {
+	for _, project := range contracts.SubjectProjects(j.Subject) {
+		if !slices.Contains(j.Rights.Projects(), project) {
+			return Withheld, nil, nil
+		}
+	}
+	return Whole, nil, nil
+}
+
+func judgedByRights(s *State) { s.visible = rightsJudge{} }
+
+func (w *world) dispatchLane(step, subject, want string) {
+	w.t.Helper()
+	v := w.send(subject)
+	var got []string
+	for _, c := range v.Copies {
+		got = append(got, c.Session+" in "+c.Context)
+	}
+	for _, d := range v.Dropped {
+		got = append(got, d.Session+" "+d.Reason)
+	}
+	if !slices.Equal(got, []string{want}) {
+		w.t.Fatalf("Dispatch lane, %s: got %v, want [%s]", step, got, want)
 	}
 }
 
@@ -179,18 +258,18 @@ func TestCopyCodecHoldsTheFullBodyBoundAndNoMore(t *testing.T) {
 
 func TestGapCodecUsesOnlyItsLostNumberAndRequiresItsHeaders(t *testing.T) {
 	t.Parallel()
-	gap := native.FanoutGap{Reason: native.FanoutGapLogLost, LastLostLogSeq: 50, Since: 123}
+	gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 123}
 	body, err := gap.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(body) != `{"reason":"log_lost","last_lost_log_seq":"50","since":123}` {
+	if string(body) != `{"reason":"list_chain_broken","last_lost_log_seq":"50","since":123}` {
 		t.Fatalf("gap number field = %s", body)
 	}
 	for _, raw := range []string{
-		`{"reason":"log_lost","last_lost_log_seq":"50","since":"123"}`,
-		`{"reason":"log_lost","last_lost_log_seq":"50"}`,
-		`{"reason":"log_lost","last_lost_log_seq":50,"since":123}`,
+		`{"reason":"list_chain_broken","last_lost_log_seq":"50","since":"123"}`,
+		`{"reason":"list_chain_broken","last_lost_log_seq":"50"}`,
+		`{"reason":"list_chain_broken","last_lost_log_seq":50,"since":123}`,
 		`{"reason":"subagent_mail_before_list","last_lost_log_seq":"50","since":123}`,
 	} {
 		if _, err := native.DecodeFanoutGap([]byte(raw)); err == nil {

@@ -99,7 +99,7 @@ func (j withoutConditions) GetLastMsg(stream, subject string, opts ...nats.JSOpt
 
 func TestLostGapAnswerFindsOwnCopyWithoutTransportHeaders(t *testing.T) {
 	js, reads := clusterWriter(t)
-	for _, reason := range []string{native.FanoutGapLogLost, native.FanoutGapListChainBroken, native.FanoutGapBucketLost} {
+	for _, reason := range []string{native.FanoutGapStoodStill, native.FanoutGapListChainBroken, native.FanoutGapBeforeFirstCopy} {
 		t.Run(reason, func(t *testing.T) {
 			var lose sync.Once
 			transport := intercepted{JetStream: js}
@@ -180,7 +180,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	gap, gapMessage := copyFor("session", contextID, 15)
 	gap.Kind = native.CopyKindGap
 	var err error
-	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapBucketLost, Since: 1}).Encode()
+	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, Since: 1}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestGapHeaderKeepsItsIdentity(t *testing.T) {
 	c.Kind, c.Change, c.MessageID = native.CopyKindGap, 7, strings.Repeat("b", 64)
 	m.LogID = "gap-log"
 	var err error
-	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapLogLost, LastLostLogSeq: 50, Since: 1}).Encode()
+	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestRefusalGapFloorCoversWaitingCopies(t *testing.T) {
 	gap, gapMessage := copyFor("session", contextID, 90)
 	gap.Kind, gap.MessageID = native.CopyKindGap, strings.Repeat("b", 64)
 	var err error
-	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapLogLost, LastLostLogSeq: 50, Since: 1}).Encode()
+	gap.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 	for _, name := range []string{"earlier-stay", "another-log", "unknown-last-lost", "missing-change", "bad-change"} {
 		t.Run(name, func(t *testing.T) {
 			header := native.CopyHeader{MailboxID: "mailbox", LogID: "log", Change: 1, MessageID: strings.Repeat("a", 64), Kind: native.CopyKindGap}
-			gap := native.FanoutGap{Reason: native.FanoutGapLogLost, LastLostLogSeq: 50, Since: 1}
+			gap := native.FanoutGap{Reason: native.FanoutGapListChainBroken, LastLostLogSeq: 50, Since: 1}
 			switch name {
 			case "earlier-stay":
 				header.Change = 0
@@ -561,7 +561,7 @@ func TestGapIsNotSettledByASourceCopy(t *testing.T) {
 	defer closeWriter(t, w)
 	c.Kind, c.MessageID = native.CopyKindGap, strings.Repeat("c", 64)
 	var err error
-	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapLogLost, Since: 1}).Encode()
+	c.Body, err = (native.FanoutGap{Reason: native.FanoutGapListChainBroken, Since: 1}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
