@@ -2018,7 +2018,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 
 The listener writes an `envoy.delivery` line for each outcome that `envoy_session_delivery_outcomes_total` counts ("Outcomes", above), by its name there, in the same call of `deliveryOutcomes` that counts it, so no site counts without its line:
 
-- `sent` (`framePublished`), one line for each copy the relay published, and `redelivered` beside it for a copy the relay classed as a repeat, as the counter counts both.
+- `sent` (`sentLocked`), one line for each copy the relay published, when its publish returns (`framePublished`) or at an answer that comes first and proves that the copy arrived (`proveLocked`), and `redelivered` beside it for a copy the relay classed as a repeat, as the counter counts both.
 
 - `received` (`receiptLocked`), at the relay's first receipt of a message above its boundary H; a `done` with no `received` before it is that first receipt too, so it writes a `received` line before its own.
   A first receipt at or below the boundary counts in `envoy_session_delivery_handover_receipts_total` and writes no line.
@@ -2026,7 +2026,7 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
   So a message at or below that H that the session receives for the first time after the start has no `received` line.
   Its `done` line keeps it in the count of `deliveries.sql`, once; with no `done`, that count misses it.
 
-- `nak` and `done` (`replyCountedLocked`), and `refused` (`refusedLocked`) at the relay's first refusal of a message, all in `cmd/listener/delivery_identity.go`.
+- `nak` (`nakLocked`), `done` (`completedLocked`), and `refused` (`refusedLocked`) at the relay's first refusal of a message, all in `cmd/listener/relay_message_state.go`.
 
 - `gap` (`gapNotices.count`, `gap_notice.go`): one line for each notice the counter counts, in the many-messages form with `messages` 1, since a notice names no message.
 
@@ -2037,9 +2037,14 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 
 - `expired` with `reason` `kept_hour` (`keptRoleDroppedReport`) and `dead_letter` (`reportKeptCopyEnd`), in `role_keep.go`: one role line for the kept copy, at its stored sequence, with `delivery_count` 0.
 
+- `dead_letter` for a message whose copy does not fit the bus with its origin header (`endedOriginCopy.end`, `origin_copy.go`): one line with `delivery_count` 0, at the sequence of the message that the listener ended, or 0 for one that core NATS delivered, which has none.
+  Its recipient is the role, or the session where the message was for no role, that the `sent_to` of the listener's own log line names.
+
 An outcome of a role message, a role subject or a role mark as `roleframe.Read` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.
 So is the refusal of a copy of another session's per-session subject (`another_session_form`), whatever the copy holds, since the relay judges it by its subject alone.
 Such an outcome's `delivery_count` is the relay's own count, which the copy's frame carries as `Envoy-Delivered`: it starts again at 1 after a restart that has the server put messages back, although the server's count goes on.
+A `received`, `done` or `nak` has the count of the copy that was answered, and so has a `refused` that an answer brought.
+A message that the relay withholds itself has the count of the delivery it withheld, and one whose notice is still unanswered at the relay's end has that of its latest copy.
 A `nak` names the message of the copy it answers, from the relay's frame, also where the relay holds no identity for it, as for the replay of a message already completed; a `received` or `done` of such a copy counts nothing and writes nothing.
 What the outcome counter does not count writes no line: a relay's move, the presence backlog, the receipts after a hand-over and the open receipts.
 
