@@ -840,7 +840,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "LOCATOR", "spec")
-	other := newParentDocument(t, database, "LOCOTHER", "spec")
+	other := newParentDocument(t, database, "OTHER", "spec")
 	// With ids this long and this few distinct targets, the target index is one level lower than the
 	// primary key, which is what makes it the cheaper of the two where each promises one row.
 	const suffix = "-0f8fad5b-d9cd-469f-a165-70867728950e"
