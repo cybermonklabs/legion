@@ -6,6 +6,44 @@ import { setDecisions } from "./fake-decider-helpers";
 import { ask, bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 
+function headerOverlaps(): {
+  readonly clipped: number;
+  readonly left: number;
+  readonly over: number;
+  readonly pairs: readonly string[];
+} | null {
+  const details = document.querySelector('[data-testid="issue-details-control"]');
+  const row = details?.parentElement;
+  if (!(details instanceof HTMLElement) || row === null || row === undefined) return null;
+  const controls = [...row.querySelectorAll<HTMLElement>("a, button")];
+  const named = (node: Element) =>
+    node.getAttribute("aria-label") ?? node.textContent?.trim() ?? node.tagName;
+  const pairs = new Map<string, number>();
+  for (const control of controls) {
+    const drawn = control.getBoundingClientRect();
+    for (let x = drawn.x + 1; x < drawn.right - 1; x += 3) {
+      for (let y = drawn.y + 1; y < drawn.bottom - 1; y += 3) {
+        const hit = document.elementFromPoint(x, y);
+        const owner = controls.find(
+          (one) =>
+            one !== control && one.contains(hit) && !one.contains(control) && !control.contains(one)
+        );
+        if (owner !== undefined) {
+          const pair = `${named(owner)} over ${named(control)}`;
+          pairs.set(pair, (pairs.get(pair) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  const drawn = details.getBoundingClientRect();
+  return {
+    clipped: details.scrollWidth - details.clientWidth,
+    left: drawn.left,
+    over: drawn.right - window.innerWidth,
+    pairs: [...pairs].map(([pair, points]) => `${pair}: ${points} points`),
+  };
+}
+
 async function tapBeside(page: Page, target: Locator, byX: number, byY: number): Promise<void> {
   const at = await target.boundingBox();
   if (at === null) throw new Error("the control has no box on screen");
@@ -100,7 +138,7 @@ test("on a phone Close shuts a bar with no run open @phone-only", async ({ page 
   await expect(bar(page), "the bar after Close").toBeHidden();
 });
 
-test("on a phone the outline issue page's Search covers no point of Details, and Details stays whole @phone-only", async ({
+test("on a phone no control of the outline issue page's header answers for another, and Details stays whole @phone-only", async ({
   page,
 }) => {
   for (const project of ["HDS", "HDWXIZTQRV"]) {
@@ -110,31 +148,18 @@ test("on a phone the outline issue page's Search covers no point of Details, and
       const at = `${issue} at ${width} px`;
       await page.setViewportSize({ height: 780, width });
       await page.goto(`/issues/${issue}?issue_page=new`);
-      const details = page.locator('[data-testid="issue-details-control"]');
-      const search = page.getByRole("button", { name: "Search and actions" }).first();
-      await expect(details, `the Details of ${at}`).toBeVisible();
-      await expect(search, `the Search of ${at}`).toBeVisible();
+      await expect(
+        page.locator('[data-testid="issue-details-control"]'),
+        `the Details of ${at}`
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Search and actions" }).first(),
+        `the Search of ${at}`
+      ).toBeVisible();
 
-      const read = await search.evaluate((node) => {
-        const shown = document.querySelector('[data-testid="issue-details-control"]');
-        if (!(shown instanceof HTMLElement)) return null;
-        const drawn = shown.getBoundingClientRect();
-        let taken = 0;
-        for (let x = drawn.x + 1; x < drawn.right - 1; x += 3) {
-          for (let y = drawn.y + 1; y < drawn.bottom - 1; y += 3) {
-            const hit = document.elementFromPoint(x, y);
-            if (hit !== null && node.contains(hit)) taken += 1;
-          }
-        }
-        return {
-          clipped: shown.scrollWidth - shown.clientWidth,
-          left: drawn.left,
-          over: drawn.right - window.innerWidth,
-          taken,
-        };
-      });
+      const read = await page.evaluate(headerOverlaps);
       expect(read, `the reading of ${at}`).not.toBeNull();
-      expect.soft(read?.taken, `the points of Details that Search answers for, ${at}`).toBe(0);
+      expect.soft(read?.pairs, `the controls that answer for points of another, ${at}`).toEqual([]);
       expect.soft(read?.left, `the left edge of Details, ${at}`).toBeGreaterThanOrEqual(0);
       expect.soft(read?.over, `how far Details lies past the window, ${at}`).toBeLessThan(1);
       expect.soft(read?.clipped, `how much of Details is cut off, ${at}`).toBeLessThan(1);
