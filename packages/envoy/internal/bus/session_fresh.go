@@ -128,8 +128,9 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 }
 
 // SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
-// session consumer handles deleted by finishing a delete an earlier call left open, a delete the
-// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
+// session consumer handles deleted by finishing a delete an earlier call left open, with the
+// messages that consumer still owed (as SessionConsumerDelete.Owed), a delete the server accepted
+// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
 // UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
 // once the selection step that finished it has returned, whatever the call answers after it, and
 // SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
@@ -138,13 +139,13 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 // runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
 // delete finished before the hook is set is told to none, so a caller sets it before its first
 // call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.
-func (c *Client) SetDeleteFinished(finished func(sessionID string)) {
+func (c *Client) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
 	c.deleteFinished.Store(&finished)
 }
 
 // SetDeleteFinished sets the hook of s's client (Client.SetDeleteFinished), which every handle on
 // that client tells.
-func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
+func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
 	s.client.SetDeleteFinished(finished)
 }
 
@@ -153,7 +154,7 @@ func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernam
 		return
 	}
 	if finished := s.client.deleteFinished.Load(); finished != nil {
-		(*finished)(sessionID)
+		(*finished)(sessionID, owedBy(deleted.Info))
 	}
 }
 
@@ -539,8 +540,8 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 	}
 	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
 	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
-	if deleted.Deleted && deleted.Info != nil {
-		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)
+	if deleted.Deleted {
+		answer.Owed = owedBy(deleted.Info)
 	}
 	return answer, s.freshAnswer(sessionID, err)
 }

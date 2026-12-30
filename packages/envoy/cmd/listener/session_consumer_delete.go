@@ -308,7 +308,8 @@ func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *sessi
 	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
 }
 
-func (f *finishedDeletes) finished(sessionID string) {
+func (f *finishedDeletes) finished(sessionID string, owed uint64) {
+	f.delivery.outcomes.expired(sessionID, expirySessionGone, owed)
 	f.running.Add(1)
 	go func() {
 		defer f.running.Done()

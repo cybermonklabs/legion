@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -272,6 +274,80 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 		}
 		lines.RequireSessionEnds(t, lapsing, "after a cleanup of its retired name alone", noEnds)
 	})
+}
+
+// A delete that a clean stop or a sweep leaves open, and that a call of another listener finishes,
+// counts what the consumer owed once, expired under session_gone, with one line, on the listener
+// that finished it, and before that call returns: the finishing listener's stop has begun, so its
+// read of the session's key fails. The failed delete counts nothing, and neither does the same call
+// again or the retry by name.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAFinishedDeleteCountsWhatItsConsumerOwedOnce(t *testing.T) {
+	const owed = 2
+	uri, admin := selectionHub(t)
+	deleting, finishing := freshSweepRig(t, uri), freshSweepRig(t, uri)
+	ctx := testwait.Context(t)
+	stopping, stop := context.WithCancel(context.Background())
+	stop()
+	watch := watchFinishedDeletes(stopping, finishing.deps.consumers, finishing.deps)
+	t.Cleanup(watch.running.Wait)
+	for _, row := range []struct {
+		name   string
+		delete func(t *testing.T, sessionID, current string)
+	}{
+		{"a clean stop", func(t *testing.T, sessionID, current string) {
+			leaveDeleteOpen(t, deleting, admin, sessionID, current, func() { deleting.deregister(t, sessionID, "") })
+		}},
+		{"the sweep", func(t *testing.T, sessionID, current string) {
+			deleting.lapse(t, sessionID)
+			leaveDeleteOpen(t, deleting, admin, sessionID, current, func() { deleting.sweep.pass(ctx) })
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "finished-deletes", time.Hour)
+			deleted, finished := metrics.New(), metrics.New()
+			deleting.deps.consumers.outcomes, finishing.deps.consumers.outcomes = newDeliveryOutcomes(deleted), newDeliveryOutcomes(finished)
+			sessionID := "ses_finished_owed_" + id.New()
+			deleting.register(t, sessionID)
+			for range owed {
+				publish(t, deleting.harness.client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
+			}
+			testwait.Eventually(t, "the session's consumer to owe both messages", func() bool {
+				info, err := deleting.consumers.Info(ctx, sessionID)
+				return err == nil && info.NumPending == owed
+			})
+			record, _ := freshSessionRecord(t, admin, sessionID)
+			row.delete(t, sessionID, record.Current)
+			counted := func(when string, want float64) {
+				t.Helper()
+				requireCounts(t, deleted, outcomeCounts{outcomeSeries(outcomeExpired): 0, expirySeries(expirySessionGone): 0})
+				requireCounts(t, finished, outcomeCounts{outcomeSeries(outcomeExpired): want, expirySeries(expirySessionGone): want})
+				var messages []any
+				for _, entry := range lines.Entries(t) {
+					if entry["event"] == "envoy.delivery" && entry["outcome"] == "expired" && entry["reason"] == "session_gone" && entry["recipient"] == sessionID {
+						messages = append(messages, entry["messages"])
+					}
+				}
+				var wanted []any
+				if want > 0 {
+					wanted = []any{want}
+				}
+				if !slices.Equal(messages, wanted) {
+					t.Errorf("%s the session_gone lines hold the messages %v, want %v", when, messages, wanted)
+				}
+			}
+			counted("while the delete is open", 0)
+			for _, when := range []string{"once another listener's info read finished the delete", "after the same read again"} {
+				if _, err := finishing.deps.consumers.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					t.Fatalf("the info read answered %v, want %v", err, bus.ErrSessionConsumerNotFound)
+				}
+				counted(when, owed)
+			}
+			deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
+			counted("after the retry by name", owed)
+		})
+	}
 }
 
 // A finished delete whose read of the session's key does not answer writes no line, as an accepted

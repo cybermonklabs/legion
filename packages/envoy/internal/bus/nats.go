@@ -403,7 +403,7 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]

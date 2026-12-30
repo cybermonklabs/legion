@@ -939,9 +939,16 @@ func (s *SessionConsumers) deleteSteps(ctx context.Context, sessionID string, li
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
 	if deleted {
-		answer.Owed = info.NumPending + uint64(info.NumAckPending)
+		answer.Owed = owedBy(info)
 	}
 	return answer, err
+}
+
+func owedBy(deleted *jetstream.ConsumerInfo) uint64 {
+	if deleted == nil {
+		return 0
+	}
+	return deleted.NumPending + uint64(deleted.NumAckPending)
 }
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {

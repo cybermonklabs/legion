@@ -1183,6 +1183,8 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
+  In the fresh mode, another consumer call for the session can finish a delete that one of these left open, on any listener, and `finishedDeletes.finished` counts them there.
+  A delete that the server carried out but whose answer was lost counts nothing, neither at that call nor at a later one, which finds the consumer gone.
 
 Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloorAt`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
@@ -2032,7 +2034,7 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 
 - `expired` with `reason` `stream_removed` (`presenceSweep`, `presenceRemoved`, through `expiredRemoved`): one line for each session's owed messages below the stream's first sequence at a presence pass, with their number, and one, with `messages` 1, for each session and owed message that the pass found removed above it.
 
-- `expired` with `reason` `session_gone` (`sessionDelivery.tryDelete`, `session_consumer_delete.go`): one line for each delete that took a session's consumer, the clean stop's, the reaper's, the sweep's and the retry's, with the number of messages the consumer still owed.
+- `expired` with `reason` `session_gone` (`sessionDelivery.tryDelete` and `finishedDeletes.finished`, `session_consumer_delete.go`): one line for each delete that took a session's consumer, the clean stop's, the reaper's, the sweep's and the retry's, or the one that another call finished for them, with the number of messages the consumer still owed.
   A pass or a delete with no owed message writes no line.
 
 - `expired` with `reason` `kept_hour` (`keptRoleDroppedReport`) and `dead_letter` (`reportKeptCopyEnd`), in `role_keep.go`: one role line for the kept copy, at its stored sequence, with `delivery_count` 0.
