@@ -186,3 +186,52 @@ printf '{"indexPath":"%s/.codegraph","mode":"shared","state":"ready","contentChe
 	}
 	lifecycleExists(t, pending, false)
 }
+
+func TestReaderHeldDirectoryTokenPublishersAdoptOneToken(t *testing.T) {
+	path := t.TempDir()
+	first := lifecycleFlock(t, path, unix.LOCK_SH)
+	defer lifecycleRelease(t, first)
+	second := lifecycleFlock(t, path, unix.LOCK_SH)
+	defer lifecycleRelease(t, second)
+	readerFDs := []int{int(first.Fd()), int(second.Fd())}
+	staged := make([]string, 0, len(readerFDs))
+	for _, dir := range readerFDs {
+		stage, err := stageRetirementDirectoryToken(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged = append(staged, stage)
+	}
+	if staged[0] == staged[1] {
+		t.Fatal("bootstrappers did not stage separate tokens")
+	}
+	lifecycleExists(t, filepath.Join(path, retirementDirectoryToken), false)
+	type publishResult struct {
+		token string
+		err   error
+	}
+	begin := make(chan struct{})
+	results := make(chan publishResult, len(readerFDs))
+	for i, dir := range readerFDs {
+		go func() {
+			<-begin
+			token, err := publishReaderHeldDirectoryToken(dir, staged[i])
+			if err == nil {
+				err = syncRetirementDirectoryToken(dir, token)
+			}
+			results <- publishResult{token: token, err: err}
+		}()
+	}
+	close(begin)
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.token != b.token || !validRetirementDirectoryToken(a.token) {
+		t.Fatalf("bootstrappers did not adopt one durable token: %+v, %+v", a, b)
+	}
+	body, err := os.ReadFile(filepath.Join(path, retirementDirectoryToken))
+	if err != nil || string(body) != a.token {
+		t.Fatalf("published token = %q, %v, want %s", body, err, a.token)
+	}
+	for _, stage := range staged {
+		lifecycleExists(t, filepath.Join(path, stage), false)
+	}
+}

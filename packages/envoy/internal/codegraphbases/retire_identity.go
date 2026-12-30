@@ -27,6 +27,10 @@ func readRetirementDirectoryToken(dir int) (string, error) {
 }
 
 func inspectRetirementDirectoryToken(dir int) (string, string, error) {
+	return inspectRetirementDirectoryTokenFile(dir, false)
+}
+
+func inspectRetirementDirectoryTokenFile(dir int, syncFile bool) (string, string, error) {
 	fd, err := unix.Openat(dir, retirementDirectoryToken, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return "", "", err
@@ -48,6 +52,11 @@ func inspectRetirementDirectoryToken(dir int) (string, string, error) {
 	if !validRetirementDirectoryToken(string(body)) {
 		return "", "", errors.New("invalid CodeGraph directory token contents")
 	}
+	if syncFile {
+		if err := file.Sync(); err != nil {
+			return "", "", err
+		}
+	}
 	if err := checkOpenIndexEntry(dir, retirementDirectoryToken, fd, unix.S_IFREG); err != nil {
 		return "", "", err
 	}
@@ -58,7 +67,12 @@ func inspectRetirementDirectoryToken(dir int) (string, string, error) {
 	stage := retirementDirectoryTokenStage(token)
 	var staged unix.Stat_t
 	if err := unix.Fstatat(dir, stage, &staged, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return "", "", fmt.Errorf("inspect CodeGraph directory token stage %q: %v", stage, err)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := unix.Fstat(fd, &staged); err == nil && staged.Nlink == 1 {
+				return token, "", checkOpenIndexEntry(dir, retirementDirectoryToken, fd, unix.S_IFREG)
+			}
+		}
+		return "", "", fmt.Errorf("inspect CodeGraph directory token stage %q: %w", stage, err)
 	}
 	if staged.Dev != stat.Dev || staged.Ino != stat.Ino || staged.Nlink != stat.Nlink {
 		return "", "", fmt.Errorf("CodeGraph directory token stage %q names a different file", stage)
@@ -89,29 +103,60 @@ func ensureRetirementDirectoryToken(dir int) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return token, err
 	}
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
-	}
-	token = fmt.Sprintf("%x", random)
-	stage = retirementDirectoryTokenStage(token)
-	fd, err := unix.Openat(dir, stage, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	stage, err = stageRetirementDirectoryToken(dir)
 	if err != nil {
 		return "", err
 	}
 	defer unix.Unlinkat(dir, stage, 0)
+	if err := publishRetirementEntry(dir, stage, retirementDirectoryToken); err != nil {
+		return "", err
+	}
+	return readRetirementDirectoryToken(dir)
+}
+
+func stageRetirementDirectoryToken(dir int) (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", err
+	}
+	token := fmt.Sprintf("%x", random)
+	stage := retirementDirectoryTokenStage(token)
+	fd, err := unix.Openat(dir, stage, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return "", err
+	}
 	file := os.NewFile(uintptr(fd), stage)
 	_, err = file.WriteString(token)
 	if err == nil {
 		err = file.Sync()
 	}
 	if err := errors.Join(err, file.Close()); err != nil {
+		unix.Unlinkat(dir, stage, 0)
 		return "", err
 	}
-	if err := publishRetirementEntry(dir, stage, retirementDirectoryToken); err != nil {
+	return stage, nil
+}
+
+func publishReaderHeldDirectoryToken(dir int, stage string) (string, error) {
+	defer unix.Unlinkat(dir, stage, 0)
+	if err := unix.Linkat(dir, stage, dir, retirementDirectoryToken, 0); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if err := unix.Unlinkat(dir, stage, 0); err != nil {
 		return "", err
 	}
 	return readRetirementDirectoryToken(dir)
+}
+
+func syncRetirementDirectoryToken(dir int, expected string) error {
+	token, _, err := inspectRetirementDirectoryTokenFile(dir, true)
+	if err != nil {
+		return err
+	}
+	if token != expected {
+		return errors.New("CodeGraph directory token changed before syncing the directory")
+	}
+	return syncDirectory(fmt.Sprintf("/proc/self/fd/%d", dir))
 }
 
 type observedRetirementDirectory struct {

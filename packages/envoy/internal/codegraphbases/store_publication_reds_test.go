@@ -331,3 +331,59 @@ func TestRetirementResyncsAVisibleTerminalReceiptBeforeRemovingLinks(t *testing.
 	}
 	assertLegacyIndex(t, index, false)
 }
+
+// Not parallel: the fixture uses a package-global directory sync hook.
+func TestRetirementDoesNotQueueBeforeSyncingTheReaderHeldDirectoryToken(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	directory, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := lifecycleFlock(t, index, unix.LOCK_SH)
+	defer lifecycleRelease(t, reader)
+	receipt := retirePendingFile(c, checkout)
+	tokenPath := filepath.Join(index, retirementDirectoryToken)
+	lifecycleExists(t, tokenPath, false)
+	previous := directorySyncForTest
+	t.Cleanup(func() { directorySyncForTest = previous })
+	fault, attempts := true, 0
+	directorySyncForTest = func(file *os.File) error {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if os.SameFile(directory, info) {
+			token, err := os.ReadFile(tokenPath)
+			if err != nil || !validRetirementDirectoryToken(string(token)) {
+				t.Errorf("canonical token at first directory sync = %q, %v", token, err)
+			}
+			lifecycleExists(t, receipt, false)
+			attempts++
+			if fault {
+				return errRepairDirectorySync
+			}
+		}
+		return file.Sync()
+	}
+	if err := c.QueueRetirement(t.Context(), checkout); !errors.Is(err, errRepairDirectorySync) || attempts == 0 {
+		t.Fatalf("enqueue missed the directory sync fault: err=%v, attempts=%d", err, attempts)
+	}
+	lifecycleExists(t, receipt, false)
+	lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+	assertLegacyIndex(t, index, true)
+	token, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault = false
+	before := attempts
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil || attempts <= before {
+		t.Fatalf("retry did not confirm the existing token: err=%v, attempts=%d", err, attempts-before)
+	}
+	record, err := readJSONFile[pendingIndexDeletion](receipt)
+	if err != nil || record.Removals[filepath.Base(index)].DirectoryToken != string(token) {
+		t.Fatalf("retry receipt did not bind the synced token: %+v, %v", record, err)
+	}
+	lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+	assertLegacyIndex(t, index, true)
+}

@@ -437,14 +437,19 @@ func TestRetirementFirstEnqueueCanRetryAReaderHeldDirectoryWithoutAToken(t *test
 			}
 			pending := retirePendingFile(c, checkout)
 			lifecycleExists(t, pending, true)
-			lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), tokenized)
+			token, err := os.ReadFile(filepath.Join(index, retirementDirectoryToken))
+			if err != nil || !validRetirementDirectoryToken(string(token)) {
+				t.Fatalf("reader-held directory token = %q, %v", token, err)
+			}
 			assertLegacyIndex(t, index, true)
 			lifecycleRelease(t, reader)
 			if !tokenized {
 				original, err := readJSONFile[pendingIndexDeletion](pending)
-				if err != nil || !slices.Equal(original.Discovery, []string{filepath.Base(index)}) ||
-					len(original.Removals) != 0 || !validRetirementDirectoryToken(original.CheckoutToken) {
-					t.Fatalf("expected only checkout-bound discovery, got %+v: %v", original, err)
+				target := original.Removals[filepath.Base(index)]
+				if err != nil || len(original.Removals) != 1 || !validRetirementDirectoryToken(original.CheckoutToken) ||
+					target.DirectoryPath != index || target.DirectoryToken != string(token) ||
+					target.Database != nil || target.Marker != "" || len(target.Files) != 0 {
+					t.Fatalf("expected only a checkout and directory witness, got %+v: %v", original, err)
 				}
 				foreign := original
 				foreign.CheckoutToken = strings.Repeat("a", 32)
@@ -458,7 +463,9 @@ func TestRetirementFirstEnqueueCanRetryAReaderHeldDirectoryWithoutAToken(t *test
 					t.Fatal(err)
 				}
 				lifecycleExists(t, pending, true)
-				lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
+				if after, err := os.ReadFile(filepath.Join(index, retirementDirectoryToken)); err != nil || !bytes.Equal(after, token) {
+					t.Fatalf("forged checkout token changed the directory witness: %q, %v", after, err)
+				}
 				assertLegacyIndex(t, index, true)
 				if err := writeJSONFile(pending, original); err != nil {
 					t.Fatal(err)
@@ -469,6 +476,74 @@ func TestRetirementFirstEnqueueCanRetryAReaderHeldDirectoryWithoutAToken(t *test
 			}
 			lifecycleExists(t, pending, false)
 			assertLegacyIndex(t, index, false)
+		})
+	}
+}
+
+func TestRetirementFirstEnqueueRejectsAReplacementInsideTheSameCheckout(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			c, checkout, fixtureIndex, _ := retireFixture(t)
+			legacy := filepath.Join(checkout, ".codegraph")
+			if err := os.Rename(fixtureIndex, legacy); err != nil {
+				t.Fatal(err)
+			}
+			shared := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])
+			lifecycleWrite(t, filepath.Join(shared, "ready"), "")
+			t.Setenv("LIFECYCLE_INDEX_PATH", shared)
+			c.CodeGraph = lifecycleCLI(t, `
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
+case "$*" in
+  'status --json')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  'status --json --verify-content')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  *) exit 11 ;;
+esac
+`)
+			lifecycleExists(t, filepath.Join(legacy, retirementDirectoryToken), false)
+			reader := lifecycleFlock(t, legacy, unix.LOCK_SH)
+			defer reader.Close()
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			lifecycleExists(t, pending, true)
+			assertLegacyIndex(t, legacy, true)
+			if !replaced {
+				lifecycleRelease(t, reader)
+				if err := c.retryPendingRetirements(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				assertLegacyIndex(t, legacy, false)
+				lifecycleExists(t, pending, false)
+				return
+			}
+
+			parked := filepath.Join(t.TempDir(), "parked")
+			if err := os.Rename(legacy, parked); err != nil {
+				t.Fatal(err)
+			}
+			replacement := filepath.Join(legacy, legacyDatabase)
+			lifecycleWrite(t, replacement, "different legacy database")
+			lifecycleWrite(t, filepath.Join(legacy, legacyLock), "")
+			var log bytes.Buffer
+			c.Log = &log
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if body, err := os.ReadFile(replacement); err != nil || string(body) != "different legacy database" {
+				t.Fatalf("replay did not preserve the replacement database: %q, %v\n%s", body, err, &log)
+			}
+			if !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), legacy) {
+				t.Fatalf("replacement was not reported as UNKNOWN: %s", &log)
+			}
+			lifecycleExists(t, filepath.Join(legacy, retirementDirectoryToken), false)
+			lifecycleExists(t, pending, true)
+			assertLegacyIndex(t, parked, true)
 		})
 	}
 }
