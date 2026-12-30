@@ -512,8 +512,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Past it, a refusal of the message or no holder of the role ends it, and so does the daemon's own refusal to send to a claim that records a session it does not hold (`heldBack` in `internal/daemon/outbox.go`).
   An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
   With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
-  With either side, only a refusal takes back what such a message waits for (`settleSendFault` in `internal/daemon/send_fault.go`).
-  A wait for the launch of its role asks nobody, so it closes no alert while the side still decides nothing.
+  With the listener, only a delivery, a refusal or the hold of a project release takes such a message out of that alert (`settleSendFault` in `internal/daemon/send_fault.go`).
+  A wait for the launch of the role does not, since it asks nobody and the message is past its hour already.
+  With the role service, that wait takes the message out of the alerts too, since the message then waits for the launch and for no answer.
 
   - At any age, such a message ends before a send only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).
     The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.

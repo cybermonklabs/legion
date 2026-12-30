@@ -300,7 +300,13 @@ func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *t
 			if now := asked(r); now != before || !strings.Contains(r.lastError(t), "which the wake pacing holds") {
 				t.Fatalf("UNKNOWN: %d sends after %d, and the row says %q; want an attempt that waits for the start and asks nobody", now, before, r.lastError(t))
 			}
-			a.wantStillOpen("while the start of the role is held", side.fault)
+			if side.fault == record.FaultOverdue {
+				a.wantStillOpen("while the start of the role is held", side.fault)
+				return
+			}
+			a.wantClosed("while the message waits for the start of its role and for no answer", side.fault)
+			a.at(3 * time.Hour)
+			a.wantOpened("long after the start was held", 1)
 		})
 
 		t.Run(side.name+", after the role is started again", func(t *testing.T) {
