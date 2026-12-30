@@ -10,35 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const (
-	projectAccessChanged = "project.access_changed"
-	accessGroupChanged   = "access_group.changed"
-)
-
-const projectLostSQL = `(e.type = 'project.access_changed' and e.payload->>'project' <> all($2::text[]) and (
-		$3 and e.payload->>'change' = 'visibility' and e.payload->>'visibility' = 'private'
-		or e.payload->>'change' in ('owner', 'person_removed') and c.principal = nullif($4, '')
-		or e.payload->>'change' = 'group_removed' and exists (
-			select 1 from access_group_members m where m.group_name = c.principal and m.person = $4))
-	or e.type = 'access_group.changed' and e.payload->>'change' in ('updated', 'deleted') and not exists (
-		select 1 from access_group_members m where m.group_name = e.payload->>'name' and m.person = $4))`
-
-func (s *server) projectLossesSince(ctx context.Context, viewer model.Viewer, since int64) (losses []int64, err error) {
-	if viewer.Restricted || access.SeesEveryRow(viewer) {
-		return nil, nil
-	}
-	sees := viewer.Sees
-	if sees == nil {
-		sees = []string{}
-	}
-	err = s.Deps.Store.Pool.QueryRow(ctx, `
-		select array_agg(e.id)
-		from events e left join project_access_changes c on c.event_id = e.id
-		where e.id > $1 and `+projectLostSQL+`
-	`, since, sees, viewer.Open, viewer.Person).Scan(&losses)
-	return losses, err
-}
-
 func socketViewer(ctx context.Context) (model.Viewer, bool) {
 	reader, held := model.SocketReader(ctx)
 	if !held || reader.Viewer == nil {
@@ -57,7 +28,8 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 	if access.SeesEveryRow(viewer) {
 		return true
 	}
-	lost := slices.ContainsFunc(before.Sees, func(project string) bool { return !viewer.Reads(project) }) ||
+	lost := before.Open && !viewer.Open ||
+		slices.ContainsFunc(before.Sees, func(project string) bool { return !viewer.Reads(project) }) ||
 		privateNow != nil && viewer.Open && !viewer.Reads(*privateNow)
 	if !lost {
 		return true
@@ -74,15 +46,17 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	}
 	var privateNow *string
 	switch event.Type {
-	case projectAccessChanged:
-		if change := accessChangeOf(event); change.Change == model.AccessVisibilityChanged && change.Visibility == model.ProjectPrivate {
-			if !slices.Contains(d.toldLosses, event.ID) {
+	case access.ProjectChanged:
+		change := accessChangeOf(event)
+		hidden := change.Visibility == model.ProjectPrivate
+		if hidden && change.Change == model.AccessVisibilityChanged {
+			if !slices.Contains(d.toldHidings, event.ID) {
 				privateNow = &change.Project
 			}
-		} else if access.SeesEveryRow(viewer) {
+		} else if !hidden && access.SeesEveryRow(viewer) {
 			return false, true
 		}
-	case accessGroupChanged:
+	case access.GroupChanged:
 		if access.SeesEveryRow(viewer) {
 			return false, true
 		}
@@ -109,5 +83,5 @@ func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) 
 
 func (d *socketEventDelivery) accessEventVisible(event model.Event) bool {
 	viewer, held := socketViewer(d.ctx)
-	return event.Type != projectAccessChanged || !held || access.SeesEveryRow(viewer) || viewer.Reads(accessChangeOf(event).Project)
+	return event.Type != access.ProjectChanged || !held || access.SeesEveryRow(viewer) || viewer.Reads(accessChangeOf(event).Project)
 }

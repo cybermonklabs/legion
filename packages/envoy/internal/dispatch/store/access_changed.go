@@ -34,13 +34,6 @@ func (changes *AccessChanges) Epoch() <-chan struct{} {
 	return changes.epoch
 }
 
-// Held reports whether anyone has asked for the current access snapshot.
-func (changes *AccessChanges) Held() bool {
-	changes.mu.Lock()
-	defer changes.mu.Unlock()
-	return changes.epoch != nil
-}
-
 // Invalidate wakes holders of the old epoch without waiting for them to read.
 func (changes *AccessChanges) Invalidate() {
 	changes.mu.Lock()
