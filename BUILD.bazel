@@ -301,6 +301,53 @@ tool_harness_test(
 ]
 
 # keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [".github/scripts"] + ["ci_rerun_gate_test." + case for case in cases],
+        data = [
+            ".github/actions/rerun-gate/action.yml",
+            ".github/scripts/build-service.sh",
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-disk-floor.py",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci-rerun-gate.py",
+            ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/ci_rerun_gate_test.py",
+            ".github/scripts/testdata/bazel-cold-test-start.jsonl",
+            ".github/workflows/ci.yaml",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, cases in [
+        (
+            "ci_rerun_gate_test",
+            [
+                "DecisionTest",
+                "ControlTest",
+                "InfrastructureTest",
+                "ReaderTest",
+                "ActionTest",
+            ],
+        ),
+        # It runs ci.yaml's own step about 30 times.
+        (
+            "ci_rerun_gate_evidence_test",
+            ["EvidenceTest"],
+        ),
+    ]
+]
+
+# keep
 harness_test(
     name = "ci_disk_guard_test",
     size = "small",

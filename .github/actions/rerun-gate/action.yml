@@ -1,0 +1,18 @@
+name: Check a re-run after an expired build
+description: >-
+  On a re-run, finds whether this job's last "Build and test" step ended at its time budget, and
+  names that attempt and what to do instead. While STOPS in .github/scripts/ci-rerun-gate.py is
+  False, it only reports, and every re-run builds; with STOPS, such a re-run fails before it builds.
+  Any other failure is re-run as before. .github/scripts/ci-rerun-gate.py holds the rules. The job
+  needs `actions: read` to list the run's jobs and read the step's log.
+
+  A workflow runs this from its first checkout, the trusted base, as it runs setup-bazel. So a pull
+  request that changes the gate does not run its own new gate.
+runs:
+  using: composite
+  steps:
+    - name: Check a re-run after an expired build
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../scripts/ci-rerun-gate.py"
