@@ -177,7 +177,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A cursor without that field is still finished, and a reader that knows only the older fields ignores it.
   Kept copies from daemon senders still report on `notifications.legion.<project>.reports` with their deterministic identity.
   Each copied value fits within 1024 escaped bytes, with smaller bounds where applicable; a longer key keeps exactly the first 1024 escaped bytes without splitting a rune.
-  The whole notice stays under 16 KiB.
+  The whole dead letter stays under 16 KiB.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
@@ -3055,7 +3055,7 @@ it answered the first.
 
 The builder refuses no field for its length, because a letter the bus refuses would end a message in silence.
 The role service's body is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's escaped bytes past 128.
-The listener's body stays strictly under 16 KiB.
+The body of the listener's letter stays strictly under 16 KiB.
 Only a sender's name in characters that JSON escapes can take it there; the listener then sends no letter, and the message ends with the ERROR line of a refused letter.
 Each field renders unchanged within its cap, measured on its escaped JSON bytes: 128 bytes for the role and source event id, 128 for `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role service chose.
 The role service's key in the text has a cap of 256 escaped bytes.

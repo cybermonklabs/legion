@@ -1078,9 +1078,9 @@ type Config struct {
 	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
 	// the hub's audience (BROKER_NATS_K8S_AUDIENCE of the broker that answers the hub's logins),
 	// read afresh at each login, with which it connects to the hub as the user service to publish
-	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is
-	// cleared, so the notices first published on the lane are sent again there. Needs
-	// BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
+	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it and BROKER_ENVOY_WAKE_NATS_URLS as they
+	// are for 72 hours after that setting is cleared, so the notices first published on the lane are
+	// sent again there. Needs BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
