@@ -486,7 +486,8 @@ export async function renderWithWholeBody(
 }
 
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender =
+    envelope.source_session ?? envelope.sender?.session_id ?? envelope.source ?? "unknown";
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
