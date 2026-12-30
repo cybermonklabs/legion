@@ -16,13 +16,19 @@ import (
 )
 
 func RefuseCommits(served *api.ServerForTest, target string, attempt int) func() []core.WriteAttemptTraceForTest {
+	return MeetConflict(served, target, attempt, store.ConflictFault{
+		SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1,
+	})
+}
+
+func MeetConflict(served *api.ServerForTest, target string, attempt int, fault store.ConflictFault) func() []core.WriteAttemptTraceForTest {
 	hook, id := (*api.ServerConflictHookForTest(served)), uuid.NewString()
 	core.WriteConflictHookMuForTest(hook).Lock()
 	defer core.WriteConflictHookMuForTest(hook).Unlock()
 	earlier := slices.Clone(core.WriteConflictHookTracesForTest(hook))
-	(*core.WriteConflictHookCasesForTest(hook)) = append((*core.WriteConflictHookCasesForTest(hook)), *core.NewWriteConflictCaseForTest(core.WriteConflictCaseFieldsForTest{Id: id, Route: target, Attempt: attempt, Fault: store.ConflictFault{
-		SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1,
-	}}))
+	(*core.WriteConflictHookCasesForTest(hook)) = append((*core.WriteConflictHookCasesForTest(hook)), *core.NewWriteConflictCaseForTest(core.WriteConflictCaseFieldsForTest{
+		Id: id, Route: target, Attempt: attempt, Fault: fault,
+	}))
 	return func() []core.WriteAttemptTraceForTest {
 		core.WriteConflictHookMuForTest(hook).Lock()
 		defer core.WriteConflictHookMuForTest(hook).Unlock()

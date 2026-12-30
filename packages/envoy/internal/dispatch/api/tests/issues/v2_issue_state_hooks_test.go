@@ -3,18 +3,71 @@
 package issues_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func TestAStateWriteRunsAgainAfterAConflictOfThePassThatWrites(t *testing.T) {
+	t.Parallel()
+	refusedCommit := store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1}
+	for _, conflict := range []struct {
+		name         string
+		fault        store.ConflictFault
+		attempt, ran int
+		stored       bool
+	}{
+		{name: "a deadlock in the pass that reads", fault: store.ConflictFault{
+			SQLState: pgerrcode.DeadlockDetected, Place: store.BeforeStatement, Statement: "select status, parent_key from issues",
+		}, attempt: 1, ran: 1, stored: true},
+		{name: "a refused commit", fault: refusedCommit, attempt: 1, ran: 2, stored: true},
+		{name: "a refused commit at each run", fault: refusedCommit, ran: 3},
+	} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStatusChangeRig(t, true)
+			issue := rig.File(t, "A close that meets a conflict", "in_progress", "")
+			before := rig.Quiet(t)
+			path, reason := apitest.IssueStatePath(issue), "The work is done."
+			attempts := testserver.MeetConflict(rig.served, http.MethodPut+" "+path, conflict.attempt, conflict.fault)
+			request := apitest.NewDispatchRequest(t, http.MethodPut, path, map[string]any{"state": "done", "reason": reason}, "bob")
+			ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
+			defer cancel()
+			response := httptest.NewRecorder()
+			rig.Handler.ServeHTTP(response, request.WithContext(ctx))
+
+			if ran := attempts(); len(ran) != conflict.ran || ran[0].CaseID == "" {
+				t.Errorf("the state write ran %d times, want %d with the conflict in the first: %+v", len(ran), conflict.ran, ran)
+			}
+			if !conflict.stored {
+				testserver.RequireWriteConflict(t, response, "")
+				apitest.AssertUnchanged(t, "the state write that met a conflict at each run", before, apitest.DatabaseFingerprint(t, rig.Database))
+				return
+			}
+			requireIssueStateAnswer(t, response, issue, "done")
+			requireIssueStateReason(t, rig.Database, issue, reason, "bob")
+			if closes := apitest.IssueEventCount(t, rig.Database, issue, "issue.closed"); closes != 1 {
+				t.Errorf("the state write closed %s %d times, want once", issue, closes)
+			}
+			if closed := apitest.CountRows(t, rig.Database, `select count(*) from issues where key = $1 and closed_at is not null`, issue); closed != 1 {
+				t.Errorf("%s has no closing time after its close", issue)
+			}
+		})
+	}
+}
 
 func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testing.T) {
 	t.Parallel()
