@@ -302,6 +302,25 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	}
 }
 
+func TestACloseCountsAPassOnlyForTheApprovedWordsOfItsCheck(t *testing.T) {
+	t.Parallel()
+	rig := newCloseWordsRig(t)
+	for number, route := range closeWordsRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			issue, document := rig.passedIssue(t, 1+number, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence), "", "")
+			if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set gated_steps = '{spec}' where key = $1`, apitest.AfterMergeProject); err != nil {
+				t.Fatal(err)
+			}
+			approved := rig.upload(t, issue, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded))
+			apitest.ApproveVersion(t, rig.Handler, document, "alice", approved)
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
+			defer peer.CloseAndWait(t)
+			rig.typeEach(t, peer, document, closeWordsTypedBack)
+			rig.requireClose(t, route, issue, false)
+		})
+	}
+}
+
 func TestACloseReadsTheJobOfACheckThatAnEditChanged(t *testing.T) {
 	t.Parallel()
 	rig := newCloseWordsRig(t)
