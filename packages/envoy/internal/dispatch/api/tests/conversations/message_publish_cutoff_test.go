@@ -40,13 +40,13 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 
 type failingAgentPublisher struct{ err error }
 
-func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
+func (p failingAgentPublisher) PublishSessionCopy(context.Context, string, contracts.Envelope, string) (bool, error) {
 	return false, p.err
 }
 
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
-func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (bool, error) {
 	return p(ctx, envelope)
 }
 

@@ -186,13 +186,19 @@ func TestPrioritiesRead(t *testing.T) {
 	apitest.SeedPriorityIssue(t, handler, "OPS", "Runner work", "testing", "", []string{"ship-the-daemon"})
 	webRoot := apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard work", "needs_review", "", []string{"ship-the-daemon"})
 	apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard groundwork", "done", webRoot, nil)
+	webChild := apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard packaging", "todo", webRoot, nil)
 	if claimed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+coreRoot+"/claim",
 		map[string]any{}, "alice"); claimed.Code != http.StatusOK {
 		t.Fatalf("claim %s: status=%d body=%s", coreRoot, claimed.Code, claimed.Body.String())
 	}
-	if asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+coreChild+"/asks",
-		map[string]any{"question": "Which packaging?"}, "alice"); asked.Code != http.StatusCreated {
-		t.Fatalf("ask on %s: status=%d body=%s", coreChild, asked.Code, asked.Body.String())
+	// Two issues of one status with two questions each: a sum over distinct counts answers two.
+	for _, key := range []string{coreChild, webChild} {
+		for _, question := range []string{"Which packaging?", "Which release?"} {
+			if asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks",
+				map[string]any{"question": question}, "alice"); asked.Code != http.StatusCreated {
+				t.Fatalf("ask on %s: status=%d body=%s", key, asked.Code, asked.Body.String())
+			}
+		}
 	}
 
 	queueRoot := apitest.SeedPriorityIssue(t, handler, "CORE", "Queue work", "todo", "", []string{"cut-the-queue"})
@@ -245,9 +251,9 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 
 	ship := priorityRow(t, body, "ship-the-daemon")
-	assertStatusCounts(t, ship, map[string]int{"in_progress": 1, "todo": 1, "testing": 1, "needs_review": 1})
-	if ship.Work.Claimed != 1 || ship.Work.OpenAsks != 1 || ship.Work.ClosedLast7Days != 1 {
-		t.Fatalf("ship-the-daemon's work = claimed %d, open asks %d, closed in seven days %d, want 1, 1 and 1",
+	assertStatusCounts(t, ship, map[string]int{"in_progress": 1, "todo": 2, "testing": 1, "needs_review": 1})
+	if ship.Work.Claimed != 1 || ship.Work.OpenAsks != 4 || ship.Work.ClosedLast7Days != 1 {
+		t.Fatalf("ship-the-daemon's work = claimed %d, open asks %d, closed in seven days %d, want 1, 4 and 1",
 			ship.Work.Claimed, ship.Work.OpenAsks, ship.Work.ClosedLast7Days)
 	}
 	if ship.Work.NewestEventAt == nil {
@@ -438,6 +444,7 @@ func TestPrioritiesRead(t *testing.T) {
 		{"project=" + bulkFaultProject, []string{bulkFaultProject}, false},
 		{"project=CORE", []string{"CORE"}, false},
 		{"summary=true", []string{}, true},
+		{"project=CORE&summary=true", []string{"CORE"}, true},
 	} {
 		walked := walkedPrioritiesBytes(t, database, read.projects, read.summary)
 		if got := readPrioritiesBytes(t, handler, read.query); !bytes.Equal(got, walked) {

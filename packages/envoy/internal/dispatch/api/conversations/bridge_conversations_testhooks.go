@@ -25,6 +25,15 @@ func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConve
 	return v.agentConversationMessage
 }
 
+func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
+	stored := v.stored()
+	copies := make([]RecordedCopyForTest, len(stored))
+	for index, held := range stored {
+		copies[index] = RecordedCopyForTest{Subject: held.subject, MsgID: held.msgID, Envelope: held.envelope}
+	}
+	return copies
+}
+
 func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
 
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
@@ -89,6 +98,11 @@ var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
 
 const ReceiptTimeoutTextForTest = receiptTimeoutText
 
+type RecordedCopyForTest struct {
+	Subject, MsgID string
+	Envelope       contracts.Envelope
+}
+
 func ResolvedDeliveryConnectedOnlyForTest(v *resolvedDelivery) *bool { return &v.connectedOnly }
 
 type ResolvedDeliveryFieldsForTest struct {
@@ -100,6 +114,8 @@ type ResolvedDeliveryFieldsForTest struct {
 	Target         ResolvedMention
 	Wanted         contracts.ExpectsReply
 }
+
+func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
 
 type ResolvedDeliveryForTest = resolvedDelivery
 

@@ -209,6 +209,10 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 	return &LiveSocket{Closed: f.Closed, Stream: f.Stream}
 }
 
+func NewSystemFrameForTest(f SystemFrameFieldsForTest) systemFrame {
+	return systemFrame{id: f.ID, body: f.Body, writer: f.Writer, key: f.Key, mode: f.Mode}
+}
+
 const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
 
 var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
@@ -221,13 +225,21 @@ func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
+var ServerSendSystemFrameForTest = (*Server).sendSystemFrame
+
 type ShapedMessageForTest = ShapedMessage
+
+var SideQuestionFrameForTest = sideQuestionFrame
 
 type SubscriberForTest = Subscriber
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
 type SubscriptionRemovedPayloadForTest = SubscriptionRemovedPayload
+
+type SystemFrameFieldsForTest struct {
+	ID, Body, Writer, Key, Mode string
+}
 
 var UnsubscribeRequestsForTest = UnsubscribeRequests
 

@@ -41,7 +41,20 @@ func (s *Server) QueueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	msgID := bus.StoredMsgID(envelope)
+	placed, err := s.Deps.SessionCopyForm.Place(pending.project, pending.resolved.attemptSessionID)
+	if err != nil {
+		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
+			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
+	}
+	envelope.Topic = placed.Topic
+	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	if errors.Is(err, bus.ErrTooLarge) {
+		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
+			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
+		envelope.Payload = model.StandInFrame(envelope.Payload)
+		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	}
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return SendOutcome{}, err
@@ -64,9 +77,9 @@ var (
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *Server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (s *Server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
 	exit := s.NatsExit.Ctx
-	publish := s.Deps.AgentPublisher.PublishReportingDuplicateWithin
+	publish := s.Deps.AgentPublisher.PublishSessionCopy
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -76,7 +89,7 @@ func (s *Server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publish(publishing, subject, envelope, msgID)
 	})
 	cancel()
 	if answered {
@@ -85,7 +98,7 @@ func (s *Server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	if admitted.CompareAndSwap(false, true) {
 		return false, errQueuedPublishNotStartedAtExit
 	}
-	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	slog.Warn(queuedPublishExitWarning, "subject", subject, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
 	return false, errQueuedPublishWaitAtExit
 }
 
