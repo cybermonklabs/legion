@@ -271,7 +271,7 @@ async function threadsHoldTheLargestIssue(
     const pressBytes = await watch.bytesFrom(pressIndex);
     const pressPages = (await watch.pages()).slice(pagesBefore);
 
-    const more = list(page).getByRole("button", { name: "Show more threads" });
+    const more = list(page).getByRole("button", { name: /^Show more/u });
     const moved: number[] = [];
     await watchHeldFrames(page);
     const clicks: number[] = [];

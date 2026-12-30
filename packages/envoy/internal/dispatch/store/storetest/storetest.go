@@ -630,6 +630,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -765,6 +766,7 @@ func Empty(t testing.TB) string {
 func newTestDatabase(t testing.TB, template string) string {
 	t.Helper()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
+	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	createTestDatabase(t, name, template, nil, &timing)

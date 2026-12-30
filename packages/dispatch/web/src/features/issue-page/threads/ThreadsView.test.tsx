@@ -9,12 +9,13 @@ import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
+import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, threadEventsQuery } from "./thread-reads";
+import { commentThreadsQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,

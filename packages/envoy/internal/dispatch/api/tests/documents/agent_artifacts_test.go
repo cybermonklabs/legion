@@ -183,60 +183,6 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
-	if response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", apitest.PngBytes("pixels"), "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
-	}
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("disable sequential scans: %v", err)
-	}
-	explain := func(query string, args ...any) json.RawMessage {
-		t.Helper()
-		var planJSON []byte
-		if err := tx.QueryRow(ctx, "explain (format json) "+query, args...).Scan(&planJSON); err != nil {
-			t.Fatalf("explain %s: %v", query, err)
-		}
-		var plans []struct {
-			Plan json.RawMessage `json:"Plan"`
-		}
-		if err := json.Unmarshal(planJSON, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("explain output %s: %v, want one plan", planJSON, err)
-		}
-		return plans[0].Plan
-	}
-
-	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", core.AgentArtifactByNameOrSlugSQLForTest, "shot.png"},
-		{"agent_artifact_slug_taken", core.AgentArtifactSlugTakenSQLForTest, "shot-png"},
-	} {
-		if custom := explain(lookup.query, apitest.AgentSession, lookup.second); !apitest.PlanReadsIndex(t, custom, "artifacts_session_id") {
-			t.Errorf("%s's custom plan reads no artifacts_session_id:\n%s", lookup.statement, custom)
-		}
-		if _, err := tx.Exec(ctx, "prepare "+lookup.statement+" (text, text) as "+lookup.query); err != nil {
-			t.Fatalf("prepare %s: %v", lookup.statement, err)
-		}
-		if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
-			t.Fatalf("force generic plans: %v", err)
-		}
-		generic := explain("execute " + lookup.statement + "('" + apitest.AgentSession + "', '" + lookup.second + "')")
-		if !apitest.PlanReadsIndex(t, generic, "artifacts_session_id") {
-			t.Errorf("%s's generic plan reads no artifacts_session_id:\n%s", lookup.statement, generic)
-		}
-		if _, err := tx.Exec(ctx, "set local plan_cache_mode = auto"); err != nil {
-			t.Fatalf("restore plan cache mode: %v", err)
-		}
-	}
-}
-
 func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

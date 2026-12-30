@@ -15,11 +15,15 @@ export function useThreadsLanding(
   landing: ItemLanding | undefined,
   search: string
 ): string | undefined {
-  const item = threadsTabOn(search) ? itemRoute(route) : undefined;
+  const on = threadsTabOn(search);
+  const item = on ? itemRoute(route) : undefined;
   const comment = useQuery({
     ...commentQuery(item?.id),
     enabled: item !== undefined && item.kind !== "ask",
   }).data?.comment;
+  if (on && route.kind === "handoff") {
+    return buildIssuePath({ key: route.key, kind: "threads", record: route.handoffId });
+  }
   if (item === undefined || landing === undefined) return undefined;
   if (landing.kind !== "turn" && !(landing.kind === "redirect" && landing.owner === undefined)) {
     return undefined;

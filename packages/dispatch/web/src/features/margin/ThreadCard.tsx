@@ -1,7 +1,8 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
@@ -407,6 +408,23 @@ export function ThreadCard({
       : rootSuggestion?.accepted === false
         ? "Rejected"
         : "Resolved";
+  const decisionRead = useQuery({
+    enabled: expanded && terminalSuggestion && rootDeleted === null && !pendingAction,
+    queryKey:
+      owner.kind === "issue"
+        ? ["comments", owner.key, "suggestion-decision", root.id]
+        : ["artifact", owner.artifactId, "comments", "suggestion-decision", root.id],
+    queryFn: async ({ signal }) =>
+      (await api.get("/api/v2/comments/{id}", { id: root.id }, undefined, { signal, trees: false }))
+        .suggestion_decision ?? null,
+    staleTime: (query) => (query.state.data ? "static" : 0),
+  });
+  const decision = decisionRead.data;
+  const resolutionIsDecision =
+    decision != null &&
+    decision.at === root.resolved_at &&
+    decision.actor.kind === root.resolved_by?.kind &&
+    decision.actor.id === root.resolved_by?.id;
   const newestReply = thread.replies.at(-1);
   const markRead = useMarkThreadRead({
     enabled: expanded,
@@ -691,9 +709,24 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
-            {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
+            {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
-                {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
+                {resolutionLabel}
+                {decision == null ? null : (
+                  <>
+                    {" "}
+                    by <AgentName actor={decision.actor} inline /> · <Timestamp at={decision.at} />
+                  </>
+                )}
+              </p>
+            ) : null}
+            {thread.resolved &&
+            (!terminalSuggestion || !decisionRead.isPending) &&
+            !resolutionIsDecision &&
+            root.resolved_by !== null &&
+            root.resolved_at !== null ? (
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
+                Resolved by <AgentName actor={root.resolved_by} inline /> ·{" "}
                 <Timestamp at={root.resolved_at} />
               </p>
             ) : null}

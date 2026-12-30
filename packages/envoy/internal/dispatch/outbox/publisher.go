@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -1197,7 +1195,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
 // holds the hold, as its destination is. They
 // take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
+// - and each is repeat-safe under the store's repeat keys, which is what a record
 // that is retried needs.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as

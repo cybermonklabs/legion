@@ -118,16 +118,15 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
 	actor, comment, number, missing := take.actor, take.comment, take.number, take.missing
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := s.lockOwnerOfComment(ctx, tx, comment.ID)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := s.lockOwnerOfComment(ctx, tx, comment.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
 	var taken *int
 	var requester *string

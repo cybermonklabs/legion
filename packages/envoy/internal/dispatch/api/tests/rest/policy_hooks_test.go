@@ -25,7 +25,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	compared := map[string]bool{
 		"Method": true, "Pattern": true, "Caller": true, "VariesOnAsks": true, "Versions": true,
 		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
-		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
+		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true, "RefusalForm": true,
 		"List": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
@@ -56,7 +56,6 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
-		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",

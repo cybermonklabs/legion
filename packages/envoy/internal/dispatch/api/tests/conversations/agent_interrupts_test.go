@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -988,6 +989,76 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 			event.Issue != nil || event.Seq != 0 || event.Notify {
 			t.Errorf("withdrawal[%d] = %+v, want %+v as alice, direct and quiet", i, event, want)
 		}
+	}
+}
+
+// The session has stopped before its answer is recorded, and a second request would find no turn to
+// stop. So neither limit of a request holds for that record: behind a busy issue it outlasts the
+// longest wait of a request, and it waits where a full queue refuses the next request.
+func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		full  bool
+		limit time.Duration
+	}{
+		{"past the longest wait of a request", false, 200 * time.Millisecond},
+		{"behind a full queue", true, time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stream := agentstream.NewMemory()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+			issue := testserver.CreateTestIssue(t, handler, "TEST", "Busy")
+			message := testserver.SendWithdrawalMessage(t, handler, issue, apitest.InterruptTestSession)
+			apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
+			limits := database.Pool.TurnLimits()
+			limits.Wait, limits.Requests = test.limit, 3
+			database.Pool.SetTurnLimitsForTest(limits)
+			comment := func(body string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+			}
+
+			hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue)
+			waiting := 0
+			if test.full {
+				waiting = limits.Requests
+			}
+			comments := make(chan int, waiting)
+			for range waiting {
+				go func() { comments <- comment("It waits.").Code }()
+			}
+			awaitWriters := func(writers int) {
+				t.Helper()
+				storetest.WaitForLockWaiters(t, hold.Tx, 1)
+				testwait.Until(t, "the writers behind the busy issue to wait", func() (int, bool) {
+					inMemory := database.Pool.WritersInMemoryForTest()
+					return inMemory, inMemory == writers-1
+				})
+			}
+			if waiting > 0 {
+				awaitWriters(waiting)
+			}
+			stopped := make(chan *httptest.ResponseRecorder, 1)
+			go func() { stopped <- testserver.PostInterrupt(t, handler, "turn") }()
+			awaitWriters(waiting + 1)
+			if refused := comment("One more."); refused.Code != http.StatusTooManyRequests {
+				t.Fatalf("a comment past the limit answered HTTP %d %s, want it refused", refused.Code, refused.Body)
+			}
+			hold.Release()
+			testserver.ExpectInterrupt(t, testwait.Receive(t, "the stop to answer", stopped), "turn", agentstream.Stopped, []string{message.ID}, "")
+			for range waiting {
+				if code := testwait.Receive(t, "a comment that waited", comments); code != http.StatusCreated {
+					t.Errorf("a comment that waited answered HTTP %d, want 201", code)
+				}
+			}
+			if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+				t.Fatalf("withdrawal marks = %+v, want one", got)
+			}
+			if events := withdrawalEvents(t, database); len(events) != 1 {
+				t.Fatalf("withdrawal events = %+v, want one", events)
+			}
+		})
 	}
 }
 

@@ -13,8 +13,8 @@ from urllib.parse import quote
 
 from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_run import block_reference
-from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_key, item_owner, jsonl_object_lines,
-                         read_set, read_set_header, with_diagnostics)
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
+                         with_diagnostics)
 
 
 def read_versioned_set(data, issue, version=None, *, meta=None, blind_gate=False):
@@ -187,36 +187,6 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
     return seen
 
 
-def jsonl_objects(path, label):
-    try:
-        with open(path, encoding="utf-8") as stream:
-            yield from jsonl_object_lines(stream, label, SetRefused)
-    except UnicodeError as error:
-        raise SetRefused(f"{label}: expected UTF-8 in {path}") from error
-
-
-def read_seeded_items(path):
-    items = {}
-    for number, row in jsonl_objects(path, "items"):
-        key = row.get("item")
-        kind, identifier = row.get("kind"), row.get("id")
-        if (kind not in ("issue", "document", "comment", "message", "ask")
-                or not isinstance(identifier, str) or not identifier or key != item_key(kind, identifier)
-                or not isinstance(row.get("owner"), str) or not row["owner"]
-                or not isinstance(row.get("text"), str)):
-            raise SetRefused(f"items line {number}: expected item, kind, id, owner and text")
-        if "excerpts" in row:
-            excerpts = row["excerpts"]
-            if (kind != "document" or not isinstance(excerpts, dict)
-                    or any(not re.fullmatch("[a-f0-9]{64}", digest) or not isinstance(text, str)
-                           for digest, text in excerpts.items())):
-                raise SetRefused(f"items line {number}: expected document excerpts keyed by block digest")
-        if key in items:
-            raise SetRefused(f"items line {number}: duplicate {key}")
-        items[key] = row
-    return items
-
-
 @dataclass(frozen=True)
 class ItemMetadata:
     owner: str | None
@@ -230,10 +200,9 @@ class ItemReads:
     _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
                "message": "comments", "ask": "asks"}
 
-    def __init__(self, client, cache, seeded=None):
+    def __init__(self, client, cache):
         self.client = client
         self.cache = Path(cache)
-        self.seeded = seeded or {}
         self._known = {}
         self._rows = {}
 
@@ -297,8 +266,7 @@ class ItemReads:
         except DispatchRefused as error:
             if error.status not in (403, 404, 410):
                 raise
-            seed = self.seeded.get(key)
-            return ItemMetadata(seed["owner"] if seed else None, None)
+            return ItemMetadata(None, None)
         if kind in ("comment", "message", "ask"):
             row = self.record(row, kind)
         if kind == "issue":
@@ -328,7 +296,7 @@ class ItemReads:
         return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"))
 
     def text(self, key, block_id=None, snippet=None, *, block_sha256=None):
-        """Return rubric text, or None when neither Dispatch nor a seed has it."""
+        """Return rubric text, or None when Dispatch does not have it."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
         if kind == "doc" and block_id:
@@ -345,10 +313,7 @@ class ItemReads:
             except DispatchRefused as error:
                 if error.status not in (403, 404, 410):
                     raise
-                seed = self.seeded.get(key)
-                if seed and kind == "doc" and block_sha256:
-                    return seed.get("excerpts", {}).get(block_sha256)
-                return seed["text"] if seed else None
+                return None
             if text is None:
                 return None
             self._cache(target, text)

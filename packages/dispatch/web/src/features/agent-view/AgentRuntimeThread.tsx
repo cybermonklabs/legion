@@ -4,11 +4,7 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import {
-  completedShellOutput,
-  SHELL_COMMAND_REPORT_SEPARATOR,
-  shellCommandFrom,
-} from "@legion/contracts/agent-stream";
+import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
   type ReactNode,
   type Ref,
@@ -57,6 +53,7 @@ import { type LivePlace, useLiveViews } from "./live-views";
 import { queuedLineEnd, sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
+import { shellCommandContent } from "./shell-output-part";
 import type { LineHold } from "./use-live-follow";
 import {
   placeSendRows,
@@ -90,7 +87,7 @@ function localSendContent(
 ): KeyedMessage["content"] {
   if (report === undefined && !exact) return content;
   const original = { text: body, type: "text" as const };
-  return report === undefined ? [original] : [original, { text: report, type: "text" }];
+  return report === undefined ? [original] : shellCommandContent(body, [report], content);
 }
 
 function sendRow(
@@ -125,36 +122,6 @@ interface StoredShellReport {
 interface StoredShellReports {
   readonly byCommand: ReadonlyMap<string, StoredShellReport>;
   readonly replies: ReadonlySet<string>;
-}
-
-function shellContent(
-  body: string,
-  outputs: Iterable<string>,
-  previous: KeyedMessage["content"] | undefined
-): KeyedMessage["content"] {
-  const content = [{ text: body, type: "text" as const }];
-  for (const text of outputs) content.push({ text, type: "text" });
-  if (previous === undefined || typeof previous === "string") return content;
-  const priorReport = previous[0];
-  const output = content.length === 2 ? content[1]?.text : undefined;
-  if (previous.length === 1 && priorReport?.type === "text" && output !== undefined) {
-    const outputAt = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
-    if (
-      priorReport.text.length === outputAt + output.length &&
-      priorReport.text.startsWith(body) &&
-      priorReport.text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length) &&
-      priorReport.text.startsWith(output, outputAt)
-    ) {
-      return previous;
-    }
-  }
-  let unchanged = previous.length === content.length;
-  for (const [index, part] of content.entries()) {
-    const before = previous[index];
-    if (before?.type === "text" && before.text === part.text) content[index] = before;
-    else unchanged = false;
-  }
-  return unchanged ? previous : content;
 }
 
 interface ShellEcho {
@@ -372,7 +339,7 @@ function mergeTranscript(
     const content =
       outputs === undefined && echo === undefined
         ? [{ text: message.body, type: "text" as const }]
-        : shellContent(
+        : shellCommandContent(
             message.body,
             outputs ?? (echo?.output === undefined ? [] : [echo.output]),
             first?.content

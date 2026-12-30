@@ -245,15 +245,15 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return broadcastRead{}, nil, err
-	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
@@ -271,6 +271,11 @@ func (s *server) writeBroadcast(
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
+	}
+	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+		return core.QueueRequestKeyRecovery(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
+	}); err != nil {
+		return broadcastRead{}, nil, err
 	}
 	if s.BeforeDeliveryCommit != nil {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {

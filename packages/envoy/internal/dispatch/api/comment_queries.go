@@ -134,9 +134,10 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 }
 
 type commentThreadOptions struct {
-	trees         bool
-	v2            bool
-	includeBlocks bool
+	trees              bool
+	v2                 bool
+	includeBlocks      bool
+	suggestionDecision *suggestionDecisionRead
 }
 
 func commentNotFoundV2(id string) error {
@@ -185,6 +186,9 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			if blockRead, err = s.queueItemBlocks(ctx, &second, asPostOwner(blockReader, comments[0].DirectSessionID), refs.ItemComment, id); err != nil {
 				return err
 			}
+		}
+		if opts.suggestionDecision != nil {
+			queueSuggestionDecision(&second, ctx, comments[0], opts.suggestionDecision)
 		}
 		return send(&second).Close()
 	}

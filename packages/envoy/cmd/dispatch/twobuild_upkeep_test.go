@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -1105,6 +1106,20 @@ func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 	})
 }
 
+func readModelRequest(t *testing.T, w http.ResponseWriter, r *http.Request, request any) bool {
+	t.Helper()
+	body, cutOff := io.ReadAll(r.Body)
+	if cutOff != nil {
+		return false
+	}
+	if err := json.Unmarshal(body, request); err != nil {
+		t.Errorf("model request: %v", err)
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64) {
 	t.Helper()
 	calls := new(atomic.Int64)
@@ -1112,9 +1127,7 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 		var request struct {
 			Texts []string `json:"texts"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("model request: %v", err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
+		if !readModelRequest(t, w, r, &request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1176,9 +1189,7 @@ func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel 
 			Texts     []string        `json:"texts"`
 			InputType embed.InputType `json:"input_type"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("model request: %v", err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
+		if !readModelRequest(t, w, r, &request) {
 			return
 		}
 		if request.InputType == embed.InputDocument && held(request.Texts) {

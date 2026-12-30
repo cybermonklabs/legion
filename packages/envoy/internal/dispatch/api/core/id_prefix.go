@@ -26,11 +26,8 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 			}
 		}
 	})
-	code, status := RefusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      ambiguous.Error(),
+	WriteBody(w, r, apicode.IDAmbiguous, 0, func(name string) any {
+		return ambiguousIDError{Candidates: candidates, Code: name, Error: ambiguous.Error()}
 	})
 }
 

@@ -370,7 +370,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
 	run := uuid.NewString()
-	original, err := core.EncodeJSONForTest(asks.WordingOf(ask))
+	original, err := core.EncodeJSONForTest(asks.WordingOf(asks.Ask(ask)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{
 				State: model.RewriteRewriting, By: model.RewriteByPerson,
-				At: time.Now().UTC(), Original: asks.WordingOf(ask),
+				At: time.Now().UTC(), Original: asks.WordingOf(asks.Ask(ask)),
 			},
 		}))
 	if err != nil {

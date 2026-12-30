@@ -140,7 +140,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
@@ -155,8 +155,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	code, status := core.RefusalPair(r, apicode.AgentNoAnswer)
-	core.WriteJSON(w, status, agentInterruptNoAnswerResponse{Code: code, Error: message, Cause: cause})
+	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
+	})
 }
 
 func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *pressTime) (agentstream.Frame, error) {
@@ -305,28 +306,30 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		ownerRows, err := tx.Query(ctx, `
+			select distinct issue_key, artifact_id::text from comments
+			where id = any($1::uuid[]) and (issue_key is not null or artifact_id is not null)`, valid)
+		if err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
+		}
+		owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
+			var event model.Event
+			err := row.Scan(&event.IssueKey, &event.ArtifactID)
+			return event, err
+		})
+		if err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
+		}
+		if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+			return fmt.Errorf("lock withdrawal owners: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
 	defer tx.Rollback(ctx)
-	ownerRows, err := tx.Query(ctx, `
-		select distinct issue_key, artifact_id::text from comments
-		where id = any($1::uuid[]) and (issue_key is not null or artifact_id is not null)`, valid)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
-		var event model.Event
-		err := row.Scan(&event.IssueKey, &event.ArtifactID)
-		return event, err
-	})
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
-	}
 	if err := lockWithdrawnPosts(ctx, tx, valid); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn posts: %w", err)
 	}

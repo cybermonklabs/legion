@@ -20,11 +20,15 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	var ids struct {
 		Spec, ProjectDoc, BlockAsk, AnchoredAsk, ProjectAsk, PlainAsk, AnchoredComment, ProjectComment, Reply, AskReply, Message, MessageReply string
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Parent', '{"kind":"user","id":"alice"}', 'A');
+		insert into issues (key, project_key, number, title, created_by, rank, parent_key) values ('CORE-2', 'CORE', 2, 'Child', '{"kind":"user","id":"alice"}', 'B', 'CORE-1')
+	`); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
 	if err := store.Pool.QueryRow(ctx, `
-		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),
-		parent as (insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Parent', '{"kind":"user","id":"alice"}', 'A') returning key),
-		child as (insert into issues (key, project_key, number, title, created_by, rank, parent_key) select 'CORE-2', 'CORE', 2, 'Child', '{"kind":"user","id":"alice"}', 'B', key from parent returning key),
-		blocker as (insert into issue_links (issue_key, kind, target_key) values ('CORE-2', 'blocked_by', 'CORE-1') returning issue_key),
+		with blocker as (insert into issue_links (issue_key, kind, target_key) values ('CORE-2', 'blocked_by', 'CORE-1') returning issue_key),
 		spec as (insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by) values ('CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id, ref_key),
 		pdoc as (insert into artifacts (project_key, slug, name, kind, created_by) values ('CORE', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}') returning id, ref_key),
 		block_ask as (insert into asks (issue_key, author, question, block_id, block_artifact_id) select 'CORE-1', '{"kind":"user","id":"alice"}', 'block?', 'b1', id from spec returning id),

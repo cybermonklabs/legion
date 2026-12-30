@@ -2940,3 +2940,82 @@ test("a Retry that joined a message fails with it, so that its own frame comes a
   await first
   await session.close()
 })
+
+test("answerBtw: an unresolved ask does not stall idle", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  try {
+    await session.router.route(frame(personSends("held question", { mode: "btw" })))
+    await session.router.answersPosted()
+    await session.close()
+    expect(session.replies).toHaveLength(0)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  } finally {
+    askHold.resolve({ isAnswered: true, text: "late answer" })
+  }
+})
+
+test("answerBtw: a late answer after shutdown still leaves its reply and note", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  await session.router.route(frame(personSends("held question", { mode: "btw" })))
+  await session.router.answersPosted()
+  await session.close()
+  askHold.resolve({ isAnswered: true, text: "late answer" })
+  await waitFor(
+    async () => (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    "the note of the late answer",
+  )
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.body).toBe("late answer")
+})
+
+test("answerBtw: a late rejection after shutdown still leaves its error reply", async () => {
+  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
+  const session = await harness({
+    link: fakeMod({ "model.fork": () => askHold.promise }).link,
+    recordTakes: true,
+  })
+  await session.router.route(frame(personSends("held question", { mode: "btw" })))
+  await session.router.answersPosted()
+  await session.close()
+  askHold.reject(new Error("ask failed after shutdown"))
+  await waitFor(async () => session.replies.length > 0, "the error reply of the late rejection")
+  expect(session.replies).toHaveLength(1)
+  expect(session.replies[0]?.error).toContain("ask failed after shutdown")
+  expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+})
+
+test("answerBtw: a started reply is drained by answersPosted before shutdown", async () => {
+  const replyStarted = Promise.withResolvers<void>()
+  const replyHold = Promise.withResolvers<void>()
+  const session = await harness({
+    link: fakeMod({
+      "model.fork": () => ({ isAnswered: true as const, text: "the answer" }),
+    }).link,
+    recordTakes: true,
+    beforeReply: async () => {
+      replyStarted.resolve()
+      await replyHold.promise
+    },
+  })
+  try {
+    await session.router.route(frame(personSends("question", { mode: "btw" })))
+    await replyStarted.promise
+    replyHold.resolve()
+    await session.router.answersPosted()
+    await session.close()
+    expect(session.replies).toHaveLength(1)
+    expect(session.replies[0]?.body).toBe("the answer")
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set([MESSAGE]))
+  } finally {
+    replyHold.resolve()
+    await session.close()
+  }
+})
