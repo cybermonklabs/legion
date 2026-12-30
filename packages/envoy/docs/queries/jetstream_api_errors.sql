@@ -1,6 +1,6 @@
 -- JetStream API errors by error code, with the caller of each error.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each program, API family, error code and caller of the
 -- `envoy.jetstream_api_error` lines whose own timestamps lie in the window: their number.
 -- The totals of calls and errors are each server's /jsz `api.total` and `api.errors`, which also
@@ -8,6 +8,10 @@
 -- rows.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- No row holds a direct get that found no message, a refused key-value write, or an answer to a
+-- program other than the listener, Dispatch, the intake receiver and the daemon.
+-- A row is not always a failure: the expiry walk reads the stream by number, and each number with
+-- no message is answered 10037.
 
 SET TimeZone = 'UTC';
 

@@ -1,7 +1,10 @@
 import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
 
 import type {
+  AskRead,
+  AskThread,
   CommentWithTrees,
+  InboxRow,
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
@@ -32,10 +35,12 @@ export type IssueThreadSource =
 
 export interface IssueThreadStream {
   readonly more: boolean;
+  readonly reach?: string | undefined;
   readonly sources: readonly IssueThreadSource[];
 }
 
 export interface IssueThreads {
+  readonly boundary: string | undefined;
   readonly next: readonly number[];
   readonly rows: readonly MyReplyRow[];
 }
@@ -135,6 +140,56 @@ function askRow(issue: IssueOfThreads, ask: AskSource): MyReplyThreadRow {
   };
 }
 
+const NO_THREAD: AskThread = {
+  answers: null,
+  claimant: null,
+  edits: null,
+  followers: null,
+  replies: null,
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow {
+  return {
+    ...ask,
+    issue: { assignee: null, key: issue.key, title: issue.title },
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    snoozed_until: null,
+    thread: ask.thread ?? NO_THREAD,
+  };
+}
+
+export function askReadRow(issue: IssueOfThreads, read: AskRead, at: string): InboxRow {
+  const { ask, ...thread } = read;
+  const last = newest(thread.replies ?? []);
+  return issueAskRow(issue, {
+    ...ask,
+    last_activity_at: at,
+    last_reply: last === undefined ? null : { author: last.author, created_at: last.created_at },
+    thread,
+  });
+}
+
+export function inboxAskThread(issue: IssueOfThreads, ask: InboxRow, at: string): MyReplyThreadRow {
+  return askRow(issue, {
+    approval: ask.approval ?? undefined,
+    author: ask.author,
+    block_artifact: ask.block_artifact,
+    block_id: ask.block_id,
+    created_at: ask.created_at,
+    edited_at: ask.edited_at,
+    id: ask.id,
+    last_activity_at: at,
+    question: ask.question,
+    thread: { replies: ask.thread?.replies ?? null },
+  });
+}
+
 export function issueThreadRow(issue: IssueOfThreads, source: IssueThreadSource): MyReplyThreadRow {
   switch (source.kind) {
     case "ask":
@@ -157,8 +212,9 @@ export function mergeIssueThreads(
   marks: ReadonlyMap<string, MyReplyRow>
 ): IssueThreads {
   const limits = streams.flatMap((stream, index) => {
-    const oldest = stream.sources.at(-1);
-    return stream.more && oldest !== undefined ? [{ at: sourceAt(oldest), index }] : [];
+    const last = stream.sources.at(-1);
+    const oldest = stream.reach ?? (last === undefined ? undefined : sourceAt(last));
+    return stream.more && oldest !== undefined ? [{ at: oldest, index }] : [];
   });
   const boundary = limits.reduce<string | undefined>(
     (latest, { at }) => (latest === undefined || compareTimestamps(at, latest) > 0 ? at : latest),
@@ -182,6 +238,7 @@ export function mergeIssueThreads(
     rows.push(marks.get(row.thread_id) ?? row);
   }
   return {
+    boundary,
     next: limits.filter(({ at }) => at === boundary).map(({ index }) => index),
     rows,
   };

@@ -136,6 +136,10 @@ func templateOf(s shadow) shadowTemplate {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
+//     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
+//     no version's text, which the accessor reads the same from either form, so the row as it
+//     stands reads right at the cut too.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before
@@ -424,7 +428,7 @@ var CutReadTables = map[string]string{
 		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
-		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, api's leaveOutAskParts), " +
+		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, asks.LeaveOutParts), " +
 		"and an answer leaves out the text of each part that a reply names, and whether it is removed.",
 	"comment_block_texts": "Only the texts of the blocks that a meaning hit covers, of a comment whose text did not change after the cut.",
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
@@ -465,7 +469,7 @@ var CutReadTables = map[string]string{
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
-		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"at the display-tree version this build reads (texttrees.Reader, through texttrees.Table.ReadKeys): " +
 		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
 		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
 		"api's replyBlocksAtTheCut).",
