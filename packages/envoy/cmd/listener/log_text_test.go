@@ -170,6 +170,15 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	}
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
+	const earlier, repeated = "ses_log_text_earlier", "log-text-repeated"
+	claimRoleWith(t, harness, earlier, repeated, liveRoleActEntry)
+	again, copied := logTextMessage(contracts.RoleTopicPrefix+repeated), contracts.LegacyAgentSubject(earlier)
+	if _, err := client.JS().Publish(copied, logTextUnreadable(copied, `"issued_at":`+logTextNumber), natsgo.MsgId(roleForward{item: again, sessionID: earlier}.msgID(copied))); err != nil {
+		t.Fatalf("store the unreadable copy that a forward repeats: %v", err)
+	}
+	lane(&natsgo.Msg{Subject: again.Topic, Data: marshalListenerEnvelope(t, again)})
+	awaitLines("listener could not read the copy that its role forward repeated", map[string]any{"event_id": again.EventID, "session_id": earlier}, 1)
+
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""
 	misnumbered, misnumberedLane := id.New(), id.New()
