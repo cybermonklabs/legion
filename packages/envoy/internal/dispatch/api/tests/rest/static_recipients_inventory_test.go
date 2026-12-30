@@ -255,6 +255,34 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			}
 			return written
 		},
+		"node author node.changed": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			proposal := atCommitRequirement(t, w, key, atCommitAuthor)
+			since := w.Since(t)
+			atCommitNodeWrite(t, w, key, "alice", map[string]any{"op": "settle", "node": proposal.Address, "revision": proposal.Revision})
+			return w.Single(t, "node.changed", since, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(atCommitAuthor): "author"})
+		},
+		"a change of a claimed issue's nodes reaches the sessions its spec credits": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			w.Claim(t, key, atCommitClaimant)
+			w.Credit(t, key, atCommitCredited)
+			since := w.Since(t)
+			atCommitRequirement(t, w, key, "alice")
+			return w.Single(t, "node.changed", since, map[apitest.AtCommitAddressee]string{
+				apitest.SessionAddressee(atCommitClaimant): "claimant",
+				apitest.SessionAddressee(atCommitCredited): "credit",
+			})
+		},
+		"a question in a claimed issue's tree that names who answers it": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			w.Claim(t, key, atCommitClaimant)
+			since := w.Since(t)
+			atCommitTreeAsk(t, w, key, map[string]any{"asked_of": "alice"})
+			return w.Single(t, "ask.opened", since, map[apitest.AtCommitAddressee]string{})
+		},
 		"a write that appends two events": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
 			key, _ := w.Issue(t)
@@ -291,8 +319,12 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		"ask.answered", "ask.handed_back", "ask.resolved",
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
 		"message.created", "message.answered", "message.edited", "message.deleted",
+		"ask.opened", "node.changed",
 	} {
 		drivers["claimant "+eventType] = atCommitClaimed(eventType)
+	}
+	for _, eventType := range []string{"ask.opened", "node.changed"} {
+		drivers["primary document credits "+eventType] = atCommitPrimaryCredits(eventType)
 	}
 	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
 		drivers["primary document credits "+eventType] = atCommitPrimaryCredits(eventType)
@@ -367,6 +399,8 @@ func atCommitClaimed(eventType string) func(t *testing.T) testserver.AtCommitCas
 			since := w.Since(t)
 			w.Must(t, http.MethodDelete, "/api/v1/messages/"+message, nil, "alice")
 			event = w.Written(t, eventType, since)
+		case "ask.opened", "node.changed":
+			event = atCommitTreeWrite(t, w, key, eventType)
 		default:
 			event = w.ActOnComment(t, eventType, func() string {
 				return w.Comment(t, comments, map[string]any{"body": "Is this on track?"}, "alice")
@@ -381,11 +415,58 @@ func atCommitPrimaryCredits(eventType string) func(t *testing.T) testserver.AtCo
 		w := newAtCommitWorld(t, testserver.TestServerOptions{})
 		key, _ := w.Issue(t)
 		w.Credit(t, key, atCommitCredited)
-		event := w.ActOnComment(t, eventType, func() string {
-			return w.Comment(t, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Is the spec right?"}, "alice")
-		})
+		var event int64
+		switch eventType {
+		case "ask.opened", "node.changed":
+			event = atCommitTreeWrite(t, w, key, eventType)
+		default:
+			event = w.ActOnComment(t, eventType, func() string {
+				return w.Comment(t, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Is the spec right?"}, "alice")
+			})
+		}
 		return w.Of(event, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(atCommitCredited): "credit"})
 	}
+}
+
+func atCommitTreeWrite(t *testing.T, w *testserver.AtCommitWorld, key, eventType string) int64 {
+	t.Helper()
+	since := w.Since(t)
+	if eventType == "ask.opened" {
+		atCommitTreeAsk(t, w, key, map[string]any{})
+	} else {
+		atCommitRequirement(t, w, key, "alice")
+	}
+	return w.Written(t, eventType, since)
+}
+
+func atCommitTreeAsk(t *testing.T, w *testserver.AtCommitWorld, key string, body map[string]any) {
+	t.Helper()
+	body["question"], body["under"] = "Why do the reads come first?", "dispatch://"+key
+	w.Must(t, http.MethodPost, "/api/v2/issues/"+key+"/asks", body, "alice")
+}
+
+type atCommitNode struct {
+	Address  string `json:"address"`
+	Revision string `json:"revision"`
+}
+
+func atCommitNodeWrite(t *testing.T, w *testserver.AtCommitWorld, key, actor string, op map[string]any) atCommitNode {
+	t.Helper()
+	nodes := apitest.DecodeBody[struct {
+		Nodes []atCommitNode `json:"nodes"`
+	}](t, w.Must(t, http.MethodPost, "/api/v2/issues/"+key+"/node-operations", map[string]any{"ops": []map[string]any{op}}, actor)).Nodes
+	if len(nodes) != 1 {
+		t.Fatalf("one op on a node of %s answered %+v, want its one node", key, nodes)
+	}
+	return nodes[0]
+}
+
+func atCommitRequirement(t *testing.T, w *testserver.AtCommitWorld, key, actor string) atCommitNode {
+	t.Helper()
+	source := "dispatch://" + key + "/message/" + w.Message(t, key, map[string]any{"body": "Every write keeps its order."}, "alice")
+	return atCommitNodeWrite(t, w, key, actor, map[string]any{
+		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source,
+	})
 }
 
 func atCommitThreadMember(eventType string) func(t *testing.T) testserver.AtCommitCase {

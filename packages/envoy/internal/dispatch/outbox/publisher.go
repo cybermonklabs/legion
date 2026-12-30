@@ -2013,10 +2013,11 @@ func (d *destinations) addRole(role, label, id, reason string) {
 // an agent's events reach nobody new through here, even the ones that notify. A new comment the
 // claimant's own mention of it delivers is left to that mention (decidePostIntentCopy); a claimant
 // whose mention failed gets this copy instead, and the comment's edit, delete, resolution and
-// reopening are never left to it.
+// reopening are never left to it. A person's change of the nodes of the issue's tree and their
+// question in it that names nobody to answer it reach the claimant too.
 // Only unmarked events use publish-time claims; a marked event keeps the claim its rows were recorded by.
 // The claimant's ordinary agent subject shares ordering and deduplication with its other routes.
-// Whether the route applies at all - a person's event, on an issue a session claims, of a type a
+// Whether the route applies at all - a person's event, on an issue a session claims, that a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) {
@@ -2147,7 +2148,10 @@ func addAnswerParties(event model.Event, d *destinations) {
 // addPrimaryDocumentAuthors delivers a person's comment, its edit or its delete, on an issue
 // with no route and no session claimant (takesPrimaryAuthors) to every session the issue's
 // primary document credits, each on its own topic: a session that writes an issue's spec
-// without a claim still hears the comments on it. Which thread the comment is in matters for one
+// without a claim still hears the comments on it. A person's question in the issue's tree that names
+// nobody to answer it reaches those sessions on the same terms, and a person's change of the tree's
+// nodes reaches them whatever route or claimant the issue has (recipients.SpecCreditsBesideHolder).
+// Which thread the comment is in matters for one
 // thing alone: a comment in an ask's thread, or a reply, reaches those sessions too, but not a
 // session that left the comment's thread (threadLeave), unless a mention of the comment decides
 // that session's copy, since leaving a thread stops what its replies owe the writers of the
@@ -2274,7 +2278,8 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // twice.
 // artifact.human_edited, which the notice sweep appends once a person's quiet window on a document
 // ends (docs.sendEditNotice), reaches every session the document its payload's artifact_id names
-// credits, read the same way. Ask threads are not walked here: their asker and repliers are the
+// credits, read the same way. A person's node.changed reaches the session that wrote each node it
+// names (changedNodeAuthors), which its payload carries. Ask threads are not walked here: their asker and repliers are the
 // ask's followers (addFollowerRoutes). The event's own actor is skipped (recipientFilter), and a
 // session whose own mention of the comment delivers it is left to that mention
 // (decidePostIntentCopy); an author whose mention failed is added instead.
@@ -2469,6 +2474,13 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			consider(sessionID, model.RecipientReasonAuthor)
+		}
+	case model.NodeChangedEventType:
+		if !event.Notify {
+			break
+		}
+		for _, author := range changedNodeAuthors(event.Payload) {
+			consider(author, model.RecipientReasonAuthor)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
@@ -2747,6 +2759,24 @@ func payloadString(payload any, key string) string {
 	}
 	value, _ := values[key].(string)
 	return value
+}
+
+func changedNodeAuthors(payload any) []string {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var changed model.NodeChangedEventPayload
+	if json.Unmarshal(encoded, &changed) != nil {
+		return nil
+	}
+	var sessions []string
+	for _, node := range changed.Nodes {
+		if session := node.Author.ActingSession(); session != "" && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
 }
 
 func payloadBool(payload any, key string) bool {

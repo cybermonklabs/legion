@@ -27,10 +27,14 @@ var Rows = []Row{
 	{Case: "claimant message.answered", Route: "2", Reason: "claimant", Type: "message.answered"},
 	{Case: "claimant message.edited", Route: "2", Reason: "claimant", Type: "message.edited"},
 	{Case: "claimant message.deleted", Route: "2", Reason: "claimant", Type: "message.deleted"},
+	{Case: "claimant ask.opened", Route: "2", Reason: "claimant", Type: "ask.opened"},
+	{Case: "claimant node.changed", Route: "2", Reason: "claimant", Type: "node.changed"},
 
 	{Case: "primary document credits comment.created", Route: "3", Reason: "credit", Type: "comment.created"},
 	{Case: "primary document credits comment.edited", Route: "3", Reason: "credit", Type: "comment.edited"},
 	{Case: "primary document credits comment.deleted", Route: "3", Reason: "credit", Type: "comment.deleted"},
+	{Case: "primary document credits ask.opened", Route: "3", Reason: "credit", Type: "ask.opened"},
+	{Case: "primary document credits node.changed", Route: "3", Reason: "credit", Type: "node.changed"},
 
 	{Case: "thread member comment.created", Route: "4a", Reason: "author", Type: "comment.created"},
 	{Case: "thread member comment.edited", Route: "4a", Reason: "author", Type: "comment.edited"},
@@ -59,6 +63,8 @@ var Rows = []Row{
 
 	{Case: "document author artifact.human_edited", Route: "4f", Reason: "credit", Type: "artifact.human_edited"},
 
+	{Case: "node author node.changed", Route: "4g", Reason: "author", Type: "node.changed"},
+
 	{Case: "ask follower ask.edited", Route: "5", Reason: "follower", Type: "ask.edited"},
 	{Case: "ask follower ask.resolved", Route: "5", Reason: "follower", Type: "ask.resolved"},
 	{Case: "ask follower ask.answered", Route: "5", Reason: "follower", Type: "ask.answered"},
@@ -86,6 +92,8 @@ var Rows = []Row{
 	{Case: "an edit after a mention that reached a session that left the thread", Type: "comment.edited"},
 	{Case: "an issue whose route does not parse", Type: "comment.created"},
 	{Case: "a route change between the commit and the publish", Type: "comment.created"},
+	{Case: "a change of a claimed issue's nodes reaches the sessions its spec credits", Type: "node.changed"},
+	{Case: "a question in a claimed issue's tree that names who answers it", Type: "ask.opened"},
 	{Case: "a write that appends two events", Type: "issue.closed"},
 	{Case: "a program reports that it ended its subscription", Type: "subscription.removed"},
 	{Case: "the route session follows the ask and is mentioned", Type: "comment.created"},

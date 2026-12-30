@@ -74,6 +74,10 @@ func (s State) SystemError() bool {
 	return pgerrcode.IsSystemError(s.code) || strings.HasPrefix(s.code, pgerrcode.SystemError[:2])
 }
 
+func (s State) SyntaxErrorOrAccessRuleViolation() bool {
+	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
+}
+
 type Cancellation int
 
 const (

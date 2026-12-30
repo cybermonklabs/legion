@@ -164,6 +164,27 @@ The three share one module, which pins their dependency versions, and one image;
   A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
   The Postgres notifications of the same changes are sent inside the transaction, because the build before hears only those.
 
+- A schema-dependent document write step returns all of its decisions before it changes shared state.
+  `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
+  A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
+  A second move returns a retryable 503 and stores none of the request.
+  So does one install that moves or withdraws an attribute's default under a version, because the version's tree already holds the old default as a value of its own, and a text made from it would hold the defaults of two schemas.
+  An issue close reads its document again instead.
+  A default that an install only adds stands in no tree, so the version's text is made again from the same tree.
+  The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run once more from the start.
+  The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
+  The rollback comes before the second gate, so a create never holds two pool connections.
+  A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
+  A create that went past one for want of its record also goes past a refusal of its second gate, and its record then names a check that was not made, not the refusal.
+
+- The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
+  A settlement goes on past an install that lands before its version, because one that stopped would leave a question without its author, and the next pass credits whoever edited last.
+  Where two overtake the version of a settlement that made no repairs, or one moves a default under it, or one lands before repairs that the item limit refuses, it stores the stamp and the author it chose for each question, and schedules another pass without counting a failure.
+  So an install wins over the item limit for the repairs, which the next pass plans again; block ids that do not fit put the document off, whatever the schema.
+  It stores them in the transaction it already has: the version's writes still wait in the queue, so dropping them undoes nothing in the database, and it never waits again for the owner lock while it keeps its room from closing, because the close of a deleted document holds that lock while it waits for the room.
+  A count of the document's items holds for one block schema, because a write also stores the defaults that the served schema fills in; an install after the count makes the server count again before the write, and only a later edit uses up one of its few counts.
+  Where two installs overtake the version of a settlement that has already changed its room through repairs, or one moves a default under it, the settlement reads the room and its authors again under the installed schema and runs the version stage once more, and takes the ordinary abandon path if that stage is overtaken in the same way, because another pass would not recreate the repair events.
+
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   `asks.SettleAtOnce` and `asks.CatchUpFollower`, through which the catch-up of the decisions step writes, take no such proof; they and the restore go with that step.
@@ -298,10 +319,15 @@ The three share one module, which pins their dependency versions, and one image;
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.
   A database rebuild must exclude `store.RetiredIndexes`: rebuilding a retired index wastes the build and can deadlock with its concurrent drop, whose older snapshot the build waits for while the drop waits for the build's table lock.
 
-- With the migrate step off, build optional indexes in the background, except the search indexes of a small `search_items` (`searchIndexSyncLimit`), under an advisory key of their own, so that a slow build holds back neither this server's requests nor the advisory lock that another server needs to prepare its schema.
-  `/readyz` still waits for the deferred index migrations, but not for the search or meaning-vector indexes.
+- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except three builds that the step makes itself, the two whose indexes `20261124011837` and `20261124011838` drop and `pull_request_heads_one_row`, which the inserts of its own release name as their conflict target: the store's migration runner records every other such build as owed, and a leased background job of the processes whose roles include `worker` builds it (`internal/dispatch/store/background-index-builds.md`).
+  The runner cancels that job's build or drop only where it blocks a relation lock that a migration waits for, so a long build goes on across a release that does not need its table.
+  The runner cancels a session as the job's only where it carries the job's `application_name` and holds the job's advisory key, because a role or database default can give any session that name; it tries an attempt that deadlocked with a session of that name again by the name alone, since a retry cancels nothing.
+  The job, the search and meaning-vector index builds and the index retirement each take their own advisory key before they read the keys of those whose last wait they could hold, or that could hold theirs, so of two such that overlap one always defers, and none waits in its last phase for the snapshot of another's build or drop.
+  The search index build takes the meaning-vector build's key and the retirement's key rather than reading them, and holds them while it builds, because a process of the release before reads no key before its own meaning-vector build or drop.
+  Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
+  Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
 
-- An empty database gets the optional indexes its newest baseline covers inside that baseline, and on a database that records versions the background run then records a baseline that covers one the database lacked, in one short transaction under the migration key.
+- An empty database gets the index of each marked build its newest baseline covers inside that baseline, so the runner neither declares nor owes that build there; on a database that records versions the runner records such a baseline without running it, and a covered build stays declared and owed as the database holds it.
 
 - A migration runner reads its embedded set with `pgmigrate.LoadBuilt`, which does not parse a non-transactional migration's statement with libpg_query: compiling libpg_query's WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap in a process, and about ten times that time under `-race`.
 
@@ -312,6 +338,15 @@ The three share one module, which pins their dependency versions, and one image;
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+
+- `docs.LoadBeforeLock` takes a document's edit turn before loading and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
+  The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
+  Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
+  A load error releases the turn and returns the error; a resident room needs no preload.
+  Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
+  If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
+  A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
+  Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.

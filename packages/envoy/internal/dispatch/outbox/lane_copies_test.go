@@ -258,22 +258,25 @@ func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing
 			if alone := scene.singlesOn(laneMark{}, tc.subject); !slices.Equal(alone, wantAlone) {
 				t.Errorf("the copies of events %v went alone on %s, want %v", alone, tc.subject, wantAlone)
 			}
-			var warned []string
+			warned := map[string][]string{}
 			for _, record := range logged.Records() {
 				record.Attrs(func(attr slog.Attr) bool {
 					if record.Level == slog.LevelWarn && attr.Key == "event_id" {
-						warned = append(warned, attr.Value.String())
+						warned[record.Message] = append(warned[record.Message], attr.Value.String())
 					}
 					return true
 				})
 			}
-			var wantWarned []string
+			wantWarned := map[string][]string{}
 			if !tc.onForm {
+				var named []string
 				for _, event := range written {
-					wantWarned = append(wantWarned, events.EnvelopeEventID(event.ID))
+					named = append(named, events.EnvelopeEventID(event.ID))
 				}
+				wantWarned["dispatch outbox: a copy stays on the session's agent subject, since Dispatch's form cannot name it"] = named
+				wantWarned["dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached"] = ids
 			}
-			if !slices.Equal(warned, wantWarned) {
+			if !reflect.DeepEqual(warned, wantWarned) {
 				t.Errorf("warnings name the events %v, want %v", warned, wantWarned)
 			}
 		})

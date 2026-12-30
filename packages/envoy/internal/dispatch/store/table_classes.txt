@@ -201,6 +201,7 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content

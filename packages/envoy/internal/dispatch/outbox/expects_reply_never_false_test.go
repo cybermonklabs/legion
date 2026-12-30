@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,6 +27,10 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 					ID: 2, Project: "TEST", ArtifactID: new("00000000-0000-0000-0000-000000000040"),
 				}},
 			} {
+				reconciles := eventType == contracts.TaskDependencyChangedEvent
+				if reconciles && owner.event.IssueKey == nil {
+					continue
+				}
 				t.Run(eventType+" "+owner.name, func(t *testing.T) {
 					t.Parallel()
 					event := owner.event
@@ -36,6 +41,9 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 						"artifact_id": "00000000-0000-0000-0000-000000000040",
 						"answer":      "Approve",
 						"urgency":     "high",
+					}
+					if reconciles {
+						event.Project, event.Payload = "TEST", map[string]any{"pending": true}
 					}
 					item, err := envelope(event, "spec", nil)
 					if err != nil {

@@ -148,9 +148,14 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 	if items := publisher.all(); len(items) == 0 {
 		t.Fatal("the publisher sent no maximum-body envelope")
 	} else {
+		stamped := strings.TrimSuffix(item.Payload, "}") + `,"sent_visibility":"public","sent_revision":0}`
 		for _, published := range items {
-			if published.Payload != item.Payload || published.PayloadSummary != item.PayloadSummary || published.InReplyTo != originalID {
-				t.Fatal("the publisher changed the full envelope after the count read")
+			want := stamped
+			if published.Topic == contracts.LegacyAgentSubject("s1") {
+				want = item.Payload
+			}
+			if published.Payload != want || published.PayloadSummary != item.PayloadSummary || published.InReplyTo != originalID {
+				t.Fatalf("the publisher changed the full envelope after the count read, in its copy on %s", published.Topic)
 			}
 		}
 	}

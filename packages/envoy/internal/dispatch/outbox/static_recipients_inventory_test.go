@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +84,7 @@ var labelArms = map[string][]string{
 	"publish route":                            {"1"},
 	"publish claimant route to":                {"2"},
 	"publish primary document author route to": {"3"},
-	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f", "9"},
+	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f", "4g", "9"},
 	"publish follower route to":                {"5"},
 	"publish answer party route to":            {"6"},
 	"publish claim change to":                  {"7"},
@@ -167,6 +168,10 @@ func pairPayloads() []namedPayload {
 		{"artifact_id", with("artifact_id", document)},
 		{"target", with("target", "session:probe-target")},
 		{"quiet", with("quiet", true)},
+		{"under", with("under", "dispatch://T-1")},
+		{"nodes a person changed", map[string]any{"id": id, "by_person": true, "nodes": []any{
+			map[string]any{"author": map[string]any{"kind": "session", "id": "probe-node-author"}},
+		}}},
 	}
 }
 
@@ -345,6 +350,8 @@ const (
 	worldNamed       = "session-n"
 	worldParty       = "session-p"
 	worldPrevious    = "session-v"
+	worldProposer    = "session-g"
+	worldHand        = "session-h"
 	worldRole        = "r"
 )
 
@@ -417,7 +424,14 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{"the ask's thread", inTheAsk},
 		}
 	case "ask.opened":
-		return []namedPayload{{"the ask", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}}}}
+		opened := model.Ask{ID: w.ask, IssueKey: new(w.key)}
+		named := opened
+		named.AskedOf = new("bob")
+		return []namedPayload{
+			{"the ask", model.AskEventPayload{Ask: opened}},
+			{"the ask, under the issue", model.AskEventPayload{Ask: opened, Under: "dispatch://" + w.key}},
+			{"the ask, under the issue and asked of a person", model.AskEventPayload{Ask: named, Under: "dispatch://" + w.key}},
+		}
 	case "ask.edited", "ask.resolved":
 		return []namedPayload{
 			{"the ask", map[string]any{"id": w.ask}},
@@ -443,10 +457,41 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		}}}
 	case "artifact.human_edited":
 		return []namedPayload{{"the notes", map[string]any{"artifact_id": w.notes}}}
-	case "deploy.recorded":
-		return []namedPayload{{"no key a route reads", model.DeployRecordedEventPayload{}}}
+	case model.NodeChangedEventType:
+		return []namedPayload{{"nodes that sessions wrote", model.NodeChangedEventPayload{ByPerson: true, Nodes: []model.ChangedNode{
+			{Kind: "requirement", Author: model.Actor{Kind: "session", ID: worldProposer}},
+			{Kind: "requirement", Author: model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: worldHand}}},
+			{Kind: "check", Author: model.Actor{Kind: "user", ID: "alice"}},
+			{Kind: "check", Author: model.Actor{Kind: "session", ID: worldProposer}},
+		}}}}
+	}
+	if zero, declared := zeroDeclaredPayloads[eventType]; declared {
+		return []namedPayload{{"no key a route reads", zero}}
 	}
 	return []namedPayload{{"no key a route reads", map[string]any{}}}
+}
+
+var zeroDeclaredPayloads = map[string]any{
+	"access_group.changed":                      model.AccessGroupEventPayload{},
+	"architecture.sync_failed":                  model.ArchitectureSyncFailedEventPayload{},
+	"architecture.synced":                       model.ArchitectureSyncedEventPayload{},
+	"deploy.recorded":                           model.DeployRecordedEventPayload{},
+	"priority.updated":                          model.PriorityEventPayload{},
+	"project.access_changed":                    model.ProjectAccessEventPayload{},
+	"project.controller_changed":                model.ProjectControllerEventPayload{},
+	"project.created":                           model.ProjectCreatedPayload{},
+	"project.updated":                           model.ProjectUpdatedEventPayload{},
+	"settings.architecture_source.updated":      model.ArchitectureSourceEventPayload{},
+	"settings.project_default_assignee.updated": model.ProjectDefaultAssigneeEventPayload{},
+	"settings.repo_project.updated":             model.RepoProjectEventPayload{},
+	"settings.spec_source.updated":              model.SpecSourceEventPayload{},
+	"user_agent_state.updated":                  model.UserAgentStateEventPayload{},
+	"user_state.updated":                        model.UserStateEventPayload{},
+	"user_thread_state.updated":                 model.UserThreadStateEventPayload{},
+	model.DeployWrittenEventType:                model.Deploy{},
+	model.GroupRecordedEventType:                model.GroupRecordedPayload{},
+	model.StackLendingChangedEventType:          model.StackLendingChangedPayload{},
+	wireevents.GitHubRepositoryInvalidatedEvent: wireevents.GitHubRepositoryInvalidatedEventPayload{},
 }
 
 var worldActors = []model.Actor{

@@ -205,10 +205,11 @@ func Leaves(comments string) string {
 // person has no Envoy topic.
 const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
 
-// ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
-// issue's primary document credits (PrimaryDocumentAuthors), given the issue's route and its
-// session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
-// of either hears the comment in their place.
+// ReachesSpecCredits reports whether a person's comment on an issue, or a question that names
+// nobody to answer it, reaches the sessions the issue's primary document credits
+// (PrimaryDocumentAuthors), given the issue's route and its session claimant
+// (IssueSessionClaimantSQL): only where the issue has neither, since the holder of either hears it
+// in their place.
 func ReachesSpecCredits(route *string, claimant string) bool {
 	return claimant == "" && (route == nil || *route == "")
 }

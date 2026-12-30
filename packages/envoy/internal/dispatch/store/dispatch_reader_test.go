@@ -957,7 +957,7 @@ const readerLiveCheck = `select (select count(*) from information_schema.table_p
 func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	if err := st.MigrateForServing(t.Context()); err != nil {
+	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)

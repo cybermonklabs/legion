@@ -73,12 +73,21 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 }
 
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	return recipients.TellsSpecCredits(event.Type, event.Notify, event.IssueKey != nil) &&
-		recipients.ReachesSpecCredits(routing.route, routing.claimant)
+	told := toldEvent(event)
+	return recipients.TellsSpecCredits(told) &&
+		(recipients.SpecCreditsBesideHolder(told.Type) || recipients.ReachesSpecCredits(routing.route, routing.claimant))
 }
 
 func takesClaimantRoute(event model.Event, claimant string) bool {
-	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
+	return claimant != "" && recipients.TellsClaimant(toldEvent(event))
+}
+
+func toldEvent(event model.Event) recipients.Event {
+	return recipients.Event{
+		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID,
+		Payload: recipients.Payload{Under: payloadString(event.Payload, "under"), AskedOf: payloadString(event.Payload, "asked_of")},
+	}
 }
 
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
