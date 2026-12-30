@@ -83,36 +83,36 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 	require.EqualValues(t, len(barriers), streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
 }
 
-// No containment-cut writer writes a family through the context records' alias: on the
-// containment render with the fixture context-source rows, which import the epoch consumer's info
-// and its reset into JETSTREAM under the envoyctx alias, each grant reviewed.CutWriters gives at
-// the cut, held by a static user of JETSTREAM, the one account whose imports carry the alias, sends
+// No writer of the cut writes a family through the context records' alias: on the session step's
+// render with the fixture context-source rows, which import the epoch consumer's info and its reset
+// into $G under the envoyctx alias, each grant reviewed.CutWriters gives at the step, held by a
+// static user of $G, the one account whose imports carry the alias, sends
 // each alias request with its reply aimed at a kept session subject, which the notification stream
-// in JETSTREAM captures, and draws the server's permissions violation, the stream's count
+// in $G captures, and draws the server's permissions violation, the stream's count
 // unchanged; a client of CLIENTS allowed every subject draws the server's no-responders status on
 // each alias request, since CLIENTS imports no alias, the count unchanged. The twins: a fixture
-// requester of JETSTREAM whose grant admits the alias has each request answered once on its own
+// requester of $G whose grant admits the alias has each request answered once on its own
 // inbox, by STORE's JetStream about the epoch consumer, and its same info request with its reply
 // aimed at the kept session subject is stored there.
 func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 	t.Parallel()
 	const target = "notifications.envoy.kept.session.p.s"
 	store := epochOwner(natslayout.StoreAccount)
-	side := &rigStatic{name: "layout-admin-jetstream", account: natslayout.JetStreamAccount, grant: adminGrant}
-	requester := &rigStatic{name: "fixture-alias-requester", account: natslayout.JetStreamAccount,
+	side := &rigStatic{name: "layout-admin-global", account: natslayout.GlobalAccount, grant: adminGrant}
+	requester := &rigStatic{name: "fixture-alias-requester", account: natslayout.GlobalAccount,
 		grant: natsgrant.Permissions{Publish: []string{epochAPI + ".>"}, Subscribe: []string{"_INBOX.>"}}}
 	everything := everythingIn(natslayout.ClientsAccount)
 	added := []*rigStatic{store, side, requester, everything}
-	cut := reviewed.CutWriters(string(natslayout.StepContainment))
-	require.NotEmpty(t, cut, "reviewed holds no cut writer grant at the containment cut")
+	cut := reviewed.CutWriters(string(natslayout.StepSession))
+	require.NotEmpty(t, cut, "reviewed holds no cut writer grant")
 	writers := map[string]*rigStatic{}
 	for occupant, grant := range cut {
 		name := occupant.Kind + "-" + occupant.User
-		writers[name] = &rigStatic{name: "fixture-cut-" + name, account: natslayout.JetStreamAccount, grant: grant}
+		writers[name] = &rigStatic{name: "fixture-cut-" + name, account: natslayout.GlobalAccount, grant: grant}
 		added = append(added, writers[name])
 	}
 	l, s := startContextRig(t, nil, false, added...)
-	require.Equal(t, natslayout.JetStreamAccount, holderOf(t, l, bus.Stream))
+	require.Equal(t, natslayout.GlobalAccount, holderOf(t, l, bus.Stream))
 	createEpoch(t, static(t, s.url, store.name, store.seed).Conn)
 	notifications := createIn(t, static(t, s.url, side.name, side.seed).Conn, "ENVOY_NOTIFICATIONS", bus.StreamCarriedSubjects()...)
 	aliases := []string{contextInfoRow.Local, contextResetRow.Local}
@@ -155,7 +155,7 @@ func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 	})
 }
 
-// Catch-up's records land in the streams named for them: on the containment render with catch-up's
+// Catch-up's records land in the streams named for them: on the session step's render with catch-up's
 // storage calls as a fixture input, ENVOY_NOTIFICATIONS, which captures the visibility
 // record and the witness beside the notification stream's own subjects, and ENVOY_CONTROL, which
 // captures notifications.envoy.control.>, sit in their holders. catchup-store, under its reviewed
@@ -169,7 +169,7 @@ func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 // unchanged; the twin, the control store's own side, stores each there (control).
 func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	t.Parallel()
-	step := natslayout.StepContainment
+	step := natslayout.StepSession
 	in := catchupInputs(t, nil)
 	l := declaredStep(t, step, in)
 	sides, added := storeSides(t, l, bus.Stream, topology.ControlStream)
@@ -263,14 +263,14 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	buckets := []string{"KV_envoy_presence", "KV_envoy_session_positions"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
-		h := newRigHub(t, natslayout.StepContainment)
+		h := newRigHub(t, natslayout.StepSession)
 		l := h.layout(t, nil)
 		if mutate != nil {
 			mutate(&l)
 		}
 		sides, added := storeSides(t, l, buckets...)
 		fanout := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
-		s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), append(added, fanout)...))
+		s := startRigServer(t, "layout-session", "", withStatic(t, h.text(t, l), append(added, fanout)...))
 		for _, b := range buckets {
 			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
 		}

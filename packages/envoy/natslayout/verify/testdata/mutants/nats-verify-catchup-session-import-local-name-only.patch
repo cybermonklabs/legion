@@ -1,24 +1,24 @@
 # nats-verify-catchup-session-import-local-name-only: catchup-session-import reads only the subject an import arrives under, so one under an alias or a prefix passes.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/catchup-session-import-under-an-alias
-# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix
+# must fail: TestTheVerifierRefuses/catchup-session-service-under-an-alias
+# must fail: TestTheVerifierRefuses/roles-session-service-under-an-alias
+# must fail: TestTheVerifierRefuses/catchup-session-into-clients-under-a-prefix
+# must fail: TestTheVerifierRefuses/roles-session-into-clients-under-a-prefix
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -962,7 +962,7 @@
+@@ -976,13 +976,13 @@
+ 	}
  	for _, a := range j.l.Accounts {
  		for _, i := range a.ServiceImports {
- 			switch {
--			case !reached(i.Subject, i.LocalSubject()):
-+			case !reached(i.LocalSubject()):
- 			case a.Name != natslayout.ClientsAccount:
- 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
- 			case i.From != natslayout.ServingAccount:
-@@ -971,7 +971,7 @@
+-			if reached(i.Subject, i.LocalSubject()) {
++			if reached(i.LocalSubject()) {
+ 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "a session's call crosses as a stream from %s to %s alone, so its reply address stays the session's own", natslayout.SessionAccount, natslayout.ClientsAccount)
+ 			}
  		}
  	}
  	for _, x := range j.arrivals {
--		if x.Stream != nil && x.Account != natslayout.ClientsAccount && reached(x.Stream.Subject, x.Subject) {
-+		if x.Stream != nil && x.Account != natslayout.ClientsAccount && reached(x.Subject) {
- 			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+-		if x.Stream == nil || !reached(x.Stream.Subject, x.Subject) {
++		if x.Stream == nil || !reached(x.Subject) {
+ 			continue
  		}
- 	}
+ 		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject) {

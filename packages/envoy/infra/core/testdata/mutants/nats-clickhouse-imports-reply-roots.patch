@@ -1,0 +1,13 @@
+# nats-clickhouse-imports-reply-roots: at the step session CLICKHOUSE imports $G's reply roots under the notification account's word beside CLIENTS, so a push delivery to another client's inbox reaches ClickHouse's reader.
+# package: ./infra/core/
+# must fail: TestClickHouseReceivesOnlyItsOwnRepliesInItsAccount/declared
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -279,6 +279,7 @@
+ 	}
+ 
+ 	for _, f := range writerFamilies() {
++		b.stream(GlobalAccount, ClickHouseAccount, root+"."+AccountWord(GlobalAccount)+".>")
+ 		b.service(holder(f.stream), f.account, f.subject, Response{})
+ 	}
+ 

@@ -799,7 +799,8 @@ The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
 `audit-drill`, `audit-drill-control`, `broker-wake` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
-`jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
+`jsread/-/*=<account>` for each account the deployment's Legion pods run under
+([JetStream reader](#jetstream-reader)), and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
 OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
@@ -825,7 +826,7 @@ Without an entry, the auth service admits no broker wake user.
 The client presents the CONNECT user `service` and its platform token.
 Its grant, `natsgrant.BrokerWake()`, publishes only `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_envoy._broker_wake.>`, the reply prefix `bus.BrokerWakeInbox`.
 It cannot publish agent messages or notices, subscribe to its wake lane, or create or read a stream.
-At the containment step it sits in store-less `BROKER_WAKE` and reaches the notification stream through a same-name service import from `JETSTREAM`.
+At the layout step `session`, once the auth service's `BROKER_NATS_OWN_ACCOUNT_KINDS` names `broker-wake`, it sits in store-less `BROKER_WAKE` and reaches the notification stream through a same-name service import from `$G`.
 The service response carries the stream's acknowledgement to the brokers' inbox, which all entries of this kind share: each such account can hear the other's acknowledgements.
 Deploy a broker that knows this kind before adding an entry, since an older broker refuses it.
 The stack's notification stream must store `notifications.envoy.brokerwake.>` before a broker's wake setting goes on: neither the grant nor a rendered layout adds that subject to the stream.
@@ -900,9 +901,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the consumer's filters admit (`EdgePermissions`, above, says what such a delivery reaches).
   Topology can set a republish or source on the streams it creates or updates. The released
   operator grant itself can store only a server JSON document, and the held operator writes
-  keys by design. BrokerWake, on a hub with no layout step, can have the stream's acknowledgement
+  keys by design. BrokerWake, while it sits in `$G`, can have the stream's acknowledgement
   of its own publish, whose text it does not choose, stored under a reply subject that it names;
-  at the containment cut its account has no way to a store. Session grants hold no
+  in its own account it has no way to a store. Session grants hold no
   `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
@@ -935,28 +936,23 @@ each role-lease key (`natsgrant.RoleLeaseKeys()`) its publish allow overlaps. Un
 entry that lies inside a role-lease key is the held operator's own row on that key and selects no
 deny of it, while an entry wider than the key still does.
 
-The held operator is one CONNECT user per store account under a layout step, and `service` with no
-step. With no step tag on the request's server, the operator's user `service` sits in the account
-`BROKER_NATS_ACCOUNT` names and holds its phase's grant, `held`'s included. Under a layout step
-(the hub's `accountLayout`), `service` sits in `CLIENTS`, which holds no stream, and a row that reads
-`held` gives it `prepare`'s grant; the held rows go to `operator-<account word>`
-(`natscred.OperatorUserPrefix`, `notifications` for `JETSTREAM`), one user for each account the
-server's step gives JetStream, which the auth service admits only while the row reads `held`, into
-that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
+The operator's user `service` sits in the account `BROKER_NATS_ACCOUNT` names with no layout step, and
+in `$G` under the step `session` until the auth service's `BROKER_NATS_OWN_ACCOUNT_KINDS` names
+`operator`. There it holds its phase's grant, `held`'s included. Once the setting names it, it sits in
+`CLIENTS`, which holds no stream, and a row that reads `held` gives it `prepare`'s grant.
+
+Under a step the held rows are also those of one more CONNECT user for each account that holds
+stores, `operator-<account word>` (`natscred.OperatorUserPrefix`): `operator-notifications` for `$G`,
+and `operator-mailboxes`, `operator-roleleases`, `operator-rolesuccession` and `operator-store`. The
+auth service admits it into that account only while the row reads `held`, whatever its setting names,
+and refuses it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
 with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user
-does and is denied the rest. Each also holds the destination
-rows of each of the step's moves into its account (`natsgrant.MoveDestinationRows`): the store's
-restore `$JS.API.STREAM.RESTORE.<store>`, the chunks `$JS.SNAPSHOT.RESTORE.<store>.*` and its delete,
-for a restore that must start again.
-Every move leaves the global account, so its source rows (`natsgrant.MoveSourceRows`), the store's
-snapshot `$JS.API.STREAM.SNAPSHOT.<store>` and the acknowledgements of its chunks
-`$JS.SNAPSHOT.ACK.<store>.>`, sit with `service` on a server with no step tag: a row that reads `held`
-gives it there those that `held` does not already name (`natsgrant.GlobalSourceMoveRows`).
+does and is denied the rest.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
@@ -972,6 +968,13 @@ requests, `CONNZ` and `ACCOUNTZ`.
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.
 
 ### JetStream reader
+
+Each account that holds stores has a CONNECT user of its own for the reader, and one `jsread` entry
+admits them all: `service` reads `$G`'s stores, and `jsread-mailboxes`, `jsread-roleleases`,
+`jsread-rolesuccession` and `jsread-store` those of `MAILBOXES`, `ROLELEASES`, `ROLESUCCESSION` and
+`STORE`. The auth service places the last four in `READER_<account>` at a server with the layout step
+`session`, and refuses them `reader_user_not_placed` at a server without a step, where one account
+holds every store and `service` reads it.
 
 `natsgrant.JSRead()` is the JetStream reader's grant, a copy, entry for entry, of the lists of the
 static user `legion-jsread` the deployment repository renders today. It publishes `$JS.API.INFO`,

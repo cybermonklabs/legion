@@ -1,0 +1,13 @@
+# nats-layout-field-of-an-unjudged-kind: an account of a layout has one more field, of a kind that no rule on names reads, as one that somebody adds later.
+# package: ./natslayout/verify/
+# must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
+--- a/packages/envoy/natslayout/layout.go
++++ b/packages/envoy/natslayout/layout.go
+@@ -156,6 +156,7 @@
+ 	StreamImports  []StreamImport
+ 	ServiceExports []ServiceExport
+ 	StreamExports  []StreamExport
++	Mappings       map[string]string
+ }
+ 
+ func (a Account) clone() Account {

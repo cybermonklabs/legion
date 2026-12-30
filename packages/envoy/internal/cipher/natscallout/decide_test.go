@@ -584,7 +584,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 			require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 			require.Contains(t, grant.Subscribe, "notifications.role.> "+queue)
-			require.Contains(t, grant.Subscribe, "_INBOX_envoy.listener.host%2Eexample%2Einternal.legacy.>")
+			require.Contains(t, grant.Subscribe, "_INBOX_envoy.listener.host%2Eexample%2Einternal.notifications.>")
 			_, found := natsgrant.NamesSystemSubject(grant)
 			require.False(t, found)
 		})
@@ -1053,7 +1053,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
-				require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
+				require.Equal(t, natsgrant.Operator(row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
 				require.Equal(t, 1, stub.called()-before, "the operator's decision did not read the row once")
 				want := now.Add(10 * time.Minute)
 				if raw == "short-operator-token" {

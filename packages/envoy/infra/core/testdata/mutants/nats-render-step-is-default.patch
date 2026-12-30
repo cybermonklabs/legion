@@ -1,8 +1,7 @@
-# nats-render-step-is-default: a hub with a callout and no step renders the containment cut, as if the cut were the default.
+# nats-render-step-is-default: a hub with a callout and no step renders the step session, as if that step were the default.
 # package: ./infra/core/
 # must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain
-# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/default
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
 @@ -357,6 +357,9 @@
@@ -10,7 +9,7 @@
  		return "", err
  	}
 +	if granted.Layout == natslayout.StepNone && granted.Callout != nil {
-+		granted.Layout = natslayout.StepContainment
++		granted.Layout = natslayout.StepSession
 +	}
  	if granted.Layout == natslayout.StepNone {
  		if len(granted.EdgeMachines) > 0 {

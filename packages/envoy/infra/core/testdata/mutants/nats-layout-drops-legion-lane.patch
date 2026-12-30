@@ -1,13 +1,13 @@
-# nats-layout-drops-legion-lane: CLIENTS' crossing of the legion lanes leaves out the fleet's wake topic.
+# nats-layout-drops-legion-lane: CLIENTS' crossing of the legion lanes leaves out the pattern that carries the fleet's wake topic.
 # package: ./infra/core/
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/legion-lane
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -390,7 +390,6 @@
+@@ -469,7 +469,6 @@
  			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
  		case contracts.LegionNoticeTopicPrefix + ">":
  			families = append(families,
--				bus.LegionWakeTopic,
+-				SharedWakeCrossing,
  				contracts.LegionWakeSubject("*"),
  				contracts.LegionStateSubject("*"),
  				listenerwire.LegionHandoffSubject("*", ">"),

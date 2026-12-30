@@ -9,10 +9,10 @@
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
 @@ -396,6 +396,7 @@
- func (a Authorization) render(header []string) string {
- 	var b strings.Builder
- 	b.WriteString(a.headerText(header))
+ 		users[i].Publish = WithPublishDeny(users[i].Publish, a.StaticPublishDeny)
+ 	}
+ 	a.Users = users
 +	b.WriteString("accounts {\n  AUTH {\n  }\n}\n")
- 	b.WriteString("authorization {\n  users: [\n")
- 	a.writeUsers(&b, "    ")
- 	block, tail, timeout := a.calloutParts()
+ 	return a
+ }
+ 
