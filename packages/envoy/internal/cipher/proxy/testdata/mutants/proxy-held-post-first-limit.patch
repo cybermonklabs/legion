@@ -6,9 +6,9 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -837,8 +837,11 @@
- 			// stops this post, as it stops the next one; and no check of a restriction this read no
- 			// longer holds.
+@@ -763,8 +763,11 @@
+ 			}
+ 			secret = &again
  			post = ""
 -			if secret.Limited || secret.ChannelsOnly {
 -				checked := slackChecks(r, info.host, *secret)

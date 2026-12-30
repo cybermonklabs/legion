@@ -474,10 +474,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		statusPath = "/repos/cybermonklabs/legion/statuses/0123456789abcdef0123456789abcdef01234567"
 		statusBody = `{"state":"success","context":"legion/full-suite","target_url":"https://example.test/job","description":"passed"}`
 	)
-	// signedCall is an IAM call, which carries its action in its body, signed by the command with the
-	// placeholder key and by the proxy with the real one, on a rig whose stand-in verifies each call
-	// with the refreshed key alone. session says whether the key has a session token, and headers
-	// are further headers of the call. Its refresh is the refreshed key, with no session token.
 	signedCall := func(t *testing.T, session bool, headers ...string) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
@@ -502,10 +498,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			},
 		}
 	}
-	// slackCall is a post to channelA on host with the token of start, a grant of password, on a rig
-	// that answers the proxy's channel lookups (answerLookups), with the further headers given. Its
-	// refresh is start with the refreshed token. The post is served once the service got lookups
-	// channel lookups and the post, each with the refreshed token.
 	slackCall := func(t *testing.T, host, password string, start requests.AirlockSecret, lookups int, headers ...string) bufferedCall {
 		t.Helper()
 		const grantID = "grant-slack"
@@ -548,8 +540,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return slackCall(t, boundHost, limitedPlaceholder, limited, 0, headers...)
 	}
-	// botPostLooking is a post with the Legion Slack bot token, served once the service got lookups
-	// channel lookups and the post.
 	botPostLooking := func(t *testing.T, lookups int) bufferedCall {
 		t.Helper()
 		start := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, ChannelsOnly: true}
@@ -559,12 +549,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return botPostLooking(t, 1)
 	}
-	// gitHubWith is a call of body to path, carrying the placeholder of the first account's token, on
-	// a routed rig of an App installed on accounts, whose profile allows the rows of allow (all
-	// calls where allow is nil), whose stand mints a token of its own at each mint, recording event
-	// subscriptions where subscriptions says so. Its refresh mints each account's token again. It is
-	// served once the command got status, the service got seen requests, none with a token the call
-	// started with, and the last of them, the call itself, carries the refreshed token of account.
 	gitHubWith := func(t *testing.T, subscriptions bool, allow []proxyrules.Allow, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
@@ -613,14 +597,10 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			},
 		}
 	}
-	// gitHub is gitHubWith on an App whose profile allows every call.
 	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
 		t.Helper()
 		return gitHubWith(t, subscriptions, nil, path, body, status, seen, account, accounts...)
 	}
-	// gitHubByID is a GraphQL call that names beta's pull request by node id, carrying acme's
-	// placeholder, on an App installed on acme and beta: the binding asks acme's installation and
-	// then beta's whose repository it is, and the call takes beta's token.
 	gitHubByID := func(t *testing.T) bufferedCall {
 		t.Helper()
 		return gitHub(t, false, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
@@ -629,8 +609,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return gitHub(t, false, githubGraphQLPath, graphQL(`{repository(owner:"acme",name:"a"){id}}`, `{}`), http.StatusOK, 1, "acme", "acme")
 	}
-	// statusPost is a commit status the Legion status operation row checks in its body, of a
-	// github-app name's one token.
 	statusPost := func(t *testing.T) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
@@ -658,8 +636,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			},
 		}
 	}
-	// azureTokenRequest is a token request of the azure-login name, on a rig whose token endpoint takes
-	// the refreshed federated token alone as the exchange's assertion.
 	azureTokenRequest := func(t *testing.T) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
@@ -720,15 +696,11 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		})
 	}
 
-	// startsWith has c's grant list channels alone as the call starts, in place of the channel its
-	// post goes to.
 	startsWith := func(c bufferedCall, channels ...string) {
 		before := limited
 		before.Channels = channels
 		c.r.grants.setValues(c.grantID, map[string]requests.AirlockSecret{slackName: before})
 	}
-	// Each call below would be refused on what its held body holds, and is refused 407, as every
-	// call is, once its grant ends while that body is held.
 	for _, row := range []struct {
 		name string
 		open func(t *testing.T) bufferedCall
@@ -774,8 +746,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		})
 	}
 
-	// The grant of each call below is made more permissive while the call's body is held, and the
-	// call goes as a new call would, with the refreshed values alone.
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T)
@@ -801,8 +771,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Run(row.name, row.run)
 	}
 
-	// changed fails t unless c, whose grant releases refreshed after its body, is refused 503 for
-	// the credential's change and sends the service nothing.
 	changed := func(t *testing.T, c bufferedCall, refreshed map[string]requests.AirlockSecret) {
 		t.Helper()
 		refusedUnsent(t, c.r, c.send(t, refreshed, tenMinutes), http.StatusServiceUnavailable, codeGrantUnreadable, credentialChangedWords)

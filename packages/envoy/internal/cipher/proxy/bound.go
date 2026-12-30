@@ -431,29 +431,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, c, status, code, reason)
 	}
 	refuse := func(status int, code, reason string) { refuseAs(info.callFor(chosen), status, code, reason) }
-	// bodyRead is whether the proxy may have read some of this request's body from the command since
-	// it read the values the request is to carry (secret): a GraphQL body, the body an operation row's
-	// check reads, the create of an event subscription, a Slack call read to tell what it does, the
-	// body the AWS sign path hashes, and a token request's form. The command holds that body open for
-	// as long as it likes, so the values are read again once it has come (afterBody), and what the
-	// body decides, every upstream lookup made for the request and everything of the values that
-	// leaves are of that read.
 	bodyRead := false
-	// started is the values the request started with, which stay as they were read when secret
-	// becomes a read after the body.
 	started := secret
-	// refuseChanged answers a request whose values the read after its body found changed in what the
-	// request was decided on: 503, so the command makes the call again, and that call is decided on
-	// the values as they are then.
 	refuseChanged := func() { refuse(http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged) }
-	// afterBody reads the values of the name this request is handled for again once its body has been
-	// read (valuesAfterBody): the grant's own end first, and then the slot that read must still
-	// release (slot, "" for a GitHub App's call whose account its body has yet to bind). It answers
-	// them, or refuses the request and answers false. A read of another shape than the values the
-	// request was decided on (sameShape), or one that releases a value they did not hold which the
-	// request already carries, a request the rules refuse for that value (proxyrules.Decide), refuses
-	// it (refuseChanged), before anything the body decides. The caller decides the rest on the values
-	// it answers and sends nothing of the values read before.
 	afterBody := func(slot string) (requests.AirlockSecret, bool) {
 		read := chosen
 		read.slot = slot
@@ -477,14 +457,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return again, true
 	}
-	// bound is whether the slot this request is handled for is known: from the start, but for a
-	// GitHub App's call that takes the slot of the account it names (picksAccount), from its binding.
 	bound := !picksAccount
-	// refuseRead answers a refusal decided where the proxy may have read some of the body since it
-	// read the values (bodyRead): the read after the body comes first (afterBody), so a grant that
-	// ended while the body was held, a slot that read no longer releases or values that changed
-	// answer as a new request of the grant is answered, and the refusal stands only where that read
-	// lets the request go on.
 	refuseRead := func(status int, code, reason string) {
 		if bodyRead && secret != nil {
 			slot := ""
@@ -512,8 +485,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if operation == "" {
 			return false
 		}
-		// Each check of an operation row below reads the body, or refuses the request; a refusal
-		// decided on the body it read waits for the read of the values after it (refuseRead).
 		if operation == proxyrules.OperationLegionFullSuiteStatus {
 			if request.ConnectHost != s.gitHubAPIHost || r.Method != http.MethodPost {
 				refuseRead(http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
@@ -561,13 +532,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 			bodyRead = true
 		}
-		// What the body decides - an operation row's check, and the binding, which asks GitHub whose
-		// repository an id names with the tokens of the App's installations (githubOwnerLookup) - and
-		// the token the call takes are decided on the values of a read after it (afterBody): the
-		// grant's end, then the values' shape and the values the request carries, and then the
-		// operation row, whose refusal waits for that read (refuseRead), all before any installation
-		// spends a lookup. The account's slot is not known until the binding names it, and is read
-		// then, below.
 		readAgain := func() bool {
 			if !bodyRead {
 				return true
@@ -585,9 +549,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if operationRefused() || !readAgain() {
 			return
 		}
-		// withdrawn: an installation the call started with that the read after its body no longer
-		// releases could be the one that reads a repository the body names by id, so the binding
-		// asks none of the others whose it is (bindGitHubAccount).
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
 		app.withdrawn = withdrawnSlots(app.slots, *started, *secret)
 		// Attribute each lookup to its installation and to the caller that caused it.
@@ -595,9 +556,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
-		// The create of an event subscription names its repository in its body, which the binding
-		// reads (resourceURLName), so what the binding refuses it for and the token it takes are of
-		// a read after that body too.
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
@@ -680,10 +638,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return !allowed
 	}
-	// decidedAgain takes the value that again, the read after the request's body (afterBody),
-	// releases for the slot the request is handled for, where it is not the value decided: afterBody
-	// has refused a value the request already carries, and none refuses the request here
-	// (refuseChanged). It answers whether the request may go on, value then being the read's.
 	decidedAgain := func(again requests.AirlockSecret) bool {
 		refreshed, held := again.Slots[chosen.slot]
 		if !held || refreshed == value {
@@ -700,9 +654,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refused() || operationRefused() {
 			return
 		}
-		// The form first, which the command holds open for as long as it likes, and then the
-		// values again: the exchange is made with the federated token the read after the form
-		// releases, and a form refused is refused once that read lets the request go on.
 		bodyRead = true
 		form, status, code, why := tokenRequestForm(r)
 		if status != 0 {
@@ -748,26 +699,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		signing, release, why := s.prepareAWSSigning(r.Context(), r, info.grant.Names[chosen.name].Slots, secret.Slots)
 		if why != "" {
 			// A refusal gave back whatever of the hashing budget it took, so there is no
-			// release to defer here. It may have read the body to hash it, so it waits for the
-			// read of the values after that body.
+			// release to defer here.
 			bodyRead = true
 			refuseRead(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
-		// The body prepareAWSSigning read to hash it is what this request serves upstream, so
-		// the budget it is held against is given back when the round trip below has ended and
-		// not when the signature was made.
 		defer release()
-		// The call is signed with the key the read after its body releases, decided again where
-		// its key id changed.
 		again, ok := afterBody(chosen.slot)
 		if !ok || !decidedAgain(again) {
 			return
 		}
 		header, rawQuery, why = s.signAWS(r.Context(), r, hostHeaderOf(info.target), signing, again.Slots)
 		if why != "" {
-			// A key that read released in another shape than the one the request was prepared
-			// for, a session token or a secret key gone, is a credential that changed.
 			if !maps.Equal(again.Slots, secret.Slots) {
 				refuseChanged()
 				return
@@ -798,23 +741,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		header = headerOf(rewritten.Headers)
-		// post is the channel a post of the Legion Slack bot token's goes to, "" for every other call.
 		var post string
 		if secret != nil && (secret.Limited || secret.ChannelsOnly) {
-			// A private project's grant of a project-channels secret
-			// (requests.AirlockSecret.Limited) and the Legion Slack bot token
-			// (requests.AirlockSecret.ChannelsOnly) hold a call to the Slack checks (slackChecks),
-			// which read its body to tell what it does. Run here on the values the call started
-			// with, a check that refuses before it reads the body refuses the call now. A check that
-			// read the body, which the command holds open for as long as it likes, decides nothing
-			// yet: the checks of the values the read after that body releases decide, below, on the
-			// bytes read here (bodyTape), so a channel the owner named or a limit the grant lost
-			// while the body was held lets the post go, as it lets a new one.
 			tape := &bodyTape{ReadCloser: r.Body}
 			r.Body = tape
 			checked := slackChecks(r, info.host, *secret)
-			// A check that refused can have read the body through the bytes an earlier check put in
-			// its place, so a refused call's body is the tape's replay: every byte the command sent.
 			if checked.why != "" || r.Body == io.ReadCloser(tape) {
 				r.Body = tape.replay()
 			}
@@ -825,17 +756,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			bodyRead = bodyRead || tape.read
 			post = checked.post
 		}
-		// Whatever body was read above, the Slack checks, the token the call takes and the token
-		// Slack is asked with are the read's after it.
 		if bodyRead && secret != nil {
 			again, ok := afterBody(chosen.slot)
 			if !ok {
 				return
 			}
 			secret = &again
-			// The channels the owner allows now, so a channel taken off while the body was held
-			// stops this post, as it stops the next one; and no check of a restriction this read no
-			// longer holds.
 			post = ""
 			if secret.Limited || secret.ChannelsOnly {
 				checked := slackChecks(r, info.host, *secret)
@@ -845,8 +771,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				}
 				post = checked.post
 			}
-			// A token the read changed is swapped in where the decision allows it, and refuses
-			// the call where it does not (refuseChanged).
 			if refreshed, held := again.Slots[chosen.slot]; held && refreshed != value {
 				rewritten = proxyrules.Rewrite(rules, grant, refreshed, request)
 				if refreshed == "" || rewritten == nil {
