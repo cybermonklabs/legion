@@ -144,7 +144,7 @@ test("RD10: such a receipt ends no standstill of the reads, which is told after 
       .run();
     rig.advance(rig.now + 1_000);
   }
-  expect(silences(rig).map(({ notice }) => notice)).toEqual([{ kind: "mail-silent", since: from }]);
+  expect(silences(rig)).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: from } }]);
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-answers")
   ).toEqual([]);
