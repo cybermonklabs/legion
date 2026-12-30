@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,8 +61,7 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 					c.private.makePrivate(t, "INFRA")
 					c.private.makePrivate(t, "PRIV")
 				}
-				met := metrics.New()
-				c.rig.deps.registrationRefusals = newRegistrationRefusals(met)
+				counted := countsRefusals(c.rig.deps)
 				reads := &knownLeaderReads{}
 				c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
 				reads.open(t, c.rig.url)
@@ -109,11 +107,7 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 				recorder := httptest.NewRecorder()
 				c.rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, stranger, http.MethodPost, "/v1/interests/subscribe", "access-token-of-eve", consumerRegistration(accessSession, "epoch-1", asked...)))
 				requireStatus(t, recorder, row.want, "the other person's registration of the session")
-				for cause, count := range refusalCounts(t, chainMetrics(met)(t)) {
-					if counted := cause == row.cause.String(); counted != (count == 1) || !counted && count != 0 {
-						t.Errorf("after that registration %s{cause=%q} is %d; want 1 for %s and 0 for each other cause", registrationsRefusedMetric, cause, count, row.cause)
-					}
-				}
+				counted(t, row.cause, 1)
 
 				afterProjects, afterTopics, afterAdmitted := held()
 				if !slices.Equal(afterProjects, projects) || !slices.Equal(afterTopics, topics) || !slices.Equal(afterAdmitted, admitted) {
@@ -123,9 +117,13 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 				requireFrames(t, c.standIn.receive(t, 1), record)
 				c.requireNone(t)
 				if row.closed {
-					c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
-					if projects, _, _ := held(); !slices.Equal(projects, []string{"INFRA"}) {
-						t.Fatalf("the session's own registration left the projects %v, want its token's", projects)
+					want, left := http.StatusServiceUnavailable, both
+					if listener.edge {
+						want, left = http.StatusOK, []string{"INFRA"}
+					}
+					c.register(t, want, c.token("INFRA"), c.topics("INFRA")...)
+					if projects, _, _ := held(); !slices.Equal(projects, left) {
+						t.Fatalf("the session's own registration left the projects %v, want %v", projects, left)
 					}
 				}
 			})

@@ -297,6 +297,24 @@ func readMetrics(ctx context.Context, port int) (string, error) {
 	return body, nil
 }
 
+func countsRefusals(deps *listenerDeps) func(t *testing.T, cause refusal.Cause, times int64) {
+	met := metrics.New()
+	deps.registrationRefusals = newRegistrationRefusals(met)
+	return func(t *testing.T, cause refusal.Cause, times int64) {
+		t.Helper()
+		counts := refusalCounts(t, chainMetrics(met)(t))
+		if count := counts[cause.String()]; count != times {
+			t.Errorf("%s{cause=%q} is %d, want %d", registrationsRefusedMetric, cause, count, times)
+		}
+		delete(counts, cause.String())
+		for other, count := range counts {
+			if count != 0 {
+				t.Errorf("%s{cause=%q} is %d, want 0: each refusal was for %s", registrationsRefusedMetric, other, count, cause)
+			}
+		}
+	}
+}
+
 func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		recorder := httptest.NewRecorder()

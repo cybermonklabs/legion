@@ -37,7 +37,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
 				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
 			} else {
-				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}}).WithCredential(true)))
 			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
@@ -74,17 +74,21 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		t.Errorf("a caller's change reached the scope rows share: %v", got)
 	}
 	other := record
-	other.Scope = NewKnownScope(record.Principal, []string{"PRIV"})
+	other.Scope = NewKnownScope(record.Principal, TokenProjects{Named: []string{"PRIV"}})
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
 		t.Errorf("control: a row of another scope shares the first scope's copy")
 	}
-	for _, pair := range []struct{ held, later []string }{
-		{nil, []string{}},
-		{[]string{"INFRA", "PRIV"}, []string{"INFRA\x00PRIV"}},
+	of := func(projects TokenProjects) *KnownScope { return NewKnownScope("shared-key@example.com", projects) }
+	priv := TokenProjects{Named: []string{"PRIV"}}
+	for _, pair := range []struct{ held, later *KnownScope }{
+		{of(TokenProjects{}), of(TokenProjects{Named: []string{}})},
+		{of(TokenProjects{Named: []string{"INFRA", "PRIV"}}), of(TokenProjects{Named: []string{"INFRA\x00PRIV"}})},
+		{of(priv), of(TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}})},
+		{of(priv), of(priv).WithCredential(false)},
+		{of(priv).WithCredential(true), of(priv).WithCredential(false)},
 	} {
-		const principal = "shared-key@example.com"
-		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: NewKnownScope(principal, pair.held)}, kvchunk.Layout{})
-		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: NewKnownScope(principal, pair.later)}
+		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: pair.held}, kvchunk.Layout{})
+		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: pair.later}
 		want, err := json.Marshal(later)
 		if err != nil {
 			t.Fatalf("encode the record: %v", err)
@@ -146,7 +150,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			}
 			if row.landed {
 				now.Advance(time.Second)
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"INFRA"}}, true); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}
 			}
@@ -221,7 +225,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil {
 					t.Fatalf("record the claim's credential: %v", err)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
@@ -238,20 +242,22 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 }
 
 // A refused registration narrows the projects an entry records to those the refused token names,
-// and only over the credential read before it was judged (NarrowCredentialWithin): an entry of
-// [INFRA PRIV] refused for a token naming [INFRA NEW] reads [INFRA], never NEW, with every other
-// field as it stood; one refused for a token naming none of its projects reads [] with its
+// takes that token's refused projects among them and the time of its check, and only over the
+// credential read before it was judged (NarrowTokenProjectsWithin): an entry of [INFRA PRIV] refused
+// for a token naming [INFRA NEW] reads [INFRA], never NEW, with every other field as it stood; one
+// refused for a token naming none of its projects reads [] with its
 // credential as one nothing recorded, never as a token of no project's, which every token is shown;
 // a gap mark or a role claim's refresh landing between the read and the write keeps that
 // credential, so the write that lost reads again and narrows; a role claim's credential naming
-// [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], and a registration naming [INFRA PRIV]
-// admitted there, or already while the refused one was judged, keeps [INFRA PRIV]. What was kept is
-// answered as replaced (ErrCredentialReplaced), also where the refused token names every project of
-// the newer entry, and where the first read found no entry. Each row runs on a clock that moves
-// between the writes and on one frozen in a single millisecond, where only the admitted
-// registration's admission token tells it from the one the refusal read. Controls: a registration
-// admitted after the narrowing writes [INFRA PRIV] as every registration does, and a token naming
-// every project of the entry writes nothing.
+// [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], as does one that changes the refused projects
+// or the time of the check alone, and a registration naming [INFRA PRIV] admitted there, or already
+// while the refused one was judged, keeps [INFRA PRIV]. What was kept is answered as replaced
+// (ErrCredentialReplaced), also where the refused token names every project of the newer entry, and
+// where the first read found no entry. Each row runs on a clock that moves between the writes and on
+// one frozen in a single millisecond, where only the admitted registration's admission token tells
+// it from the one the refusal read. Controls: a registration admitted after the narrowing writes
+// [INFRA PRIV] as every registration does, and a token naming every project of the entry writes
+// nothing.
 func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 	t.Parallel()
 	type step func(t *testing.T, r *SessionRegistry, now *clocktest.Fake, sessionID string, frozen bool)
@@ -268,7 +274,9 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 		}
 	}
-	claim := func(projects []string, broker bool) step {
+	named := func(projects ...string) TokenProjects { return TokenProjects{Named: projects} }
+	both := []string{"INFRA", "PRIV"}
+	claim := func(projects *TokenProjects, broker bool) step {
 		return func(t *testing.T, r *SessionRegistry, now *clocktest.Fake, sessionID string, frozen bool) {
 			t.Helper()
 			if !frozen {
@@ -281,7 +289,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			if projects == nil {
 				return
 			}
-			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker); err != nil {
+			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, *projects, broker); err != nil {
 				t.Fatalf("record the claim's credential on %s: %v", sessionID, err)
 			}
 		}
@@ -295,25 +303,30 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name                    string
-		token                   []string
+		token                   TokenProjects
 		judging, between, after step
-		want                    []string
+		want                    TokenProjects
 		admission               string
 		recorded, kept          bool
 		gap                     string
 		narrows, replaced       bool
 	}{
-		{"a narrower token", []string{"INFRA", "NEW"}, nil, nil, nil, []string{"INFRA"}, "admission-a", true, true, "", true, false},
-		{"a token naming none of the entry's projects", []string{"NEW"}, nil, nil, nil, []string{}, "admission-a", false, true, "", true, false},
-		{"a gap mark between the read and the write", []string{"INFRA"}, nil, mark, nil, []string{"INFRA"}, "admission-a", true, true, gap, true, false},
-		{"a role claim's refresh between the read and the write", []string{"INFRA"}, nil, claim(nil, true), nil, []string{"INFRA"}, "admission-a", true, false, "", true, false},
-		{"a role claim's credential between the read and the write", []string{"INFRA"}, nil, claim([]string{"INFRA", "PRIV", "QA"}, true), nil, []string{"INFRA", "PRIV", "QA"}, "admission-a", true, false, "", false, true},
-		{"a service role claim's credential of the same projects between the read and the write", []string{"INFRA"}, nil, claim([]string{"INFRA", "PRIV"}, false), nil, []string{"INFRA", "PRIV"}, "admission-a", true, false, "", false, true},
-		{"a registration admitted between the read and the write", []string{"INFRA"}, nil, register("admission-b"), nil, []string{"INFRA", "PRIV"}, "admission-b", true, false, "", false, true},
-		{"a registration admitted while the refused one is judged", []string{"INFRA"}, register("admission-b"), nil, nil, []string{"INFRA", "PRIV"}, "admission-b", true, false, "", false, true},
-		{"a registration admitted while one whose token names every project is judged", []string{"INFRA", "PRIV"}, register("admission-b"), nil, nil, []string{"INFRA", "PRIV"}, "admission-b", true, false, "", false, true},
-		{"control: a registration admitted after the narrowing", []string{"INFRA"}, nil, nil, register("admission-b"), []string{"INFRA", "PRIV"}, "admission-b", true, false, "", true, false},
-		{"control: a token naming every project of the entry", []string{"INFRA", "NEW", "PRIV"}, nil, nil, nil, []string{"INFRA", "PRIV"}, "admission-a", true, true, "", false, false},
+		{"a narrower token", named("INFRA", "NEW"), nil, nil, nil, named("INFRA"), "admission-a", true, true, "", true, false},
+		{"a token naming none of the entry's projects", named("NEW"), nil, nil, nil, named(), "admission-a", false, true, "", true, false},
+		{"a token Dispatch refused one of the entry's projects", TokenProjects{Named: both, Refused: []string{"PRIV"}, CheckedAt: 7}, nil, nil, nil, TokenProjects{Named: both, Refused: []string{"PRIV"}, CheckedAt: 7}, "admission-a", true, true, "", false, false},
+		{"a narrower token Dispatch refused a project the entry does not name", TokenProjects{Named: []string{"INFRA", "NEW"}, Refused: []string{"NEW"}, CheckedAt: 7}, nil, nil, nil, TokenProjects{Named: []string{"INFRA"}, CheckedAt: 7}, "admission-a", true, true, "", true, false},
+		{"a token of the entry's projects checked at another time", TokenProjects{Named: both, CheckedAt: 7}, nil, nil, nil, TokenProjects{Named: both, CheckedAt: 7}, "admission-a", true, true, "", false, false},
+		{"a gap mark between the read and the write", named("INFRA"), nil, mark, nil, named("INFRA"), "admission-a", true, true, gap, true, false},
+		{"a role claim's refresh between the read and the write", named("INFRA"), nil, claim(nil, true), nil, named("INFRA"), "admission-a", true, false, "", true, false},
+		{"a role claim's credential between the read and the write", named("INFRA"), nil, claim(new(named("INFRA", "PRIV", "QA")), true), nil, named("INFRA", "PRIV", "QA"), "admission-a", true, false, "", false, true},
+		{"a role claim's credential that changes the refused projects alone between the read and the write", named("INFRA"), nil, claim(&TokenProjects{Named: both, Refused: []string{"PRIV"}}, true), nil, TokenProjects{Named: both, Refused: []string{"PRIV"}}, "admission-a", true, false, "", false, true},
+		{"a role claim's credential that changes the time of the check alone between the read and the write", named("INFRA"), nil, claim(&TokenProjects{Named: both, CheckedAt: 9}, true), nil, TokenProjects{Named: both, CheckedAt: 9}, "admission-a", true, false, "", false, true},
+		{"a service role claim's credential of the same projects between the read and the write", named("INFRA"), nil, claim(new(named(both...)), false), nil, named(both...), "admission-a", true, false, "", false, true},
+		{"a registration admitted between the read and the write", named("INFRA"), nil, register("admission-b"), nil, named(both...), "admission-b", true, false, "", false, true},
+		{"a registration admitted while the refused one is judged", named("INFRA"), register("admission-b"), nil, nil, named(both...), "admission-b", true, false, "", false, true},
+		{"a registration admitted while one whose token names every project is judged", named(both...), register("admission-b"), nil, nil, named(both...), "admission-b", true, false, "", false, true},
+		{"control: a registration admitted after the narrowing", named("INFRA"), nil, nil, register("admission-b"), named(both...), "admission-b", true, false, "", true, false},
+		{"control: a token naming every project of the entry", named("INFRA", "NEW", "PRIV"), nil, nil, nil, named(both...), "admission-a", true, true, "", false, false},
 	} {
 		for _, frozen := range []bool{false, true} {
 			clockName := "a moving clock"
@@ -343,12 +356,12 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if row.between != nil {
 					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				}
-				wrote, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, held, row.token)
+				wrote, narrows, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, row.token)
 				if errors.Is(err, ErrCredentialReplaced) != row.replaced || err != nil && !row.replaced {
 					t.Fatalf("narrow %s's credential: %v; want it replaced: %t", sessionID, err, row.replaced)
 				}
 				if narrows != row.narrows {
-					t.Errorf("the narrowing answers that it wrote: %t (%v), want %t", narrows, wrote, row.narrows)
+					t.Errorf("the narrowing answers that it took a project out: %t (%v), want %t", narrows, wrote, row.narrows)
 				}
 				if row.after != nil {
 					row.after(t, other, now, sessionID, frozen)
@@ -360,9 +373,9 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if narrows && row.after == nil && !slices.Equal(wrote, stored.Projects) {
 					t.Errorf("the narrowing answers that it wrote %v, and the entry reads %v", wrote, stored.Projects)
 				}
-				if !slices.Equal(stored.Projects, row.want) || stored.AdmissionToken != row.admission || stored.CredentialRecorded() != row.recorded || stored.RepositoryGap != row.gap {
-					t.Errorf("the entry reads projects %v under admission %q, recorded %t, gap mark %q; want %v under %q, recorded %t, gap mark %q",
-						stored.Projects, stored.AdmissionToken, stored.CredentialRecorded(), stored.RepositoryGap, row.want, row.admission, row.recorded, row.gap)
+				if !stored.TokenProjects().Same(row.want) || stored.ProjectsCheckedAt != row.want.CheckedAt || stored.AdmissionToken != row.admission || stored.CredentialRecorded() != row.recorded || stored.RepositoryGap != row.gap {
+					t.Errorf("the entry reads projects %+v under admission %q, recorded %t, gap mark %q; want %+v under %q, recorded %t, gap mark %q",
+						stored.TokenProjects(), stored.AdmissionToken, stored.CredentialRecorded(), stored.RepositoryGap, row.want, row.admission, row.recorded, row.gap)
 				}
 				if row.kept && (stored.MachineID != read.MachineID || stored.Delivery != read.Delivery || stored.Epoch != read.Epoch ||
 					stored.ConsumerStart != read.ConsumerStart || stored.UpdatedAt != read.UpdatedAt || stored.BrokerToken != read.BrokerToken) {
@@ -396,7 +409,7 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: read the credential: %v", row.name, err)
 		}
-		_, narrows, err := r.NarrowCredentialWithin(ctx, row.sessionID, held, []string{"INFRA"})
+		_, narrows, err := r.NarrowTokenProjectsWithin(ctx, row.sessionID, held, TokenProjects{Named: []string{"INFRA"}, CheckedAt: 7})
 		if err != nil {
 			t.Fatalf("%s: narrow: %v", row.name, err)
 		}
@@ -432,8 +445,8 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 		t.Fatalf("the narrowing wrote %t, %v; want the first registration's credential kept and answered as replaced", narrows, err)
 	}
 	stored, err := r.ReadCredential(ctx, sessionID)
-	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.projects, []string{"INFRA", "PRIV"}) {
-		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.projects, stored.StoredAt, err)
+	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.projects.Named, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.projects.Named, stored.StoredAt, err)
 	}
 }
 
@@ -516,11 +529,11 @@ func scopedCopy(t *testing.T, known *KnownSessions, sessionID string, bucket, he
 }
 
 func scopedRecord(principal string, projects []string, lastSeen int64) KnownSession {
-	return KnownSession{Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, projects), LastSeen: lastSeen}
+	return KnownSession{Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: projects}), LastSeen: lastSeen}
 }
 
 func scoped(sessionID, principal string, projects []string) KnownSession {
-	return KnownSession{SessionID: sessionID, Principal: principal, Scope: NewKnownScope(principal, projects)}
+	return KnownSession{SessionID: sessionID, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: projects})}
 }
 
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
@@ -536,24 +549,91 @@ func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []stri
 	return record.ScopeProjects()
 }
 
+func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
+	t.Parallel()
+	const principal = "ada@example.com"
+	projects := TokenProjects{Named: []string{"PRIV"}}
+	unmarked := func() *KnownScope { return NewKnownScope(principal, projects) }
+	for _, row := range []struct {
+		name              string
+		registered        *KnownScope
+		claim, stop       *bool
+		broker, marked    bool
+		holdsWithoutToken bool
+	}{
+		{"a registration without a token", unmarked().WithCredential(false), nil, nil, false, true, true},
+		{"a registration with a token", unmarked().WithCredential(true), nil, nil, true, true, false},
+		{"a record of an earlier build", unmarked(), nil, nil, false, false, true},
+		{"a claim with a token for the same projects", unmarked().WithCredential(false), new(true), nil, true, true, false},
+		{"a claim with a token over a record of an earlier build", unmarked(), new(true), nil, true, true, false},
+		{"a stop of an entry without a token", unmarked().WithCredential(true), nil, new(false), false, true, true},
+		{"a stop of an entry without a token after a claim with one", unmarked().WithCredential(false), new(true), new(false), false, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := time.Now()
+			known := openKnown(t, func() time.Time { return clock })
+			const sessionID, admissionToken = "ses_kind_of_credential", "admission-a"
+			registers := func() {
+				if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Scope: row.registered}); err != nil {
+					t.Fatalf("record the registration: %v", err)
+				}
+			}
+			registers()
+			entry := SessionEntry{AdmissionToken: admissionToken, Projects: projects.Named, UpdatedAt: 7, CredentialAt: 7}
+			if row.claim != nil {
+				claim := ClaimRegistration{AdmissionToken: admissionToken, UpdatedAt: 7}
+				live := func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }
+				if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, projects, claim, live, nil); err != nil {
+					t.Fatalf("record the claim: %v", err)
+				}
+			}
+			if row.stop != nil {
+				entry.BrokerToken = *row.stop
+				if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(entry, true), nil); err != nil {
+					t.Fatalf("record the stop: %v", err)
+				}
+			}
+			stored, found, err := known.Read(testwait.Context(t), sessionID)
+			if err != nil || !found {
+				t.Fatalf("read the record: found %t, %v", found, err)
+			}
+			if broker, marked := stored.ScopeCredential(); broker != row.broker || marked != row.marked || !slices.Equal(stored.ScopeProjects(), projects.Named) {
+				t.Errorf("the record reads broker token %t (recorded %t) for %v, want %t (%t) for %v", broker, marked, stored.ScopeProjects(), row.broker, row.marked, projects.Named)
+			}
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the next registration: %v", err)
+			}
+			if holds := admission.Holds(projects, false, ""); holds != row.holdsWithoutToken {
+				t.Errorf("the record stands for a registration without a token: %t, want %t", holds, row.holdsWithoutToken)
+			}
+		})
+	}
+}
+
 func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *testing.T) {
 	t.Parallel()
 	const principal = "named:INFRA:ada@example.com"
 	clock := time.Now()
 	now := func() time.Time { return clock }
 	for _, row := range []struct {
-		name   string
-		leader []string
-		stands bool
+		name        string
+		leader      []string
+		brokerToken bool
+		stands      bool
 	}{
-		{"case: a refused write while the leader holds the principal with another token's projects", []string{"INFRA"}, false},
-		{"control: a refused write while the leader holds the registration's projects", []string{"INFRA", "PRIV"}, true},
+		{"case: a refused write while the leader holds the principal with another token's projects", []string{"INFRA"}, true, false},
+		{"case: a refused write while the leader holds the registration's projects without its token", []string{"INFRA", "PRIV"}, false, false},
+		{"control: a refused write while the leader holds the registration's projects", []string{"INFRA", "PRIV"}, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			known := openKnown(t, now)
 			const sessionID = "ses_scope_refused_write"
-			if err := register(t, known, scoped(sessionID, principal, row.leader)); err != nil {
+			first := scoped(sessionID, principal, row.leader)
+			first.Scope.WithCredential(row.brokerToken)
+			if err := register(t, known, first); err != nil {
 				t.Fatalf("record the first registration: %v", err)
 			}
 			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
@@ -562,6 +642,7 @@ func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *te
 			}
 			useKnownKV(t, known, writesRefused{known.watch().KV().Legacy()})
 			registration := scoped(sessionID, principal, []string{"INFRA", "PRIV"})
+			registration.Scope.WithCredential(true)
 			registration.Topics = []string{"notifications.team.second"}
 			err = known.RecordRegistrationWithin(testwait.Context(t), admission, registration, nil)
 			if got := errors.Is(err, ErrRecordStands); got != row.stands {
@@ -719,7 +800,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	holds := func(context.Context) (SessionEntry, bool, error) {
 		return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 	}
-	if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, []string{"PRIV"}, claim, holds, nil); err != nil {
+	if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 		t.Fatalf("record the broker claim's scope: %v", err)
 	}
 	claimed := read("the claim's record")
@@ -854,7 +935,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			t.Parallel()
 			known := openKnown(t, func() time.Time { return clock })
 			liveRead := row.set(t, known)
-			if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, []string{"PRIV"}, claim, liveRead, nil); err != nil {
+			if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, liveRead, nil); err != nil {
 				t.Fatalf("record the claim's scope: %v", err)
 			}
 			entry, err := known.watch().KV().Get(sessionID)
@@ -1010,7 +1091,7 @@ func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			record.Scope = NewKnownScope(record.Principal, []string{"INFRA"})
+			record.Scope = NewKnownScope(record.Principal, TokenProjects{Named: []string{"INFRA"}})
 			first := newKnownRow(record, kvchunk.Layout{})
 			runtime.GC()
 			second := newKnownRow(record, kvchunk.Layout{})
@@ -1018,6 +1099,143 @@ func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
 				t.Errorf("a row made after a garbage collection holds a second copy of the scope that a live row holds")
 			}
 			runtime.KeepAlive(first)
+		})
+	}
+}
+
+func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, key = "ses_claim_authority", "person:ada@example.com", "ada-key"
+	for _, row := range []struct {
+		name, principal, key string
+		racing, writes       bool
+	}{
+		{"another principal before the scope write", "person:grace@example.com", "grace-key", false, false},
+		{"another principal during the scope write", "person:grace@example.com", "grace-key", true, false},
+		{"the same principal with another key", principal, "ada-new-key", false, false},
+		{"another principal keeping the same key", "person:grace@example.com", key, false, false},
+		{"the same authority with another token's scope", principal, key, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			known := openKnown(t, func() time.Time { return now })
+			ctx := testwait.Context(t)
+			record := scoped(sessionID, principal, []string{"PUB"})
+			record.KeyThumbprint = key
+			if err := register(t, known, record); err != nil {
+				t.Fatal(err)
+			}
+			authority, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := (ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 1000}).WithAuthority(authority)
+			replace := func() {
+				t.Helper()
+				replacement := scoped(sessionID, row.principal, []string{"OPEN"})
+				replacement.KeyThumbprint = row.key
+				if err := register(t, known, replacement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.racing {
+				useKnownKV(t, known, &raceOnFirstWrite{KeyValue: known.watch().KV().Legacy(), before: replace})
+			} else {
+				replace()
+			}
+			live := func(context.Context) (SessionEntry, bool, error) {
+				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+			}
+			if err := known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, live, nil); err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := known.Read(ctx, sessionID)
+			if err != nil || !found {
+				t.Fatalf("read the claim's record: found %t, %v", found, err)
+			}
+			want := []string{"OPEN"}
+			if row.writes {
+				want = []string{"PRIV"}
+			}
+			if stored.Principal != row.principal || stored.KeyThumbprint != row.key || !stored.ScopeRecorded() || !slices.Equal(stored.ScopeProjects(), want) {
+				t.Errorf("the claim left principal %q, key %q, projects %v (recorded %t); want %q, %q, %v recorded",
+					stored.Principal, stored.KeyThumbprint, stored.ScopeProjects(), stored.ScopeRecorded(), row.principal, row.key, want)
+			}
+		})
+	}
+}
+
+func TestTouchWithinDoesNotReadAnUnopenedStoreClock(t *testing.T) {
+	t.Parallel()
+	var known KnownSessions
+	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", nil); err != nil {
+		t.Fatalf("touch a session before its known store opens: %v", err)
+	}
+}
+
+func TestARefreshedClaimsAdmissionKeepsItsRegistrationAuthority(t *testing.T) {
+	t.Parallel()
+	const sessionID, principal, key = "ses_claim_bound_admission", "person:ada@example.com", "ada-key"
+	known := openKnown(t, time.Now)
+	record := scoped(sessionID, principal, []string{"PUB"})
+	record.KeyThumbprint = key
+	if err := register(t, known, record); err != nil {
+		t.Fatal(err)
+	}
+	authority, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := NewAdmissionToken(principal, key)
+	for _, row := range []struct {
+		name, token, principal, key string
+		settled                     bool
+	}{
+		{"the registration the known record names", token, "person:grace@example.com", "grace-key", true},
+		{"the caller's registration before its known write", NewAdmissionToken("person:grace@example.com", "grace-key"), "person:grace@example.com", "grace-key", true},
+		{"the same principal on another key", token, principal, "ada-new-key", true},
+		{"the same key under another principal", NewAdmissionToken("person:grace@example.com", key), principal, key, true},
+		{"a different principal and key before its known write", NewAdmissionToken("person:grace@example.com", "grace-key"), principal, key, false},
+		{"an older random token", "0123456789abcdef0123456789abcdef", principal, key, true},
+		{"an older empty token", "", principal, key, true},
+		{"an incomplete binding", "a1:incomplete", principal, key, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claim := ClaimRegistration{AdmissionToken: row.token}
+			if settled := claim.AuthoritySettled(authority, row.principal, row.key); settled != row.settled {
+				t.Errorf("the refreshed admission is settled %t; want %t", settled, row.settled)
+			}
+		})
+	}
+}
+
+func TestALegacyAdmissionTokenStaysUnboundThroughAClaim(t *testing.T) {
+	t.Parallel()
+	for _, token := range []string{"", "0123456789abcdef0123456789abcdef"} {
+		t.Run("token="+token, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			registry := openBindingRegistry(t, setupNATS(t))
+			const sessionID = "ses_legacy_admission"
+			entry := SessionEntry{MachineID: "edge-a", AdmissionToken: token, BrokerToken: true, Projects: []string{"PUB"}}
+			if _, err := registry.PutWithin(ctx, sessionID, entry, nil); err != nil {
+				t.Fatal(err)
+			}
+			prior, own, claim, err := registry.PutClearingGap(ctx, sessionID, "edge-b", true)
+			if err != nil || !own || prior.AdmissionToken != token || claim.AdmissionToken != token {
+				t.Fatalf("refresh the old registration: prior %+v, own %t, claim %+v, %v", prior, own, claim, err)
+			}
+			if !claim.AuthoritySettled(Admission{}, "person:ada@example.com", "ada-key") {
+				t.Fatal("the persisted legacy token was treated as an identity binding")
+			}
+			if err := registry.ClaimCredentialWithin(ctx, sessionID, claim, TokenProjects{Named: []string{"OPEN"}}, true); err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := registry.StoredByWriter(ctx, sessionID)
+			if err != nil || !found || stored.AdmissionToken != token || !slices.Equal(stored.Projects, []string{"OPEN"}) {
+				t.Errorf("the legacy claim left %+v, found %t, %v; want the old token and OPEN", stored, found, err)
+			}
 		})
 	}
 }

@@ -1789,13 +1789,16 @@ answer is `503` with `Retry-After: 1` and the body `envoy: the stream already kn
 id, and no stored copy of it was read: …`, and the same request again gets the copy once it can
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
-presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it. Anyone else repeating the key
-gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
-learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
-the reply it asks for. Any other request gets the envelope the listener built for it, with
-`duplicate: true`, as every repeat got before this answer existed, so a client of an earlier
-release still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
+presents a secrets-broker token, the session the token proves. That sender must be allowed to see
+the session and to read the topic the copy names. If it may not see the session, as when the
+session never registered, a repeat of the same message to the same topic or role gets the
+envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
+that names no session is whole only to its own request, since no caller can prove it owns it.
+Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
+`Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
+dedupe key and the reply it asks for, with the topic of the request. Any other request gets the
+envelope the listener built for it, with `duplicate: true`, so a client of an earlier release
+still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
 `claude-envoy` tools through it) send the header on a send or a publish that names its session,
 and report the shorter answer as not delivered, naming the copy's `event_id`. Dispatch sends it
 and records the answer as a duplicate. The Legion daemon reads only the status.
