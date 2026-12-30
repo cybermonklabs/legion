@@ -659,6 +659,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			}
 			cause, judged = why, past
 		}
+		s.logRecreate(sessionID, info, cause)
 		break
 	}
 	var startSeq uint64
@@ -682,7 +683,6 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			}
 			return SessionConsumerStart{}, err
 		}
-		s.logRecreate(sessionID, info, cause)
 		s.setPendingStart(name, startSeq)
 		if pastEnd {
 			s.setPendingPastEnd(name)
