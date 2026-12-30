@@ -120,17 +120,7 @@ function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
   drop(turn, attempt.call);
   if (attempt.kind === "mail")
     update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
-  paceTo(turn, attempt, isRepeated(turn, attempt) ? longer(paceOf(turn, attempt), pace) : pace);
-}
-
-function isRepeated(turn: Turn, attempt: Attempt): boolean {
-  return turn.state.attempts.some(
-    (entry) =>
-      entry.kind === attempt.kind &&
-      entry.call > attempt.call &&
-      (entry.kind !== "refuse" ||
-        (attempt.kind === "refuse" && entry.messageId === attempt.messageId))
-  );
+  paceTo(turn, attempt, attempt.isRepeated ? longer(paceOf(turn, attempt), pace) : pace);
 }
 
 function hearElsewhere(turn: Turn, call: number, naming: Naming | undefined, other: string): void {
@@ -152,9 +142,11 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
 }
 
 /** Whether a sign-in takes the place of this list, or a newer try has done so. */
-const isAbandoned = ({ follows }: Session, attempt: Attempt): boolean =>
+const isAbandoned = ({ follows: { debts } }: Session, attempt: Attempt): boolean =>
   attempt.kind === "list" &&
-  (attempt.list.version !== follows.version || (isSignInOwed(follows) && !attempt.list.signIn));
+  (["start", "rights"] as const).some(
+    (debt) => debts[debt] !== undefined && debts[debt] !== attempt.list.debts[debt]
+  );
 
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
   const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
@@ -171,8 +163,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     }
     if (attempt.kind === "refuse") {
       drop(turn, attempt.call);
-      if (!isRepeated(turn, attempt))
-        paceTo(turn, attempt, opened(paceOf(turn, attempt), turn.now));
+      if (!attempt.isRepeated) paceTo(turn, attempt, opened(paceOf(turn, attempt), turn.now));
     }
     restore(turn, refusal.mailbox_id, attempt.pages);
     if (attempt.kind === "receipt") settle(turn, "receipt", attempt.call);
@@ -202,7 +193,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
   }
   const { lanes, mailbox } = turn.state;
   const next =
-    attempt.kind === "mail" && attempt.read.moment <= mailbox.readsFrom
+    attempt.kind === "mail" && attempt.read.moment <= mailbox.endedFrom
       ? readAtOnce(lanes.mail, turn.now)
       : undefined;
   if (refusal.code === "no_list" && attempt.kind === "mail") {
@@ -225,11 +216,11 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     );
     return;
   }
-  if (isRepeated(turn, attempt)) {
+  if (attempt.isRepeated) {
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
-  if (attempt.kind === "mail" && attempt.read.moment <= mailbox.endedFrom && next !== undefined) {
+  if (next !== undefined) {
     defer(turn, attempt, next);
     return;
   }

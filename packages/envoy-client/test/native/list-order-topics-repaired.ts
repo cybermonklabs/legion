@@ -280,4 +280,16 @@ export const REPAIRED_TOPICS: readonly KnownOrder[] = [
     name: "a follow that is stored after the host has ended it",
     order: [...CALL, "the host follows u", "the list is asked", "the host ends u"],
   },
+  {
+    name: "a list of another log that went out before the last word on a removal came",
+    order: [
+      "the service takes t off",
+      "a heartbeat goes out",
+      "the heartbeat is answered",
+      "t is open again, and another program follows it",
+      "the list is asked",
+      "a second heartbeat answer arrives",
+      "the log comes back under another name",
+    ],
+  },
 ];

@@ -201,6 +201,19 @@ test.each([
   }
 );
 
+test("RD8: the regular heartbeat lets a refused read go at once, also where new mail had shown before the refusal", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  const read = rig.last("mail");
+  beat(comes(rig, copy(1)), known(2n));
+  answerTo(rig, read, { refusal: { code: "bad_request" } });
+  const reads = rig.calls("mail").length;
+  expect(beat(rig.advance(1_000), known(2n)).calls("mail")).toHaveLength(reads);
+  const fence = heartbeatFence(rig.advance(2_000).state);
+  rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
+});
+
 const T = "notifications.dispatch.ACME.issue.ACME-1";
 const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
   rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();

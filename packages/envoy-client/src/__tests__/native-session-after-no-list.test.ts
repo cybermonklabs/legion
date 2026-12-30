@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  comes,
   copy,
   idle,
   known,
@@ -77,6 +78,19 @@ test("rule 11: tries without an answer lengthen no pause after a read's no_list,
   saysNoList(rig, rig.last("mail").call);
   signsInAgain(rig);
   expect(reads(rig.advance(rig.now + 5_000))).toBe(sent + 2);
+});
+
+test("rule 11: the pauses of a read that hears no_list grow also where the host puts a message off meanwhile", () => {
+  const rig = reconnect(comes(idle(), copy(1)));
+  saysNoList(rig, rig.last("mail").call);
+  signsInAgain(rig);
+  const read = rig.advance(rig.now + 5_000).last("mail").call;
+  const sent = reads(rig.word("m1", "not-now"));
+  saysNoList(rig, read);
+  signsInAgain(rig);
+  const { now } = rig;
+  expect(reads(rig.advance(now + 9_999))).toBe(sent);
+  expect(reads(rig.advance(now + 10_000))).toBe(sent + 1);
 });
 
 test("rule 11: a wait that the service has named outlives a read's no_list", () => {

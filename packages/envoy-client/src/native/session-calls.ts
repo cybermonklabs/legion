@@ -146,7 +146,7 @@ function hasReceipt(state: Session): boolean {
  * A call that the service refuses counts as one that can go, since a heartbeat can still come.
  */
 function owed(state: Session): boolean {
-  const { attempts, elsewhere, end, follows, lanes, mailbox, refusals } = state;
+  const { attempts, elsewhere, end, follows, lanes, mailbox, name, refusals } = state;
   const { sendAt = Infinity } = end ?? {};
   const isHeld = (kind: "receipt" | "refuse", store = ""): boolean =>
     elsewhereUntil(elsewhere, { kind, store }) > sendAt;
@@ -161,12 +161,18 @@ function owed(state: Session): boolean {
     ((!isMailHeld(follows) || opensAt(lanes.list) < sendAt || isOut("list")) &&
       (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut));
   if (!isReadable) return false;
+  const isPlaceOut = attempts.some(
+    (open) =>
+      open.kind === "receipt" &&
+      (open.request.places.get(name)?.seq ?? -1n) > (mailbox.answered?.seq ?? -1n)
+  );
   return (
     [...refusals.pending].some(
       ([id, pace]) =>
         (goes(pace) && !isHeld("refuse", pace.store)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
+    isPlaceOut ||
     (hasReceipt(state) &&
       ((!isHeld("receipt", mailbox.store) &&
         (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||

@@ -174,6 +174,18 @@ describe("RD8: a read that the service calls wrong rests, though the host has pu
   });
 });
 
+test("RD8: a page that has come answers each try of its read, so bad_request to the other one counts for nothing", () => {
+  const rig = beat(idle(), known(1n));
+  const older = rig.last("mail");
+  const newer = rig.advance(5_000).last("mail");
+  expect(newer.call).toBeGreaterThan(older.call);
+  answerTo(rig, older, { result: page([copy(1)]) });
+  answerTo(rig, newer, { refusal: { code: "bad_request" } });
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  const reads = rig.calls("mail").length;
+  expect(beat(rig, known(2n)).calls("mail")).toHaveLength(reads + 1);
+});
+
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {
   const rig = new Rig().start();
   const call = rig.last("mail");

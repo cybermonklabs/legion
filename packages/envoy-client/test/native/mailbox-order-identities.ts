@@ -159,8 +159,9 @@ export class MailboxIdentities {
   goesOver(question: Question, through: bigint, copies: readonly SessionCopyId[]): void {
     const shown = new Set(copies.map(({ message_id }) => message_id));
     this.#unseen.goesOver(this.#store, question, through, (id, isCovered) => {
-      if ((shown.has(id) || isCovered) && this.at(id) !== "in hand") return "over";
-      return isCovered && this.#isElsewhere(id) ? "free" : "none";
+      if (!shown.has(id) && !isCovered) return "none";
+      if (this.at(id) !== "in hand") return "over";
+      return this.#isElsewhere(id) ? "free" : "none";
     });
   }
 
@@ -234,7 +235,10 @@ export class MailboxIdentities {
     if (this.bound === undefined) return;
     const finished = this.#before([this.firstOpen, this.firstHeld]);
     const own = finished.at(-1) ?? -1n;
-    const doubtful = this.#first(({ isSure, isFree }) => !isSure || isFree);
+    const doubtful = lowest([
+      ...this.#elsewhere,
+      this.#first(({ isSure, isFree }) => !isSure || isFree) ?? own + 1n,
+    ]);
     this.own = own < (doubtful ?? own + 1n) ? this.#spots.get(own) : undefined;
     for (const seq of finished) {
       const spot = this.#spots.get(seq);
@@ -248,8 +252,13 @@ export class MailboxIdentities {
     for (const [id, message] of this.#messages) {
       const isHostHandled = message.at === "finished" && message.handled !== undefined;
       const highest = message.highest.get(this.#store);
-      if (!isHostHandled || message.canBeForgotten || highest === undefined) continue;
+      if (message.at === "in hand" || message.canBeForgotten || highest === undefined) continue;
       if (highest > answered || highest > own) continue;
+      if (!isHostHandled) {
+        message.highest.delete(this.#store);
+        message.since.delete(this.#store);
+        continue;
+      }
       message.canBeForgotten = true;
       message.since.clear();
       for (const [seq, spot] of this.#here)
@@ -293,6 +302,14 @@ export class MailboxIdentities {
 
   #first(holds: (word: Word) => boolean): bigint | undefined {
     return this.#unseen.first(this.#store, holds);
+  }
+
+  /** The numbers here of the messages that are open as copies of another mailbox: a receipt may pass them or wait. */
+  get #elsewhere(): readonly bigint[] {
+    return [...this.#messages].flatMap(([id, { highest }]) => {
+      const seq = highest.get(this.#store);
+      return seq !== undefined && this.#isElsewhere(id) ? [seq] : [];
+    });
   }
 
   #isElsewhere(id: string): boolean {

@@ -35,7 +35,7 @@ export interface Mailbox {
   readonly reads: number;
   readonly tries: ReadonlyMap<number, number>;
   readonly readsFrom: number;
-  /** The last read from before a mailbox was left or the list was lost. The next one asks something else. */
+  /** The last read that is over: a page has settled it, its mailbox was left, or the list was lost. A read that only the host's put-off has made late is asked again, so it is none. */
   readonly endedFrom: number;
   readonly store?: string;
   readonly storeFrom: number;
@@ -140,8 +140,13 @@ export function cut(state: Mailbox): Mailbox {
   };
 }
 
+const endReads = ({ reads }: Mailbox): Pick<Mailbox, "readsFrom" | "endedFrom"> => ({
+  readsFrom: reads,
+  endedFrom: reads,
+});
+
 export function outdateReads(state: Mailbox): Mailbox {
-  return { ...state, readsFrom: state.reads, endedFrom: state.reads, isReadOwed: true };
+  return { ...state, ...endReads(state), isReadOwed: true };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -200,8 +205,7 @@ function move(state: Mailbox, store: string): Mailbox {
     storeFrom: state.reads,
     leftStores,
     reading: "none",
-    readsFrom: state.reads,
-    endedFrom: state.reads,
+    ...endReads(state),
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     passed: state.leftStores.get(store) ?? [],
     lastHandled: newestHandled(state),
@@ -481,7 +485,7 @@ export function takePage(
   if (through === undefined) {
     return {
       kind: "page",
-      state: { ...current, readsFrom: state.reads, hasMore },
+      state: { ...current, ...endReads(state), hasMore },
       gaps: newGaps(current, page),
       copies: [],
     };
@@ -510,7 +514,7 @@ export function takePage(
   const next: Mailbox = {
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
-    readsFrom: state.reads,
+    ...endReads(state),
     number,
     reading: "stands",
     reach: number.seq >= reach ? 0n : reach,

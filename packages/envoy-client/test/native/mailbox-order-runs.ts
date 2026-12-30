@@ -6,6 +6,7 @@ import type { KnownOrder } from "./mailbox-order-known";
 import { LATE_RUNS } from "./mailbox-order-late";
 import { LEFT_RUNS } from "./mailbox-order-left";
 import { LOWER_RUNS } from "./mailbox-order-lower";
+import { PASSED_RUNS } from "./mailbox-order-passed";
 import { RARE_RUNS } from "./mailbox-order-rare";
 import { WAIT_RUNS } from "./mailbox-order-waits";
 
@@ -95,6 +96,7 @@ export const RUNS: readonly Run[] = [
   ...HIDDEN_PLACE_RUNS,
   ...RARE_RUNS,
   ...LATE_RUNS,
+  ...PASSED_RUNS,
   ...AHEAD_RUNS,
   ...END_RUNS,
   {

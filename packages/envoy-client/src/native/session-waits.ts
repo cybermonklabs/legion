@@ -148,7 +148,7 @@ export function wanted(before: Pace, now: number): Pace {
   if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
   return {
     ...before,
-    wait: { since: now, missingSince: now, tries: 0, until: wait?.until ?? now },
+    wait: { ...wait, since: now, missingSince: now, tries: 0, until: wait?.until ?? now },
   };
 }
 

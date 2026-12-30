@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionListResult, SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   ack,
+  answerTo,
   beat,
   copy,
   currentReceipt,
@@ -675,6 +676,20 @@ test("rule 7: such pauses begin anew once a removal has ended the last wish and 
   saveAll(rig);
   expect(asked(rig.advance(5_000))).toMatchObject({ add: [], saved: ["A"] });
   stores(rig);
+  wish(rig, "w2", "B");
+  loses(rig);
+  expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
+});
+
+test("rule 7: such pauses begin anew once the last wish has found no room and nothing is left to send", () => {
+  const rig = lostList();
+  wish(rig, "w1", "A");
+  loses(rig);
+  loses(rig);
+  expect(asked(rig.advance(5_000))).toMatchObject({ add: ["A"], whole: false });
+  answerTo(rig, rig.last("list"), { refusal: { code: "list_too_large" } });
+  saveAll(rig);
+  expect(rig.state.follows.changes.size).toBe(0);
   wish(rig, "w2", "B");
   loses(rig);
   expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });

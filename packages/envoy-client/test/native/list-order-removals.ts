@@ -11,7 +11,8 @@ import { isMarkedFollow, type WishJudge } from "./list-order-wishes";
 
 interface Removal {
   readonly notice: number;
-  readonly toldAt: number;
+  /** When the last answer that names it came. */
+  namedAt: number;
   last: readonly Place[];
   savedAt?: number;
   isMaybeOver: boolean;
@@ -120,8 +121,8 @@ export class RemovalJudge {
     const { holds, isAdded, place, sent } = how;
     const removal = this.#told.get(topic);
     if (removal === undefined) return "no";
-    const { last, savedAt = Infinity, toldAt, isMaybeOver } = removal;
-    if (isAdded || sent.at > savedAt || (holds && sent.at > toldAt)) return "yes";
+    const { last, savedAt = Infinity, namedAt, isMaybeOver } = removal;
+    if (isAdded || sent.at > savedAt || (holds && sent.at > namedAt)) return "yes";
     const before = last.filter((one) => holds && isNewer(place, one));
     if (before.length === last.length) return "yes";
     return isMaybeOver || before.length > 0 ? "may" : "no";
@@ -163,6 +164,7 @@ export class RemovalJudge {
 
   #isTakenOff(topic: string, place: Place, isCounted: boolean): void {
     const removal = this.#told.get(topic);
+    if (removal !== undefined) removal.namedAt = this.#now;
     if (removal !== undefined && !removal.isMaybeOver) {
       const newest = removal.last.at(-1);
       if (newest?.log !== place.log || isNewer(place, newest))
@@ -187,7 +189,7 @@ export class RemovalJudge {
     if (place === undefined) return false;
     this.#told.set(topic, {
       notice,
-      toldAt: this.#now,
+      namedAt: this.#now,
       last: [place],
       isMaybeOver: false,
     });

@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import type { SessionCallRefusal } from "@legion/contracts/envoy-native";
 import {
+  ack,
   answerTo,
+  beat,
+  comes,
   copy,
+  currentReceipt,
+  gap,
+  giveGap,
   idle,
   known,
   page,
@@ -210,3 +216,36 @@ test.each([1, 3])(
     expect(rig.last("receipt").request.request).toMatchObject({ mailbox_id: "m1" });
   }
 );
+
+test.each(ENDS)(
+  "rule 14: a %s waits for the answer to a receipt that is out, also where a copy below it has come since",
+  (kind) => {
+    const rig = beat(idle(), known(2n))
+      .answer("mail", page([copy(2)], 2n))
+      .word("m2", "handled");
+    ack(rig);
+    const { message_id, log_seq } = copy(2);
+    comes(rig, copy(3, { message_id, log_seq })).word(message_id, "handled-before");
+    const { places, handled } = currentReceipt(rig);
+    expect([places.get(session)?.seq, handled]).toEqual([3n, null]);
+    comes(rig, copy(1));
+    const ended = () => rig.acts.some((act) => act.kind === "end-presence");
+    rig.event({ kind, withinMs: 10_000 }).run();
+    expect(ended()).toBe(false);
+    ack(rig);
+    expect(ended()).toBe(true);
+  }
+);
+
+const hasLeft = (rig: Rig) => rig.acts.some((act) => act.kind === "end-presence");
+
+test("rule 14: a stop waits for a receipt that names only a gap and that has no time for another try", () => {
+  const rig = beat(idle(), { ...known(), gaps: true });
+  rig.answer("mail", page([], 0n, { gaps: [gap()] }));
+  giveGap(rig, "handled");
+  saveAll(rig);
+  const receipt = currentReceipt(rig);
+  expect([receipt.gaps.length, receipt.handled]).toEqual([1, null]);
+  expect(hasLeft(rig.event({ kind: "close", withinMs: 4_000 }).run())).toBe(false);
+  expect(hasLeft(ack(rig))).toBe(true);
+});

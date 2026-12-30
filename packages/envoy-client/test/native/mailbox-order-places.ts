@@ -121,8 +121,7 @@ export class PlaceJudge {
       else if (known.log_seq !== spot.log_seq || known.log_id !== spot.log_id)
         this.#fail("passed", "it is not that copy's own place in the log");
     }
-    const isBelow = owedPlace !== undefined && owedPlace < (this.answered ?? -1n);
-    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n) && !isBelow)
+    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n) && !this.#mayLeaveOut(owedPlace))
       this.#fail("told", `${owedPlace} is left out`);
     if (!this.#known.isNewestTold(handled, log)) this.#fail("handled", "the newest is left out");
     if (handled !== null && !this.#known.isHandled(handled))
@@ -130,6 +129,10 @@ export class PlaceJudge {
     this.#judgesGaps(gaps);
     if (handled === null && gaps.length === 0 && this.#duty(spot?.seq) === "must not")
       this.#fail("idle", `${spot?.seq} over ${this.#of(this.#store).seq}`);
+  }
+
+  #mayLeaveOut(own: bigint): boolean {
+    return own < (this.answered ?? -1n) || this.#known.isPastPlace(own);
   }
 
   #judgesGaps(gaps: Receipt["gaps"]): void {

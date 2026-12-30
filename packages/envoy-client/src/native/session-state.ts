@@ -135,8 +135,12 @@ export type Queued =
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
-/** `pages` is how many pages had come when the call went out. */
-export type Attempt = { readonly call: number; readonly pages: number } & (
+/** `pages` is how many pages had come when the call went out, and `isRepeated` that a newer try has gone out since. */
+export type Attempt = {
+  readonly call: number;
+  readonly pages: number;
+  readonly isRepeated?: true;
+} & (
   | { readonly kind: "list"; readonly list: ListCall }
   | { readonly kind: "mail"; readonly read: ReadCall }
   | {
@@ -245,7 +249,13 @@ export function send(
     | Omit<Extract<Attempt, { kind: "end" }>, "call" | "pages">
 ): number {
   const call = turn.state.calls + 1;
-  const { attempts, mailbox } = turn.state;
+  const { mailbox } = turn.state;
+  const attempts = turn.state.attempts.map((open) =>
+    open.kind === attempt.kind &&
+    (attempt.kind !== "refuse" || (open.kind === "refuse" && open.messageId === attempt.messageId))
+      ? { ...open, isRepeated: true as const }
+      : open
+  );
   update(turn, {
     calls: call,
     attempts: [...attempts, { ...attempt, call, pages: mailbox.pages }],
