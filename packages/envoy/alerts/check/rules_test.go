@@ -30,8 +30,11 @@ var (
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	catchupSeries  = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
+
+const deploymentSeries = "kube_deployment_spec_replicas"
 
 const renderedFile = "delivery.rules.rendered.yaml"
 
@@ -39,6 +42,7 @@ const (
 	evaluationInterval = 30 * time.Second
 	probeInterval      = 10 * time.Second
 	listenerInterval   = time.Minute
+	catchupInterval    = 30 * time.Second
 )
 
 var targetLabels = []string{"pod", "instance"}
@@ -75,18 +79,29 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 
 type servedBy struct {
 	program, file string
+	outcomes      []string
 }
 
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
-	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	series := map[string]servedBy{deploymentSeries: {program: "read service"}}
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "read service", file: catchupSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
 		}
 		for line := range strings.Lines(string(raw)) {
 			if line = strings.TrimSpace(line); line == "" {
+				continue
+			}
+			if !strings.HasPrefix(line, "#") {
+				sample, err := promql.ParseMetric(line)
+				by, listed := series[sample.Get(labels.MetricName)]
+				if err != nil || !listed || sample.Get(outcomeLabel) == "" {
+					t.Fatalf("%s: %q is no sample with an outcome of a series that a line above it names (%v)", list.file, line, err)
+				}
+				by.outcomes = append(by.outcomes, sample.Get(outcomeLabel))
+				series[sample.Get(labels.MetricName)] = by
 				continue
 			}
 			fields := strings.Fields(line)
@@ -105,6 +120,27 @@ func servedSeries(t *testing.T) map[string]servedBy {
 	return series
 }
 
+const outcomeLabel = "outcome"
+
+// outcomesNamed are the outcomes that vs compares with, and all is false where one of its matchers is an
+// expression that does not list its values.
+func outcomesNamed(vs *parser.VectorSelector) (named []string, all bool) {
+	for _, m := range vs.LabelMatchers {
+		if m.Name != outcomeLabel {
+			continue
+		}
+		values := []string{m.Value}
+		if m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp {
+			values = m.SetMatches()
+		}
+		if len(values) == 0 {
+			return nil, false
+		}
+		named = append(named, values...)
+	}
+	return named, true
+}
+
 func metricName(vs *parser.VectorSelector) string {
 	if vs.Name != "" {
 		return vs.Name
@@ -117,8 +153,9 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
-// thresholds are its parameters, each compared at its production value.
+// Each series a rule's expression names is one the listener, the probe or the read service serves, or
+// the one that kube-state-metrics serves of the read service's Deployment. So is each outcome that it
+// names of a series. Each rule's thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -131,11 +168,21 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 				return nil
 			}
 			name := metricName(vs)
-			switch _, ok := served[name]; {
+			by, ok := served[name]
+			switch {
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s) and the read service (%s) serves", r.source.Name, name, listenerSeries, probeSeries, catchupSeries))
+			}
+			outcomes, all := outcomesNamed(vs)
+			if !all {
+				problems = append(problems, fmt.Sprintf("%s: the selector %s does not list the outcomes that it names one by one", r.source.Name, vs))
+			}
+			for _, outcome := range outcomes {
+				if ok && !slices.Contains(by.outcomes, outcome) {
+					problems = append(problems, fmt.Sprintf("%s: it names the outcome %s of %s, which is none of those that the %s serves (%s)", r.source.Name, outcome, name, by.program, by.file))
+				}
 			}
 			return nil
 		})
@@ -164,8 +211,8 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 }
 
 // The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
+// series every 60 s, the probe's every 10 s or the read service's every 30 s, and each rule has a
+// group whose input passes its production threshold, where its alert fires after an empty alert list at every evaluation
 // before, and a group whose input stands at that threshold, where its alert list is empty. A
 // group shows where its input stands by a promql_expr_test of the expression the rule compares
 // with its threshold, at the evaluation its alert_rule_test names.
@@ -455,12 +502,10 @@ func targetLabelsKept(e parser.Expr) parser.Expr {
 			}
 		}
 	case *parser.BinaryExpr:
-		if n.Op == parser.LOR || n.LHS.Type() == parser.ValueTypeScalar || n.RHS.Type() == parser.ValueTypeScalar {
-			if kept := targetLabelsKept(n.LHS); kept != nil {
-				return kept
-			}
-			return targetLabelsKept(n.RHS)
+		if kept := targetLabelsKept(n.LHS); kept != nil {
+			return kept
 		}
+		return targetLabelsKept(n.RHS)
 	}
 	return e
 }
@@ -513,8 +558,11 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by none of the listener, the probe and the read service", g.Name, name))
 			continue
+		}
+		if outcome := series.Get(outcomeLabel); outcome != "" && !slices.Contains(by.outcomes, outcome) {
+			problems = append(problems, fmt.Sprintf("group %q: the %s serves no outcome %s of its input series %s (%s)", g.Name, by.program, outcome, name, by.file))
 		}
 		programs[by.program] = true
 	}
@@ -528,6 +576,8 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
 	case programs["listener"] && interval != listenerInterval:
 		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
+	case programs["read service"] && interval != catchupInterval:
+		problems = append(problems, fmt.Sprintf("group %q: it gives the read service's series every %s, and the read service is scraped every %s", g.Name, model.Duration(interval), model.Duration(catchupInterval)))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)
