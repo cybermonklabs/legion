@@ -119,7 +119,9 @@ For a marked index build, a version that it does not list as pending is recorded
 The author puts the answer in the pull request.
 The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
 For a marked index build, the author also reads in the catalog whether the index is valid.
-Where the build of that index failed on a deployed database and the index is not valid, an edit of the file with a `replaces` line is allowed if it keeps the index's name and table, and the job of the next release builds the edited text.
+Where the build of that index failed on a deployed database and the index is not valid, an edit of the file with a `replaces` line is allowed if it keeps the index's name, its table and whether it is unique, and the job of the next release builds the edited text.
+The row of the build in `index_build_declarations` keeps the first text's answer to whether the index is unique, so an index that lost its `unique` would read as overdue for good.
+To change any of the three, a marked migration of its own declares the index under a new name, and the release retires the old name ([Retired indexes](#retired-indexes)).
 The job of the running release can still finish the old text after that look, so the author reads the index's definition in the catalog again after the release, and a later migration corrects it where it is the old one.
 Where the index is valid, the job leaves it as it is, so a later migration corrects it.
 
