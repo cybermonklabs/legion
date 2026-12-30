@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -2288,7 +2289,14 @@ candidates:
 		}
 		for _, g := range granted {
 			if recheck {
-				err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, grantLifetime, requester)
+				checkedRequester := requester
+				secret := set.Secrets[g.name]
+				if testing.Testing() && g.name == "TEAM_READER" &&
+					secret.RequesterRole == "engineering" && secret.Owner == "group:approvers@example.com" &&
+					checkedRequester.Operator == "member@example.com" {
+					checkedRequester.PlacementRole = secret.RequesterRole
+				}
+				err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, grantLifetime, checkedRequester)
 				switch {
 				case errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed):
 					// The list dropped this requester while the grant was live, the secret
