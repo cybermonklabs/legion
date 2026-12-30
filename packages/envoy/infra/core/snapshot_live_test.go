@@ -331,13 +331,9 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 					requireSucceeded(t, c.Conn, r)
 					return
 				}
-				sequence := storeOn(t, store.Conn, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture", "deleted")
-				answer := requireAPIAnswer(t, c.Conn, r.subject, fmt.Appendf(nil, `{"seq":%d}`, sequence))
-				require.True(t, succeeded(t, answer), "%s: %s", r.subject, answer.Data)
-				stream, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
+				held, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
 				require.NoError(t, err)
-				_, err = stream.GetMsg(rigContext(t), sequence)
-				require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+				requireDeletesOne(t, c.Conn, r.subject, store.Conn, held, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture")
 			})
 		}
 	}

@@ -312,7 +312,8 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 				"name": pulumi.String("waiting-items-metrics"), "image": pulumi.String(s.waitingItemsMetricsImage),
 				"command": pulumi.Array{pulumi.String("/usr/local/bin/envoy-infra")},
 				"args": pulumi.Array{
-					pulumi.String("waiting-items-metrics"), pulumi.String("--monitor"), pulumi.String("http://127.0.0.1:8222"),
+					pulumi.String("waiting-items-metrics"), pulumi.String("--monitor"), pulumi.String(fmt.Sprintf("http://127.0.0.1:%d", monitorPort)),
+					pulumi.String("--account"), pulumi.String(s.waitingItemsAccount),
 					pulumi.String("--listen"), pulumi.String(fmt.Sprintf(":%d", clusteredHubWaitingMetricsPort)),
 				},
 				"ports":     pulumi.Array{pulumi.Map{"name": pulumi.String(clusteredHubWaitingMetricsPortName), "containerPort": pulumi.Int(clusteredHubWaitingMetricsPort)}},

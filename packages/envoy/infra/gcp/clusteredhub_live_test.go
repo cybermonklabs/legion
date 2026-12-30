@@ -311,7 +311,7 @@ func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
 	container := render.container(t, "waiting-items-metrics")
 	require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
 	require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
-	require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--listen", ":7778"}, stringList(t, container["args"]))
+	require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", "$G", "--listen", ":7778"}, stringList(t, container["args"]))
 	require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
 	require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
 	require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))

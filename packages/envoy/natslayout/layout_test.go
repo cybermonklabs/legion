@@ -844,6 +844,18 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 }
 
+func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
+	t.Parallel()
+	for stream, account := range containmentHolders {
+		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
+		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
+		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
+	}
+	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
+		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
+	}
+}
+
 // The stores a step moves out of the global account are every store at the first hold, each once
 // and named by its stream, and none at the containment cut, whose moves all leave JETSTREAM; with no
 // layout there are none.

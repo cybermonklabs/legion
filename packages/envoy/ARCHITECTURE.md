@@ -493,10 +493,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a listener acknowledges an item's source only after the store has confirmed the item: acknowledged first, an item that the store then refuses is lost.
   The stream answers no direct get and refuses purges and rollups.
   A listener reads an item from the stream's leader, lists every page of the stream's subjects, and takes an item out by deleting its one message by sequence, never with the key-value `Delete` or `Purge`.
-  Only dedicated cluster listener users can store, read, list and physically delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
-  No host, session, edge or Dispatch user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's or Dispatch's user.
+  That delete erases the item's bytes: a listener uses nats.go's `SecureDeleteMsg`, since items hold private texts and deletes are rare, while `DeleteMsg` leaves the bytes on the disk for a time.
+  Only dedicated cluster listener users hold the grants to store, read and delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
+  The users of `natsgrant.JSRead`, `natsgrant.Measure` and `natsgrant.Topology` can list the keys as well, and read no text.
+  No host, session or edge user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's user.
+  Dispatch's user holds no grant on the store, but it can read every item while one account holds the store and its login, or while its account imports the whole JetStream API, as at `first-hold`.
+  It may update and read a listener's bucket, so it can add the store to that bucket as a source and read the copies there.
+  Dispatch's server decides who may see these texts, so its user keeps those grants.
+  At `containment` no stream update crosses into `CLIENTS`, so nothing answers that update.
   An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
-  The account containment split prevents an untrusted client's server reply from inserting text through the key import.
+  The grants alone do not decide who puts a message on such a subject: a host's user can store a text in a bucket and name the subject as the reply address of its direct get, and the server checks no publish right for that answer.
+  So a listener acts only on a request whose reply address is that machine's own (`bus.EdgeWaitingMachineReplyPrefix`) and answers on no other address, since an edge can also name a key of the store as its reply address.
+  While a host's or a session's login stands in the store's account, it can have the server store a text of its choice under a free key in the same way, and the store then refuses the real item as already stored.
+  So a taken key does not show that the item is stored.
+  Where the store's keys are imported from another account, the import's wildcard keeps such an answer out.
   The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
@@ -901,13 +911,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
   The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
-  The bucket's second key, `session_use_floor` (`bus.SessionUseFloorKey`), is reserved for the broker's newest row number and up to 10,000 exact outstanding own-use row-number/session-hash identities.
-  Only Dispatch writes that key and subscribes to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of its request and can answer in the server's place.
-  Every listener's user, an edge listener's included, and every host's user can still read the floor's value, since the leader read that they hold for `answer` covers the whole bucket.
-  This build has the key's names and grants alone, with no codec, reader or writer.
-  A reader of the floor follows the rules above for the answer, and an entry of either key that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
-  While the hub's clients share one account, a listener or a host user can name either key as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
-  The split into accounts closes this, since the import of the bucket's keys by a wildcard keeps such a copy out, so no server relies on either key before that split.
+  The bucket also reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which no server reads or writes.
+  The grants let Dispatch's user alone write that key and subscribe to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of a request about it.
+  Every listener's user, an edge listener's included, and every host's user can read the key, since the leader read that they hold for `answer` covers the whole bucket.
+  A stored answer that carries the server's own headers (`bus.LeaderServerWritten`) is no value.
+  While the hub's clients share one account, a listener or a host user can name a key of this bucket as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
+  Where the bucket's keys are imported from another account, the import's wildcard keeps such a value out.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials

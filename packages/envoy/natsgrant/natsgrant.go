@@ -126,7 +126,11 @@ func ConsumerRepairs() []string {
 //
 // Listener and the listener variants built on it, but not Edge, reach the waiting items (bus.WaitingItemsBucket) and the
 // addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
-// that a host, a session, an edge or another service may not see, and no other grant here reads one or sees an answer.
+// that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
+// address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
+// keep Dispatch's user out: it may update the listener's buckets (KVWrite) and read their messages, so it can add the
+// waiting items to one of them as a source and read each item's text there. JSRead, Measure and Topology list the keys
+// through the stream's info and read no text.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
 func Listener(machineID string) Permissions {
@@ -395,13 +399,13 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
-			publish = append(publish, bus.EdgeWaitingSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
 			publish = append(publish, entry)
 		}
 	}
+	publish = append(publish, bus.EdgeWaitingSubject(machineID))
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},

@@ -207,6 +207,7 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	waitingItemsMetricsImage     string
+	waitingItemsAccount          string
 	authConf                     string
 	podAnnotations               map[string]string
 	privateProjects              bool
@@ -459,6 +460,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
+	s.waitingItemsAccount = natslayout.HolderAt(auth.Layout, "KV_"+bus.WaitingItemsBucket)
 	return s, nil
 }
 

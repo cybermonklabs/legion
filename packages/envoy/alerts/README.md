@@ -69,11 +69,12 @@ That last group also serves `other` at 0 beside the two healthy paths, and requi
 
 `waiting-items-collector.test.yaml` supplies the waiting-item rule cases from the actual metadata collector's output.
 It includes an old item, an item exactly at the age threshold, an empty store, bytes past and at the capacity threshold, and failed/readable metadata.
+It also includes a collector whose series end, which only the absent clause of `envoy_waiting_items_unreadable` fires for, and three servers of which one leads the store, which fires nothing.
 The collector's samples arrive every 30 seconds and carry the scrape target labels.
 From `packages/envoy/infra`, regenerate these inputs and their served-series list with:
 
 ```sh
-go test ./core -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update-waiting-items-metrics
+go test ./waitingmetrics -run '^TestWaitingItemsCollectorAlertInputsAreCurrent$' -update
 ```
 
 The deployment scopes the rules to one hub, supplies notification destinations and enables them only after the stream and collector exist.
@@ -91,9 +92,9 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) by their paths in the tree:
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe and the waiting-items collector serve, by their paths in the tree: `cmd/listener/testdata/served-series.txt`, `cmd/envoy-probe/testdata/served-series.txt` and `infra/waitingmetrics/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe or the waiting-items collector, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
 - `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`.
