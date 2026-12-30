@@ -30,6 +30,10 @@ export const PATH_TRY_AGAIN = "try_again";
 
 export const PATH_ANOTHER_LIST = "another_list";
 
+export function isPathPlace(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 const LIST_PARTS = ["projects", "access", "identity"];
 
 export function knownListParts(said: string): string {
