@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	apitest.InstallDependencyWitness(t, tour.Database)
 	return tour
 }
@@ -61,11 +62,13 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		tour := witnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
+		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
 				tour, request := step.SetupMethod(t, tour)
 				response := tour.Send(t, route, request, "")
+				visits.Add(route)
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
@@ -223,7 +226,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		var daemonWrites []string
-		for _, route := range testserver.ReadOnlyTable() {
+		for _, route := range apptest.ReadOnlyTable() {
 			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}

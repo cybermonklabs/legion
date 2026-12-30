@@ -34,6 +34,14 @@ const (
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
 
+func issueStateArms() map[string]any {
+	arms := make(map[string]any, len(model.IssueStatuses))
+	for _, status := range model.IssueStatuses {
+		arms[status] = issues.StateInput{}
+	}
+	return arms
+}
+
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
 	if !ok {
