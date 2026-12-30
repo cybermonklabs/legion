@@ -65,6 +65,10 @@ PUBLISH_ORDER = {
     'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
     'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
 }
+# docs/site/cipher_reference.bzl reads the broker's Go sources, all under packages/envoy, and cipher-refgen stops on
+# one it cannot describe, such as a setting with no comment. A change there selects the small checks that run it.
+BROKER_SOURCES = 'packages/envoy'
+BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
@@ -172,6 +176,8 @@ def related_targets(changed, definitions, script_tests):
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
+    if any(name == BROKER_SOURCES or name.startswith(BROKER_SOURCES + '/') for name in changed):
+        targets['docs/site'] = BROKER_CHECKS
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
