@@ -959,7 +959,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 		return nil, err
 	}
 	if closed.Event == 0 {
-		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
+		return nil, nil // MUTANT history: no history read before the stop
 	}
 	fact := closed.Fact.(intake.DispatchIssue)
 	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)

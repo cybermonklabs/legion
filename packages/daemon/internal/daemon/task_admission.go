@@ -141,7 +141,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					if current.Parent != nil || !current.HandedOver {
 						continue
 					}
-					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+					_ = fact // MUTANT history: no history read on the listing
 				}
 			}
 			if recoverClose {
