@@ -443,6 +443,7 @@ func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
 	t.Helper()
 	r.sessionID = sessionID
 	answer := r.comeBack(t, first)
+	requireNoLossIn(t, "at the first registration of "+sessionID, answer)
 	if answer.start == 0 {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
@@ -479,7 +480,12 @@ func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, wa
 func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) {
 	t.Helper()
 	back.confirms = true
-	if answer := r.comeBack(t, back); answer.gap || answer.key != nil {
+	requireNoLossIn(t, when, r.comeBack(t, back))
+}
+
+func requireNoLossIn(t *testing.T, when string, answer expiryAnswer) {
+	t.Helper()
+	if answer.gap || answer.key != nil {
 		t.Fatalf("%s: the answer tells a gap, want none: %s", when, answer.raw)
 	}
 }
