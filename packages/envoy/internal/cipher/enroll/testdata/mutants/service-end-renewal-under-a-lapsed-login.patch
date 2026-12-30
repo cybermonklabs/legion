@@ -1,0 +1,14 @@
+# service-end-renewal-under-a-lapsed-login: a session of a machine is renewed under a login that is retired.
+# package: ./internal/cipher/enroll/
+# must fail: TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -1115,7 +1115,7 @@
+ 	})
+ 	switch {
+ 	case !errors.Is(err, serviceends.ErrEnded):
+-		return login, live, err
++		return login, true, err
+ 	case kind == "pod":
+ 		return uuid.Nil, false, fmt.Errorf("%w: %w", ErrNotLive, err)
+ 	}
