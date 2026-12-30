@@ -35,6 +35,7 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  fills-stderr-and-ignores-term) trap '' TERM; yes xxxxxxx | head -c 262144 >&2; exec sleep 30 ;;
   ignores-and-notes-term) trap ': > "$RUNNER_TEMP/$phase.term"' TERM; while :; do sleep 0.1; done ;;
   stops-2-s-after-term) trap ': > "$RUNNER_TEMP/$phase.term"; sleep 2; exit 8' TERM; sleep 30 & wait; exit 1 ;;
   bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
@@ -1282,6 +1283,35 @@ class CancelledStepTest(LocalBuildStep):
                 for step in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
                     self.assertEqual(self.step(step, runner).returncode, 0)
                 self.assertEqual(written(runner)[record][:3], want)
+
+
+class FullStderrCancelTest(LocalBuildStep):
+    """Round 23's cancel while the runner reads the step's output late, so that stderr is a full pipe. A separate Bazel
+    target, so that its wait for the output does not count against CancelledStepTest's time limit."""
+
+    def setUp(self):
+        """As in CancelledStepTest, the step starts with SIGINT live."""
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+
+    def test_a_cancel_just_before_the_budget_ends_with_a_full_stderr_is_not_an_expiry(self):
+        """Review round 25: the client fills stderr, which is read only from 7 s after the deadline. The cancel comes 1 s
+        before the budget ends, and timeout's own deadline sends KILL. As it reaped timeout, bash wrote a note of the kill
+        to stderr, which held the shell past the deadline and the grace before it read the time, and the step exited 124."""
+        late = ('if [[ ${ci_bazel_phase:-$1} == test ]]; then '
+                '(sleep "$((ci_bazel_deadline - SECONDS - 1))"; : > "$RUNNER_TEMP/cancel") > /dev/null 2>&1 & '
+                'exec 2> >(sleep "$((ci_bazel_deadline - SECONDS + 7))"; cat >&2); fi; ')
+        runner, ran = self.build_and_test("cancelled before the budget ends, full stderr", late, deadline=12, interrupt="cancel",
+                                          LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test="fills-stderr-and-ignores-term")
+        tail = ran.stderr[-2000:]
+        self.assertEqual(ran.returncode, 137, tail)
+        self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM", "KILL"], tail)
+        self.assertNotIn(" Killed ", ran.stderr)
+        # The output was read only after the deadline and the grace: the cancel came 1 s before the deadline.
+        self.assertGreater(ran.seconds, 6, tail)
+        self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+        for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+            self.assertEqual(self.step(name, runner).returncode, 0)
+        self.assertEqual(written(runner)["ci-failed-targets"][:3], ("test", "interrupted", 137))
 
 
 if __name__ == "__main__":

@@ -110,8 +110,11 @@ ci_bazel_run() {
     fi
     if [[ -n $pid ]]; then
       if [[ -n ${ci_bazel_cancelled-} ]] && ((sent++ == 0)); then ci_bazel_cancel "$pid"; fi
-      while kill -0 "$pid" 2> /dev/null; do wait "$pid" || :; done
-      wait "$pid" || ended[0]=$?
+      # The waits write nothing: as it reaps a timeout that KILL ended, bash writes a note of the kill to stderr, and a full
+      # stderr (the runner reading the step's output late) would hold the shell there, before it reads the time below.
+      # timeout's own lines say that it sent KILL.
+      while kill -0 "$pid" 2> /dev/null; do wait "$pid" 2> /dev/null || :; done
+      wait "$pid" 2> /dev/null || ended[0]=$?
       stopped=$SECONDS
     elif [[ -n $said_pid ]]; then
       ended[0]=1
@@ -141,8 +144,8 @@ ci_bazel_run() {
     # 137 is also the status of a client that something else killed, so it is an expiry only when timeout said KILL and
     # ended at or after its deadline plus the grace. After its deadline's TERM, timeout sends KILL after the grace. After
     # the TERM of a cancel that came before the deadline, it sends KILL after the grace or at its deadline, whichever is
-    # first: never after the deadline. The time is read when the shell has reaped timeout, before it waits for
-    # ci_bazel_said, which can wait long to write to a full stderr. A cancel after the deadline does not change an expiry:
+    # first: never after the deadline. The time is read when the shell has reaped timeout, before anything it writes to
+    # stderr, such as what ci_bazel_said prints, can hold it on a full stderr. A cancel after the deadline does not change an expiry:
     # the runner's at the step's time limit comes about 10 seconds after the budget ends, which can be before the KILL.
     if [[ $status == 124 ]] ||
       { [[ $status == 137 && ${ended[1]} != 0 ]] && (( stopped >= ci_bazel_deadline + grace )); }; then

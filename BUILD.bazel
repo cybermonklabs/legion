@@ -265,6 +265,8 @@ tool_harness_test(
         # It runs ci.yaml's own step about 25 times.
         ("ci_build_and_test_exit_test", "ExitTest"),
         ("ci_build_and_test_cancel_test", "CancelledStepTest"),
+        # Its step waits for stderr to be read, so it has a target of its own.
+        ("ci_build_and_test_cancel_stderr_test", "FullStderrCancelTest"),
         ("ci_package_results_test", "PackageResultsTest"),
         ("ci_package_steps_test", "PackagePartsStepTest"),
     ]
