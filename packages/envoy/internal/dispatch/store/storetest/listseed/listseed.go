@@ -10,8 +10,9 @@
 // kept, as on a deployment. The one exception is a document's version: the module reads and writes
 // a version's text only through internal/dispatch/versions, so the seed writes each version, with
 // its form row, by that package's insert (versions.Insert), and seeds only a database that has the
-// version form's migrations. The roster row is written with the very statement the server stores
-// a listener answer with (storeRouteRosterQuery).
+// version form's migrations. The roster row is written with the statement the server stores a
+// listener answer with (storeRouteRosterQuery), without that statement's rule for an answer the
+// listener failed to give, which the seed never writes.
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
