@@ -2195,8 +2195,9 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		tx = request
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" || releaseConn != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}
+	itemCommit := p.itemClaimCommit()
+	if poolguard.Tracked(ctx) || beforeCommit != nil || accesslog.RouteOf(ctx) != "" || itemCommit != nil || releaseConn != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, itemCommit: itemCommit, releaseConn: releaseConn}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2279,6 +2280,7 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 	if err != nil {
 		return nil, nil, err
 	}
+	takeItemClaimWriter(tx.Conn())
 	release = nil
 	return tx, conn.Release, nil
 }
@@ -2396,6 +2398,7 @@ type trackedTx struct {
 	release      func()
 	beforeCommit BeforeCommit
 	releaseConn  func()
+	itemCommit   *itemClaimCommit
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -2404,13 +2407,25 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 		_ = Rollback(ctx, t.Tx)
 		return &CommitNotSentError{Err: ctx.Err()}
 	}
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = Rollback(ctx, t.Tx)
-			return &BeforeCommitError{Err: err}
+	if (t.beforeCommit != nil || t.itemCommit != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		if t.beforeCommit != nil {
+			if err := t.beforeCommit(ctx, t.Tx); err != nil {
+				_ = Rollback(ctx, t.Tx)
+				return &BeforeCommitError{Err: err}
+			}
+		}
+		if t.itemCommit != nil {
+			t.itemCommit.capture(t.Tx.Conn())
 		}
 	}
-	return t.Tx.Commit(ctx)
+	if err := t.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	t.end()
+	if t.itemCommit != nil {
+		t.itemCommit.committed(ctx)
+	}
+	return nil
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
@@ -2422,6 +2437,7 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+		t.release = nil
 	}
 	if t.releaseConn != nil {
 		t.releaseConn()
