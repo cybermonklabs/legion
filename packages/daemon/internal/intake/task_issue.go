@@ -1006,7 +1006,6 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		if err != nil {
 			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
-		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
