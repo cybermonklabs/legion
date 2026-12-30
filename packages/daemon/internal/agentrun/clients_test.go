@@ -13,8 +13,10 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -213,6 +215,29 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 				`begins `+failed.Turn+` for "m-2"`, "in: Fail.", "ends "+failed.Turn+" with _failed",
 			)
 		}
+	})
+}
+
+type namesNoPrompt struct{ agentrun.Program }
+
+func (namesNoPrompt) Update(acpclient.Update) agentrun.Signal           { return agentrun.Signal{} }
+func (namesNoPrompt) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
+
+func TestAMessageIsProvenDuringTheTurnOfAProgramThatNamesNoPrompt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		r.launch()
+		view, began := r.view("write"), time.Now()
+		started, ok := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+		if waited := time.Since(began); !ok || waited > 3*time.Second {
+			t.Fatalf("after %s the answer to the message is %+v, want that its turn started, while it runs", waited, started)
+		}
+		view.wants(`begins `+started.Turn+` for "m-1"`, "in: Do it.")
 	})
 }
 
