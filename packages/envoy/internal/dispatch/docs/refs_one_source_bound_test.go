@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -295,7 +297,7 @@ func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
 	seeder := newOneSourceSeeder()
 	seeder.size = 8
 	seeder.held = func(refs.OneSourceSeedBatch) time.Duration { return time.Millisecond }
-	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err == nil || !strings.Contains(err.Error(), "57014") {
+	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the oversized batch returned %v, want the planted statement timeout", err)
 	}
 	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err != nil {

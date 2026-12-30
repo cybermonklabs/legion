@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/bus/filter_subject.go
 +++ b/packages/envoy/internal/bus/filter_subject.go
 @@ -142,9 +142,6 @@
- func tokensOverlap(aTokens, bTokens []string) bool {
+ func TokensOverlap(aTokens, bTokens []string) bool {
  	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
  		aToken, bToken := aTokens[index], bTokens[index]
 -		if aToken == ">" || bToken == ">" {

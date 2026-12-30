@@ -228,6 +228,10 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		}
 		return callerAdmits
 	},
+	core.CallerFenceRaiserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.proves() == core.LegionDaemonSessionPrefixForTest+call.path["key"] && call.Holds(model.ScopeLegionStatus) &&
+			!call.Holds(model.ScopePerson), true)
+	},
 	core.CallerLegionDaemonForTest:     callerDaemonRule,
 	core.CallerRoleHolderDaemonForTest: callerDaemonRule,
 	core.CallerNoticeDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
