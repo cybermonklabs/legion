@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -716,6 +719,11 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
+// ValidateEditPrecondition is the refusal of a malformed precondition.
+func ValidateEditPrecondition(precondition model.EditPrecondition) error {
+	return validateEditPrecondition(precondition)
+}
+
 func validateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
@@ -794,7 +802,7 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	return "", &ErrPreconditionFailed{CurrentDocument: currentDocument, Mismatches: mismatches}
 }
 
-func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {
+func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (unguarded []model.EditBlockPrecondition, err error) {
 	if precondition.Document != "" {
 		return nil, nil
 	}
@@ -824,7 +832,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 			rewritten[id] = struct{}{}
 		}
 		return nil
-	}, before, nil); err != nil {
+	}, before, nil, working); err != nil {
 		return nil, err
 	}
 	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
@@ -1036,6 +1044,44 @@ type batchRemoval struct {
 
 type operationValidator func(*batchTree, model.EditOp) error
 
+// stillWorking is called between two steps of work that computes inside a write's transaction. Postgres ends a session that
+// sits idle in a transaction (store.IdleTransactionTimeout), and cannot tell a server that computes from a frozen one. So once
+// stillWorkingEvery has passed since its first call or since it last did so, it lets the transaction sit idle as a document's
+// load does, from then to its end: each later step has that time, also one that calls nothing. So the first call comes after
+// the waits for the document, which have limits of their own and leave the 15 seconds in place. The computing has no limit of
+// its own and may outlast its session, because it writes to a copy that is stored only by the commit. Once a statement failed,
+// every call answers its error, so no caller goes on without the transaction.
+type stillWorking func() error
+
+const stillWorkingEvery = time.Second
+
+func notInTransaction() error { return nil }
+
+func (s *Service) stillWorkingIn(ctx context.Context) stillWorking {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return notInTransaction
+	}
+	var said time.Time
+	var lost error
+	return func() error {
+		if said.IsZero() {
+			said = time.Now()
+		}
+		if s.whileComputing != nil {
+			s.whileComputing()
+		}
+		if lost != nil || time.Since(said) < stillWorkingEvery {
+			return lost
+		}
+		if err := store.AllowIdle(ctx, tx, coldReadTimeout); err != nil {
+			lost = fmt.Errorf("keep the session of a write that computes: %w", err)
+		}
+		said = time.Now()
+		return lost
+	}
+}
+
 func removedBlockError(blockID string, removal batchRemoval) error {
 	reason := fmt.Sprintf(`block %q was removed by operation %d with delete {block:%q}`, blockID, removal.operation, removal.parent)
 	if removal.cascaded {
@@ -1053,6 +1099,7 @@ type editBatch struct {
 	written    []operationWrite
 	moveBlocks map[string]bool
 	backs      blockReadBacks
+	linked     bool
 }
 
 type operationWrite struct {
@@ -1503,7 +1550,7 @@ func (t *batchTree) footnoteLabels(markdown string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
 	}
-	labels := pmdoc.FootnoteLabelsOf(t.node)
+	labels := pmdoc.FootnoteDefinitionLabels(t.node)
 	for _, label := range t.footnotes {
 		if !slices.Contains(labels, label) {
 			labels = append(labels, label)
@@ -1559,11 +1606,11 @@ func refersAhead(fragment, out *pmdoc.Node, footnotes []string) bool {
 	if len(footnotes) == 0 {
 		return false
 	}
-	var referred []string
+	referred := map[string]struct{}{}
 	pmdoc.Walk(fragment, func(node *pmdoc.Node) bool {
 		if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_reference" {
 			if label, held := footnote.Label.Get(); held {
-				referred = append(referred, pmdoc.FootnoteLabelKey(label))
+				referred[pmdoc.FootnoteLabelKey(label)] = struct{}{}
 			}
 		}
 		return true
@@ -1571,12 +1618,12 @@ func refersAhead(fragment, out *pmdoc.Node, footnotes []string) bool {
 	if len(referred) == 0 {
 		return false
 	}
-	defines := func(labels []string, key string) bool {
-		return slices.ContainsFunc(labels, func(label string) bool { return pmdoc.FootnoteLabelKey(label) == key })
+	for _, label := range pmdoc.FootnoteDefinitionLabels(out) {
+		delete(referred, pmdoc.FootnoteLabelKey(label))
 	}
-	defined := pmdoc.FootnoteLabelsOf(out)
-	return slices.ContainsFunc(referred, func(key string) bool {
-		return defines(footnotes, key) && !defines(defined, key)
+	return slices.ContainsFunc(footnotes, func(label string) bool {
+		_, ahead := referred[pmdoc.FootnoteLabelKey(label)]
+		return ahead
 	})
 }
 
@@ -1615,14 +1662,17 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 	return t.quotes, nil
 }
 
-func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	batch, err := runBatch(start, ops, validate, before, blockReadBacks{})
+func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, working stillWorking) (editBatch, error) {
+	batch, err := runBatch(start, ops, validate, before, blockReadBacks{}, working)
 	if err == nil {
 		return batch, nil
 	}
 	var refusal *ErrInsertDoesNotFit
 	if errors.As(err, &refusal) && refusal.operation != nil {
-		refusal.tryPlacementRetries(start, ops, *refusal.operation, before)
+		refusal.tryPlacementRetries(start, ops, *refusal.operation, before, working)
+		if lost := working(); lost != nil {
+			return editBatch{}, lost
+		}
 	}
 	return batch, err
 }
@@ -1633,7 +1683,7 @@ type placementRetry struct {
 	valid pmdoc.ValidDocument
 }
 
-func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string) {
+func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.EditOp, index int, before string, working stillWorking) {
 	e.tried = true
 	try := func(field, id string) (*placementRetry, error) {
 		retry := slices.Clone(ops)
@@ -1643,8 +1693,11 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{})
+		batch, err := runBatch(newBatchTree(start.node), retry, nil, before, blockReadBacks{}, working)
 		if err != nil {
+			return nil, err
+		}
+		if err := working(); err != nil {
 			return nil, err
 		}
 		if batch, err = settleBatchTree(batch); err != nil {
@@ -1673,7 +1726,7 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 	return batch, nil
 }
 
-func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
+func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, working stillWorking) (editBatch, error) {
 	var labels []string
 	var replacements map[int][]string
 	for index, op := range ops {
@@ -1701,15 +1754,33 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		for index := range ops {
 			predicted = appendFootnoteLabels(predicted, replacements[index])
 		}
-		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, predicted, replacements)
+		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, predicted, replacements, working)
 		for index := range ops {
 			labels = appendFootnoteLabels(labels, replacements[index])
 		}
 	}
-	return runBatchWithFootnotes(start, ops, validate, before, backs, labels, nil)
+	if mayDefineFootnotesBesideLinks(ops) {
+		if first, err := runBatchWithFootnotes(newBatchTree(start.node), ops, nil, before, nil, labels, nil, working); err == nil && first.linked {
+			labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(first.tree))
+		}
+	}
+	return runBatchWithFootnotes(start, ops, validate, before, backs, labels, nil, working)
 }
 
-func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, labels []string, replacements map[int][]string) (editBatch, error) {
+var linkDefinitionLabel = regexp.MustCompile(`(?s)\[(?:[^\]\\^]|\\.)(?:[^\]\\]|\\.)*\]:`)
+
+func mayDefineFootnotesBesideLinks(ops []model.EditOp) bool {
+	footnotes, links := false, false
+	for _, op := range ops {
+		for _, written := range []string{op.Markdown, op.With} {
+			footnotes = footnotes || strings.Contains(written, "[^")
+			links = links || linkDefinitionLabel.MatchString(written)
+		}
+	}
+	return footnotes && links
+}
+
+func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
 	tree := start
 	tree.footnotes = labels
 	beforeTree := start.node
@@ -1733,6 +1804,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	}
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
+		if err := working(); err != nil {
+			return editBatch{}, err
+		}
 		op = withLineFeeds(op)
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
@@ -1755,6 +1829,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
+		}
+		if replacements != nil && budget.ReadLinkDefinition() {
+			return editBatch{}, nil
 		}
 		if field := tree.deferredReadBack; field != "" {
 			tree.deferredReadBack = ""
@@ -1818,10 +1895,13 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		written:    written,
 		moveBlocks: moveBlocks,
 		backs:      backs,
+		linked:     budget.ReadLinkDefinition(),
 	}, nil
 }
 
-func hasTableAnchorMutation(ops []model.EditOp) bool {
+// HasTableAnchorMutation is whether ops delete a table's row or column, whose anchors ApplyOps
+// checks before it checks the precondition.
+func HasTableAnchorMutation(ops []model.EditOp) bool {
 	for _, op := range ops {
 		if op.Op == "delete_row" || op.Op == "delete_column" {
 			return true
@@ -1904,7 +1984,7 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, working stillWorking) ([]tableAnchorSnapshot, error) {
 	snapshots := make([]tableAnchorSnapshot, 0)
 	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
@@ -1913,7 +1993,7 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 		}
 		snapshots = append(snapshots, snapshot)
 		return nil
-	}, "")
+	}, "", working)
 	if err != nil {
 		return nil, err
 	}
@@ -1932,7 +2012,7 @@ func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID str
 }
 
 var tableAnchorRecordsQuery = `
-		select anchor->>'mark_id' from asks
+		select anchor->>'mark_id' from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 		union
 		select anchor->>'mark_id' from comments
@@ -1984,7 +2064,7 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
-func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string) error {
+func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string, working stillWorking) error {
 	index := 0
 	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
@@ -1996,7 +2076,7 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		}
 		index++
 		return nil
-	}, before, blockReadBacks{})
+	}, before, blockReadBacks{}, working)
 	if err != nil {
 		return err
 	}
@@ -2006,10 +2086,10 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 	return nil
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp) (editBatch, error) {
+func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
 	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
 		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}, "")
+	}, "", working)
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
@@ -2049,7 +2129,7 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 
 var activeTableAnchorsQuery = `
 		select 'ask', id::text, anchor->>'mark_id'
-		from asks
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + ` and ` + asksAnchorTarget.open + ` and anchor->>'mark_id' = any($2::text[])
 		union all
 		select 'comment', id::text, anchor->>'mark_id'
@@ -2754,7 +2834,7 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		}
 		return pmdoc.BlocksOver(removed)
 	}
-	with, err := inlineReplacement(read.markdown, edgesOf(at, r), tree.inlineFootnoteLabels(read.markdown, r, spelled), pmdoc.NewWriteBudget())
+	with, err := read.textOf(tree, at, r, spelled, pmdoc.NewWriteBudget())
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -3188,7 +3268,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 			if with, err = parseFragmentInputReferring(read.markdown, opensDocument(tree.node, r.From), tree.footnoteLabels(read.markdown), budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
-		} else if with, err = inlineReplacement(read.markdown, edgesOf(at, r), tree.inlineFootnoteLabels(read.markdown, r, spelled), budget); err != nil {
+		} else if with, err = read.textOf(tree, at, r, spelled, budget); err != nil {
 			return nil, err
 		}
 	}
@@ -3266,11 +3346,22 @@ func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spe
 }
 
 type replacementWith struct {
-	markdown string
-	level    int
-	tick     *bool
-	blocks   bool
-	parsed   *pmdoc.Node
+	markdown    string
+	level       int
+	tick        *bool
+	blocks      bool
+	definitions bool
+	edges       string
+	parsed      *pmdoc.Node
+}
+
+func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, spelled pmdoc.Spelling, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	footnotes := tree.inlineFootnoteLabels(read.markdown, r, spelled)
+	if !read.definitions {
+		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget)
+	}
+	with, err := inlineAware(read.markdown, read.edges, edgesOf(at, r), opensDocument(tree.node, r.From), footnotes, budget, tree.node)
+	return with, invalidMarkdownOp("with", err)
 }
 
 func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (replacementWith, error) {
@@ -3293,12 +3384,15 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		}
 	}
 	read.markdown = replacement
-	parsed, err := pmdoc.ParseFragmentHolding(replacement, opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
+	parsed, definitions, err := pmdoc.ParseFragmentReadingDefinitions(replacement, opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
 	switch {
 	case err == nil:
 		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
+		if read.definitions = definitions; definitions {
+			read.edges = withoutDroppedEdgeSpace(op.Find, strings.Trim(pmdoc.WithoutLinkDefinitions(replacement), "\n"), at, r)
+		}
 		read.parsed = parsed
-	case !errors.Is(err, pmdoc.ErrBlockHTML):
+	case definitions || !errors.Is(err, pmdoc.ErrBlockHTML):
 		_, refusal := uploadedInput(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
 	}
@@ -3607,13 +3701,13 @@ func hasHardBreak(with *pmdoc.Node) bool {
 	return false
 }
 
-func inlineAware(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	tree, err := parseFragmentInput(markdown, opensDocument, budget, live)
+func inlineAware(markdown, written string, edges textEdges, opensDocument bool, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	tree, err := parseFragmentInputReferring(markdown, opensDocument, footnotes, budget, live)
 	if err != nil {
 		return nil, err
 	}
 	if isInlineDocument(tree) {
-		continueText(tree.Children[0], markdown, edges)
+		continueText(tree.Children[0], written, edges)
 	}
 	return tree, nil
 }
