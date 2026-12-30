@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 type putSpecSourceInput struct {
@@ -22,14 +21,14 @@ type putSpecSourceInput struct {
 
 const specSourceColumns = `project_key, repo, branch, enabled, created_by, created_at, updated_at`
 
-func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
-	var source specsource.SpecSource
+func scanSpecSource(row pgx.Row) (model.SpecSource, error) {
+	var source model.SpecSource
 	var createdBy []byte
 	if err := row.Scan(&source.Project, &source.Repo, &source.Branch, &source.Enabled, &createdBy, &source.CreatedAt, &source.UpdatedAt); err != nil {
-		return specsource.SpecSource{}, err
+		return model.SpecSource{}, err
 	}
 	if err := json.Unmarshal(createdBy, &source.CreatedBy); err != nil {
-		return specsource.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
+		return model.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
 	}
 	return source, nil
 }
@@ -89,8 +88,8 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": false},
+	event, err := s.AppendEvent(r.Context(), tx, model.SpecSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -116,7 +115,7 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (specsource.SpecSource, error) { return scanSpecSource(row) })
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) { return scanSpecSource(row) })
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -159,8 +158,8 @@ func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.ProjectOwner(key).Event(
-		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": true},
+	event, err := s.AppendEvent(r.Context(), tx, model.SpecSourceUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.SpecSourceEventPayload{Source: source, Deleted: true},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

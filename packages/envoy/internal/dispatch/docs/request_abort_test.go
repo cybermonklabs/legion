@@ -2,12 +2,14 @@ package docs
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,12 +29,13 @@ import (
 )
 
 // A room's lock belongs to its writer's transaction, so a request whose client leaves frees it with
-// that transaction, whether it still waits for the lock or holds it. A writer of the rooms pool rolls
-// back on a bound of its own (roomTx.end) and keeps its connection; an append closes its own, as every
-// statement of the room-appends pool does once its context ends (closeWhenContextEnds).
+// that transaction, whether it still waits for the lock or holds it. A room writer, which writes on
+// the shared pool, rolls back on a bound of its own (roomTx.end) and keeps its connection; an append
+// closes its own, as every statement of the room-appends pool does once its context ends
+// (closeWhenContextEnds).
 //
-// Control: roomTx.end that rolls nothing back, and the pool closes the writer's connection for its open
-// transaction, so the rooms pool dials another.
+// Control: roomTx.end that rolls nothing back, and the shared pool closes the writer's connection for
+// its open transaction and dials another.
 func TestAnAbortNearARoomsLockLeavesNoTransactionHoldingIt(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
@@ -121,6 +124,168 @@ func TestAnAbortNearARoomsLockLeavesNoTransactionHoldingIt(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAnAbortOnceARoomWriterHasItsLockRollsBackOnTheKeptConnection: a room writer's begin and its
+// room's lock end with their results while the server's cancel is on its way, so the kept connection
+// is back with its writer in an open transaction that holds the lock. The writer's rollback on a
+// bound of its own (roomTx.end) ends both.
+//
+// Control: roomTx.end that rolls nothing back, and the shared pool closes the writer's connection for
+// its open transaction and dials another.
+//
+//nolint:paralleltest // the cancel must reach the database inside store.AbortedStatementBound, which the parallel tests' load could pass.
+func TestAnAbortOnceARoomWriterHasItsLockRollsBackOnTheKeptConnection(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "one")
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, store.AbortedStatementBound)
+	served := storetest.Reopened(t, database, proxy.Carries(1))
+	persistence := NewPgVersioned(served)
+	write := func(ctx context.Context) error {
+		return persistence.withRoomTx(ctx, room, true, persistence.pool(), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select count(*) from doc_updates`)
+			return err
+		})
+	}
+	if err := write(ctx); err != nil {
+		t.Fatalf("write once: %v", err)
+	}
+	dialed := served.Pool.Stat().NewConnsCount()
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the room's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if err := lockDocumentRoom(ctx, holder, room); err != nil {
+		t.Fatalf("hold the room's lock: %v", err)
+	}
+	request := aborttest.Serve(t, write)
+	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+		t.Fatalf("%d backends wait for the room's lock, want the writer's", waiting)
+	}
+	request.End()
+	held := testwait.Receive(t, "the writer's cancel at the proxy", proxy.Held)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the room's lock go: %v", err)
+	}
+	testwait.Until(t, "the writer's backend to go idle in its transaction", func() (string, bool) {
+		var state string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(state, '') from pg_stat_activity where pid = $1`, held.PID).Scan(&state); err != nil {
+			t.Fatalf("read the writer's backend %d: %v", held.PID, err)
+		}
+		return state, state == "idle in transaction"
+	})
+	if !slices.Contains(aborttest.AdvisoryLockHolders(t, database.Pool), held.PID) {
+		t.Fatalf("the writer's backend %d is idle in its transaction without the room's lock", held.PID)
+	}
+	proxy.Forward(t, held)
+	if err := request.Answer(t, "the writer whose client left"); !errors.Is(err, context.Canceled) {
+		t.Errorf("the writer whose client left answered %v, want its statement under the lock refused on the ended context", err)
+	}
+	if slices.Contains(aborttest.AdvisoryLockHolders(t, database.Pool), held.PID) {
+		t.Errorf("backend %d holds the room's lock after its writer returned, want it rolled back", held.PID)
+	}
+	if err := write(ctx); err != nil {
+		t.Fatalf("write after the aborted write: %v", err)
+	}
+	if more := served.Pool.Stat().NewConnsCount() - dialed; more != 0 {
+		t.Errorf("the shared pool dialed %d connections after the aborted write, want its connection kept", more)
+	}
+}
+
+//nolint:paralleltest // the cancel must reach the database inside store.AbortedStatementBound, which the parallel tests' load could pass.
+func TestALoadWhoseLastReadEndsAsItsClientLeavesKeepsItsConnection(t *testing.T) {
+	const updatesIndex = `
+		select indexrelid::regclass::text from pg_index
+		where indrelid = (select reltoastrelid from pg_class where oid = 'doc_updates'::regclass)`
+	for _, row := range []struct {
+		name            string
+		empty           bool
+		foldBufferLimit int64
+	}{
+		{name: "a document with no stored update", empty: true},
+		{name: "updates the load holds in memory"},
+		{name: "updates the load streams", foldBufferLimit: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			room := createDocument(t, database, "one")
+			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, store.AbortedStatementBound)
+			served := storetest.Reopened(t, database, proxy.Carries(1))
+			persistence := NewPgVersioned(served)
+			persistence.foldBufferLimit = row.foldBufferLimit
+			lock := `lock table doc_updates in access exclusive mode`
+			if !row.empty {
+				var words strings.Builder
+				for range 800 {
+					words.WriteString(rand.Text() + " ")
+				}
+				appendUpdates(t, persistence, room, newProofHistory(t, 407).write(words.String()+"end\n"))
+				var index string
+				if err := database.Pool.QueryRow(ctx, updatesIndex).Scan(&index); err != nil {
+					t.Fatalf("name the index of doc_updates' TOAST table: %v", err)
+				}
+				lock = "reindex index " + index
+			}
+			load := func(ctx context.Context) error {
+				_, err := persistence.Load(ctx, room)
+				return err
+			}
+			if err := load(ctx); err != nil {
+				t.Fatalf("load once: %v", err)
+			}
+			rooms, err := served.Pool.Rooms()
+			if err != nil {
+				t.Fatalf("open the rooms pool: %v", err)
+			}
+			dialed := rooms.Stat().NewConnsCount()
+
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction in the last read's way: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, lock); err != nil {
+				t.Fatalf("stand in the last read's way with %q: %v", lock, err)
+			}
+			request := aborttest.Serve(t, load)
+			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+				t.Fatalf("%d backends wait behind %q, want the load's", waiting, lock)
+			}
+			request.End()
+			held := testwait.Receive(t, "the cancel of the last read at the proxy", proxy.Held)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("clear the last read's way: %v", err)
+			}
+			testwait.Until(t, "the load's backend to go idle in its transaction", func() (string, bool) {
+				var state string
+				if err := database.Pool.QueryRow(ctx, `select coalesce(state, '') from pg_stat_activity where pid = $1`, held.PID).Scan(&state); err != nil {
+					t.Fatalf("read the load's backend %d: %v", held.PID, err)
+				}
+				return state, state == "idle in transaction"
+			})
+			proxy.Forward(t, held)
+			if err := request.Answer(t, "the load whose client left"); !errors.Is(err, context.Canceled) {
+				t.Errorf("the load whose client left answered %v, want its context's %v", err, context.Canceled)
+			}
+			var next uint32
+			if err := rooms.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
+				t.Fatalf("run the rooms pool's next statement: %v", err)
+			}
+			if next != held.PID {
+				t.Errorf("the rooms pool's next statement ran on backend %d, want %d, the one the load kept", next, held.PID)
+			}
+			if err := load(ctx); err != nil {
+				t.Errorf("load after the ended load: %v", err)
+			}
+			if more := rooms.Stat().NewConnsCount() - dialed; more != 0 {
+				t.Errorf("the rooms pool dialed %d connections after the ended load, want its connection kept", more)
+			}
+		})
 	}
 }
 
