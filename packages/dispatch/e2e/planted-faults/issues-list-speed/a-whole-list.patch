@@ -1,0 +1,23 @@
+--- a/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
++++ b/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
+@@ -459,6 +459,11 @@
+   useIssuePageRefresh(client, listKey, issues.data);
+   const rank = useIssuesAcrossRank(viewer, issues.data?.pages ?? []);
+   const { fetchNextPage } = issues;
++  useEffect(() => {
++    if (issues.hasNextPage && issues.fetchStatus === "idle") {
++      void fetchNextPage({ cancelRefetch: false });
++    }
++  }, [fetchNextPage, issues.fetchStatus, issues.hasNextPage]);
+   const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+   const listNow = useCallback(() => {
+     const pages = client.getQueryData<IssuesPages>(listKey)?.pages ?? [];
+@@ -484,7 +489,7 @@
+   );
+   const rows = useMemo(() => listIssues(issues.data?.pages ?? []), [issues.data]);
+   const lastPage = issues.data?.pages.at(-1);
+-  const total = lastPage?.total ?? undefined;
++  const total = issues.hasNextPage ? undefined : (lastPage?.total ?? undefined);
+ 
+   return (
+     <section className="min-w-0">

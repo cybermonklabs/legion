@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/server_timing.go
++++ b/packages/envoy/internal/dispatch/api/server_timing.go
+@@ -22,6 +22,9 @@
+ 			}
+ 		}()
+ 		answer := serverTimingWriter{ResponseWriter: w, body: body, started: time.Now()}
++		if r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("ancestor") != "" {
++			time.Sleep(400 * time.Millisecond)
++		}
+ 		handler(&answer, r)
+ 		if answer.status == 0 {
+ 			answer.WriteHeader(http.StatusOK)

@@ -15,6 +15,7 @@ export interface QueryActivity {
 
 declare global {
   interface Window {
+    __dispatchObserveEventFeed?: (id?: string) => void;
     __dispatchQueryActivity?: () => QueryActivity;
   }
 }

@@ -126,6 +126,7 @@ void ({
 } satisfies RouteEntry);
 
 test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
+  expect(routeAt("/issues")).toMatchObject({ id: "issues", markdown: false });
   expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
   expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
@@ -138,4 +139,17 @@ test("the Inbox loads through the route preloader on both of its entry paths", a
   expect(page).toBeDefined();
   expect(preloadRoute(routeAt("/credentials"))).toBe(page);
   expect(await page).toBe(InboxPage);
+});
+
+test("T16: before sign-in, a preview route never preloads even if a previous reader opted in", () => {
+  const key = "dispatch.issues.across:alice";
+  window.localStorage.removeItem(key);
+  try {
+    expect(preloadRoute(routeAt("/issues"))).toBeUndefined();
+    expect(preloadRoute(routeAt("/priorities/zlib"))).toBeDefined();
+    window.localStorage.setItem(key, "on");
+    expect(preloadRoute(routeAt("/issues"))).toBeUndefined();
+  } finally {
+    window.localStorage.removeItem(key);
+  }
 });
