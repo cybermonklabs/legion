@@ -237,7 +237,12 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 		if s.deps.BrokerTokens == nil {
 			return pre, errNoBrokerConfigured()
 		}
-		caller, err := s.deps.BrokerTokens.FreshCaller(ctx, r)
+		admitted, _, _ := admittedCallerOf(r)
+		var keyThumbprint string
+		if admitted.Credential != nil {
+			keyThumbprint = admitted.Credential.KeyThumbprint
+		}
+		caller, err := s.deps.BrokerTokens.FreshCaller(ctx, r, keyThumbprint)
 		if err != nil {
 			return pre, s.verifyRefusal(err)
 		}

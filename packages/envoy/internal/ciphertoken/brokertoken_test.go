@@ -1133,6 +1133,43 @@ func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *test
 	}
 }
 
+func TestFreshCallerRequiresTheKeyThatAdmittedTheRequest(t *testing.T) {
+	t.Parallel()
+	signer := newSigner(t)
+	for _, tc := range []struct {
+		name string
+		key  string
+		want error
+	}{
+		{name: "the admitted key", key: signer.jkt},
+		{name: "another key", key: newSigner(t).jkt, want: ciphertoken.ErrKeyMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRig(t)
+			const token = "a-token-whose-caller-is-read-again"
+			rig.broker.Says(token, liveToken(signer.jkt, time.Hour))
+			request := signer.at(resourcePath, token)
+			admitted, err := rig.verifier.Verify(t.Context(), request)
+			if err != nil {
+				t.Fatalf("initial admission: %v", err)
+			}
+			fresh := liveToken(tc.key, time.Hour)
+			fresh.Held = true
+			rig.broker.Says(token, fresh)
+			got, err := rig.verifier.FreshCaller(t.Context(), request, admitted.KeyThumbprint)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("FreshCaller = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && (got.Person != admitted.Person || !got.Held) {
+				t.Fatalf("FreshCaller = %+v, want the admitted person with the fresh hold", got)
+			}
+			if count := rig.broker.Count(); count != 2 {
+				t.Fatalf("the broker was asked %d times, want two", count)
+			}
+		})
+	}
+}
+
 func TestHoldTimingScaleBoundsIntrospectionRequest(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1144,12 +1181,13 @@ func TestHoldTimingScaleBoundsIntrospectionRequest(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const token = "late-token"
-				transport, asked := lateIntrospection(t, token, liveToken(newSigner(t).jkt, time.Hour))
+				key := newSigner(t).jkt
+				transport, asked := lateIntrospection(t, token, liveToken(key, time.Hour))
 				v := newIntrospectionTimingVerifier(t, nil, row.arm, transport, func(o *ciphertoken.Options) {
 					o.HoldTimingScale = 10
 				})
 				began := time.Now()
-				_, err := v.FreshCaller(t.Context(), presented(token))
+				_, err := v.FreshCaller(t.Context(), presented(token), key)
 				if !unavailable(err) || !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("FreshCaller = %v; want an unreachable broker at the deadline", err)
 				}
@@ -1171,7 +1209,8 @@ func TestHoldTimingScaleLimitsIntrospectionValidity(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const token = "answer-valid-for-four-seconds"
-			body, err := json.Marshal(answerFor(newSigner(t).jkt, 4))
+			key := newSigner(t).jkt
+			body, err := json.Marshal(answerFor(key, 4))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1197,7 +1236,7 @@ func TestHoldTimingScaleLimitsIntrospectionValidity(t *testing.T) {
 			}
 			got, _, err := v.LiveKeptUntil(t.Context(), presented(token))
 			check("LiveKeptUntil", got, err)
-			got, err = v.FreshCaller(t.Context(), presented(token))
+			got, err = v.FreshCaller(t.Context(), presented(token), key)
 			check("FreshCaller", got, err)
 		})
 	}

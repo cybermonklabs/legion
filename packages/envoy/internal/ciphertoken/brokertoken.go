@@ -333,10 +333,13 @@ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verifi
 	return caller, v.began.Add(fresh.deadline), nil
 }
 
-func (v *Verifier) FreshCaller(ctx context.Context, r *http.Request) (Caller, error) {
+func (v *Verifier) FreshCaller(ctx context.Context, r *http.Request, keyThumbprint string) (Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
 		return Caller{}, ErrNotPresented
+	}
+	if keyThumbprint == "" {
+		return Caller{}, ErrKeyMismatch
 	}
 	answer, sent, err := v.introspect(ctx, token)
 	if err != nil {
@@ -345,6 +348,9 @@ func (v *Verifier) FreshCaller(ctx context.Context, r *http.Request) (Caller, er
 	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
 	if err != nil {
 		return Caller{}, err
+	}
+	if answer.Thumbprint != keyThumbprint {
+		return Caller{}, ErrKeyMismatch
 	}
 	kept, err := v.timedIntrospection(answer, sent)
 	if err != nil {

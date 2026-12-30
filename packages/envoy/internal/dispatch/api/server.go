@@ -1509,8 +1509,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // mount's own admission asked again, never a wider one: the live socket's is callerStillResolves,
 // which resolves whichever credential admitted it, and the document socket's is
 // documentSocketStillResolves, which checks only the selected credential: a broker-issued token, a
-// personal bearer, a cookie, or an Identity-Aware Proxy assertion. A different credential cannot
-// keep the socket open once the selected one ends. The check runs beside the handler, which holds
+// personal bearer, or the configured sign-in identity. A different credential cannot keep the
+// socket open once the selected one ends. The check runs beside the handler, which holds
 // pooled connections of its own while it admits and serves the socket, so it takes a mark of its
 // own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It

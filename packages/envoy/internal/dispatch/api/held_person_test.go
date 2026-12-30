@@ -265,6 +265,8 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 			t.Fatalf("warm both broker hold entries: %v", err)
 		}
 	}
+	relay := caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/rec1/approve", token, nil).WithContext(t.Context())
+	relay = withAdmittedCaller(t, reader, relay)
 	hold.google.RefuseRefreshOf(person)
 	hold.confirmedAgo(person, 2*identity.MembershipMaxAge)
 	if _, err := hold.membership.Confirm(t.Context(), person); !errors.Is(err, identity.ErrEndedHeld) || !hold.recordsAHold(person) {
@@ -274,7 +276,6 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 	if err := check(reader); err != nil {
 		t.Fatalf("second process with an unexpired broker hold entry: %v, want still live", err)
 	}
-	relay := caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/rec1/approve", token, nil).WithContext(t.Context())
 	write, err := reader.beginPersonCredentialWrite(relay, model.BrowserActor(person), nil, "", true)
 	if err == nil {
 		write.close()
