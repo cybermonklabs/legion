@@ -767,10 +767,11 @@ test("the dialog that unfollows an agent says that answers may still reach it un
   });
 });
 
-const UNFOLLOW_LOST =
-  "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
-
-for (const ending of ["its repeat is refused", "the reader stops it"] as const) {
+for (const { ending, says } of [
+  { ending: "its repeat is refused", says: ` Dispatch's last answer: "refused".` },
+  { ending: "the reader stops it", says: "" },
+] as const) {
+  const lost = `Dispatch has not confirmed the unfollow: it may have been made.${says} A Retry sends the same change again, which is the same however often it is made.`;
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
   test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
     browser,
@@ -806,11 +807,11 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
         await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
         list = await openQuestionPanel(page, seeded);
       }
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(lost);
       await expect(list.getByRole("button", { exact: true, name: "Unfollow" })).toHaveCount(0);
 
       ({ list } = await openQuestion(page, seeded));
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(lost);
       await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(1);
 
       await page.unrouteAll({ behavior: "ignoreErrors" });
