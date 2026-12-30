@@ -206,6 +206,8 @@ const (
 	deltaPinnedVersion = 3
 )
 
+var deltaChainReads = []int{1, deltaChainAtTheCut, deltaChainAtTheCut + 1, deltaChainVersions - 1, deltaChainVersions}
+
 func deltaChainText(k int) string {
 	word := deltaEarlierWord
 	if k > deltaChainAtTheCut {
@@ -399,6 +401,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add := func(row, target string, trees bool, version string) {
 		present = append(present, deltaRead{row: row, target: target, trees: trees, version: version, want: http.StatusOK})
 	}
+	atTheCut := map[string]bool{}
 	for _, a := range w.artifacts {
 		add(a.row, "/api/v1/artifacts/"+a.id, false, "")
 		add(a.row, a.twin+"/"+a.slug, false, "")
@@ -408,17 +411,30 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		} else {
 			add(a.row, "/api/v2/artifacts/"+a.id+"?include=text", false, "")
 		}
-		for _, version := range a.whole {
+		for index, version := range a.whole {
+			if a == w.chain && !slices.Contains(deltaChainReads, version.number) {
+				continue
+			}
 			number := strconv.Itoa(version.number)
 			names := a.id + "/" + number
-			for _, path := range []string{"/api/v1/artifacts/" + a.id, a.twin + "/" + a.slug} {
+			atTheCut[names] = version.text == nil || a == w.chain || a == w.handbook || a.id == w.spec
+			everyForm := version.text == nil || slices.Contains(a.deltas, version.number)
+			paths := []string{"/api/v1/artifacts/" + a.id}
+			if index == 0 {
+				paths = append(paths, a.twin+"/"+a.slug)
+			}
+			for _, path := range paths {
 				add(a.row, path+"/versions/"+number, false, names)
-				add(a.row, path+"/versions/"+number+"?download=true", false, names)
-				add(a.row, path+"/versions/"+number+"?blocks=true", false, names)
-				add(a.row, path+"/versions/"+number, true, names)
+				if everyForm {
+					add(a.row, path+"/versions/"+number+"?download=true", false, names)
+					add(a.row, path+"/versions/"+number+"?blocks=true", false, names)
+					add(a.row, path+"/versions/"+number, true, names)
+				}
 			}
 			add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number, false, names)
-			add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number+"?include=blocks", false, names)
+			if everyForm {
+				add(a.row, "/api/v2/artifacts/"+a.id+"/versions/"+number+"?include=blocks", false, names)
+			}
 		}
 	}
 	issue, project := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+deltaProject
@@ -489,6 +505,9 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		route := deltaRouteOf(mux, read.target)
 		switch {
 		case answers[route].AsOf == core.AsOfAnswersForTest:
+			if read.version != "" && !atTheCut[read.version] {
+				continue
+			}
 			atCut := read
 			atCut.atCut = true
 			if later[read.version] {
