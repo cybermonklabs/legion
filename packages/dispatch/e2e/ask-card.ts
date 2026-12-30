@@ -17,6 +17,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export const REWRITE_DEFINE_MODEL = "stand-in-rewrite-define";
 
@@ -39,8 +40,7 @@ export const QUESTION = "Should the flip audit run before the ledger moves?";
 export const REWRITTEN = "Run the flip audit first, or move the ledger first and audit after?";
 export const RUN_LINK = "https://ci.example.test/runs/7";
 export const REF_LINE = `Ref: dispatch://${PROJECT}-1`;
-export const PICTURE_URL = "https://ci.example.test/flip-rate.png";
-export const PICTURE_LINE = `![Flip rate](${PICTURE_URL})`;
+export const PICTURE_LINE = `![Flip rate](data:image/png;base64,${ONE_PIXEL_PNG})`;
 
 export function fixtureQuestion(question = QUESTION): string {
   return [FIRST_LINE, question, `The run that found it: ${RUN_LINK}`, REF_LINE, PICTURE_LINE].join(

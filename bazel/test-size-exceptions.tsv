@@ -2,7 +2,6 @@
 //:check_release_credentials_test	medium	moderate	-	//.github/scripts:check_release_credentials_test
 //:release_build_legion_test	medium	moderate	-	//.github/scripts:release_build_legion_test
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
-//bazel/go:check_go_work_sum	medium	moderate	-
 //bazel/go:shard_fixture_test	small	short	-
 //bazel/tools:defs_test	medium	moderate	-
 //docs/site:build	medium	long	800
@@ -596,6 +595,7 @@
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
 //packages/envoy/cmd/listener:listener_dispatch_role_route_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_23
 //packages/envoy/cmd/listener:listener_dispatch_store_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_24
+//packages/envoy/cmd/listener:listener_expiry_runs_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_group1_test	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_2	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group1_test_shard_3	medium	moderate	270
@@ -637,7 +637,6 @@
 //packages/envoy/cmd/listener:listener_test_shard_2	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_20	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_21	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_22	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_3	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_4	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_5	medium	moderate	270
@@ -665,7 +664,6 @@
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	medium	moderate	-
 //packages/envoy/internal/dispatch/agentstream:agentstream_test	medium	moderate	-
 //packages/envoy/internal/dispatch/api:api_access_cases_test	medium	long	900
-//packages/envoy/internal/dispatch/api:api_access_plan_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_alone_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test	medium	moderate	150
 //packages/envoy/internal/dispatch/api:api_cut_bounds_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_48
@@ -984,7 +982,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_prerequisite_edges_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_private_repository_migration_test	medium	moderate	300
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_reference_columns_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_review_rounds_read_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_farm_issue_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_figures_test	medium	moderate	300

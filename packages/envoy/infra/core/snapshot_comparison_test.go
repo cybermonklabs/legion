@@ -81,8 +81,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
   users: [
     # example-unknown
     {"nkey": "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", ` + narrow + `}
-    # example-password
-    {user: example-password, password: placeholder, ` + narrow + `}
   ]
 }
 `})

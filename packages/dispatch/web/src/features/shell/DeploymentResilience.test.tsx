@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -625,6 +626,27 @@ test("the notice's Reload reloads only once the open document's save has settled
     view.unmount();
     save.close();
     reload.mockRestore();
+  }
+});
+
+test("a notice that comes while a dialog of the design package is open is not hidden with the page", () => {
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <main>The page</main>
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    expect(screen.getByText("The page").closest('[aria-hidden="true"]')).not.toBeNull();
+    act(() => requireEventReload());
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
   }
 });
 

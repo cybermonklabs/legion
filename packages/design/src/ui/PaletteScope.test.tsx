@@ -5,17 +5,25 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
-  AlertDialog,
-  AlertDialogTrigger,
   Button,
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogPopup,
-  DialogTitle,
-  DialogTrigger,
+  Checkbox,
+  Combobox,
+  ComboboxChip,
+  ComboboxChipRemove,
+  ComboboxChips,
+  ComboboxClear,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxStatus,
+  ComboboxTextarea,
+  ComboboxTrigger,
   Field,
+  GrowingTextarea,
   IconButton,
+  InlineTextarea,
   Input,
   Menu,
   MenuCheckboxItem,
@@ -34,6 +42,19 @@ import {
   PopoverClose,
   PopoverPopup,
   PopoverTrigger,
+  Radio,
+  RadioGroup,
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Textarea,
 } from "./index";
 
@@ -61,6 +82,81 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <Input />
       <Textarea />
     </Field>,
+  ],
+  ["GrowingTextarea", <GrowingTextarea id="notes" key="growing" />],
+  [
+    "InlineTextarea",
+    <InlineTextarea
+      focusShownBy="outline"
+      key="inline"
+      label="Title"
+      onChange={() => {}}
+      value=""
+    />,
+  ],
+  ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "Radio",
+    <RadioGroup defaultValue="new" key="radio" label="Order">
+      <Radio label="Newest" value="new" />
+      <Radio label="Oldest" value="old" />
+    </RadioGroup>,
+  ],
+  [
+    "Tabs",
+    <Tabs defaultValue="open" key="tabs">
+      <TabList aria-label="Issues">
+        <Tab value="open">Open</Tab>
+        <Tab value="closed">Closed</Tab>
+      </TabList>
+      <TabPanel value="open">Two issues</TabPanel>
+    </Tabs>,
+  ],
+  [
+    "Select",
+    <Select defaultOpen defaultValue="new" key="select">
+      <SelectTrigger aria-label="Order">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectPopup>
+        <SelectGroup>
+          <SelectGroupLabel>Order</SelectGroupLabel>
+          <SelectItem value="new">Newest</SelectItem>
+        </SelectGroup>
+      </SelectPopup>
+    </Select>,
+  ],
+  [
+    "Combobox",
+    <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
+      <ComboboxChips>
+        <ComboboxChip>
+          Ada
+          <ComboboxChipRemove aria-label="Remove Ada">x</ComboboxChipRemove>
+        </ComboboxChip>
+      </ComboboxChips>
+      <ComboboxInput aria-label="People" />
+      <ComboboxTrigger>People</ComboboxTrigger>
+      <ComboboxClear>Clear</ComboboxClear>
+      <ComboboxPopup>
+        <ComboboxStatus>Two people</ComboboxStatus>
+        <ComboboxEmpty>No one</ComboboxEmpty>
+        <ComboboxList>
+          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>,
+  ],
+  [
+    "Combobox over a text area, with its list in the page",
+    <Combobox inline items={["Ada"]} key="inline-combobox">
+      <ComboboxTextarea aria-label="Comment" />
+      <ComboboxPopup>
+        <ComboboxList>
+          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>,
   ],
   [
     "Menu",
@@ -91,23 +187,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       </PopoverPopup>
     </Popover>,
   ],
-  [
-    "Dialog",
-    <Dialog defaultOpen key="dialog">
-      <DialogTrigger>Rename</DialogTrigger>
-      <DialogPopup aria-label="Rename">
-        <DialogTitle>Rename</DialogTitle>
-        <DialogDescription>One line</DialogDescription>
-        <DialogClose>Close</DialogClose>
-      </DialogPopup>
-    </Dialog>,
-  ],
-  [
-    "AlertDialog",
-    <AlertDialog key="alert">
-      <AlertDialogTrigger>Remove</AlertDialogTrigger>
-    </AlertDialog>,
-  ],
 ];
 
 test.each(CONTROLS)(
@@ -117,11 +196,8 @@ test.each(CONTROLS)(
     await act(async () => {});
     const painted = [...document.body.querySelectorAll("*")].filter(takesRole);
     expect(painted).not.toEqual([]);
-    expect(
-      painted
-        .filter((part) => part.getAttribute("data-palette") !== "page")
-        .map((part) => part.outerHTML.slice(0, part.outerHTML.indexOf(">") + 1))
-    ).toEqual([]);
+    const unmarked = painted.filter((part) => part.getAttribute("data-palette") !== "page");
+    expect(unmarked.map((part) => part.className)).toEqual([]);
     inside.unmount();
     render(controls);
     await act(async () => {});
@@ -159,23 +235,18 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Popover>
         <PopoverTrigger render={<button type="button">Edit</button>} />
       </Popover>
-      <Dialog>
-        <DialogTrigger render={<button type="button">Rename</button>} />
-      </Dialog>
-      <AlertDialog>
-        <AlertDialogTrigger render={<button type="button">Remove</button>} />
-      </AlertDialog>
-      <Dialog defaultOpen>
-        <DialogPopup aria-label="Rename">
-          <DialogClose render={<button type="button">Close</button>} />
-        </DialogPopup>
-      </Dialog>
+      <Select>
+        <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
+      </Select>
+      <Combobox items={["Ada"]}>
+        <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
+      </Combobox>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Rename", "Remove", "Close"]) {
-    expect(screen.getByRole("button", { hidden: true, name }).hasAttribute("data-palette")).toBe(
-      false
-    );
+  for (const name of ["Actions", "Edit", "Order", "People"]) {
+    const trigger =
+      document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
+    expect(trigger.hasAttribute("data-palette")).toBe(false);
   }
 });
 

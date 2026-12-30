@@ -32,8 +32,8 @@ type destination struct {
 	role     string
 	forward  *roleForward
 	envelope *contracts.Envelope
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -98,8 +98,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item          contracts.Envelope
-	reachesNobody bool
+	item contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -180,12 +179,15 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the batch made no send to this destination because a mention of this comment is
+	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
+	// made no send to this destination because a mention of this comment is
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
 	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -278,6 +280,11 @@ func (s *chainSend) heldByHolder() *roleForward {
 		return forward
 	}
 	return nil
+}
+
+func (s *chainSend) awaitsRoleService() bool {
+	var wait roleServiceWait
+	return errors.As(s.err, &wait)
 }
 
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
@@ -504,6 +511,9 @@ func planChains(events []*batchEvent) []*chain {
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
+	if hold != nil {
+		deps.holdDeadline = hold.Deadline
+	}
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -663,6 +673,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the attempt changed hands after the batch
+			// read it. The next read decides who sends the attempt and a copy behind it.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -686,6 +700,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			deps.countPublishFailure("refused")
+			if _, final := endedForGood(err); final {
+				send.state = refused
+				break
+			}
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
@@ -712,6 +730,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errNoRunningController):
+			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS
@@ -728,6 +748,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("denied")
 			case hold != nil:
 				deps.countRoleForwardHeld(hold.heldState)
+			case send.awaitsRoleService():
+				deps.countPublishFailure("role_service")
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
 			default:

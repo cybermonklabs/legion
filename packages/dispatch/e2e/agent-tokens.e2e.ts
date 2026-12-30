@@ -8,12 +8,14 @@ import {
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_TOKEN_SCOPES,
   type DispatchTokenScope,
+  IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts";
 
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
+import { dismissBanner, updateBanner } from "./foot-floats";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -1400,6 +1402,80 @@ async function tapLabelAwayFromMark(
     );
 }
 
+// SLOW(>=2s): three tokens minted behind a mint whose answer is lost, then two readings of the list.
+test("on a touch screen 1366 px wide, a touch near one button of the tokens a lost mint may have made never reaches the button or the date beside it", async ({
+  browser,
+}) => {
+  const label = "Lost planner";
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1366 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/v1/me/agent-tokens", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      for (let made = 0; made < 3; made += 1) await mintAsAlice({ name: label });
+      return route.fulfill({
+        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the key's write was made" },
+        status: 409,
+      });
+    });
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const dialog = await openNewToken(page);
+    await dialog.getByLabel("Label", { exact: true }).fill(label);
+    await dialog.getByRole("button", { name: "Create token" }).click();
+    const offers = page.getByRole("button", { name: /^Revoke the one created/ });
+    await expect(offers).toHaveCount(3);
+
+    const list = page.getByRole("list").filter({ has: offers });
+    const read = () =>
+      list.evaluate((drawn) => {
+        drawn.scrollIntoView({ block: "center" });
+        const rows = [...drawn.querySelectorAll("li")].map((row) => {
+          const button = row.querySelector("button");
+          const date = row.querySelector("span");
+          if (button === null || date === null) throw new Error("a row needs a button and a date");
+          return { button, date };
+        });
+        const buttons = rows.map(({ button }) => button);
+        const touched = (x: number, y: number) => {
+          const hit = document.elementFromPoint(x, y);
+          const at = buttons.findIndex((button) => button.contains(hit));
+          return at === -1 ? "no button" : `button ${at + 1}`;
+        };
+        return rows.map(({ button, date }) => {
+          const face = button.getBoundingClientRect();
+          const line = date.getBoundingClientRect();
+          const x = face.left + face.width / 2;
+          const middle = face.top + face.height / 2;
+          return {
+            above: touched(x, middle - 21),
+            below: touched(x, middle + 21),
+            date: touched(line.left + line.width / 2, line.top + 1),
+            dateIsUnder: line.top >= face.bottom,
+          };
+        });
+      });
+    const own = (dateIsUnder: boolean) =>
+      [1, 2, 3].map((at) => ({
+        above: `button ${at}`,
+        below: `button ${at}`,
+        date: "no button",
+        dateIsUnder,
+      }));
+    expect(await read(), "21 px above and below each button's middle").toEqual(own(false));
+    await list.evaluate((drawn) => {
+      drawn.style.width = "200px";
+    });
+    expect(await read(), "the same with each date under its button").toEqual(own(true));
+  } finally {
+    await context.close();
+  }
+});
+
 test("at 390 px the scope labels a card draws without their padding keep the gap between them and stand on one line where they fit, wrap where they do not, and the card stays three lines, four where they wrap @phone @phone-only", async ({
   page,
 }, testInfo) => {
@@ -1665,32 +1741,22 @@ test("while New token is open a screen reader reaches only the dialog, and Setti
   await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
 });
 
-test("with New token open, Retry in the corner sends a refused revoke again, and the dialog stays open with the focus back in its Label", async ({
+test("with New token open, Dismiss on the update notice leaves the dialog open and gives the focus back to its Label", async ({
   page,
 }) => {
-  await mintAsAlice({ name: "Refused revoke" });
+  await page.route("**/api/v1/dashboard/builds", (route) =>
+    route.fulfill({
+      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
+    })
+  );
   await page.goto("/settings");
-  let revokes = 0;
-  await page.route("**/api/v1/me/agent-tokens/*", (route) => {
-    if (route.request().method() !== "DELETE") return route.fallback();
-    revokes += 1;
-    return route.fulfill({
-      body: JSON.stringify({ code: "TOKEN_REVOKE_REFUSED", error: "Not now." }),
-      contentType: "application/json",
-      status: 400,
-    });
-  });
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Revoke Refused revoke" }).click();
-  await expect.poll(() => revokes).toBe(1);
-  const retry = page.getByTestId("pending-writes").getByRole("button", { name: "Retry" });
-  await expect(retry).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
 
   const dialog = await openNewToken(page);
   const label = dialog.getByLabel("Label", { exact: true });
   await expect(label).toBeFocused();
-  await retry.click();
-  await expect.poll(() => revokes).toBe(2);
+  await dismissBanner(page);
   await expect(dialog).toBeVisible();
   await expect(label).toBeFocused();
 });

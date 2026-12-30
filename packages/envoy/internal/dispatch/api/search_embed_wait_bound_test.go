@@ -120,6 +120,18 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
 	}
+	const setting = "set local "
+	boundAt := -1
+	for at := countAt + 1; at < pageAt; at++ {
+		if seen[at].pid == seen[pageAt].pid && strings.Contains(seen[at].sql, "set local statement_timeout = ") {
+			boundAt = at
+		}
+	}
+	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+		if statement := strings.TrimSpace(seen[at].sql); seen[at].pid == seen[pageAt].pid && !strings.HasPrefix(statement, setting) {
+			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
+		}
+	}
 }
 
 // If this test fails because it is brittle, delete it.
