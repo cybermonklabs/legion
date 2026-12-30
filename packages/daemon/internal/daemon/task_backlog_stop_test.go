@@ -783,3 +783,187 @@ func TestBacklogStopAMoveBetweenParkedStatusesKeepsTheStopItFinds(t *testing.T) 
 		}
 	})
 }
+
+func (r *backlogStopRig) walk(t *testing.T) {
+	t.Helper()
+	snapshot, err := backlogStopTasks{client: r.client}.WorkflowSnapshot(t.Context(), backlogStopRoot)
+	if err != nil {
+		t.Fatalf("read the workflow of %s: %v", backlogStopRoot, err)
+	}
+	var scan missedStopScan
+	if err := r.w.taskIssues.recoverMissedTaskStop(t.Context(), snapshot, snapshot.Revision, 0, &scan); err != nil {
+		t.Fatalf("the issue worker's walk of the events of %s it missed: %v", backlogStopRoot, err)
+	}
+}
+
+func (r *backlogStopRig) listing(t *testing.T) {
+	t.Helper()
+	summaries, err := r.client.ListIssues(t.Context(), "CAPTURE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.w.reconcileListing(t.Context(), summaries, func(_ map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		return summary.Key == backlogStopRoot
+	}, false, nil); err != nil {
+		t.Fatalf("the listing of %s: %v", backlogStopRoot, err)
+	}
+}
+
+// TestBacklogStopAParkAfterAMoveOutOfTheParkedStatusesIsANewStop: a session's backlog of the running
+// root, delivered, holds it at 2. A move to todo at 3 ends that park in Dispatch, so a person's park
+// at 4 is a new stop (api/core issue_stop_fanout.go stopCauseOf): it holds the root with the person's
+// name at 4, though the record missed the todo and its copy of Dispatch's status still shows the
+// first park. The daemon reads the status before the person's park from the event log on each route:
+// the delivered park, the issue worker's walk of the events it missed, and the listing. With no move
+// out of the parked statuses between the two parks, the second keeps the session's stop at 2: the
+// control on each route.
+func TestBacklogStopAParkAfterAMoveOutOfTheParkedStatusesIsANewStop(t *testing.T) {
+	t.Parallel()
+	fresh := backlogStopHold{by: backlogStopRoot, actor: "user:a-person", seq: 4}
+	kept := backlogStopHold{by: backlogStopRoot, actor: "session:ses_worker", seq: 2}
+	for _, tc := range []struct {
+		name  string
+		todo  *dispatch.Actor
+		park  string
+		route string
+		want  backlogStopHold
+	}{
+		{name: "delivered: a person's icebox after a session's todo the worker missed", todo: &backlogStopSession, park: "icebox", route: "delivered", want: fresh},
+		{name: "delivered: a person's icebox after a person's todo the worker missed", todo: &backlogStopPerson, park: "icebox", route: "delivered", want: fresh},
+		{name: "delivered: a person's backlog after a session's todo the worker missed", todo: &backlogStopSession, park: "backlog", route: "delivered", want: fresh},
+		{name: "control: delivered: a person's icebox with no move between", park: "icebox", route: "delivered", want: kept},
+		{name: "walk: a session's todo and a person's icebox, both missed", todo: &backlogStopSession, park: "icebox", route: "walk", want: fresh},
+		{name: "walk: a person's todo and a person's icebox, both missed", todo: &backlogStopPerson, park: "icebox", route: "walk", want: fresh},
+		{name: "control: walk: a person's icebox alone, missed", park: "icebox", route: "walk", want: kept},
+		{name: "listing: a session's todo and a person's icebox, both missed", todo: &backlogStopSession, park: "icebox", route: "listing", want: fresh},
+		{name: "listing: a session's todo and a person's backlog, both missed", todo: &backlogStopSession, park: "backlog", route: "listing", want: fresh},
+		{name: "control: listing: a person's icebox alone, missed", park: "icebox", route: "listing", want: kept},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopSession, backlogStopTo("backlog")))
+			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != kept.by || got.actor != kept.actor || got.seq != kept.seq {
+				t.Fatalf("premise: %s after the session's delivered backlog is held %+v, want %+v", backlogStopRoot, got, kept)
+			}
+			if tc.todo != nil {
+				rig.client.move(t, backlogStopRoot, "status", *tc.todo, backlogStopTo("todo"))
+			}
+			park := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(tc.park))
+			switch tc.route {
+			case "delivered":
+				rig.receive(t, park)
+			case "walk":
+				rig.walk(t)
+			case "listing":
+				rig.listing(t)
+			}
+			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != tc.want.by || got.actor != tc.want.actor || got.seq != tc.want.seq {
+				t.Errorf("%s after the person's %s at %d (%s) is held %+v, want stopped by %s, actor %s, at %d",
+					backlogStopRoot, tc.park, park.Seq, tc.route, got, tc.want.by, tc.want.actor, tc.want.seq)
+			}
+		})
+	}
+}
+
+// TestBacklogStopAMoveBetweenParkedStatusesOfARunningRecordTakesTheParkAtItsOwnEvent: the root runs
+// while its record's copy of Dispatch's status shows the park at 2, which the record took no stop
+// for. A move between two parked statuses at 3 is no stop in Dispatch: the stop is the park's, so the
+// issue worker takes it at the park's own event, with the park's actor and sequence read from the
+// event log (R53), never at the later move. The control is a park of the running root whose copy
+// shows its work: the park stops it at its own event.
+func TestBacklogStopAMoveBetweenParkedStatusesOfARunningRecordTakesTheParkAtItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		parks, moves dispatch.Actor
+		parked, to   string
+		want         backlogStopHold
+	}{
+		{name: "a person's icebox after a session's backlog", parks: backlogStopSession, moves: backlogStopPerson, parked: "backlog", to: "icebox",
+			want: backlogStopHold{by: backlogStopRoot, actor: "session:ses_worker", seq: 2}},
+		{name: "a session's triage after a person's icebox", parks: backlogStopPerson, moves: backlogStopSession, parked: "icebox", to: "triage",
+			want: backlogStopHold{by: backlogStopRoot, actor: "user:a-person", seq: 2}},
+		{name: "control: a person's icebox of a root whose copy shows its work", moves: backlogStopPerson, to: "icebox",
+			want: backlogStopHold{by: backlogStopRoot, actor: "user:a-person", seq: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			if tc.parked != "" {
+				park := rig.client.move(t, backlogStopRoot, "status", tc.parks, backlogStopTo(tc.parked))
+				if _, err := rig.w.pool.Exec(t.Context(), `update issues set dispatch_status = $2, last_dispatch_seq = $3 where key = $1`,
+					backlogStopRoot, tc.parked, park.Seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move := rig.client.move(t, backlogStopRoot, "status", tc.moves, backlogStopTo(tc.to))
+			rig.receive(t, move)
+			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != tc.want.by || got.actor != tc.want.actor || got.seq != tc.want.seq {
+				t.Errorf("%s after the delivered %s at %d is held %+v, want stopped by %s, actor %s, at %d",
+					backlogStopRoot, tc.to, move.Seq, got, tc.want.by, tc.want.actor, tc.want.seq)
+			}
+		})
+	}
+}
+
+// TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence: the listing is the only route that shows
+// the running root's park at 2. A session's park that Dispatch accepted stops work as a person's does
+// (R36), so the listing holds the root with the session's name at the park's own sequence, which the
+// event log names; a person's park is the control.
+func TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		by    dispatch.Actor
+		actor string
+	}{
+		{name: "a session's backlog", by: backlogStopSession, actor: "session:ses_worker"},
+		{name: "control: a person's backlog", by: backlogStopPerson, actor: "user:a-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.client.move(t, backlogStopRoot, "status", tc.by, backlogStopTo("backlog"))
+			rig.listing(t)
+			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != backlogStopRoot || got.actor != tc.actor || got.seq != 2 {
+				t.Errorf("%s after its listing at backlog is held %+v, want stopped by itself, actor %s, at 2", backlogStopRoot, got, tc.actor)
+			}
+		})
+	}
+}
+
+// TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark: the root holds itself with no stop
+// sequence (a hold from before stop_seq existed). existingHoldOf proves the hold from the event log:
+// the move into the parked statuses, never a later move between two of them, which Dispatch's stop
+// rule does not count as a stop. A park after a move to todo is a new stop, so it is the hold: the
+// second control.
+func TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		after []string
+		want  int64
+	}{
+		{name: "a person's icebox after the session's backlog", after: []string{"icebox"}, want: 2},
+		{name: "a person's triage and icebox after the session's backlog", after: []string{"triage", "icebox"}, want: 2},
+		{name: "control: the session's backlog alone", want: 2},
+		{name: "control: a person's icebox after a move to todo", after: []string{"todo", "icebox"}, want: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopSession, backlogStopTo("backlog")))
+			for _, status := range tc.after {
+				rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(status))
+			}
+			if _, err := rig.w.pool.Exec(t.Context(), `update issues set stop_seq = 0 where key = $1`, backlogStopRoot); err != nil {
+				t.Fatal(err)
+			}
+			got, err := rig.w.taskIssues.existingHoldOf(t.Context(), backlogStopRoot)
+			if err != nil || got.by != backlogStopRoot || got.seq != tc.want {
+				t.Fatalf("existingHoldOf(%s) after %v = %+v, %v; want its own hold at %d", backlogStopRoot, tc.after, got, err, tc.want)
+			}
+		})
+	}
+}
