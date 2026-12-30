@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"testing"
 	"testing/synctest"
 	"time"
 
@@ -53,7 +54,7 @@ func rcCommitLoss(ctx context.Context, w *rcWorld) (s2Msg, error) {
 	if err := w.apply(ctx, batch); err != nil {
 		return m, err
 	}
-	d, err := rolelease.DecideOwed(w.read(), m.key, w.entry(m.key), rolelease.PrefixScan{}, s3MailboxStream)
+	d, err := plainOwed(w.read(), m.key, w.entry(m.key), rolelease.PrefixScan{}, s3MailboxStream)
 	if err != nil {
 		return m, err
 	}
@@ -754,7 +755,7 @@ func rcResendRun(ctx context.Context, w *rcWorld, reason rolelease.NoticeReason,
 		entry := w.entry(rolelease.IndexKey(w.gen, recRole, recProject, first.seq))
 		index = &entry
 	}
-	purge, err := rolelease.PurgeSendRecord(first.key, read, index, nil, w.read(), time.Now())
+	purge, err := plainPurge(first.key, read, index, nil, w.read(), time.Now())
 	if err != nil {
 		return err
 	}
@@ -847,12 +848,12 @@ func rcOwedFaults() []recFault[rcImpl] {
 	})
 	behindNothing := rcReal().with(func(i *rcImpl) {
 		i.owed = func(read rolelease.LeaseRead, key string, entry rolelease.Entry, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error) {
-			d, err := rolelease.DecideOwed(read, key, entry, scan, streamID)
+			d, err := plainOwed(read, key, entry, scan, streamID)
 			if err != nil || d.Step != rolelease.OwedScan {
 				return d, err
 			}
 			d.Scan.Next = d.Scan.Target
-			return rolelease.DecideOwed(read, key, entry, d.Scan, streamID)
+			return plainOwed(read, key, entry, d.Scan, streamID)
 		}
 	})
 	otherDigest := rcReal().with(func(i *rcImpl) {
@@ -913,18 +914,18 @@ func rcOwedFaults() []recFault[rcImpl] {
 		{"store-an-expirys-replacement-marker-under-the-loss-id", "rotated-notice-evidence", expiryUnderLossID},
 		{"deliver-a-copy-whose-decision-is-owed", "decision-in-another-store", s2(func(s *s2Impl) {
 			s.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy, _ *rolelease.SendRecord) (rolelease.CopyDelivery, error) {
-				return rolelease.DeliverCopy(lease, c, nil)
+				return plainDelivery(lease, c, nil)
 			}
 		})},
 		{"claim-the-input-of-a-copy-whose-decision-is-owed", "decision-in-another-store", s2(func(s *s2Impl) {
 			s.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, _ *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
-				return rolelease.DecideInputClaim(read, req, stored, nil)
+				return plainInputClaim(read, req, stored, nil)
 			}
 		})},
 		{"decide-the-expiry-of-a-copy-whose-decision-is-owed", "decision-in-another-store", s2(func(s *s2Impl) {
 			s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
 				record.Decision = nil
-				return rolelease.DecideExpiry(read, c, record, scan, now)
+				return plainExpiry(read, c, record, scan, now)
 			}
 		})},
 		{"decide-again-what-another-store-shows-decided", "decision-in-another-store", byPosition},
@@ -975,5 +976,91 @@ func rcClearGoneFirst(serve rcImpl) rcImpl {
 				return rolelease.ClearPendingNotice(read, project, n, p, decided)
 			}
 		})
+	})
+}
+
+func TestAnOwedDecisionOfARecordedCopyStaysOutOfTheSlot(t *testing.T) {
+	type impl func(read rolelease.LeaseRead, key string, entry rolelease.Entry, copies rolelease.CopyRecords, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error)
+	owing := func(run func(ctx context.Context, w *copyWorld, m s2Msg) error) error {
+		return copyRun(func(ctx context.Context, w *copyWorld) error {
+			m, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			if err := w.changeSend(m, func(s *rolelease.SendRecord) {
+				s.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+			}); err != nil {
+				return err
+			}
+			return run(ctx, w, m)
+		})
+	}
+	rows := []recRow[impl]{
+		{"in-every-state", func(i impl) error {
+			var errs []error
+			for _, state := range append([]rolelease.CopyState{""}, copyStates...) {
+				errs = append(errs, owing(func(ctx context.Context, w *copyWorld, m s2Msg) error {
+					want := []rolelease.OwedStep{rolelease.OwedScan, rolelease.OwedInstall}
+					if state != "" {
+						w.recorded(m.copy, state)
+						want = []rolelease.OwedStep{rolelease.OwedRecord}
+					}
+					d, err := i(w.read(), m.key, w.entry(m.key), w.copyRecords(), rolelease.PrefixScan{}, s3MailboxStream)
+					return errors.Join(err, s2Expect(slices.Contains(want, d.Step) && (state == "" || d.Write == nil), "the decision owed for a copy that says %q takes the step %q and writes %t, want %q", state, d.Step, d.Write != nil, want))
+				}))
+			}
+			return errors.Join(errs...)
+		}},
+		{"an-undecided-role", func(i impl) error {
+			return owing(func(ctx context.Context, w *copyWorld, m s2Msg) error {
+				w.closeAs("marked")
+				d, err := i(w.read(), m.key, w.entry(m.key), w.copyRecords(), rolelease.PrefixScan{}, s3MailboxStream)
+				return s2Expect(errors.Is(err, rolelease.ErrUndecided) && d.Write == nil, "under an undecided mark the owed decision takes the step %q, %v", d.Step, err)
+			})
+		}},
+		{"a-kept-scan-starts-again", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				bad, err := w.storeUnreadable(ctx, recProject)
+				if err != nil {
+					return err
+				}
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				if err := w.changeSend(m, func(s *rolelease.SendRecord) {
+					s.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+				}); err != nil {
+					return err
+				}
+				decide := func(scan rolelease.PrefixScan) (rolelease.OwedDecision, error) {
+					return i(w.read(), m.key, w.entry(m.key), w.copyRecords(), scan, s3MailboxStream)
+				}
+				first, err := decide(rolelease.PrefixScan{})
+				if err != nil {
+					return err
+				}
+				scan, err := w.scanPage(ctx, first.Scan)
+				if err != nil {
+					return err
+				}
+				if waits, err := decide(scan); err != nil || waits.Step != rolelease.OwedWait {
+					return fmt.Errorf("behind an unreadable copy the decision takes the step %q, %v", waits.Step, err)
+				}
+				w.recorded(bad, rolelease.CopyUnread)
+				again, err := decide(scan)
+				return errors.Join(err, s2Expect(again.Step == rolelease.OwedScan && again.Scan.Blocker == nil, "once the blocker has its record the decision takes the step %q", again.Step))
+			})
+		}},
+	}
+	plain := func(read rolelease.LeaseRead, key string, entry rolelease.Entry, _ rolelease.CopyRecords, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error) {
+		return plainOwed(read, key, entry, scan, streamID)
+	}
+	recRunRows(t, impl(rolelease.DecideOwed), rows, []recFault[impl]{
+		{"give-a-recorded-copy-the-slot", "in-every-state", plain},
+		{"install-under-an-undecided-mark", "an-undecided-role", func(read rolelease.LeaseRead, key string, entry rolelease.Entry, copies rolelease.CopyRecords, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error) {
+			return rolelease.DecideOwed(unmarkedRead(read), key, entry, copies, scan, streamID)
+		}},
+		{"keep-a-scan-at-its-old-blocker", "a-kept-scan-starts-again", plain},
 	})
 }

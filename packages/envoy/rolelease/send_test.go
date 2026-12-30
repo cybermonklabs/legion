@@ -23,7 +23,7 @@ const (
 	s3WakeSubject   = "notifications.legion.wake"
 	s3Target        = "notifications.role.INFRA.reviewer"
 	s3Gen           = uint64(3)
-	s3Envelope      = `{"event_id":"e-1","source":"agent","topic":"roles.INFRA.reviewer","payload":"hello"}`
+	s3Envelope      = `{"event_id":"e-1","source":"agent","source_event_id":"se-1","topic":"roles.INFRA.reviewer","dedupe_key":"dk-1","issued_at":1766597581,"payload_summary":"a summary","payload":"hello","trace_id":"t-1","sender":{"session_id":"ses_02sender"}}`
 	s3StoreTimeout  = 30 * time.Second
 )
 
@@ -210,7 +210,7 @@ func realS3() s3Impl {
 		admitSuperseding: rolelease.AdmitSupersedingControl,
 		startControl:     rolelease.DecideControlStart,
 		recordMove:       s3StageDecision,
-		purge:            rolelease.PurgeSendRecord,
+		purge:            plainPurge,
 		moveCopy:         rcMoveCopy,
 		lookUp:           rolelease.LookUpSend,
 		admitRefusal:     rolelease.AdmitRefusal,
@@ -1029,9 +1029,9 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 		{"old-records-of-two-callers-with-one-id", s2TwoCallersLoseOneID},
 	}, s2ICVRows()...), append([]recFault[s2Impl]{
 		{"commit a receipt without moving an accepting record to stored", "receipt-while-accepting", s2Real().with(func(i *s2Impl) {
-			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 				e.Record = nil
-				return rolelease.DecideReceipt(read, req, e, scan)
+				return plainReceipt(read, req, e, scan)
 			}
 		})},
 		{"send the lost notice while its record is open", "slot-beside-an-open-record", s2NoticeWhileOpen},
@@ -1618,7 +1618,7 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 						return err
 					}
 					entry, _ := w.leases.Peek(leaseKey)
-					d, err := rolelease.DecideReceipt(rolelease.LeaseRead{Key: leaseKey, Found: true, Entry: entry}, req, rolelease.CopyEvidence{Stored: &stored, Record: &record}, rolelease.PrefixScan{})
+					d, err := plainReceipt(rolelease.LeaseRead{Key: leaseKey, Found: true, Entry: entry}, req, copyEvidence{Stored: &stored, Record: &record}, rolelease.PrefixScan{})
 					switch {
 					case err != nil:
 						return err

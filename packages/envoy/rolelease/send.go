@@ -263,7 +263,8 @@ func (s CanonicalSend) newRecord(state SendState) SendRecord {
 // So it fails where an import was committed since, or where the lookup read an old version of the
 // lease, and the send would store a second copy of a message that the import holds. A claim, a receipt
 // or another send of the role fails it too. After either refusal the caller reads the lease and looks
-// up again.
+// up again. An undecided mark on the lease, Active or not, refuses the send with ErrUndecided beside
+// ErrLookupUnbound, and the send is answered unavailable.
 func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (SendRecord, Batch, error) {
 	lease, err := lookup.showsNew(send)
 	if err != nil {
@@ -277,8 +278,12 @@ func AdmitSend(send CanonicalSend, lookup SendLookup, answer SelectedAnswer) (Se
 // AdmitRefusal records an admitted refusal as the record's first write: refused with answer, no
 // message and no copy. Under an Active lease it takes the lookup and the lease condition of AdmitSend,
 // since a refusal would hide an imported message's answer from every retry. A role with no lease takes
-// route, by the rule of AdmitLegacyAction, beside a LookupNew.
+// route, by the rule of AdmitLegacyAction, beside a LookupNew. An undecided mark refuses it as it refuses
+// AdmitSend.
 func AdmitRefusal(send CanonicalSend, lookup SendLookup, route *LegacyRoute, answer SelectedAnswer) (SendRecord, Batch, error) {
+	if err := lookup.open(); err != nil {
+		return SendRecord{}, Batch{}, err
+	}
 	record := send.newRecord(SendRefused)
 	record.Answer = &answer
 	if route == nil || lookup.Lease.State == RecordActive {
@@ -309,10 +314,20 @@ func (l SendLookup) showsNew(send CanonicalSend) (KeyOp, error) {
 	return lease, nil
 }
 
+func (l SendLookup) open() error {
+	if l.Lease.Lease.Undecided != nil {
+		return fmt.Errorf("%w: %s: %w", ErrLookupUnbound, l.Lease.Key, ErrUndecided)
+	}
+	return nil
+}
+
 // follows checks that l is the LookupNew of send under its role's Active lease. It returns the write
 // of that lease again at the revision that the lookup followed, and the key of the import group that
 // a keep-again send looks for, empty for any other send.
 func (l SendLookup) follows(send CanonicalSend) (KeyOp, string, error) {
+	if err := l.open(); err != nil {
+		return KeyOp{}, "", err
+	}
 	info, err := keyOf(KindAdmission, l.Key)
 	if err != nil {
 		return KeyOp{}, "", err
@@ -596,7 +611,9 @@ const AnswerWindow = 72 * time.Hour
 // record's generation, naming its publication. A CONTROL record, an open, stored, uncertain or bound
 // record (PurgeBoundRecord) and an index key that names another record refuse, so the purge removes
 // no CONTROL barrier, no CONTROL replay state and no recipient evidence. A legacy action that no move
-// converted has no index key: its copy lies outside the role mailbox, so index is another send's.
+// converted has no index key: its copy lies outside the role mailbox, so index is another send's. A copy whose
+// own record says unread or pending keeps its send's record: that record shows whether the sender still has to
+// be told once a build reads the copy.
 //
 // group is what ReadTargetGroup gave for the record, nil only where that gave none. Where the group
 // targets the record, the batch writes the record's outcome there as the group's final state, which a
@@ -606,7 +623,9 @@ const AnswerWindow = 72 * time.Hour
 // stays stored or owes that decision until the batch that clears the slot, which writes the record
 // too, so the record's own condition covers it. A record that a receipt settled beside such a slot is
 // owed no notice.
-func PurgeSendRecord(key string, read Entry, index *Entry, group *KeyRead, lease LeaseRead, now time.Time) (Batch, error) {
+//
+// copies are the own records of the role's copies, listed no earlier than the lease.
+func PurgeSendRecord(key string, read Entry, index *Entry, group *KeyRead, lease LeaseRead, copies CopyRecords, now time.Time) (Batch, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
 		return Batch{}, err
@@ -646,6 +665,13 @@ func PurgeSendRecord(key string, read Entry, index *Entry, group *KeyRead, lease
 		if p := active.Projects[send.Project].Pending; p != nil && (p.Notice != nil && p.Notice.PublicationID == send.PublicationID || p.Refusal != nil && p.Refusal.PublicationID == send.PublicationID) {
 			return Batch{}, fmt.Errorf("%w: project %s's pending decision names %s", ErrRecordState, send.Project, send.PublicationID)
 		}
+	}
+	own, err := copies.ofSend(*send, info.Generation, lease.reflects())
+	switch {
+	case err != nil:
+		return Batch{}, err
+	case own != nil && own.State != CopyTold:
+		return Batch{}, fmt.Errorf("%w: the copy of %s has a record that says %s", ErrRecordState, send.PublicationID, own.State)
 	}
 	ops := []KeyOp{DeleteOp(key, read.Revision)}
 	if index != nil && !index.Deleted && (send.Path == PathCanonical || send.Converted) {

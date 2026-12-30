@@ -25,10 +25,11 @@ type boundImpl struct {
 	admit   func(rolelease.CanonicalSend, rolelease.SendLookup, time.Time) (rolelease.RetryDecision, error)
 	purge   purgeFunc
 	release func(string, rolelease.Entry, rolelease.OwnerRead, time.Time) (rolelease.Batch, error)
+	pair    func(read rolelease.GroupRead) rolelease.PairLookupAnswer
 }
 
 func boundReal() boundImpl {
-	return boundImpl{rc: rcReal(), admit: rolelease.AdmitJoined, purge: rolelease.PurgeSendRecord, release: rolelease.PurgeBoundRecord}
+	return boundImpl{rc: rcReal(), admit: rolelease.AdmitJoined, purge: plainPurge, release: rolelease.PurgeBoundRecord, pair: boundPair}
 }
 
 func (i boundImpl) with(change func(i *boundImpl)) boundImpl {
@@ -621,7 +622,7 @@ func TestAJoinedSendAnswersFromItsGroupsOwner(t *testing.T) {
 		})},
 		{"purge-the-owner-and-leave-the-group-open", "purge-against-join", real.with(func(i *boundImpl) {
 			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
-				batch, err := rolelease.PurgeSendRecord(key, read, index, group, lease, now)
+				batch, err := plainPurge(key, read, index, group, lease, now)
 				for n, op := range batch.Ops {
 					if group != nil && op.Key == group.Entry.Key {
 						batch.Ops[n].Value = group.Entry.Value
@@ -715,4 +716,56 @@ func TestAJoinedSendAnswersFromItsGroupsOwner(t *testing.T) {
 		})},
 	}
 	recRunRows(t, real, rows, faults)
+}
+
+func TestAnUndecidedRoleJoinsNoSend(t *testing.T) {
+	rows := []recRow[boundImpl]{{"a-bound-join", func(impl boundImpl) error {
+		return impl.run(func(ctx context.Context, w *boundWorld) error {
+			send, found, err := w.lookUp(ctx, boundPub)
+			if err != nil || found.Join == nil || found.Join.Case != rolelease.JoinBound {
+				return fmt.Errorf("the send joins %+v, %v", found.Join, err)
+			}
+			marked := found
+			marked.Lease.Lease.Undecided = &rolelease.Undecided{StreamID: s3MailboxStream, Sequence: 1}
+			d, err := impl.admit(send, marked, time.Now())
+			open, openErr := impl.admit(send, found, time.Now())
+			return errors.Join(err, openErr, s2Expect(open.Write != nil, "the join of an open role writes nothing"),
+				s2Expect(d.Step == rolelease.RetryAnswer && d.Write == nil && d.Answer.Outcome == rolelease.OutcomeUnavailable && d.Answer.RetryAfterMS == rolelease.PendingRetryAfterMS, "under an undecided mark the join takes the step %q with the answer %+v and writes %t", d.Step, d.Answer, d.Write != nil))
+		})
+	}}, {"a-pair-lookup-of-the-group", func(impl boundImpl) error {
+		return impl.run(func(ctx context.Context, w *boundWorld) error {
+			_, found, err := w.lookUp(ctx, boundPub)
+			if err != nil {
+				return err
+			}
+			group, err := w.group()
+			if err != nil {
+				return err
+			}
+			read := rolelease.GroupRead{Lease: found.Lease, Group: &group, Owner: found.Owner}
+			open := impl.pair(read)
+			read.Lease.Lease.Undecided = &rolelease.Undecided{StreamID: s3MailboxStream, Sequence: 1}
+			marked := impl.pair(read)
+			return errors.Join(s2Expect(open.Result == rolelease.LookupCarried, "the pair of an open role is %+v", open), s2Expect(marked.Result == rolelease.LookupUnavailable, "under an undecided mark the pair is %+v", marked))
+		})
+	}}}
+	real := boundReal()
+	recRunRows(t, real, rows, []recFault[boundImpl]{
+		{"join-on-the-active-state-alone", "a-bound-join", real.with(func(i *boundImpl) {
+			i.admit = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, now time.Time) (rolelease.RetryDecision, error) {
+				lookup.Lease.Lease.Undecided = nil
+				return rolelease.AdmitJoined(send, lookup, now)
+			}
+		})},
+		{"answer-a-pair-on-the-active-state-alone", "a-pair-lookup-of-the-group", real.with(func(i *boundImpl) {
+			i.pair = func(read rolelease.GroupRead) rolelease.PairLookupAnswer {
+				read.Lease.Lease.Undecided = nil
+				return boundPair(read)
+			}
+		})},
+	})
+}
+
+func boundPair(read rolelease.GroupRead) rolelease.PairLookupAnswer {
+	return rolelease.DecidePairLookup(rolelease.PairLookupRequest{Role: recRole, DedupeKey: importDedupe, EventID: 42, StreamID: s3LaneStream, CopySequence: 1}, read, nil)
 }

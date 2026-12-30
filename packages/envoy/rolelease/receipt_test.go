@@ -50,8 +50,8 @@ func s2DeadLetterSubject(project string) string {
 }
 
 type s2Impl struct {
-	receipt      func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
-	refusal      func(w *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
+	receipt      func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
+	refusal      func(w *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
 	scan         func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error)
 	expire       func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error)
 	noticeStep   func(slot *rolelease.PendingSlot, p rolelease.NoticeProgress) rolelease.NoticeStep
@@ -92,17 +92,17 @@ type s2Impl struct {
 func s2Real() s2Impl {
 	return s2Impl{
 		find: rolelease.FindRoleCopy,
-		receipt: func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			return rolelease.DecideReceipt(read, req, e, scan)
+		receipt: func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return receiptOn(read, req, e, scan)
 		},
-		refusal: func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			return rolelease.DecideRefusal(read, req, e, scan)
+		refusal: func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return refusalOn(read, req, e, scan)
 		},
 		scan: func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
 			return w.scanPage(ctx, scan)
 		},
-		expire: func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
-			return rolelease.DecideExpiry(read, c, record, scan, now)
+		expire: func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, scan rolelease.PrefixScan, now time.Time) (rolelease.ExpiryDecision, error) {
+			return expiryOn(read, c, record, w.copyRecords(), scan, now)
 		},
 		noticeStep:  rolelease.NextNoticeStep,
 		marker:      rolelease.GapMarker,
@@ -112,9 +112,9 @@ func s2Real() s2Impl {
 		clearNotice: rolelease.ClearPendingNotice,
 		nonce:       rolelease.ReplacePendingNonce,
 		settle: func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error) {
-			return rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read))
+			return rolelease.SettleSendRecord(key, read, lease, w.settledCopy(key, read), w.copyRecords())
 		},
-		inputClaim:  rolelease.DecideInputClaim,
+		inputClaim:  plainInputClaim,
 		ownerClear:  rolelease.DecideOwnerClear,
 		cancel:      rolelease.CancellationPermitted,
 		refusalStep: rolelease.NextRefusalStep,
@@ -128,7 +128,7 @@ func s2Real() s2Impl {
 			return rolelease.DecideRetention(read, project, copies, records, now)
 		},
 		deletes: rolelease.RetentionDeletes,
-		deliver: rolelease.DeliverCopy,
+		deliver: plainDelivery,
 		claim: func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
 			return rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), time.Now(), false)
 		},
@@ -154,7 +154,7 @@ func s2Real() s2Impl {
 			}
 			return err
 		},
-		owed:    rolelease.DecideOwed,
+		owed:    plainOwed,
 		loseOld: s2EndThenInstall,
 	}
 }
@@ -487,8 +487,8 @@ func (w *s2World) completeAccepting(ctx context.Context, pub string) error {
 	return w.complete(ctx, key, copy, "")
 }
 
-func (w *s2World) evidence(ctx context.Context, seq uint64) rolelease.CopyEvidence {
-	var e rolelease.CopyEvidence
+func (w *s2World) evidence(ctx context.Context, seq uint64) copyEvidence {
+	e := copyEvidence{Copies: w.copyRecords()}
 	if c, err := w.mailbox.Get(ctx, seq); err == nil {
 		e.Stored, e.Record = &c, w.recordOf(c)
 		return e
@@ -734,11 +734,29 @@ func (w *s2World) startOf(project string, slot rolelease.PendingSlot, read rolel
 }
 
 func (w *s2World) records(ctx context.Context) rolelease.Listing {
-	listing, err := w.leases.List(ctx, fmt.Sprintf("adm.%d.*", w.lease().Generation))
+	generation := w.lease().Generation
+	listing, err := w.leases.List(ctx, fmt.Sprintf("adm.%d.*", generation), fmt.Sprintf("copy.%d.%s.*", generation, recRole))
 	if err != nil {
 		panic(fmt.Sprintf("the world's records do not list: %v", err))
 	}
 	return listing
+}
+
+// copyRecords lists the records of the role's copies as the bucket holds them now.
+func (w *s2World) copyRecords() rolelease.CopyRecords {
+	info, err := rolelease.ParseKey(w.key)
+	if err != nil {
+		panic(err)
+	}
+	listing, err := w.leases.List(context.Background(), fmt.Sprintf("copy.%d.%s.*", info.Generation, info.Role))
+	if err != nil {
+		panic(fmt.Sprintf("the world's copy records do not list: %v", err))
+	}
+	records, err := rolelease.ReadCopyRecords(info.Generation, info.Role, listing)
+	if err != nil {
+		panic(fmt.Sprintf("the world's copy records do not read: %v", err))
+	}
+	return records
 }
 
 func (w *s2World) admissionKeyOf(pub string) (string, error) {
@@ -1257,11 +1275,11 @@ func TestOldHolderReceiptCannotMoveRoleLeasePosition(t *testing.T) {
 	}
 	pairOnlyOnce := s2Real().with(func(i *s2Impl) {
 		var first *rolelease.LeaseRead
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if first == nil {
 				first = &read
 			}
-			d, err := rolelease.DecideReceipt(*first, req, e, scan)
+			d, err := receiptOn(*first, req, e, scan)
 			if d.Write != nil {
 				d.Write = blindWrite(w, d.Write)
 			}
@@ -1316,13 +1334,13 @@ func TestRoleReceiptNeverMovesSessionPosition(t *testing.T) {
 		}},
 	}
 	shared := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if e.Stored != nil && !strings.HasPrefix(e.Stored.Subject, native.RoleMailboxPrefix) {
 				role := *e.Stored
 				role.Subject, role.PublicationID = s2Subject(req.Project), req.PublicationID
 				e.Stored = &role
 			}
-			return rolelease.DecideReceipt(read, req, e, scan)
+			return receiptOn(read, req, e, scan)
 		}
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{{"share role and session progress", "session-and-role-mail", shared}})
@@ -1363,8 +1381,8 @@ func TestReceiptMovesOnlyItsProjectPosition(t *testing.T) {
 		}},
 	}
 	allProjects := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			d, err := rolelease.DecideReceipt(read, req, e, scan)
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := receiptOn(read, req, e, scan)
 			if d.Write != nil {
 				d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 					for project, state := range l.Active.Projects {
@@ -1529,8 +1547,8 @@ func TestAReceiptAtOrBelowThePositionChangesNothing(t *testing.T) {
 		}},
 	}
 	refuseReplay := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			d, err := rolelease.DecideReceipt(read, req, e, scan)
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := receiptOn(read, req, e, scan)
 			if d.Outcome == rolelease.ReceiptSettled {
 				d = rolelease.ReceiptDecision{Outcome: rolelease.ReceiptOtherPair}
 			}
@@ -1538,8 +1556,8 @@ func TestAReceiptAtOrBelowThePositionChangesNothing(t *testing.T) {
 		}
 	})
 	acceptForeign := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			d, err := rolelease.DecideReceipt(read, req, e, scan)
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := receiptOn(read, req, e, scan)
 			if d.Outcome == rolelease.ReceiptOtherHolder || d.Outcome == rolelease.ReceiptOtherPair {
 				d = rolelease.ReceiptDecision{Outcome: rolelease.ReceiptSettled, Position: req.Sequence}
 			}
@@ -1547,11 +1565,11 @@ func TestAReceiptAtOrBelowThePositionChangesNothing(t *testing.T) {
 		}
 	})
 	refuseGone := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if e.Stored == nil {
 				return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptOtherHolder}, nil
 			}
-			return rolelease.DecideReceipt(read, req, e, scan)
+			return receiptOn(read, req, e, scan)
 		}
 	})
 	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
@@ -1853,21 +1871,21 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 	})
 	resetOnAnyWrite := s2Real().with(func(i *s2Impl) {
 		revisions := map[uint64]bool{}
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if len(revisions) > 0 && !revisions[read.Entry.Revision] {
 				scan = rolelease.PrefixScan{}
 			}
 			revisions[read.Entry.Revision] = true
-			return rolelease.DecideReceipt(read, req, e, scan)
+			return receiptOn(read, req, e, scan)
 		}
 	})
 	continuationCommit := s2Real().with(func(i *s2Impl) {
 		var first *rolelease.LeaseRead
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if first == nil || scan.Target == 0 {
 				first = &read
 			}
-			d, err := rolelease.DecideReceipt(*first, req, e, scan)
+			d, err := receiptOn(*first, req, e, scan)
 			if d.Write != nil {
 				d.Write = blindWrite(w, d.Write)
 			}
@@ -1875,21 +1893,21 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 		}
 	})
 	keepContinuation := s2Real().with(func(i *s2Impl) {
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil && scan.Target != 0 {
 				state := lease.Active.Projects[scan.Project]
 				scan.StreamID, scan.Handled, scan.Floor, scan.Retention, scan.Pending = state.StreamID, state.Handled, state.Floor, state.Retention, state.Pending
 			}
-			return rolelease.DecideReceipt(read, req, e, scan)
+			return receiptOn(read, req, e, scan)
 		}
 	})
 	underLease := func(change func(scan *rolelease.PrefixScan, lease rolelease.Lease)) s2Impl {
 		return s2Real().with(func(i *s2Impl) {
-			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 				if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil && scan.Target != 0 {
 					change(&scan, lease)
 				}
-				return rolelease.DecideReceipt(read, req, e, scan)
+				return receiptOn(read, req, e, scan)
 			}
 		})
 	}
@@ -1906,7 +1924,7 @@ func TestReceiptPrefixContinuationSurvivesOtherProjectWrites(t *testing.T) {
 					unanchored := *record
 					unanchored.Anchor, record = nil, &unanchored
 				}
-				return rolelease.DeliverCopy(lease, c, record)
+				return plainDelivery(lease, c, record)
 			}
 		})},
 		{"keep the scan across an import's commit", "import-committed-after-the-scan", underLease(func(scan *rolelease.PrefixScan, lease rolelease.Lease) {
@@ -2043,4 +2061,353 @@ func s2ScanFromBeforeAnImport(impl s2Impl) error {
 			s2Expect(late.Write == nil && late.Help == rolelease.HelpScan, "on a scan from before the import's commit the receipt answers %q for %q", late.Outcome, late.Help),
 			s2Expect(again.Blocker != nil && again.Blocker.Sequence == imported.seq, "after the commit the scan is %+v, want one that the imported copy at %d blocks", again, imported.seq))
 	})
+}
+
+var copyStates = []rolelease.CopyState{rolelease.CopyUnread, rolelease.CopyPending, rolelease.CopyTold}
+
+// storeUnreadable stores a copy on the project's subject whose body no build here reads.
+func (w *s2World) storeUnreadable(ctx context.Context, project string) (rolelease.MailboxCopy, error) {
+	w.n++
+	predecessor := w.lastOn(ctx, w.mailbox, s2Subject(project))
+	p := rolelease.NewPublish(rolelease.WriteSendCopy, s2Subject(project), fmt.Sprintf("role-copy:later-%d", w.n), native.Headers{
+		{Name: native.HeaderMailboxStreamID, Value: s3MailboxStream}, {Name: native.HeaderRolePredecessor, Value: fmt.Sprint(predecessor)},
+	}, []byte(`{"form":"of a later build"}`))
+	p.PublicationID, p.StopAt = fmt.Sprintf("pub-later-%d", w.n), time.Now().Add(time.Hour)
+	published, err := w.mailbox.Publish(ctx, p)
+	if err != nil {
+		return rolelease.MailboxCopy{}, err
+	}
+	return w.mailbox.Get(ctx, published.Sequence)
+}
+
+func unmarkedRead(read rolelease.LeaseRead) rolelease.LeaseRead {
+	return rewriteRead(read, func(l *rolelease.Lease) { l.Undecided = nil })
+}
+
+func setBound(w *copyWorld, handled, floor uint64) {
+	w.change(func(a *rolelease.Active) {
+		a.Projects[recProject] = rolelease.ProjectState{StreamID: s3MailboxStream, Handled: handled, Floor: floor}
+	})
+}
+
+func TestAReceiptPassesACopyWithItsOwnRecord(t *testing.T) {
+	type receiptOf func(w *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
+	type impl struct {
+		receipt receiptOf
+		scan    func(w *copyWorld, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error)
+	}
+	real := impl{
+		receipt: func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return receiptOn(read, req, e, scan)
+		},
+		scan: func(w *copyWorld, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+			return w.scanPage(ctx, scan)
+		},
+	}
+	use := func(i impl, w *copyWorld) *copyWorld {
+		w.s2World.impl.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return i.receipt(w, read, req, e, scan)
+		}
+		w.s2World.impl.scan = func(_ *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+			return i.scan(w, ctx, scan)
+		}
+		return w
+	}
+	rows := []recRow[impl]{
+		{"not-owed-in-every-state", func(i impl) error {
+			var errs []error
+			for _, state := range copyStates {
+				for _, below := range []bool{false, true} {
+					errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+						use(i, w)
+						sent, err := s2Sends(ctx, w.s2World, recProject, 3)
+						if err != nil {
+							return err
+						}
+						low, own, next := sent[0], sent[1], sent[2]
+						w.recorded(own.copy, state)
+						what := fmt.Sprintf("the receipt of a copy that says %s, above the bound", state)
+						if below {
+							setBound(w, 0, own.seq)
+							what = fmt.Sprintf("the receipt of a copy that says %s, below the bound", state)
+						}
+						before, last := w.state(recProject), w.leases.LastSequence()
+						d, err := w.receipt(ctx, w.req(own), false)
+						if err != nil {
+							return err
+						}
+						if d.Outcome == rolelease.ReceiptSettled && d.Position >= low.seq && !below {
+							return fmt.Errorf("%s answers success at %d: its holder reads the unhandled copy at %d as handled", what, d.Position, low.seq)
+						}
+						if err := errors.Join(s2Outcome(what, d, rolelease.ReceiptNotOwed), s2NoWrite(what, w.s2World, last),
+							s2Expect(w.state(recProject) == before && !d.Credit && d.Position == 0, "%s moves the project to %+v and names the position %d", what, w.state(recProject), d.Position)); err != nil {
+							return err
+						}
+						if !below {
+							if err := w.receive(ctx, low); err != nil {
+								return err
+							}
+						}
+						after, err := w.receipt(ctx, w.req(next), false)
+						return errors.Join(err, s2Outcome("the receipt of the next copy above it", after, rolelease.ReceiptCommitted))
+					}))
+				}
+			}
+			return errors.Join(errs...)
+		}},
+		{"a-told-copy-that-has-gone", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				use(i, w)
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				w.recorded(m.copy, rolelease.CopyTold)
+				setBound(w, 0, m.seq)
+				if err := w.mailbox.Delete(m.seq); err != nil {
+					return err
+				}
+				named, err := w.receipt(ctx, w.req(m), false)
+				if err != nil {
+					return err
+				}
+				index, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindIndex, Generation: s3Gen, Role: recRole, Project: recProject, Sequence: m.seq})
+				if err != nil {
+					return err
+				}
+				if err := w.forget(ctx, index); err != nil {
+					return err
+				}
+				alone, err := w.receipt(ctx, w.req(m), false)
+				return errors.Join(err, s2Outcome("the receipt of a gone copy that its send names", named, rolelease.ReceiptNotOwed), s2Outcome("the receipt of a gone copy that nothing else names", alone, rolelease.ReceiptNotOwed))
+			})
+		}},
+		{"an-undecided-role-asks-again", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				use(i, w)
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				w.closeAs("marked")
+				last := w.leases.LastSequence()
+				d, err := w.receipt(ctx, w.req(m), false)
+				return errors.Join(err, s2Outcome("the receipt under an undecided mark", d, rolelease.ReceiptRetry), s2NoWrite("the receipt under an undecided mark", w.s2World, last))
+			})
+		}},
+		{"the-scan-passes-every-state", func(i impl) error {
+			var errs []error
+			for _, state := range append([]rolelease.CopyState{""}, copyStates...) {
+				errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+					use(i, w)
+					bad, err := w.storeUnreadable(ctx, recProject)
+					if err != nil {
+						return err
+					}
+					next, err := w.send(ctx, recProject, "")
+					if err != nil {
+						return err
+					}
+					want := rolelease.ReceiptRetry
+					if state != "" {
+						w.recorded(bad, state)
+						want = rolelease.ReceiptCommitted
+					}
+					d, err := w.receipt(ctx, w.req(next), false)
+					return errors.Join(err, s2Outcome(fmt.Sprintf("the receipt above an unreadable copy with the record %q", state), d, want))
+				}))
+			}
+			return errors.Join(errs...)
+		}},
+		{"another-copys-record-passes-nothing", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				use(i, w)
+				bad, err := w.storeUnreadable(ctx, recProject)
+				if err != nil {
+					return err
+				}
+				next, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				bad.StoredAt = bad.StoredAt.Add(-time.Second)
+				w.recorded(bad, rolelease.CopyTold)
+				d, err := w.receipt(ctx, w.req(next), false)
+				return errors.Join(err, s2Outcome("the receipt above a copy whose record is another copy's", d, rolelease.ReceiptRetry))
+			})
+		}},
+		{"a-kept-scan-starts-again", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				use(i, w)
+				bad, err := w.storeUnreadable(ctx, recProject)
+				if err != nil {
+					return err
+				}
+				next, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				blocked, err := w.receipt(ctx, w.req(next), false)
+				if err != nil || blocked.Help != rolelease.HelpBlocker || blocked.Scan.Blocker == nil {
+					return fmt.Errorf("the receipt above an unreadable copy answers %q with the help %q, %v", blocked.Outcome, blocked.Help, err)
+				}
+				w.recorded(bad, rolelease.CopyUnread)
+				d, err := i.receipt(w, w.read(), w.req(next), w.evidence(ctx, next.seq), blocked.Scan)
+				return errors.Join(err, s2Expect(d.Outcome == rolelease.ReceiptRetry && d.Help == rolelease.HelpScan && d.Scan.Blocker == nil && d.Scan.Next <= bad.Sequence,
+					"the kept scan goes on as %q with the help %q and the scan %+v", d.Outcome, d.Help, d.Scan))
+			})
+		}},
+		{"records-that-do-not-do", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				early := w.copyRecords()
+				w.recorded(m.copy, rolelease.CopyPending)
+				w.put(w.lease())
+				e := w.evidence(ctx, m.seq)
+				e.Copies = early
+				older, olderErr := i.receipt(w, w.read(), w.req(m), e, rolelease.PrefixScan{})
+				e.Copies = rolelease.CopyRecords{}
+				unread, unreadErr := i.receipt(w, w.read(), w.req(m), e, rolelease.PrefixScan{})
+				return errors.Join(s2Expect(errors.Is(olderErr, rolelease.ErrIncompleteEvidence) && older.Write == nil, "over records from before the lease the receipt answers %q, %v", older.Outcome, olderErr),
+					s2Expect(errors.Is(unreadErr, rolelease.ErrIncompleteEvidence) && unread.Write == nil, "over records that nobody read the receipt answers %q, %v", unread.Outcome, unreadErr))
+			})
+		}},
+	}
+	with := func(change func(i *impl)) impl {
+		i := real
+		change(&i)
+		return i
+	}
+	own := func(e copyEvidence) bool {
+		if e.Stored == nil {
+			return false
+		}
+		held, err := e.Copies.Of(*e.Stored)
+		return err == nil && held != nil
+	}
+	recRunRows(t, real, rows, []recFault[impl]{
+		{"answer-success-at-the-receipts-sequence", "not-owed-in-every-state", with(func(i *impl) {
+			i.receipt = func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				if own(e) {
+					return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptSettled, Position: req.Sequence}, nil
+				}
+				return receiptOn(read, req, e, scan)
+			}
+		})},
+		{"ask-the-position-first", "not-owed-in-every-state", with(func(i *impl) {
+			i.receipt = func(w *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				if bound := w.state(req.Project).SettledThrough(); req.Sequence <= bound {
+					return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptSettled, Position: bound}, nil
+				}
+				return receiptOn(read, req, e, scan)
+			}
+		})},
+		{"read-a-gone-copy-by-the-floor", "a-told-copy-that-has-gone", with(func(i *impl) {
+			i.receipt = func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return plainReceipt(read, req, e, scan)
+			}
+		})},
+		{"commit-under-an-undecided-mark", "an-undecided-role-asks-again", with(func(i *impl) {
+			i.receipt = func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return receiptOn(unmarkedRead(read), req, e, scan)
+			}
+		})},
+		{"stop-the-scan-at-a-recorded-copy", "the-scan-passes-every-state", with(func(i *impl) {
+			i.scan = func(w *copyWorld, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+				lease, err := w.read().Record()
+				if err != nil {
+					return scan, err
+				}
+				return rolelease.ScanPrefix(ctx, leasetest.NewBucket(rolelease.LeaseBucket, nil), lease, w.mailbox, scan, s2Page)
+			}
+		})},
+		{"pass-a-copy-by-its-sequence-alone", "another-copys-record-passes-nothing", with(func(i *impl) {
+			i.scan = func(w *copyWorld, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
+				next, err := w.scanPage(ctx, scan)
+				if next.Blocker != nil && w.held(next.Blocker.Sequence) != nil {
+					next.Next, next.Blocker = next.Blocker.Sequence+1, nil
+				}
+				return next, err
+			}
+		})},
+		{"keep-a-scan-at-its-old-blocker", "a-kept-scan-starts-again", with(func(i *impl) {
+			i.receipt = func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				if scan.Blocker != nil {
+					return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptRetry, Help: rolelease.HelpBlocker, Blocker: scan.Blocker, Scan: scan}, nil
+				}
+				return receiptOn(read, req, e, scan)
+			}
+		})},
+		{"take-unread-records-for-none", "records-that-do-not-do", with(func(i *impl) {
+			i.receipt = func(_ *copyWorld, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return plainReceipt(read, req, e, scan)
+			}
+		})},
+	})
+}
+
+func TestADecisionAsksHowNewTheSendsRecordIs(t *testing.T) {
+	type recordRead func(read rolelease.LeaseRead) rolelease.LeaseRead
+	type decide func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) (*rolelease.Batch, error)
+	evidence := func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) rolelease.CopyEvidence {
+		return rolelease.CopyEvidence{Stored: &m.copy, Record: record, Copies: w.copyRecords()}
+	}
+	var rows []recRow[recordRead]
+	var faults []recFault[recordRead]
+	for name, decide := range map[string]decide{
+		"receipt": func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) (*rolelease.Batch, error) {
+			d, err := rolelease.DecideReceipt(w.read(), w.req(m), evidence(w, m, record), rolelease.PrefixScan{})
+			return d.Write, err
+		},
+		"refusal": func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) (*rolelease.Batch, error) {
+			d, err := rolelease.DecideRefusal(w.read(), rolelease.RefusalRequest{Receipt: w.req(m), Reason: s2RefusalKind}, evidence(w, m, record), rolelease.PrefixScan{})
+			return d.Write, err
+		},
+		"input-claim": func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) (*rolelease.Batch, error) {
+			d, err := rolelease.DecideInputClaim(w.read(), w.inputReq(m, "attempt-1"), &m.copy, record, w.copyRecords())
+			return d.Write, err
+		},
+		"expiry": func(w *copyWorld, m s2Msg, record rolelease.LeaseRead) (*rolelease.Batch, error) {
+			d, err := rolelease.DecideExpiry(w.read(), m.copy, record, w.copyRecords(), rolelease.PrefixScan{}, time.Now())
+			return d.Write, err
+		},
+	} {
+		rows = append(rows, recRow[recordRead]{name, func(as recordRead) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow)
+				old := copyKeyRead(w.leases, m.key)
+				if first, err := decide(w, m, as(old)); err != nil || first == nil {
+					return fmt.Errorf("on a record as new as the lease the decision writes %t, %v", first != nil, err)
+				}
+				// A recovery decides the copy, in the send's record and with a write of the lease.
+				if err := w.changeSend(m, func(s *rolelease.SendRecord) {
+					s.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
+				}); err != nil {
+					return err
+				}
+				w.put(w.lease())
+				late, lateErr := decide(w, m, as(old))
+				if late != nil {
+					return fmt.Errorf("on the record from before a recovery decided the copy the %s writes %v", name, late.Kinds)
+				}
+				absent, absentErr := decide(w, m, as(rolelease.LeaseRead{Key: m.key, Absent: true, UpTo: old.Entry.UpTo}))
+				again, err := decide(w, m, as(copyKeyRead(w.leases, m.key)))
+				return errors.Join(err, s2Expect(errors.Is(lateErr, rolelease.ErrReadBehind), "on the older record the %s answers %v", name, lateErr),
+					s2Expect(absent == nil && errors.Is(absentErr, rolelease.ErrReadBehind), "on an older absence the %s writes %t, %v", name, absent != nil, absentErr),
+					s2Expect(again == nil, "on the record read again the %s decides the copy a second time", name))
+			})
+		}})
+		faults = append(faults, recFault[recordRead]{"take-the-record-of-any-age", name, func(read rolelease.LeaseRead) rolelease.LeaseRead {
+			read.Entry.UpTo, read.UpTo = 1<<40, 1<<40
+			return read
+		}})
+	}
+	recRunRows(t, recordRead(func(read rolelease.LeaseRead) rolelease.LeaseRead { return read }), rows, faults)
 }

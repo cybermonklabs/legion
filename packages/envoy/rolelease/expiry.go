@@ -33,9 +33,9 @@ type ExpiryOutcome string
 // first; CompleteFirst a copy whose admission record is still accepting; Settled a copy already
 // decided; Owed a copy whose record holds an owed decision, which DecideOwed finishes; Scan a due
 // copy whose stored prefix is not scanned to its end, which ScanPrefix continues; Blocked a copy
-// behind an earlier undecided one, the scan's blocker, which is decided first. Unavailable is a
-// lease that answers nothing now, or a copy of another stream than the project's: both are read
-// again. Only Decided writes.
+// behind an earlier undecided one, the scan's blocker, which is decided first. Recorded is a copy with
+// a record of its own, which DecideCopyRead finishes. Unavailable is a lease that answers nothing now,
+// or a copy of another stream than the project's: both are read again. Only Decided writes.
 const (
 	ExpiryDecided       ExpiryOutcome = "decided"
 	ExpiryNotDue        ExpiryOutcome = "not_due"
@@ -45,6 +45,7 @@ const (
 	ExpiryOwed          ExpiryOutcome = "owed"
 	ExpiryScan          ExpiryOutcome = "scan"
 	ExpiryBlocked       ExpiryOutcome = "blocked"
+	ExpiryRecorded      ExpiryOutcome = "recorded"
 	ExpiryNoLease       ExpiryOutcome = "no_lease"
 	ExpiryUnavailable   ExpiryOutcome = "unavailable"
 )
@@ -78,17 +79,18 @@ func ReadStateOf(a *Active, project string, streamID string, seq uint64, record 
 }
 
 // DecideExpiry decides the expiry of c, the leader's first data copy of its project above the
-// project's settled bound, on a read of the role's lease, with record, the copy's admission
-// record. It requires the fixed deadline, an empty pending slot of the project and a record that
-// is not accepting and owes no decision; it waits for neither E, O nor quiescence. The
-// stored-prefix rule applies through scan as it does for a receipt, since the floor passes every
-// copy below c: scan starts zero, ScanPrefix continues it, and an earlier data copy blocks c. The
-// floor also passes an imported copy that no import committed, with no marker and no notice. One
+// project's settled bound, on a read of the role's lease, with record, the read of the copy's admission
+// key, no older than the lease (sendAsOf). It requires the fixed deadline, an empty pending slot of the
+// project and a record that is not accepting and owes no decision; it waits for neither E, O nor
+// quiescence. The stored-prefix rule applies through scan as it does for a receipt, since the floor
+// passes every copy below c: scan starts zero, ScanPrefix continues it, and an earlier data copy blocks
+// c. The floor also passes an imported copy that no import committed, with no marker and no notice. One
 // compare-and-set raises only the expiry floor to the copy and installs its pending notice: the
 // publication with its digest and id-hash, the reason expired, the read state frozen by
 // ReadStateOf, a random 128-bit nonce and the copy's stream identity. The handled position never
-// moves, and a concurrent receipt invalidates the revision.
-func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, scan PrefixScan, now time.Time) (ExpiryDecision, error) {
+// moves, and a concurrent receipt invalidates the revision. copies are the own records of the role's copies,
+// listed no earlier than the lease.
+func DecideExpiry(read LeaseRead, c MailboxCopy, record LeaseRead, copies CopyRecords, scan PrefixScan, now time.Time) (ExpiryDecision, error) {
 	r, gate, err := read.gate()
 	if err != nil {
 		return ExpiryDecision{}, err
@@ -104,7 +106,23 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, scan PrefixS
 	if !ok || !isRecordText(c.PublicationID) {
 		return ExpiryDecision{}, fmt.Errorf("%w: the copy at %d is no data copy of %s", ErrInvalidRequest, c.Sequence, current.Role)
 	}
-	digest, idHash, err := recordsCopy(record, current.Role, project, c)
+	if err := copies.since(current.Generation, current.Role, r.Revision); err != nil {
+		return ExpiryDecision{}, err
+	}
+	switch own, err := copies.Of(c); {
+	case err != nil:
+		return ExpiryDecision{}, err
+	case own != nil:
+		return ExpiryDecision{Outcome: ExpiryRecorded, Lease: &current, Scan: scan}, nil
+	}
+	send, err := record.sendAsOf(r.Revision)
+	switch {
+	case err != nil:
+		return ExpiryDecision{}, err
+	case send == nil:
+		return ExpiryDecision{}, fmt.Errorf("%w: the copy at %d has no admission record", ErrRecordState, c.Sequence)
+	}
+	digest, idHash, err := recordsCopy(*send, current.Role, project, c)
 	if err != nil {
 		return ExpiryDecision{}, err
 	}
@@ -115,8 +133,8 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, scan PrefixS
 		state = ProjectState{StreamID: c.StreamID}
 		kinds = append(kinds, WriteLeaseGrowth)
 	}
-	if !scan.appliesTo(current, project, state, c.Sequence) {
-		scan = newPrefixScan(current, project, state, c.Sequence)
+	if scan, err = scan.resume(current, project, state, c.Sequence, copies); err != nil {
+		return ExpiryDecision{}, err
 	}
 	end := func(outcome ExpiryOutcome) (ExpiryDecision, error) {
 		return ExpiryDecision{Outcome: outcome, Lease: &current, Scan: scan}, nil
@@ -128,11 +146,11 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, scan PrefixS
 		return end(ExpirySettled)
 	case state.Pending != nil:
 		return end(ExpirySlotBusy)
-	case record.owed(c.Sequence):
+	case send.owed(c.Sequence):
 		return end(ExpiryOwed)
-	case record.State == SendAccepting:
+	case send.State == SendAccepting:
 		return end(ExpiryCompleteFirst)
-	case now.Before(ExpiryDeadline(c, &record)):
+	case now.Before(ExpiryDeadline(c, send)):
 		return end(ExpiryNotDue)
 	case scan.Blocker != nil:
 		return end(ExpiryBlocked)
@@ -141,7 +159,7 @@ func DecideExpiry(read LeaseRead, c MailboxCopy, record SendRecord, scan PrefixS
 	}
 	notice := PendingNotice{
 		PublicationID: c.PublicationID, Digest: digest, IDHash: idHash, Sequence: c.Sequence, Reason: NoticeExpired,
-		ReadState: ReadStateOf(a, project, c.StreamID, c.Sequence, &record), Nonce: newNonce(), EvidenceStreamID: c.StreamID,
+		ReadState: ReadStateOf(a, project, c.StreamID, c.Sequence, send), Nonce: newNonce(), EvidenceStreamID: c.StreamID,
 	}
 	state.Floor = c.Sequence
 	state.Pending = &PendingSlot{Notice: &notice}
@@ -391,7 +409,7 @@ func NextNoticeStep(slot *PendingSlot, p NoticeProgress) NoticeStep {
 // the slot's decision the same batch gives it the new nonce, and the batch is conditioned on that
 // read either way. It writes nothing when the slot no longer holds nonce.
 func ReplacePendingNonce(read LeaseRead, project, nonce string, decided DecidedRecord) (*Batch, *PendingSlot, error) {
-	r, err := read.activeRecord()
+	r, err := read.markedRecord()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -486,7 +504,7 @@ func (r RoleRecord) decidedSend(project string, decided DecidedRecord) (*SendRec
 // send that nobody can be told of gets its decision and needs no notice; its batch is marked
 // UnknownSender.
 func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress, decided DecidedRecord) (*Batch, error) {
-	r, err := read.activeRecord()
+	r, err := read.markedRecord()
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +556,7 @@ func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecis
 		return nil, fmt.Errorf("%w: the record of %s is %s, with a wake pending %t", ErrRecordState, send.PublicationID, send.State, send.WakePending)
 	case !alone:
 		if send.State == SendStored {
-			if err := settle(send, r.with(next)); err != nil {
+			if err := settle(send, r.with(next), nil); err != nil {
 				return nil, err
 			}
 		}
@@ -577,8 +595,9 @@ func (p PendingSlot) publicationID() string {
 // marker that a recovery moved the record's coordinates to is told by its stable id and digest. A
 // record whose wake is pending, or whose copy is undecided, refuses with ErrRecordState and stays
 // stored, and so does a legacy action that no move converted: its copy lies outside the role
-// mailbox, so the project's positions say nothing about it (SettleAction).
-func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) (SendRecord, Batch, error) {
+// mailbox, so the project's positions say nothing about it (SettleAction). copies are the own records of the
+// role's copies: where one binds the send's copy, it alone says whether the copy is decided.
+func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy, copies CopyRecords) (SendRecord, Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
 		return SendRecord{}, Batch{}, err
@@ -589,14 +608,18 @@ func SettleSendRecord(key string, read Entry, lease Lease, stored *MailboxCopy) 
 	if c := record.Copy; c != nil && stored != nil && (stored.Sequence != c.Sequence || storedStreamID(*stored) != c.StreamID || stored.PublicationID != record.PublicationID) && !boundTo(record, *stored) {
 		return SendRecord{}, Batch{}, fmt.Errorf("%w: the copy at %d is another message than the record's", ErrRecordState, c.Sequence)
 	}
-	if err := settle(&record, lease); err != nil {
+	own, err := copies.ofSend(record, lease.Generation, read.Revision)
+	if err != nil {
+		return SendRecord{}, Batch{}, err
+	}
+	if err := settle(&record, lease, own); err != nil {
 		return SendRecord{}, Batch{}, err
 	}
 	batch, err := sendUpdate(key, read.Revision, record, WriteAdmissionTransition)
 	return record, batch, err
 }
 
-func settle(record *SendRecord, lease Lease) error {
+func settle(record *SendRecord, lease Lease, own *CopyRecord) error {
 	if lease.Active == nil || lease.Role != record.Role {
 		return fmt.Errorf("%w: the lease is not the record's role's Active lease", ErrInvalidRequest)
 	}
@@ -608,7 +631,7 @@ func settle(record *SendRecord, lease Lease) error {
 		return fmt.Errorf("%w: the copy of the unconverted %s lies outside the role mailbox", ErrRecordState, record.Action.Kind)
 	case record.WakePending:
 		return fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
-	case state.Pending.names(record.Copy.Sequence) || record.Copy.Sequence > state.SettledThrough() && !state.Retention.Covers(record.Copy.Sequence):
+	case state.Pending.names(record.Copy.Sequence) || !CopyDecided(state, record.Copy.Sequence, own):
 		return fmt.Errorf("%w: the copy at %d is not decided", ErrRecordState, record.Copy.Sequence)
 	}
 	record.State = SendSettled

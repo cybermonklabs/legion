@@ -185,8 +185,8 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
-		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-			d, err := rolelease.DecideReceipt(read, req, e, scan)
+		i.receipt = func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := receiptOn(read, req, e, scan)
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
@@ -204,8 +204,8 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			}
 		})},
 		{"class the refusal's install as settling", "full-lease-ordinary", s2Real().with(func(i *s2Impl) {
-			i.refusal = func(w *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
-				d, err := rolelease.DecideRefusal(read, req, e, scan)
+			i.refusal = func(w *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e copyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				d, err := refusalOn(read, req, e, scan)
 				if d.Write != nil {
 					settling := *d.Write
 					settling.Class = rolelease.Settling
@@ -221,7 +221,7 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 				if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil {
 					before = lease.Active.Projects[req.Binding.Project]
 				}
-				d, err := rolelease.DecideInputClaim(read, req, stored, record)
+				d, err := plainInputClaim(read, req, stored, record)
 				if d.Write != nil {
 					d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 						state := l.Active.Projects[req.Binding.Project]
@@ -257,7 +257,7 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 						return rolelease.InputClaimDecision{Outcome: rolelease.InputConflict}, nil
 					}
 				}
-				return rolelease.DecideInputClaim(read, req, stored, record)
+				return plainInputClaim(read, req, stored, record)
 			}
 		})},
 		{"input-clear-without-quiescence-b", "cancellation-and-read-ahead", s2Real().with(func(i *s2Impl) {
@@ -743,5 +743,67 @@ func s2LocalStop(impl s2Impl) error {
 			s2Input("the successor's claim of the unread original under its own id", b, err, rolelease.InputAuthorized),
 			s2Expect(b.Owner != nil && b.Owner.AttemptID == "attempt-b", "the successor's owner is %+v", b.Owner),
 		)
+	})
+}
+
+func TestAnInputClaimGetsNoCopyWithItsOwnRecord(t *testing.T) {
+	type impl func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord, copies rolelease.CopyRecords) (rolelease.InputClaimDecision, error)
+	rows := []recRow[impl]{
+		{"in-every-state", func(i impl) error {
+			var errs []error
+			for state, want := range map[rolelease.CopyState]rolelease.InputOutcome{rolelease.CopyUnread: rolelease.InputUnresolved, rolelease.CopyPending: rolelease.InputExpired, rolelease.CopyTold: rolelease.InputExpired} {
+				for _, handled := range []bool{false, true} {
+					errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+						m, err := w.send(ctx, recProject, "")
+						if err != nil {
+							return err
+						}
+						w.recorded(m.copy, state)
+						if handled {
+							setBound(w, m.seq, 0)
+						}
+						d, err := i(w.read(), w.inputReq(m, "attempt-1"), &m.copy, w.recordOf(m.copy), w.copyRecords())
+						gone, goneErr := i(w.read(), w.inputReq(m, "attempt-1"), nil, nil, w.copyRecords())
+						return errors.Join(err, goneErr, s2Expect(d.Outcome == want && d.Write == nil && d.Owner == nil, "the claim of a copy that says %s, handled %t, answers %q and writes %t; want %q", state, handled, d.Outcome, d.Write != nil, want),
+							s2Expect(gone.Outcome == want && gone.Write == nil, "the claim of a gone copy that says %s, handled %t, answers %q; want %q", state, handled, gone.Outcome, want))
+					}))
+				}
+			}
+			return errors.Join(errs...)
+		}},
+		{"an-undecided-role", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				w.closeAs("marked")
+				d, err := i(w.read(), w.inputReq(m, "attempt-1"), &m.copy, w.recordOf(m.copy), w.copyRecords())
+				return errors.Join(err, s2Expect(d.Outcome == rolelease.InputUnavailable && d.Write == nil, "the claim under an undecided mark answers %q and writes %t", d.Outcome, d.Write != nil))
+			})
+		}},
+		{"records-from-before-the-lease", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				early := w.copyRecords()
+				w.recorded(m.copy, rolelease.CopyPending)
+				w.put(w.lease())
+				d, err := i(w.read(), w.inputReq(m, "attempt-1"), &m.copy, w.recordOf(m.copy), early)
+				return s2Expect(errors.Is(err, rolelease.ErrIncompleteEvidence) && d.Write == nil, "over older records the claim answers %q, %v", d.Outcome, err)
+			})
+		}},
+	}
+	plain := func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord, _ rolelease.CopyRecords) (rolelease.InputClaimDecision, error) {
+		return plainInputClaim(read, req, stored, record)
+	}
+	recRunRows(t, impl(inputClaimOn), rows, []recFault[impl]{
+		{"claim-by-the-positions-alone", "in-every-state", plain},
+		{"claim-under-an-undecided-mark", "an-undecided-role", func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord, copies rolelease.CopyRecords) (rolelease.InputClaimDecision, error) {
+			return inputClaimOn(unmarkedRead(read), req, stored, record, copies)
+		}},
+		{"take-older-records", "records-from-before-the-lease", plain},
 	})
 }

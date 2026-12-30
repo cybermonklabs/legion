@@ -809,7 +809,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					state := lease.Active.Projects[recProject]
 					state.Handled, state.Floor = record.Copy.Sequence, record.Copy.Sequence
 					lease.Active.Projects[recProject] = state
-					settled, batch, err := rolelease.SettleSendRecord(s3Key(n), read, lease, nil)
+					settled, batch, err := plainSettle(s3Key(n), read, lease, nil)
 					if err != nil {
 						return err
 					}
@@ -1006,7 +1006,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					state := lease.Active.Projects[recProject]
 					state.Handled, state.Floor = kept.Copy.Sequence, kept.Copy.Sequence
 					lease.Active.Projects[recProject] = state
-					if _, _, err := rolelease.SettleSendRecord(key, read, lease, nil); !errors.Is(err, rolelease.ErrRecordState) {
+					if _, _, err := plainSettle(key, read, lease, nil); !errors.Is(err, rolelease.ErrRecordState) {
 						return fmt.Errorf("settlement with a pending wake answered %v, want ErrRecordState", err)
 					}
 					if err := w.wake(ctx, key, true); err != nil {
@@ -1020,7 +1020,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					_, batch, err := rolelease.SettleSendRecord(key, read, lease, nil)
+					_, batch, err := plainSettle(key, read, lease, nil)
 					if err != nil {
 						return err
 					}
@@ -1135,7 +1135,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 		})},
 		{"purge-before-replay-expiry", "purge-after-the-answer-window", s3With(real, func(i *s3Impl) {
 			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
-				return rolelease.PurgeSendRecord(key, read, index, group, lease, now.Add(rolelease.AnswerWindow))
+				return plainPurge(key, read, index, group, lease, now.Add(rolelease.AnswerWindow))
 			}
 		})},
 		{"purge-from-creation-not-answer", "delayed-stored-answer", s3With(real, func(i *s3Impl) {
@@ -1151,7 +1151,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
+				return plainPurge(key, read, index, group, lease, now)
 			}
 		})},
 		{"purge-a-never-answered-terminal-record", "delayed-stored-answer", s3With(real, func(i *s3Impl) {
@@ -1167,7 +1167,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
+				return plainPurge(key, read, index, group, lease, now)
 			}
 		})},
 		{"commit-an-unfenced-first-answer", "concurrent-first-answer-and-post-commit-pause", s3With(real, func(i *s3Impl) {
@@ -1220,7 +1220,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 						return rolelease.Batch{}, err
 					}
 				}
-				return rolelease.PurgeSendRecord(key, read, index, group, lease, now)
+				return plainPurge(key, read, index, group, lease, now)
 			}
 		})},
 		{"recompute-the-copy-digest-over-the-retrys-origin", "lost-ack", s3With(real, func(i *s3Impl) {
@@ -1533,5 +1533,149 @@ func rcTakeNoticeByItsTime() rcImpl {
 			}
 			return rolelease.AnswerSendRetry(key, read, retry, now)
 		}
+	})
+}
+
+func TestAnUndecidedRoleAnswersEachSendUnavailable(t *testing.T) {
+	type impl struct {
+		send    func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error)
+		refusal func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, route *rolelease.LegacyRoute, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error)
+		retry   func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error)
+		owner   func(ctx context.Context, bucket rolelease.Bucket, lease rolelease.RoleRecord, key string, read rolelease.Entry) (rolelease.OwnerRead, error)
+	}
+	real := impl{send: rolelease.AdmitSend, refusal: rolelease.AdmitRefusal, retry: rolelease.AnswerSendRetry, owner: rolelease.ReadOwner}
+	with := func(change func(i *impl)) impl {
+		i := real
+		change(&i)
+		return i
+	}
+	refused := rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped}
+	forms := func(run func(ctx context.Context, w *copyWorld, m s2Msg, lease rolelease.RoleRecord, form string) error) error {
+		var errs []error
+		for _, form := range []string{"marked", "bare"} {
+			errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				w.closeAs(form)
+				lease, err := w.read().Record()
+				if err != nil {
+					return err
+				}
+				return run(ctx, w, m, lease, form)
+			}))
+		}
+		return errors.Join(errs...)
+	}
+	rows := []recRow[impl]{
+		{"a-new-send", func(i impl) error {
+			return forms(func(_ context.Context, _ *copyWorld, _ s2Msg, lease rolelease.RoleRecord, form string) error {
+				lookup := rolelease.SendLookup{Step: rolelease.LookupNew, Key: s3Key(9), Lease: lease}
+				_, batch, err := i.send(s3Send("pub-9"), lookup, s3Selected())
+				return s2Expect(errors.Is(err, rolelease.ErrUndecided) && len(batch.Ops) == 0, "%s: a new send writes %d keys, %v", form, len(batch.Ops), err)
+			})
+		}},
+		{"a-new-refusal", func(i impl) error {
+			return forms(func(_ context.Context, w *copyWorld, _ s2Msg, lease rolelease.RoleRecord, form string) error {
+				lookup := rolelease.SendLookup{Step: rolelease.LookupNew, Key: s3Key(9), Lease: lease}
+				route := rolelease.LegacyRoute{Lease: w.read()}
+				_, batch, err := i.refusal(s3Send("pub-9"), lookup, nil, refused)
+				_, routed, routedErr := i.refusal(s3Send("pub-9"), lookup, &route, refused)
+				return errors.Join(s2Expect(errors.Is(err, rolelease.ErrUndecided) && len(batch.Ops) == 0, "%s: a new refusal writes %d keys, %v", form, len(batch.Ops), err),
+					s2Expect(errors.Is(routedErr, rolelease.ErrUndecided) && len(routed.Ops) == 0, "%s: a new refusal by the old route writes %d keys, %v", form, len(routed.Ops), routedErr))
+			})
+		}},
+		{"a-retry-of-an-answered-send", func(i impl) error {
+			return forms(func(_ context.Context, w *copyWorld, m s2Msg, lease rolelease.RoleRecord, form string) error {
+				unasked, err := i.retry(m.key, w.entry(m.key), rolelease.SendRetry{Projects: []string{recProject}, Lease: lease}, time.Now())
+				if err != nil {
+					return err
+				}
+				if err := w.changeSend(m, func(s *rolelease.SendRecord) { s.AnsweredAt = time.Now().UTC() }); err != nil {
+					return err
+				}
+				hidden, hiddenErr := i.retry(m.key, w.entry(m.key), rolelease.SendRetry{Lease: lease}, time.Now())
+				answered, err := i.retry(m.key, w.entry(m.key), rolelease.SendRetry{Projects: []string{recProject}, Lease: lease}, time.Now())
+				errs := []error{err, hiddenErr}
+				for what, d := range map[string]rolelease.RetryDecision{"a send with no first answer": unasked, "an answered send": answered, "a send of a project that its caller lost": hidden} {
+					errs = append(errs, s2Expect(d.Step == rolelease.RetryAnswer && d.Write == nil && d.Copy == nil && d.Answer.Outcome == rolelease.OutcomeUnavailable && d.Answer.RetryAfterMS == rolelease.PendingRetryAfterMS,
+						"%s: the retry of %s takes the step %q with the answer %+v and writes %t", form, what, d.Step, d.Answer, d.Write != nil))
+				}
+				return errors.Join(errs...)
+			})
+		}},
+		{"the-owner-of-an-answer", func(i impl) error {
+			return forms(func(ctx context.Context, w *copyWorld, m s2Msg, lease rolelease.RoleRecord, form string) error {
+				owner, err := i.owner(ctx, w.leases, lease, m.key, w.entry(m.key))
+				group, groupErr := rolelease.ReadGroupOwner(ctx, w.leases, lease, rolelease.ImportGroup{Outcome: rolelease.ImportOutcome{Final: rolelease.ImportLost}})
+				return errors.Join(s2Expect(errors.Is(err, rolelease.ErrUndecided) && owner.Send == nil, "%s: the read gives the owner %+v, %v", form, owner.Send, err),
+					s2Expect(errors.Is(groupErr, rolelease.ErrUndecided) && group.Group == nil, "%s: the read gives the group %+v, %v", form, group.Group, groupErr))
+			})
+		}},
+	}
+	unmarked := func(lease rolelease.RoleRecord) rolelease.RoleRecord {
+		lease.Lease.Undecided = nil
+		return lease
+	}
+	recRunRows(t, real, rows, []recFault[impl]{
+		{"admit-on-the-active-state-alone", "a-new-send", with(func(i *impl) {
+			i.send = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				lookup.Lease = unmarked(lookup.Lease)
+				return rolelease.AdmitSend(send, lookup, answer)
+			}
+		})},
+		{"record-a-refusal-on-the-active-state-alone", "a-new-refusal", with(func(i *impl) {
+			i.refusal = func(send rolelease.CanonicalSend, lookup rolelease.SendLookup, route *rolelease.LegacyRoute, answer rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
+				lookup.Lease = unmarked(lookup.Lease)
+				return rolelease.AdmitRefusal(send, lookup, route, answer)
+			}
+		})},
+		{"answer-a-retry-from-its-record", "a-retry-of-an-answered-send", with(func(i *impl) {
+			i.retry = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+				retry.Lease = unmarked(retry.Lease)
+				return rolelease.AnswerSendRetry(key, read, retry, now)
+			}
+		})},
+		{"read-the-owner-on-the-active-state-alone", "the-owner-of-an-answer", with(func(i *impl) {
+			i.owner = func(ctx context.Context, bucket rolelease.Bucket, lease rolelease.RoleRecord, key string, read rolelease.Entry) (rolelease.OwnerRead, error) {
+				return rolelease.ReadOwner(ctx, bucket, unmarked(lease), key, read)
+			}
+		})},
+	})
+}
+
+func TestAPurgeKeepsTheSendOfACopyThatStillOwes(t *testing.T) {
+	type purge func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, copies rolelease.CopyRecords, now time.Time) (rolelease.Batch, error)
+	rows := []recRow[purge]{{"by-the-copys-record", func(purge purge) error {
+		var errs []error
+		for state, purges := range map[rolelease.CopyState]bool{"": true, rolelease.CopyUnread: false, rolelease.CopyPending: false, rolelease.CopyTold: true} {
+			errs = append(errs, copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				if err := w.changeSend(m, func(s *rolelease.SendRecord) {
+					s.State, s.AnsweredAt = rolelease.SendSettled, time.Now().UTC()
+				}); err != nil {
+					return err
+				}
+				if state != "" {
+					w.recorded(m.copy, state)
+				}
+				synctest.Sleep(rolelease.AnswerWindow)
+				batch, err := purge(m.key, w.entry(m.key), nil, nil, w.read(), w.copyRecords(), time.Now())
+				if purges {
+					return errors.Join(err, s2Expect(len(batch.Ops) > 0, "the send of a copy that says %q stays", state))
+				}
+				return s2Expect(errors.Is(err, rolelease.ErrRecordState) && len(batch.Ops) == 0, "the send of a copy that says %q is purged with %d keys, %v", state, len(batch.Ops), err)
+			}))
+		}
+		return errors.Join(errs...)
+	}}}
+	recRunRows(t, purge(rolelease.PurgeSendRecord), rows, []recFault[purge]{
+		{"purge-without-the-copy-records", "by-the-copys-record", func(key string, read rolelease.Entry, index *rolelease.Entry, group *rolelease.KeyRead, lease rolelease.LeaseRead, _ rolelease.CopyRecords, now time.Time) (rolelease.Batch, error) {
+			return plainPurge(key, read, index, group, lease, now)
+		}},
 	})
 }

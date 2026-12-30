@@ -9,13 +9,15 @@ type OwedStep string
 // pending slot holds a decision, this one or another, which the ordinary drain of the slot
 // finishes first. Scan continues the read of the project's earlier copies. Wait is a decision
 // behind an earlier copy that is undecided: it takes no slot and no position until that copy is
-// decided. Install writes the decision into the free slot.
+// decided. Install writes the decision into the free slot. Record is a decision about a copy with a record of
+// its own, which finishes through that record and never through the slot (DecideCopyRead).
 const (
 	OwedNone    OwedStep = "none"
 	OwedDrain   OwedStep = "drain"
 	OwedScan    OwedStep = "scan"
 	OwedWait    OwedStep = "wait"
 	OwedInstall OwedStep = "install"
+	OwedRecord  OwedStep = "record"
 )
 
 // OwedDecision is the next step of an owed decision: the scan to continue, the earlier copy that
@@ -40,8 +42,8 @@ type OwedDecision struct {
 // revisions read, so a pass that read the record before another one finished, purged or replaced the
 // decision installs nothing. A loss names no sequence and waits for no copy. streamID is the
 // identity of the current mailbox history. scan starts zero and continues with ScanPrefix, as a
-// receipt's does.
-func DecideOwed(read LeaseRead, key string, entry Entry, scan PrefixScan, streamID string) (OwedDecision, error) {
+// receipt's does. copies are the own records of the role's copies, listed no earlier than the lease.
+func DecideOwed(read LeaseRead, key string, entry Entry, copies CopyRecords, scan PrefixScan, streamID string) (OwedDecision, error) {
 	record, err := readSend(key, entry)
 	if err != nil {
 		return OwedDecision{}, err
@@ -64,19 +66,26 @@ func DecideOwed(read LeaseRead, key string, entry Entry, scan PrefixScan, stream
 	if record.Role != r.Lease.Role {
 		return OwedDecision{}, fmt.Errorf("%w: the record of %q is of role %q, not %q", ErrInvalidRequest, record.PublicationID, record.Role, r.Lease.Role)
 	}
+	own, err := copies.ofSend(record, r.Lease.Generation, r.Revision)
+	if err != nil {
+		return OwedDecision{}, err
+	}
 	state, held := r.Lease.Active.Projects[record.Project]
-	if state.Pending != nil {
+	switch {
+	case state.Pending != nil:
 		return OwedDecision{Step: OwedDrain}, nil
+	case own != nil:
+		return OwedDecision{Step: OwedRecord}, nil
 	}
 	kinds := []WriteKind{WritePendingSlot}
 	if !held {
 		state = ProjectState{StreamID: streamID}
 		kinds = append(kinds, WriteLeaseGrowth)
 	}
-	undecided := record.Copy != nil && !CopyDecided(state, record.Copy.Sequence)
+	undecided := record.Copy != nil && !CopyDecided(state, record.Copy.Sequence, nil)
 	if undecided {
-		if !scan.appliesTo(r.Lease, record.Project, state, record.Copy.Sequence) {
-			scan = newPrefixScan(r.Lease, record.Project, state, record.Copy.Sequence)
+		if scan, err = scan.resume(r.Lease, record.Project, state, record.Copy.Sequence, copies); err != nil {
+			return OwedDecision{}, err
 		}
 		switch {
 		case scan.Blocker != nil:

@@ -22,7 +22,7 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 	real := positionImpl{
 		clamp: rolelease.ClampPositions,
 		deliver: func(w *s2World, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
-			return rolelease.DeliverCopy(w.lease(), c, w.recordOf(c))
+			return plainDelivery(w.lease(), c, w.recordOf(c))
 		},
 	}
 	rows := []recRow[positionImpl]{
@@ -97,7 +97,7 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 	}
 	storedTime := real
 	storedTime.deliver = func(w *s2World, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
-		d, err := rolelease.DeliverCopy(w.lease(), c, w.recordOf(c))
+		d, err := plainDelivery(w.lease(), c, w.recordOf(c))
 		if handled, herr := w.mailbox.Get(context.Background(), w.state(recProject).Handled); herr == nil && !c.StoredAt.After(handled.StoredAt) {
 			d.Data = false
 		}
@@ -108,5 +108,110 @@ func TestPositionMoveKeepsUnreadMailWhenStoredTimesFall(t *testing.T) {
 	recRunRows(t, real, rows, []recFault[positionImpl]{
 		{"use stored time as progress", "clamp-to-tail", storedTime},
 		{"retain an out-of-tail position or floor", "clamp-to-tail", keepOutOfTail},
+	})
+}
+
+func TestACopyWithItsOwnRecordIsNoMail(t *testing.T) {
+	type impl struct {
+		deliver func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord, copies rolelease.CopyRecords) (rolelease.CopyDelivery, error)
+		decided func(state rolelease.ProjectState, seq uint64, own *rolelease.CopyRecord) bool
+	}
+	real := impl{deliver: rolelease.DeliverCopy, decided: rolelease.CopyDecided}
+	nothing := func(what string, d rolelease.CopyDelivery, err error) error {
+		return s2Expect(err == nil && !d.Data && d.Gap == nil, "%s is delivered as %+v, %v", what, d, err)
+	}
+	rows := []recRow[impl]{
+		{"whatever-its-record-says", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				sent, err := s2Sends(ctx, w.s2World, recProject, 2)
+				if err != nil {
+					return err
+				}
+				var errs []error
+				for _, state := range copyStates {
+					w.recorded(sent[0].copy, state)
+					d, err := i.deliver(w.lease(), sent[0].copy, w.recordOf(sent[0].copy), w.copyRecords())
+					errs = append(errs, nothing(fmt.Sprintf("a copy whose record says %s", state), d, err))
+				}
+				other, err := i.deliver(w.lease(), sent[1].copy, w.recordOf(sent[1].copy), w.copyRecords())
+				return errors.Join(append(errs, err, s2Expect(other.Data, "the copy beside it is delivered as %+v", other))...)
+			})
+		}},
+		{"no-copy-of-an-undecided-role", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				record := w.recordOf(m.copy)
+				w.closeAs("marked")
+				marked, markedErr := i.deliver(w.lease(), m.copy, record, w.copyRecords())
+				w.closeAs("bare")
+				bare, bareErr := i.deliver(w.lease(), m.copy, record, w.copyRecords())
+				return errors.Join(nothing("a copy under a marked lease", marked, markedErr), nothing("a copy under a bare mark", bare, bareErr))
+			})
+		}},
+		{"a-copy-that-this-build-cannot-read", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				bad, err := w.storeUnreadable(ctx, recProject)
+				if err != nil {
+					return err
+				}
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				w.garbled[m.seq] = true
+				alone, aloneErr := i.deliver(w.lease(), bad, nil, w.copyRecords())
+				named, namedErr := i.deliver(w.lease(), w.copyAt(ctx, m.seq), w.recordOf(m.copy), w.copyRecords())
+				return errors.Join(nothing("an unreadable copy with no record at all", alone, aloneErr), nothing("an unreadable copy that its send names", named, namedErr))
+			})
+		}},
+		{"records-that-do-not-do", func(i impl) error {
+			return copyRun(func(ctx context.Context, w *copyWorld) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				other := w.copyRecords()
+				other.Generation++
+				unread, unreadErr := i.deliver(w.lease(), m.copy, w.recordOf(m.copy), rolelease.CopyRecords{})
+				later, laterErr := i.deliver(w.lease(), m.copy, w.recordOf(m.copy), other)
+				return errors.Join(s2Expect(errors.Is(unreadErr, rolelease.ErrInvalidRequest) || errors.Is(unreadErr, rolelease.ErrIncompleteEvidence) && !unread.Data, "over records that nobody read the copy is delivered as %+v, %v", unread, unreadErr),
+					s2Expect(errors.Is(laterErr, rolelease.ErrInvalidRequest) && !later.Data, "over records of another generation the copy is delivered as %+v, %v", later, laterErr))
+			})
+		}},
+		{"only-told-is-decided", func(i impl) error {
+			passed := rolelease.ProjectState{StreamID: s3MailboxStream, Handled: 9, Floor: 12}
+			var errs []error
+			for state, want := range map[rolelease.CopyState]bool{rolelease.CopyUnread: false, rolelease.CopyPending: false, rolelease.CopyTold: true} {
+				own := rolelease.CopyRecord{State: state}
+				for _, project := range []rolelease.ProjectState{passed, {StreamID: s3MailboxStream}} {
+					errs = append(errs, s2Expect(i.decided(project, 7, &own) == want, "a copy at 7 whose record says %s is decided %t under the bound %d, want %t", state, !want, project.SettledThrough(), want))
+				}
+			}
+			return errors.Join(append(errs, s2Expect(i.decided(passed, 7, nil) && !i.decided(passed, 13, nil), "a copy without a record is not decided by the project's bound"))...)
+		}},
+	}
+	recRunRows(t, real, rows, []recFault[impl]{
+		{"deliver-a-copy-by-the-positions-alone", "whatever-its-record-says", impl{decided: real.decided, deliver: func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord, _ rolelease.CopyRecords) (rolelease.CopyDelivery, error) {
+			return plainDelivery(lease, c, record)
+		}}},
+		{"deliver-under-an-undecided-mark", "no-copy-of-an-undecided-role", impl{decided: real.decided, deliver: func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord, copies rolelease.CopyRecords) (rolelease.CopyDelivery, error) {
+			lease.Undecided = nil
+			return rolelease.DeliverCopy(lease, c, record, copies)
+		}}},
+		{"take-an-unreadable-copy-for-data", "a-copy-that-this-build-cannot-read", impl{decided: real.decided, deliver: func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord, copies rolelease.CopyRecords) (rolelease.CopyDelivery, error) {
+			if _, _, err := rolelease.DecodeStoredRoleCopy(c.Body); err != nil {
+				return rolelease.CopyDelivery{Data: true}, nil
+			}
+			return rolelease.DeliverCopy(lease, c, record, copies)
+		}}},
+		{"take-unread-records-for-none", "records-that-do-not-do", impl{decided: real.decided, deliver: func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord, _ rolelease.CopyRecords) (rolelease.CopyDelivery, error) {
+			return plainDelivery(lease, c, record)
+		}}},
+		{"decide-a-recorded-copy-by-its-position", "only-told-is-decided", impl{deliver: real.deliver, decided: func(state rolelease.ProjectState, seq uint64, _ *rolelease.CopyRecord) bool {
+			return rolelease.CopyDecided(state, seq, nil)
+		}}},
 	})
 }

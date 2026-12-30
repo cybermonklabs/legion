@@ -66,7 +66,8 @@ type RetryDecision struct {
 // and unavailable where that holds no evidence. The first authorized outcome decision returns
 // RetryPersistAnswer with no outcome; its conditional write must commit before the caller reads and
 // decides again. That commit issues the logical answer even if the physical reply waits or is lost.
-// Later attempts reuse the winning anchor. A CONTROL record refuses the SEND.
+// Later attempts reuse the winning anchor. While an undecided mark closes the role every retry answers
+// unavailable and writes nothing, also one of a send that had its answer. A CONTROL record refuses the SEND.
 func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (RetryDecision, error) {
 	record, err := readAdmission(key, read)
 	if err != nil {
@@ -80,7 +81,7 @@ func AnswerSendRetry(key string, read Entry, retry SendRetry, now time.Time) (Re
 		a, err := DecideRoleSendAnswer(s)
 		return RetryDecision{Step: RetryAnswer, Answer: a}, err
 	}
-	if !ImportRecordEffective(retry.Lease, send) {
+	if retry.Lease.Lease.Undecided != nil || !ImportRecordEffective(retry.Lease, send) {
 		return answer(SendSituation{Condition: ConditionPending})
 	}
 	forbidden := send.State == SendRefused && send.Answer.Reason == ReasonForbiddenCaller

@@ -443,3 +443,24 @@ func TestMarkerCheckpointPassStartsFromValidatedHistory(t *testing.T) {
 	}
 	recRunRows(t, real, rows, faults)
 }
+
+func TestTheSweepWatermarkWaitsForAnUndecidedRole(t *testing.T) {
+	type raise func(read rolelease.LeaseRead, through rolelease.StreamPosition) (*rolelease.Batch, error)
+	through := rolelease.StreamPosition{StreamID: s3MailboxStream, Sequence: 5}
+	rows := []recRow[raise]{{"marked-then-open", func(raise raise) error {
+		return copyRun(func(_ context.Context, w *copyWorld) error {
+			open := w.lease()
+			w.closeAs("marked")
+			held, refused := raise(w.read(), through)
+			w.put(open)
+			batch, err := raise(w.read(), through)
+			return errors.Join(err, s2Expect(held == nil && errors.Is(refused, rolelease.ErrUndecided), "under an undecided mark the watermark rises with %+v, %v", held, refused),
+				s2Expect(batch != nil, "once the role is open the watermark stays"))
+		})
+	}}}
+	recRunRows(t, raise(rolelease.RaiseSweepWatermark), rows, []recFault[raise]{
+		{"raise-under-an-undecided-mark", "marked-then-open", func(read rolelease.LeaseRead, through rolelease.StreamPosition) (*rolelease.Batch, error) {
+			return rolelease.RaiseSweepWatermark(unmarkedRead(read), through)
+		}},
+	})
+}

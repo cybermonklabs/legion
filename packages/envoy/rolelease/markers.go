@@ -202,7 +202,8 @@ func AdvanceMarkerCheckpoint(key string, read KeyRead, next MarkerCollectionChec
 // compare-and-set on the Active lease read. It writes nothing where the watermark of through's
 // stream identity is already at or above through, and restarts a watermark of another stream
 // identity at through. The raise is outside the registry of write kinds: a refused one leaves the
-// earlier watermark, and the next pass raises it again from what it reads.
+// earlier watermark, and the next pass raises it again from what it reads. An undecided mark refuses it with
+// ErrUndecided: no copy of the role may leave under the mark.
 func RaiseSweepWatermark(read LeaseRead, through StreamPosition) (*Batch, error) {
 	r, err := read.Record()
 	if err != nil {
@@ -210,6 +211,8 @@ func RaiseSweepWatermark(read LeaseRead, through StreamPosition) (*Batch, error)
 	}
 	a := r.Authority()
 	switch {
+	case r.Lease.Undecided != nil:
+		return nil, fmt.Errorf("%w: %s", ErrUndecided, read.Key)
 	case a == nil:
 		return nil, fmt.Errorf("rolelease: %s holds no Active lease whose sweep watermark could rise", read.Key)
 	case a.SweepWatermarkFor(through.StreamID) >= through.Sequence:
