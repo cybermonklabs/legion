@@ -199,7 +199,6 @@ func startJoins(drained <-chan struct{}, steps []shutdownStep) *shutdownJoins {
 		for _, step := range steps {
 			joins.run(step)
 		}
-		<-drained
 	}()
 	return joins
 }
@@ -210,11 +209,15 @@ func (j *shutdownJoins) run(step shutdownStep) {
 	j.step.Store(nil)
 }
 
-func (j *shutdownJoins) waiting() []string {
-	var waiting []string
+func (j *shutdownJoins) held() []string {
 	if step := j.step.Load(); step != nil {
-		waiting = append(waiting, *step)
+		return []string{*step}
 	}
+	return nil
+}
+
+func (j *shutdownJoins) waiting() []string {
+	waiting := j.held()
 	if !isClosed(j.drained) {
 		waiting = append(waiting, "http_drain")
 	}
@@ -231,21 +234,25 @@ const (
 
 func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, exitDeadline time.Time) joinEnd {
 	silent := silence{bounds: plan.probes}
+	warned := false
 	for {
+		drained, joined := isClosed(joins.drained), isClosed(joins.joined)
 		before := plan.pool.Use()
-		select {
-		case <-joins.joined:
-			if before.InUse == 0 {
-				return poolIdle
-			}
-		default:
+		if drained && joined && before.InUse == 0 {
+			return poolIdle
 		}
 		if !c.Now().Before(exitDeadline) {
-			slog.Warn(joinsPastDeadlineWarning, append(stillJoining(joins.waiting(), plan.running()), "connections_in_use", before.InUse)...)
-			if silent.failed > 0 {
-				return databaseSilent
+			held, running := joins.held(), plan.running()
+			if !warned && (drained || len(held) != 0 || len(running) != 0) {
+				warned = true
+				slog.Warn(joinsPastDeadlineWarning, append(stillJoining(held, running), "connections_in_use", before.InUse)...)
 			}
-			return exitDeadlinePassed
+			if drained {
+				if silent.failed > 0 {
+					return databaseSilent
+				}
+				return exitDeadlinePassed
+			}
 		}
 		if silent.probe(plan.pool, before) {
 			if waiting, running := joins.waiting(), plan.running(); len(waiting) != 0 || len(running) != 0 {
