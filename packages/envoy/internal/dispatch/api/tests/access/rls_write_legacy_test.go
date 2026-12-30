@@ -241,7 +241,7 @@ func compatibilityLegacySessionMove(t *testing.T, tour *testserver.RouteTour) (t
 		}
 		core.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": session, "registration_principal": "person:alice",
-			"proof_hash": moveProofHash(proof), "key_thumbprint": caller.Jkt,
+			"proof_hash": apitest.MoveProofHash(proof), "key_thumbprint": caller.Jkt,
 		})
 	}))
 	originalEnvoy, originalConsumers := api.ServerDepsForTest(tour.Served).Envoy, api.ServerDepsForTest(tour.Served).SessionMoveConsumers

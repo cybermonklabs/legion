@@ -499,6 +499,7 @@ go_library(
         "search_records_sweep.go",
         "server.go",
         "session_answers.go",
+        "session_moves.go",
         "session_person.go",
         "session_program.go",
         "settings_delivery.go",
