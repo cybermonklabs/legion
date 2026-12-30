@@ -4,7 +4,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 
 	"sync/atomic"
 	"time"
@@ -59,8 +58,6 @@ type CreateAgentTokenResponseForTest = CreateAgentTokenResponse
 type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
-
-var DecodeIssueWaitsForTest = DecodeIssueWaits
 
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
@@ -117,11 +114,6 @@ type IssueCommentFieldsForTest struct {
 var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
 var IssueCrossParentSQLForTest = issueCrossParentSQL
-
-type IssueDependencyMembersFieldsForTest struct {
-	BlockedBy json.RawMessage
-	Owner     string
-}
 
 type IssueDetailForTest = IssueDetail
 
@@ -232,10 +224,6 @@ func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
-}
-
-func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
-	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
 }
 
 type NewIssueSettingsForTest = NewIssueSettings

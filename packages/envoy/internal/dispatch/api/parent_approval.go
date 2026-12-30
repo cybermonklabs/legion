@@ -39,10 +39,7 @@ type parentApprovalVersion int
 
 func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 	var number int
-	if err := json.Unmarshal(raw, &number); err != nil {
-		return err
-	}
-	if number < 1 {
+	if err := json.Unmarshal(raw, &number); err != nil || number < 1 {
 		return errors.New("document version must be a positive integer")
 	}
 	*v = parentApprovalVersion(number)
@@ -52,7 +49,7 @@ func (v *parentApprovalVersion) UnmarshalJSON(raw []byte) error {
 type parentApprovalLink string
 
 func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '"' {
 		return errors.New("parent block link must be a string")
 	}
 	return json.Unmarshal(raw, (*string)(link))
@@ -61,7 +58,7 @@ func (link *parentApprovalLink) UnmarshalJSON(raw []byte) error {
 type parentApprovalLinks map[string]parentApprovalLink
 
 func (links *parentApprovalLinks) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
+	if raw[0] != '{' {
 		return errors.New("parent block links must be a JSON object")
 	}
 	return json.Unmarshal(raw, (*map[string]parentApprovalLink)(links))

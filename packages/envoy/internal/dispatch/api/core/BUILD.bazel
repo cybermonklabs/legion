@@ -202,6 +202,7 @@ go_library(
         "issue_summary.go",
         "issue_visibility.go",
         "item_blocks.go",
+        "json_fault.go",
         "json_members.go",
         "legion_board.go",
         "legion_issue.go",

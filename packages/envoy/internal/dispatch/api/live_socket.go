@@ -199,7 +199,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 		Sub  string `json:"sub"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		socket.Send(core.LiveRefusal("", "INVALID_FRAME", "a frame is one JSON object with a string type and sub: "+err.Error()))
+		socket.Send(core.LiveRefusal("", "INVALID_FRAME", "a frame is one JSON object with a string type and sub: "+core.JSONFaultText(err)))
 		return
 	}
 	sub := head.Sub
@@ -217,7 +217,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "subscribe":
 		var frame LiveSubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "a subscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "a subscribe frame: "+core.JSONFaultText(err)))
 			return
 		}
 		if frame.View.Query != nil {
@@ -230,7 +230,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "unsubscribe":
 		var frame LiveUnsubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "an unsubscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "an unsubscribe frame: "+core.JSONFaultText(err)))
 			return
 		}
 		if frame.Sub == "" {
