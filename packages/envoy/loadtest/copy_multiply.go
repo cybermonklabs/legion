@@ -348,12 +348,14 @@ var copyWrittenAfter = map[string][]string{
 // copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
 // those that keep a table (KeptBy): the rename writes the rows of each table they write itself. The
 // scope marks tell a reader who kept a comment list that a row beside a comment changed, and nobody
-// reads the copy while it is written.
+// reads the copy while it is written. A parent under its new key is the parent an issue had, so the
+// issue owes its check states no settle for it.
 var copyPausedTriggers = map[string][]string{
 	"artifacts":   {"artifacts_scope_marks"},
 	"asks":        {"asks_scope_marks"},
 	"comments":    {"comments_scope_marks"},
 	"graph_nodes": {"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_update"},
+	"issues":      {"check_states_owe_reparented_approval"},
 	"messages":    {"messages_scope_marks"},
 	"embeddings":  {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
 }
@@ -529,6 +531,7 @@ begin
 	when 'object' then
 		return (select coalesce(jsonb_object_agg(k.key, case
 			when k.key = 'origin' and jsonb_typeof(k.value) = 'object' and jsonb_typeof(p -> 'kind') = 'string' then loadtest_copy.origin(k.value)
+			when k.key = 'token_name' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
 			else loadtest_copy.origins(k.value) end), '{}'::jsonb) from jsonb_each(p) k);
 	when 'array' then
 		return (select coalesce(jsonb_agg(loadtest_copy.origins(a.value) order by a.o), '[]'::jsonb)
@@ -926,7 +929,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if err := populateIssueRankMap(ctx, tx, mp.rec.Multiple); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
+		if _, err := tx.Exec(ctx, copyFunctionsSQL+copySessionTitleSQL()); err != nil {
 			return fmt.Errorf("copy functions: %w", err)
 		}
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
@@ -1088,11 +1091,13 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
 	switch {
 	case c.Generated:
-	case c.TimeTZ:
-		if shift != "" {
-			return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-		}
+	case c.TimeTZ && shift == "":
 		return expr, "", true
+	case table == "priority_members" && c.Name == "newest_event_hour":
+		return `case when last_seq > 0 and last_event_at_seq = last_seq
+			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
+	case c.TimeTZ:
+		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
 	case table == "events" && c.Name == "payload":
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		kind := quoteIdent("type")
@@ -1163,12 +1168,20 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 	return copyColumn{}
 }
 
+// columnExpr is the value a replica takes for a column, and false for one the insert leaves out. A
+// transaction's number (xid8) is left out, since a replica's row is written by another. The two of
+// check_state_serials are kept: each says that the issue owes its check states a settle, and the
+// settler clears it by comparing it with the one it read.
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
-	if c.Generated || c.UDT == "xid8" {
+	if c.Generated {
 		return "", false
 	}
 	col := "t." + quoteIdent(c.Name)
 	switch {
+	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
+		return col, true
+	case c.UDT == "xid8":
+		return "", false
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
 	case c.Serial:
@@ -1558,6 +1571,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return fmt.Errorf("replicas: %w", err)
 	}
 	if err := settleDocuments(ctx, tx); err != nil {
+		return err
+	}
+	if err := settlePersonAnswers(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {

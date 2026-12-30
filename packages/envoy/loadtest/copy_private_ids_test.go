@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -404,5 +408,124 @@ func TestTheIDRuleCountsWordsWithParallelWorkers(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Error("the id rule reads no table of more than one row")
+	}
+}
+
+const insertTitledComment = `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+	select issue_key, (select max(seq) + 1 from events where issue_key = $1), type,
+		jsonb_build_object('kind', 'session', 'id', $2::text, 'origin', jsonb_build_object('session_title', $3::text)), payload, false, created_at
+	from events where issue_key = $1 and type like 'comment.%' order by seq limit 1`
+
+const fileAsSession = `update events set actor = jsonb_build_object('kind', 'session', 'id', $2::text)
+	where issue_key = $1 and type = 'issue.created'`
+
+func factsAndFilings(t *testing.T, database *store.Store, project string) (facts, filings []string) {
+	t.Helper()
+	rows, filed, err := legionfacts.ComputeProject(t.Context(), database.Pool, project, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("compute the facts of %s: %v", project, err)
+	}
+	for _, row := range rows {
+		facts = append(facts, row.Issue)
+	}
+	for _, one := range filed {
+		filings = append(filings, one.Key+" by "+one.FilerIssue)
+	}
+	slices.Sort(facts)
+	slices.Sort(filings)
+	return facts, filings
+}
+
+func TestTheCopyKeepsTheTitlesProductionKnowsLegionsSessionsBy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	const person, noIssue = "Harbour crane calibration rollout review", "Legion planner · ABC-1"
+	for _, project := range []string{"TPUB", "TPRV"} {
+		writeSmallCopySource(t, database, project, 2)
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`update projects set visibility = 'private' where key = 'TPRV'`)
+	exec(insertTitledComment, "TPUB-1", "ses_planner", "Legion planner · TPUB-1")
+	exec(fileAsSession, "TPUB-2", "ses_planner")
+	exec(insertTitledComment, "TPRV-1", "ses_merger", "Legion acme-merger · TPRV-1")
+	exec(fileAsSession, "TPRV-2", "ses_merger")
+	exec(`insert into session_titles (session_id, title, titled_at) values
+		('ses_controller', 'Legion controller · TPUB', now()), ('ses_person', $1, now()),
+		('ses_gone', $2, now()), ('ses_stray', 'Legion zirconquill · TPRV-2', now())`, person, noIssue)
+	for _, project := range []string{"TPUB", "TPRV"} {
+		facts, filings := factsAndFilings(t, database, project)
+		if !slices.Equal(facts, []string{project + "-1"}) || !slices.Equal(filings, []string{project + "-2 by " + project + "-1"}) {
+			t.Fatalf("the source's %s has facts %v and filings %v, want one of each", project, facts, filings)
+		}
+	}
+
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(rec.PrivateProjects) != 1 || rec.PrivateProjects[0] == "TPRV" {
+		t.Fatalf("the copy names the private projects %v, want TPRV renamed", rec.PrivateProjects)
+	}
+	private := rec.PrivateProjects[0]
+
+	for _, project := range []string{"TPUB", private} {
+		worked, filed := project+"-1", project+"-2"
+		replica := replicaKey(t, worked, 2, 1)
+		wantFacts := []string{worked, replica}
+		wantFilings := []string{filed + " by " + worked, replicaKey(t, filed, 2, 1) + " by " + replica}
+		facts, filings := factsAndFilings(t, database, project)
+		if !slices.Equal(facts, wantFacts) {
+			t.Errorf("the copy's %s has facts of %v, want %v", project, facts, wantFacts)
+		}
+		if !slices.Equal(filings, wantFilings) {
+			t.Errorf("the copy's %s has filings %v, want %v", project, filings, wantFilings)
+		}
+	}
+
+	rows, err := database.Pool.Query(ctx, `select session_id, title from session_titles`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]string{}
+	var id, title string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &title}, func() error { titles[id] = title; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	masked := func(s string) string { return strings.Repeat("x", len(s)) }
+	for id, want := range map[string]string{
+		"ses_planner":       "Legion planner · TPUB-1",
+		"ses_planner-r1":    "Legion planner · " + replicaKey(t, "TPUB-1", 2, 1),
+		"ses_controller":    "Legion controller · TPUB",
+		"ses_controller-r1": "Legion controller · TPUB",
+		"ses_person":        masked(person),
+		"ses_person-r1":     masked(person),
+		"ses_gone":          masked(noIssue),
+		"ses_gone-r1":       masked(noIssue),
+	} {
+		if titles[id] != want {
+			t.Errorf("the title of %s is %q, want %q", id, titles[id], want)
+		}
+	}
+	named := 0
+	for id, title := range titles {
+		for _, word := range []string{"TPRV", "acme-merger", "zirconquill"} {
+			if strings.Contains(title, word) {
+				t.Errorf("the title of %s is %q, which holds the private word %s", id, title, word)
+			}
+		}
+		if strings.Contains(title, " · "+private+"-") {
+			named++
+		}
+	}
+	if len(titles) != 12 || named != 4 {
+		t.Errorf("the copy holds %d titles, %d of them naming the private project's image %s, want 12 and 4: %v", len(titles), named, private, titles)
 	}
 }

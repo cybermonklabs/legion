@@ -116,6 +116,7 @@ func TestTheReplaysSummaryReportsEachDocumentCouplingsDeficitAndSentSpread(t *te
 	t.Cleanup(srv.Close)
 	st := &step{cfg: runConfig{rngSeed: 1}, lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
 	st.mix = newMixRun(s, st.lg)
+	st.mix.ids = st.ids
 	st.start = time.Now()
 	st.winStart, st.winEnd = st.start, st.start.Add(500*time.Millisecond)
 	load, done := st.runMix(context.Background(), newAPI(srv.URL, mixAgentToken, 8), &population{requestStream: requestStream})

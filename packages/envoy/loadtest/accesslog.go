@@ -71,7 +71,35 @@ func (l accessLine) fault() bool { return l.Status >= statusFaultLowest || l.Abo
 
 func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) }
 
-func textFields(line string) (map[string]string, error) {
+func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
+
+func jsonLineFields(line string) (map[string]string, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &members); err != nil {
+		return nil, fmt.Errorf("the line is no JSON object: %w", err)
+	}
+	fields := make(map[string]string, len(members))
+	for key, raw := range members {
+		if strings.IndexByte("{[n", raw[0]) >= 0 {
+			continue
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			text = string(raw)
+		}
+		fields[key] = text
+	}
+	if message, ok := fields["message"]; ok {
+		delete(fields, "message")
+		fields["msg"] = message
+	}
+	return fields, nil
+}
+
+func lineFields(line string) (map[string]string, error) {
+	if isJSONLine(line) {
+		return jsonLineFields(line)
+	}
 	fields := map[string]string{}
 	rest := strings.TrimSpace(line)
 	for rest != "" {
@@ -103,10 +131,10 @@ func textFields(line string) (map[string]string, error) {
 }
 
 func parseAccessLine(line string) (accessLine, bool, error) {
-	if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
+	if !strings.Contains(line, `"`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
-	fields, err := textFields(line)
+	fields, err := lineFields(line)
 	if err != nil {
 		return accessLine{}, false, err
 	}
@@ -380,7 +408,7 @@ time (first_byte_ms where a line carries one, else elapsed_ms), the count of 1 s
 or more and the 5xx count (status 500 or more, or aborted=true) from Dispatch's
 access log, or under -issue-list or a mix of its forms the issue list's report;
 -judge holds each to the read limits and exits 1 on a route that fails`)
-	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's textPayload lines (required)")
+	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's jsonPayload or textPayload lines, one to a line (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")
 	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
