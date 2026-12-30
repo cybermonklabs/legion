@@ -160,6 +160,7 @@ func (r pullRig) pulls(t *testing.T, consumers string) *sentPulls {
 	asked := &sentPulls{inbox: map[string]int{}, consumer: map[string]int{}}
 	const next = "$JS.API.CONSUMER.MSG.NEXT." + notificationStream + "."
 	if _, err := r.admin.Conn().Subscribe(next+consumers, func(pull *nats.Msg) {
+		time.Sleep(50 * time.Millisecond)
 		asked.mu.Lock()
 		defer asked.mu.Unlock()
 		asked.inbox[pull.Reply]++
@@ -457,7 +458,7 @@ func TestAReaderHasOneOpenPullAfterItMissedTheHubsHeartbeats(t *testing.T) {
 	t.Cleanup(func() { g.set(false) })
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
 	before := asked.sent()
 	testwait.Eventually(t, "a new pull after missed heartbeats", func() bool {
 		g.set(true)
@@ -502,7 +503,7 @@ func TestAReaderSendsOnePullAfterALongOutage(t *testing.T) {
 	r := newPullRig(t)
 	asked := r.pulls(t, pullReader)
 	r.read(t, readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(heartbeat)}}, func(jetstream.Msg) {})
-	testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
+	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 && r.info(t).NumWaiting == 1 })
 	before, reports := asked.sent(), r.conn.StatusChanged(nats.RECONNECTING)
 	r.proxy.Cut()
 	testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
