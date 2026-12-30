@@ -6,7 +6,7 @@ body: |-
   `GET /api/v2/projects/{key}/activity/experiments/{label}` gives one label's merges, its agents'
   work, waiting and tool time by role and in total, and its model cost, over a window of exact
   RFC 3339 bounds, half-open, of at most seven days (`include=sessions` adds each session); a label
-  that is not `experiment:<id>` with an ID of LINUX-3995's rule `^[a-z][a-z0-9-]{1,29}$` is refused
+  that is not `experiment:<id>` with an ID matching `^[a-z][a-z0-9-]{1,29}$` is refused
   with `400 INVALID_QUERY`. Dispatch selects the label's issue keys the
   caller may read and reads the store's `events.experiment_session_ties_public` and
   `events.experiment_session_hours_public` views with them, page by page, selecting the keys and
@@ -46,11 +46,12 @@ body: |-
   window's oldest, to the window's newest. No repository and no run key
   is built from the ID. The merges and the grades are unknown beside their reason until the store
   deploys its two scoped reads and grants them to Dispatch's reader. The record is the experiment's
-  MLflow run and its readings of six keys in the window, read with an identity token minted for
-  `DISPATCH_MLFLOW_ACCOUNT`; it is null beside its reason while `DISPATCH_MLFLOW_URL`,
-  `DISPATCH_MLFLOW_AUDIENCE` and `DISPATCH_MLFLOW_ACCOUNT` are unset, and a partial set refuses
-  startup. The record read has a one-minute deadline and uses at most eight history pages per
-  metric. A repeated continuation token or a page limit leaves the readings unknown.
+  MLflow run and its readings of six keys in the window. Dispatch looks up the experiment named
+  by `DISPATCH_MLFLOW_EXPERIMENT_NAME` with an identity token minted for `DISPATCH_MLFLOW_ACCOUNT`.
+  The record is null beside its reason if the name is unset or MLflow access is unconfigured.
+  `DISPATCH_MLFLOW_URL`, `DISPATCH_MLFLOW_AUDIENCE` and `DISPATCH_MLFLOW_ACCOUNT` are set together
+  or left unset. The record read has a one-minute deadline and uses at most eight history pages
+  per metric. A repeated continuation token or a page limit leaves the readings unknown.
   A number the store cannot give is null beside its reason. Current published zero counts stay
   numeric. If the sessions read fails, session, hour and call counts are null and `roles` is
   empty. A failure reading other issues leaves the experiment's own figures available.

@@ -1,0 +1,12 @@
+{
+  "type": "issue.pull_request_attribution_changed",
+  "payload": {
+    "repo": "acme/widgets",
+    "number": 42,
+    "url": "https://github.com/acme/widgets/pull/42",
+    "from": "ACME-1",
+    "to": "ACME-2",
+    "source": "external_link",
+    "reason": "the external link https://github.com/acme/widgets/pull/42 on ACME-2"
+  }
+}

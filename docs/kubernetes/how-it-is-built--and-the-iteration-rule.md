@@ -1,13 +1,18 @@
 # How it is built — and the iteration rule
 
 Production builds run in `release.yaml` on pushes to `main`.
-Its `admission` job runs `.github/scripts/release-admission.sh` from a sparse checkout of that one file, with `actions: read` and `contents: read`, outside every queue.
-The script lists this workflow's main-push runs and ends the run without a plan only if a non-completed run is at a strict descendant of its source, so a run that a newer push supersedes before this job starts never waits for `release-production`.
-Only an admitted run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`.
-Its read-only job runs the same script again before its full checkout, since a newer push can arrive while the run waits in that queue.
-A failed run-list or ancestry read fails without reserving anything.
-Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
-Its read-only job allocates the seven automatic-version families together from one checkout.
+Every push run is in the concurrency group `release-packages-main`, with `cancel-in-progress: false` and no `queue: max`.
+So a newer push never stops a run that has started, and one whole run finishes, publication included, before the next one starts.
+Only one run waits: GitHub keeps the one that arrived last and cancels the one it replaces before any of its jobs starts.
+A waiting run at a newer commit carries the changes of the runs that it replaced, so those need no retry.
+It can also be at an older commit, since two pushes can arrive out of order and a rerun keeps its commit.
+Then the newer changes are released with the next push, or sooner if you rerun the newest push run with `gh run rerun <run-id>`.
+The price is time: releases go one after another, and a change waits for the whole run under way before its own release starts.
+Each manual chosen-commit build is in a group of its own, named by its run id, so it neither waits for a release nor replaces one.
+The `plan_and_reserve` job holds `release-production` with `queue: max` and `cancel-in-progress: false` while it calls `dispatch-grant-backfill.yaml` to plan and reserve tags.
+The AWS provider's reservation waits in the same queue.
+Every later production job requires that workflow to succeed; manual chosen-commit builds are independent of it and of its lock.
+The workflow's read-only job allocates the seven automatic-version families together from one checkout.
 It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
 The next job reserves each planned tag at the run's exact source commit with its own GitHub token, without dependency setup or a deploy key.
 Production builds start after that workflow finishes and run outside the shared lock.
@@ -25,13 +30,12 @@ An existing lightweight or annotated tag at the same source is accepted unchange
 Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener` or `release-publish-infra`) with the same settings, and checks the source before each versioned write it makes.
 The worker image's commit and version tags, the Legion release, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, so their jobs hold no queue.
 The worker and Listener jobs among them run the same source check first, and the worker job runs it again just before the Legion version tag.
-A newer Legion release can still become public between that second check and the Legion release; the older release then appears after it, which no reader depends on, since readers find a release by its tag.
 The check rereads the exact remote tag and refuses a missing or moved tag.
 For an automatic-version family, a higher public release or a public release containing this source also stops publication.
 The fixed-version AWS provider checks only its exact tag.
 Publication never recreates the tag and creates the release without naming a target commit.
-An interrupted publication can reuse its same-source reservation without advancing the notes boundary when the run is admitted to planning.
-An older rerun with a bare reservation follows the same active-descendant rule.
+An interrupted publication can reuse its same-source reservation without advancing the notes boundary when its run plans again.
+A bare reservation at a newer commit does not stop an older rerun; a public release that contains its source does.
 
 Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
 
@@ -58,7 +62,7 @@ the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packa
 the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
-The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
+The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus the whole `tools` module for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.
 Only the release and image workflows declare write scopes to publish or attest the image.
@@ -83,8 +87,9 @@ It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `
 inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
-Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
+Only retry the newest push-triggered production release, with `gh run rerun <run-id> --failed`.
 GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
+A rerun also waits in the release group and replaces the run that waits there, so do not rerun an older run while a newer one waits.
 The `release-production` queue and each signer's queue keep up to 100 waiting entries without cancelling a running job; GitHub cancels additional entries.
 The read-only source check runs again in each publishing job because GitHub does not guarantee start order.
 Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.

@@ -40,6 +40,16 @@ sh_binary(
     srcs = ["run-clickhouse.sh"],
 )
 
+sh_test(
+    name = "run_clickhouse_test",
+    size = "small",
+    srcs = ["run-clickhouse.test.sh"],
+    data = [
+        "run-clickhouse.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 sh_binary(
     name = "run_clickhouse_in_memory",
     srcs = ["run-clickhouse-in-memory.sh"],
@@ -118,6 +128,12 @@ clickhouse_state(
 clickhouse_state(
     name = "state_before_check_attempts",
     before = "20261222150341",
+    memory = "858993459",
+)
+
+clickhouse_state(
+    name = "state_before_phase_session_end",
+    before = "20261227063300",
     memory = "858993459",
 )
 
@@ -214,6 +230,7 @@ clickhouse_state(
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_before_experiment_views_grant", "858993459", "", ":state_before_experiment_views_grant", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
+        ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),

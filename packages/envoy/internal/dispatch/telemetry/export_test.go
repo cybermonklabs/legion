@@ -20,6 +20,10 @@ var ExperimentStatements = []string{
 	experimentSumsStatement + "\nFORMAT JSONEachRow",
 }
 
+// SnapshotOf is the Snapshot that Run answers once client's store holds the boot's rows
+// (store_schema_test.go).
+func SnapshotOf(client *Client) *Snapshot { return &Snapshot{client: client} }
+
 // DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
 // the control of the board's read as a limited member, which must then find a hidden project's
 // numbers (dispatch_reads_test.go).

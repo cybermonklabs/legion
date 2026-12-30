@@ -61,6 +61,7 @@ While the [legacy readers](/legion/dispatch/server/ci-intake/) answer, the CI-he
 `envoy_dispatch_ci_oldest_unread_head_seconds` is `0` when that pass owed no heads.
 When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
 When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
+`envoy_dispatch_ci_oldest_unread_head_seconds` also needs a successful read of the CI receipts from the last 3 minutes, in both modes, because that read tells the sampler whether the legacy readers answer.
 
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
@@ -89,7 +90,8 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 [`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
-A send to a topic or a session whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
+Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward` or `role_kept`.
+A send to a topic, a session or a dependent issue whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 A role send that is still out when the batch ends is timed when its answer comes.
 A failed send adds no observation, with two exceptions, which are timed and then sent again: a forward to a role's holder that the stream stored too late, and a kept copy whose handover to a new holder failed.
 `_count` therefore counts the sends that were stored, not unique events or all attempts, and one event can count twice for a destination.

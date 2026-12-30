@@ -12,13 +12,16 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -166,7 +169,7 @@ func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) 
 
 func (f *senderTest) reconcile() {
 	f.t.Helper()
-	pairs, err := f.sender.reconcile(f.ctx, f.clock.Now())
+	pairs, err := f.sender.reconcile(f.ctx)
 	checkTest(f.t, err)
 	f.waiting = pairs
 }
@@ -332,12 +335,43 @@ func TestSenderRetriesAFailedPush(t *testing.T) {
 	}
 }
 
+func TestSenderRetriesAGoneResponseForAFreshSubscription(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f := newSenderTest(t)
+			device := f.device(canonical, 0)
+			id := f.ask("Started waiting after opt-in?")
+			f.service.SetStatus(status)
+			f.pass()
+			f.requests(1)
+			if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 1 {
+				t.Fatalf("fresh subscription disappeared after HTTP %d", status)
+			}
+
+			f.service.SetStatus(http.StatusCreated)
+			f.send()
+			f.requests(1)
+			f.clock.Advance(time.Second)
+			f.send()
+			got := readNotification(t, f.requests(2)[1]).Notification.Tag
+			if got != "ask-"+id {
+				t.Fatalf("retried notification tag = %q, want ask-%s", got, id)
+			}
+			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, id); n != 1 {
+				t.Fatalf("accepted deliveries for the ask = %d, want 1", n)
+			}
+		})
+	}
+}
+
 func TestSenderDeletesAGoneSubscription(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{404, 410} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			f := newSenderTest(t)
-			f.device(canonical, 0)
+			device := f.device(canonical, 0)
+			f.exec(`update push_subscriptions set created_at = $2 where endpoint = $1`, device.Endpoint, f.clock.Now().Add(-3*time.Minute))
 			f.pass()
 			f.ask("Is the device gone?")
 			f.service.SetStatus(status)
@@ -347,6 +381,85 @@ func TestSenderDeletesAGoneSubscription(t *testing.T) {
 				t.Fatalf("gone subscriptions left = %d", n)
 			}
 		})
+	}
+}
+
+func TestSenderRetiresAGoneSubscriptionAtGraceExpiry(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	device := f.device(canonical, 0)
+	f.exec(`update push_subscriptions set created_at = $2 where endpoint = $1`, device.Endpoint, f.clock.Now())
+	f.clock.Advance(119*time.Second + time.Millisecond)
+	id := f.ask("Did the new device come online?")
+	f.service.SetStatus(http.StatusGone)
+	f.pass()
+	f.requests(1)
+	if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 1 {
+		t.Fatalf("subscription disappeared just before the grace period ended")
+	}
+
+	f.clock.Advance(time.Second)
+	f.send()
+	f.requests(2)
+	if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 0 {
+		t.Fatalf("gone subscriptions after the grace period = %d, want 0", n)
+	}
+	if n := f.number(`select count(*) from push_deliveries where ask_id = $1`, id); n != 0 {
+		t.Fatalf("deliveries left after removing the subscription = %d, want 0", n)
+	}
+}
+
+func TestSenderKeepsASubscriptionWhenTheResponseCrossesTheGracePeriod(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	device := f.device(canonical, 0)
+	created := f.clock.Now()
+	f.exec(`update push_subscriptions set created_at = $2 where endpoint = $1`, device.Endpoint, created)
+	f.clock.Advance(119*time.Second + 800*time.Millisecond)
+	id := f.ask("Will the device receive a retry?")
+	f.service.SetStatus(http.StatusGone)
+	cfg := f.config()
+	transport := cfg.Client.Transport
+	cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		response, err := transport.RoundTrip(req)
+		if err == nil && response.StatusCode == http.StatusGone {
+			f.clock.Advance(300 * time.Millisecond)
+		}
+		return response, err
+	})}
+	f.sender = NewSender(cfg)
+	f.pass()
+	f.requests(1)
+	if got := f.clock.Now().Sub(created); got != 120*time.Second+100*time.Millisecond {
+		t.Fatalf("subscription age after the HTTP 410 = %s, want 120.1s", got)
+	}
+	if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 1 {
+		t.Fatal("a 410 for a send started within the grace period deleted the subscription")
+	}
+
+	f.service.SetStatus(http.StatusCreated)
+	f.clock.Advance(time.Second)
+	f.send()
+	f.requests(2)
+	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, id); n != 1 {
+		t.Fatalf("accepted deliveries for the ask = %d, want 1", n)
+	}
+}
+
+func TestSenderRetiresAGoneSubscriptionWithPriorSuccess(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	device := f.device(canonical, 0)
+	f.ask("Can the device receive a push?")
+	f.pass()
+	f.requests(1)
+
+	f.ask("Is the device gone?")
+	f.service.SetStatus(http.StatusGone)
+	f.pass()
+	f.requests(2)
+	if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 0 {
+		t.Fatalf("gone subscriptions that accepted a push = %d, want 0", n)
 	}
 }
 
@@ -584,7 +697,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(api.EventsChannel)
+	cfg.Events = hub.Wake(core.EventsChannel)
 	type receipt struct {
 		ask string
 		at  time.Time
@@ -829,11 +942,17 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
-	f.device(canonical, 0)
-	f.device(canonical, 0)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	f.device(canonical, first)
+	f.device(canonical, first)
 	f.pass()
 	cfg := f.config()
-	cfg.ConfirmMembership = func(context.Context, string) error { return ErrMembershipEnded }
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		return ErrMembershipEnded
+	}
 	f.sender = NewSender(cfg)
 	f.ask("Membership has lapsed?")
 	f.pass()
@@ -841,6 +960,116 @@ func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	if n := f.number(`select count(*) from push_subscriptions`); n != 0 {
 		t.Fatalf("ended membership subscriptions left = %d", n)
 	}
+}
+
+// A person can sign in again between the end of a sign-in and the delete of its subscriptions: the
+// device stored under the new sign-in stays and gets its push once that sign-in is confirmed.
+func TestASignInMadeAfterTheEndedOneKeepsItsDevice(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	device := f.device(canonical, first)
+	f.device(canonical, first)
+	f.pass()
+	cfg := f.config()
+	confirmations := 0
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		if confirmations++; confirmations > 1 {
+			return nil
+		}
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		current, _, err := sessions.CurrentSessionGeneration(ctx, login)
+		checkTest(t, err)
+		device.SessionGeneration = current
+		checkTest(t, f.storeDevice(ctx, device))
+		return ErrMembershipEnded
+	}
+	f.sender = NewSender(cfg)
+	f.ask("Does the new sign-in keep its device?")
+	f.pass()
+	f.requests(0)
+	if all, kept := f.number(`select count(*) from push_subscriptions`),
+		f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); all != 1 || kept != 1 {
+		t.Fatalf("%d subscriptions left, %d of them the new sign-in's; want that one alone", all, kept)
+	}
+	f.clock.Advance(time.Second)
+	f.pass()
+	if got := f.requests(1)[0].Endpoint; got != device.Endpoint {
+		t.Fatalf("the push went to %q, want the new sign-in's device %q", got, device.Endpoint)
+	}
+}
+
+type duringSend struct {
+	http.RoundTripper
+	run func()
+}
+
+func (d duringSend) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.run()
+	return d.RoundTripper.RoundTrip(r)
+}
+
+func (f *senderTest) sendWhileTheWaitStartsAnew(id string) {
+	f.t.Helper()
+	waiting := f.waiting
+	cfg := f.config()
+	client := *cfg.Client
+	client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
+		f.answer(id)
+		f.reconcile()
+		f.clock.Advance(time.Second)
+		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.reconcile()
+	})}
+	cfg.Client = &client
+	_, err := NewSender(cfg).sendDue(f.ctx, waiting)
+	checkTest(f.t, err)
+}
+
+// The answer to a push whose wait ended while it was sent says nothing about the delivery of the
+// ask's next wait.
+func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusCreated, http.StatusBadRequest, http.StatusNotFound, http.StatusGone, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			device := f.device(canonical, 0)
+			f.exec(`update push_subscriptions set created_at = $2 where endpoint = $1`, device.Endpoint, f.clock.Now().Add(-3*time.Minute))
+			f.pass()
+			id := f.ask("Does this ask wait two times?")
+			f.reconcile()
+			f.service.SetStatus(status)
+			f.sendWhileTheWaitStartsAnew(id)
+			f.requests(1)
+			if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0 and next_attempt_at = found_at`); n != 1 {
+				t.Fatalf("%d deliveries of the second wait are due and untouched after the first one's late %d, want 1", n, status)
+			}
+			f.service.SetStatus(http.StatusCreated)
+			f.send()
+			f.requests(2)
+		})
+	}
+}
+
+// A run reads its due deliveries once. A wait that starts anew while another ask's push is sent has a
+// new delivery, so the one that the run read sends nothing.
+func TestAWaitThatStartsAnewBeforeItsPushGetsOnePush(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	f.ask("Is the push of this ask the first one?")
+	second := f.ask("Does this ask wait two times?")
+	f.reconcile()
+	f.exec(`update push_deliveries set next_attempt_at = next_attempt_at + interval '1 millisecond' where ask_id = $1`, second)
+	f.clock.Advance(time.Second)
+	f.sendWhileTheWaitStartsAnew(second)
+	f.send()
+	f.send()
+	f.requests(2)
 }
 
 func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {

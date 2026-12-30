@@ -2,6 +2,9 @@ package apicode
 
 var (
 	ProjectMissing = Condition{"project missing"}
+
+	// PathProjectMalformed is a project path key refused by the handler after the visibility gate.
+	PathProjectMalformed = Condition{"path project malformed"}
 )
 
 var (

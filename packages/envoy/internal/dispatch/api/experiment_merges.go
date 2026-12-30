@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -134,7 +135,7 @@ func experimentProofDeclaration(declaration telemetry.ExperimentMergeDeclaration
 // comparison the collector could not make.
 func experimentKindOf(evidence *string, files []telemetry.ExperimentMergeFile) (string, *experimentMergeGap) {
 	gap := func(of experimentMergeGap) (string, *experimentMergeGap) { return experimentMergeUnknown, &of }
-	format := deref(evidence)
+	format := core.Deref(evidence)
 	if evidence == nil || !slices.Contains([]string{experimentDeclarationsComplete, experimentDeclarationsIncomplete, experimentNoLeanOrRocqFile}, format) {
 		return gap(experimentGapEvidence)
 	}
@@ -360,7 +361,7 @@ func experimentAgreeingEvidence(rows []telemetry.ExperimentMergeFact) ([]telemet
 	for _, row := range rows {
 		key := evidenceSegment{
 			repositoryID: *row.RepositoryID, repo: row.Repo,
-			registration: deref(row.RegistrationVersion), hasRegistration: row.RegistrationVersion != nil,
+			registration: core.Deref(row.RegistrationVersion), hasRegistration: row.RegistrationVersion != nil,
 		}
 		segments[key] = append(segments[key], row)
 	}
@@ -408,7 +409,7 @@ type experimentRevision struct {
 func experimentRevisions(rows []telemetry.ExperimentMergeFact) []experimentRevision {
 	bySHA := map[experimentCommitKey][]telemetry.ExperimentMergeFact{}
 	for _, row := range rows {
-		key := experimentCommitKey{repositoryID: *row.RepositoryID, sha: deref(row.SHA)}
+		key := experimentCommitKey{repositoryID: *row.RepositoryID, sha: core.Deref(row.SHA)}
 		bySHA[key] = append(bySHA[key], row)
 	}
 	revisions := make([]experimentRevision, 0, len(bySHA))
@@ -502,7 +503,7 @@ func experimentCommits(rows []telemetry.ExperimentMergeFact) []experimentCommitO
 		commit := experimentCommitOf{experimentRevision: revision, direct: true}
 		times := map[time.Time]bool{}
 		for _, row := range revision.rows {
-			commit.direct = commit.direct && deref(row.PRState) == experimentDirectPush
+			commit.direct = commit.direct && core.Deref(row.PRState) == experimentDirectPush
 			if row.CommittedAt != nil {
 				times[row.CommittedAt.UTC()] = true
 			}
@@ -535,7 +536,7 @@ func experimentSegmentOf(fact telemetry.ExperimentMergeFact) experimentSegmentKe
 		repositoryID = *fact.RepositoryID
 	}
 	return experimentSegmentKey{
-		measure: deref(fact.Measure), registration: deref(fact.RegistrationVersion), repo: fact.Repo,
+		measure: core.Deref(fact.Measure), registration: core.Deref(fact.RegistrationVersion), repo: fact.Repo,
 		repositoryID: repositoryID,
 	}
 }
@@ -572,7 +573,7 @@ func experimentDisagreement(project, id string, facts []telemetry.ExperimentMerg
 		foreign = foreign || fact.Project != project || fact.ExperimentID != id
 		unnamed = unnamed || fact.RepositoryID == nil || *fact.RepositoryID == 0
 		emptyKey = emptyKey || fact.RunKey != nil && *fact.RunKey == ""
-		keys = keys || (fact.RunKey == nil) != (first.RunKey == nil) || deref(fact.RunKey) != deref(first.RunKey)
+		keys = keys || (fact.RunKey == nil) != (first.RunKey == nil) || core.Deref(fact.RunKey) != core.Deref(first.RunKey)
 		emptyVersion = emptyVersion || fact.Version == ""
 		publications = publications || fact.Version != first.Version || !fact.RunAt.Equal(first.RunAt)
 		if fact.Kind == "coverage" {
@@ -653,7 +654,7 @@ func experimentSegmentsGap(project, id string, answers []experimentMergeAnswer, 
 		first := answer.facts[0]
 		named := identity{runKey: first.RunKey, publication: experimentMergesPublication{version: first.Version, runAt: first.RunAt}}
 		if !slices.ContainsFunc(identities, func(held identity) bool {
-			return deref(held.runKey) == deref(named.runKey) && (held.runKey == nil) == (named.runKey == nil) &&
+			return core.Deref(held.runKey) == core.Deref(named.runKey) && (held.runKey == nil) == (named.runKey == nil) &&
 				held.publication.version == named.publication.version && held.publication.runAt.Equal(named.publication.runAt)
 		}) {
 			identities = append(identities, named)
@@ -713,16 +714,16 @@ func experimentSegmentsGap(project, id string, answers []experimentMergeAnswer, 
 				strings.Compare(left.repo, right.repo), cmp.Compare(left.repositoryID, right.repositoryID))
 		}) {
 			coverage := coverages[segment]
-			if deref(coverage.State) != experimentCoverageComplete || coverage.CoveredFrom == nil || coverage.CoveredFrom.After(since) ||
+			if core.Deref(coverage.State) != experimentCoverageComplete || coverage.CoveredFrom == nil || coverage.CoveredFrom.After(since) ||
 				coverage.CoveredUntil == nil || coverage.CoveredUntil.Before(until) {
-				because(cmp.Or(deref(coverage.Reason), experimentCoverageNotVerified))
+				because(cmp.Or(core.Deref(coverage.Reason), experimentCoverageNotVerified))
 			}
 		}
 	}
 	if len(agreeing) < len(answers) {
 		return []string{}, publications, strings.Join(reasons, "; ")
 	}
-	return nonNil(slices.Sorted(maps.Keys(repositories))), publications, strings.Join(reasons, "; ")
+	return nonNilStrings(slices.Sorted(maps.Keys(repositories))), publications, strings.Join(reasons, "; ")
 }
 
 // experimentMergesSourceOf is the merges' source over the distinct publications the answers name,
@@ -930,14 +931,14 @@ func experimentMergeReadReason(err error) string {
 }
 
 func (s *server) experimentMergesRead(ctx context.Context, project, id string, from, to time.Time) (experimentDeliveredRead, experimentSourceRead) {
-	if s.telemetry == nil {
-		note := telemetryStatusOf(nil, nil).Note
+	if s.Telemetry == nil {
+		note := core.TelemetryStatusOf(nil, nil).Note
 		return experimentDeliveredGap([]string{}, *note), experimentSourceRead{Reason: note}
 	}
-	observed := s.clock().Now().UTC()
+	observed := s.Clock().Now().UTC()
 	var answers []experimentMergeAnswer
 	for _, piece := range experimentCoveringPieces(from, to) {
-		facts, err := s.telemetry.ExperimentMergeFacts(ctx, project, id, piece.since, piece.until)
+		facts, err := s.Telemetry.ExperimentMergeFacts(ctx, project, id, piece.since, piece.until)
 		if err != nil {
 			reason := experimentMergeReadReason(err)
 			return experimentDeliveredGap([]string{}, reason), experimentSourceRead{ObservedAt: &observed, Reason: new(reason)}

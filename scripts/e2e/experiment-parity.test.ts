@@ -68,25 +68,46 @@ function answer(bounds: typeof window, fileReason = clockText, runID = clockText
   };
 }
 
-async function compare(
+function compare(
   dispatch: object,
   prototype: object,
   recordState: "known" | "unavailable" = "known",
-  cutoff?: string
+  cutoff?: string,
+  membership: "proved" | null = "proved",
+  gradeState: "known" | "unavailable" = "unavailable"
 ) {
   const path = "/api/v2/projects/SBX/activity/experiments/experiment:week-one";
+  const include = "sessions" in dispatch || "sessions" in prototype ? "sessions" : null;
+  return replay(dispatch, prototype, path, include === null ? {} : { include }, [
+    "--label",
+    "experiment:week-one",
+    ...(cutoff === undefined ? [] : ["--cutoff", cutoff]),
+    ...(include === null ? [] : ["--include", include]),
+    "--expect",
+    `grades=${gradeState}`,
+    "--expect",
+    `record=${recordState}`,
+    ...(membership === null ? [] : ["--expect", `membership=${membership}`]),
+  ]);
+}
+
+async function replay(
+  dispatch: object,
+  prototype: object,
+  path: string,
+  query: Record<string, string>,
+  flags: string[]
+) {
+  const expected = new URLSearchParams({ ...window, ...query });
+  expected.sort();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      if (
-        url.searchParams.get("from") !== window.from ||
-        url.searchParams.get("to") !== window.to ||
-        url.searchParams.has("cutoff")
-      ) {
+      url.searchParams.sort();
+      if (request.method !== "GET" || url.searchParams.toString() !== expected.toString())
         return new Response(null, { status: 400 });
-      }
       if (url.pathname === `/dispatch${path}`) return Response.json(dispatch);
       if (url.pathname === `/prototype${path}`) return Response.json(prototype);
       return new Response(null, { status: 404 });
@@ -103,17 +124,11 @@ async function compare(
         `${server.url}prototype`,
         "--project",
         "SBX",
-        "--label",
-        "experiment:week-one",
         "--from",
         window.from,
         "--to",
         window.to,
-        ...(cutoff === undefined ? [] : ["--cutoff", cutoff]),
-        "--expect",
-        "grades=unavailable",
-        "--expect",
-        `record=${recordState}`,
+        ...flags,
       ],
       { stdout: "pipe", stderr: "pipe" }
     );
@@ -176,23 +191,26 @@ test("parity compares payload under independently published session and call ver
 test.each([
   ["2026-06-01T22:00:00.000000001-04:00", 0, "verdict calls EQUAL:"],
   ["2026-06-01T22:00:00-04:00", 2, "verdict calls UNKNOWN:"],
-] as const)("parity checks one call publication against cutoff %s", async (cutoff, code, verdict) => {
-  const prototype = answer(window);
-  prototype.sources.calls = {
-    ...source,
-    version: "2026-06-02T02:00:00.000000001Z",
-    published_at: "2026-06-02T02:00:00.000000001Z",
-  };
-  const result = await compare(answer(window), prototype, "known", cutoff);
-  expect(result.exitCode).toBe(code);
-  expect(result.stdout).toContain(verdict);
-  expect(result.stdout).toContain("verdict sessions EQUAL:");
-  if (code === 2) {
-    expect(result.stdout).toContain("the prototype's sources.calls.version");
-    expect(result.stdout).toContain("after cutoff");
-    expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+] as const)(
+  "parity checks one call publication against cutoff %s",
+  async (cutoff, code, verdict) => {
+    const prototype = answer(window);
+    prototype.sources.calls = {
+      ...source,
+      version: "2026-06-02T02:00:00.000000001Z",
+      published_at: "2026-06-02T02:00:00.000000001Z",
+    };
+    const result = await compare(answer(window), prototype, "known", cutoff);
+    expect(result.exitCode).toBe(code);
+    expect(result.stdout).toContain(verdict);
+    expect(result.stdout).toContain("verdict sessions EQUAL:");
+    if (code === 2) {
+      expect(result.stdout).toContain("the prototype's sources.calls.version");
+      expect(result.stdout).toContain("after cutoff");
+      expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+    }
   }
-});
+);
 
 test("parity rejects a future session publication even when both answers name it", async () => {
   const later = {
@@ -218,7 +236,9 @@ test("parity requires a call publication when a call count is zero", async () =>
   const result = await compare(known, prototype);
   expect(result.exitCode).toBe(2);
   expect(result.stdout).toContain("verdict calls UNKNOWN:");
-  expect(result.stdout).toContain("the prototype's sources.calls.version is null with known numbers");
+  expect(result.stdout).toContain(
+    "the prototype's sources.calls.version is null with known numbers"
+  );
   expect(result.stdout).toContain("verdict sessions EQUAL:");
 });
 
@@ -325,13 +345,15 @@ test("parity reports missing role and session call reasons under calls", async (
   const explained = { ...unpublished, calls_unknown: "no published hour" };
   const dispatch = {
     ...answer(window),
-    roles: [{ role: "worker", ...explained, top: [explained] }],
-    sessions: [explained],
+    roles: [{ role: "builder", ...explained, top: [{ ...earlySession, ...explained }] }],
+    sessions: [{ ...earlySession, ...explained }],
+    others: { hosts: ["box-z"], sessions: 0 },
   };
   const prototype = {
     ...answer(window),
-    roles: [{ role: "worker", ...unpublished, top: [unpublished] }],
-    sessions: [unpublished],
+    roles: [{ role: "builder", ...unpublished, top: [{ ...earlySession, ...unpublished }] }],
+    sessions: [{ ...earlySession, ...unpublished }],
+    others: { hosts: ["box-z"], sessions: 0 },
   };
   const result = await compare(dispatch, prototype);
   expect(result.exitCode).toBe(1);
@@ -444,10 +466,419 @@ test("parity keeps calls comparable when the held view cannot establish duration
   expect(changed.stdout).toContain("/cost/model_calls: Dispatch 0, prototype 1");
 });
 
+test("parity checks the overlap notice beside known time even when the source is unknown", async () => {
+  const reason = "time also tied to an issue not proved to be in the project is left out";
+  const base = answer(window);
+  const held = {
+    ...base,
+    total: { ...base.total, open_ms: 1500, open_ms_unknown: reason },
+    sources: {
+      ...base.sources,
+      sessions: { ...base.sources.sessions, reason: "the read was incomplete" },
+    },
+  };
+  expect((await compare(held, held)).exitCode).toBe(2);
+  const leaked = {
+    ...held,
+    total: { ...held.total, open_ms_unknown: `${reason} (HIDDEN-1)` },
+  };
+  const changed = await compare(leaked, leaked);
+  expect(changed.exitCode).toBe(1);
+  expect(changed.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(changed.stdout).toContain("/total/open_ms_unknown");
+  const absent = { ...held, total: { ...held.total, open_ms_unknown: undefined } };
+  const missing = await compare(absent, absent);
+  expect(missing.exitCode).toBe(1);
+  expect(missing.stdout).toContain("/total/open_ms_unknown");
+});
+
+const membershipReason =
+  "the store does not yet show whether its records of which sessions belong to the experiment are complete, so a sum over its sessions could leave some out";
+
+function withheldAnswer(side: "dispatch" | "prototype", reason = membershipReason) {
+  const partsUnknown = [
+    "work",
+    "model_work",
+    "failed_request_in_model",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "residual_gap",
+    "unknown",
+    "build_wait",
+    "ci_wait",
+    "merge_queue_wait",
+    "person_wait",
+    "refused_model_call",
+    "failed_model_request",
+    "agent_wait",
+    "command_wait",
+    "idle",
+    "interrupted_other",
+    "cause_unknown",
+  ].map((part) => ({
+    part,
+    reason:
+      part === "build_wait"
+        ? "the source has no build wait records"
+        : side === "dispatch" && (part === "model_work" || part === "failed_request_in_model")
+          ? "session hours give no model time net of failed requests"
+          : reason,
+  }));
+  const tools = {
+    tools: [],
+    tools_unknown: reason,
+    tools_work_unknown: side === "dispatch" ? "session hours give no tool work by class" : null,
+  };
+  const scope = {
+    sessions: null,
+    sessions_unknown: reason,
+    hours: null,
+    hours_unknown: reason,
+    unmeasured: null,
+    parts: Object.fromEntries(partsUnknown.map(({ part }) => [part, null])),
+    parts_unknown: partsUnknown,
+    parts_may_include: [],
+    ...tools,
+  };
+  const cost = {
+    usd: null,
+    usd_unknown: reason,
+    model_calls: null,
+    unpriced: null,
+    calls_unknown: reason,
+  };
+  return {
+    ...answer(window),
+    total: { ...scope, open_ms: null, open_ms_unknown: reason },
+    roles: [
+      {
+        ...scope,
+        ...cost,
+        role: "builder",
+        sessions_unknown: { reason: "membership_not_proved", detail: reason },
+        states: {},
+        top: [],
+        top_unknown: reason,
+      },
+    ],
+    sessions: [
+      { host: "box-1", session_id: "session-one", role: "builder", issue_key: "SBX-1", hours: 1 },
+    ],
+    cost: { ...cost, uncosted: null },
+    others: {
+      hosts: ["box-1"],
+      sessions: null,
+      sessions_unknown: reason,
+      usd: null,
+      usd_unknown: reason,
+      ...tools,
+    },
+  };
+}
+
+function compareWithholding(
+  dispatch: object,
+  prototype: object,
+  recordState: "known" | "unavailable" = "known"
+) {
+  return compare(dispatch, prototype, recordState, undefined, null);
+}
+
+test("parity rejects the same membership-dependent count on both servers without a reason signal", async () => {
+  const base = withheldAnswer("dispatch", "the session publication could not be read");
+  const leaked = {
+    ...base,
+    roles: [],
+    total: { ...base.total, sessions: 3, sessions_unknown: null },
+  };
+  const result = await compareWithholding(leaked, leaked);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(result.stdout).toContain("Dispatch's /total/sessions is 3");
+  expect(result.stdout).toContain("the prototype's /total/sessions is 3");
+});
+
+test.each(["Dispatch", "the prototype"] as const)(
+  "parity applies the membership reason from %s to both answers",
+  async (side) => {
+    const known = answer(window);
+    const result =
+      side === "Dispatch"
+        ? await compare(withheldAnswer("dispatch"), known)
+        : await compare(known, withheldAnswer("prototype"));
+    const leaker = side === "Dispatch" ? "the prototype" : "Dispatch";
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(`verdict sessions DIFFERENT: ${leaker}'s /total/sessions is 0`);
+  }
+);
+
+test("parity reports membership leaks even when the sources fail cutoff checks", async () => {
+  const dispatch = withheldAnswer("dispatch");
+  const prototype = withheldAnswer("prototype");
+  const held = { ...source, reason: "the publication cutoff is not established" };
+  const result = await compareWithholding(
+    { ...dispatch, sources: { ...dispatch.sources, calls: held, sessions: held } },
+    {
+      ...prototype,
+      total: { ...prototype.total, open_ms: 500 },
+      cost: { ...prototype.cost, usd: 20 },
+      sources: { ...prototype.sources, calls: held, sessions: held },
+    }
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toMatch(
+    /verdict sessions DIFFERENT:.*the prototype's \/total\/open_ms is 500/
+  );
+  expect(result.stdout).toMatch(/verdict calls DIFFERENT:.*the prototype's \/cost\/usd is 20/);
+});
+
+test("parity rejects a membership-dependent quotient while merges are unknown", async () => {
+  const dispatch = withheldAnswer("dispatch");
+  const prototype = withheldAnswer("prototype");
+  const perProof = {
+    proofs: 2,
+    work_ms: null,
+    work_ms_reason: membershipReason,
+    usd: null,
+    usd_reason: membershipReason,
+  };
+  const result = await compareWithholding(
+    { ...dispatch, delivered: { ...dispatch.delivered, proofs: 2 }, per_proof: perProof },
+    {
+      ...prototype,
+      delivered: { ...prototype.delivered, proofs: 2 },
+      per_proof: { ...perProof, work_ms: 10, work_ms_reason: null },
+      sources: {
+        ...prototype.sources,
+        merges: { ...prototype.sources.merges, reason: "no common merge publication" },
+      },
+    }
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict merges UNKNOWN:");
+  expect(result.stdout).toMatch(
+    /verdict per_proof DIFFERENT:.*the prototype's \/per_proof\/work_ms is 10/
+  );
+});
+
+test("parity reports missing withholding reasons on both servers even without any numbers", async () => {
+  function withoutNumbers(side: "dispatch" | "prototype") {
+    const base = withheldAnswer(side);
+    return {
+      ...base,
+      roles: base.roles.map((role) => ({ ...role, top_unknown: null })),
+      sessions: [],
+      delivered: {
+        ...base.delivered,
+        merges: null,
+        proofs: null,
+        proof_changes: null,
+        unknown: null,
+        pulls: [],
+      },
+      per_proof: {
+        proofs: null,
+        work_ms: null,
+        work_ms_reason: "the merge read failed",
+        usd: null,
+        usd_reason: "the merge read failed",
+      },
+      record: null,
+      sources: {
+        ...base.sources,
+        record: { ...source, version: null, published_at: null, reason: "no record" },
+      },
+    };
+  }
+  const result = await compareWithholding(
+    withoutNumbers("dispatch"),
+    withoutNumbers("prototype"),
+    "unavailable"
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(result.stdout).toContain("Dispatch's /roles/0/top_unknown");
+  expect(result.stdout).toContain("the prototype's /roles/0/top_unknown");
+});
+
+test("parity rejects a malformed role session reason even when both sides send it", async () => {
+  function malformedDetail(side: "dispatch" | "prototype") {
+    const base = withheldAnswer(side);
+    return {
+      ...base,
+      roles: base.roles.map((role) => ({
+        ...role,
+        sessions_unknown: { ...role.sessions_unknown, detail: 1 },
+      })),
+    };
+  }
+  const result = await compareWithholding(
+    malformedDetail("dispatch"),
+    malformedDetail("prototype")
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toMatch(
+    /verdict sessions DIFFERENT:.*\/roles\/0\/sessions_unknown\/detail/
+  );
+});
+
+test("parity accepts membership withholding with different prose and independent proof reasons", async () => {
+  const result = await compareWithholding(
+    withheldAnswer("dispatch"),
+    withheldAnswer("prototype", `${membershipReason}. box-1 has no committed load.`)
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict sessions UNKNOWN:");
+  expect(result.stdout).toContain("verdict calls EQUAL:");
+  expect(result.stdout).toContain("verdict merges EQUAL:");
+  expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+  expect(result.stdout).not.toContain("DIFFERENT:");
+});
+
+const earlySession = {
+  host: "box-z",
+  session_id: "session-a",
+  issue_key: "SBX-1",
+  role: "builder",
+};
+const lateSession = { host: "box-a", session_id: "session-z", issue_key: "SBX-2", role: "builder" };
+const repeatedId = { ...lateSession, host: "box-z", issue_key: "SBX-3" };
+
+function sessionsAnswer(sessions = [earlySession, lateSession, repeatedId]) {
+  const base = answer(window);
+  return { ...base, sessions, others: { ...base.others, hosts: ["box-a", "box-z"] } };
+}
+
+function withUnknownSessions(base: ReturnType<typeof sessionsAnswer>) {
+  return {
+    ...base,
+    sources: { ...base.sources, sessions: { ...source, reason: "a session page was unavailable" } },
+  };
+}
+
+test("parity compares unranked sessions by host and session ID across different row orders", async () => {
+  const dispatch = sessionsAnswer();
+  const prototype = sessionsAnswer([lateSession, repeatedId, earlySession]);
+  const result = await compare(dispatch, prototype, "known", clockText);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
+});
+
+test.each([
+  ["removed session", [earlySession, lateSession]],
+  ["changed host", [{ ...earlySession, host: "box-a" }, lateSession, repeatedId]],
+] as const)("parity detects a one-sided %s at a matching cutoff", async (_name, sessions) => {
+  const result = await compare(sessionsAnswer(), sessionsAnswer([...sessions]), "known", clockText);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(result.stdout).toMatch(/\/sessions\/\d+\/(host|session_id):/);
+});
+
+test("parity keeps rank order significant", async () => {
+  const base = sessionsAnswer();
+  const dispatch = { ...base, roles: [{ role: "builder", top: [earlySession, lateSession] }] };
+  const prototype = { ...base, roles: [{ role: "builder", top: [lateSession, earlySession] }] };
+  const result = await compare(dispatch, prototype, "known", clockText);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("/roles/0/top/0/host:");
+});
+
+test("parity rejects duplicate session identities even when both sources are unknown", async () => {
+  const duplicate = withUnknownSessions(
+    sessionsAnswer([earlySession, { ...earlySession, issue_key: "SBX-2" }])
+  );
+  const result = await compare(duplicate, duplicate, "known", clockText);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toMatch(/verdict sessions DIFFERENT:.*duplicate.*box-z.*session-a/);
+});
+
+test.each(["issue_key", "role"] as const)(
+  "parity rejects an omitted session %s even when the source is unknown",
+  async (field) => {
+    const base = withUnknownSessions(sessionsAnswer());
+    const prototype = {
+      ...base,
+      sessions: [{ ...earlySession, [field]: undefined }, lateSession, repeatedId],
+    };
+    const result = await compare(base, prototype, "known", clockText);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toMatch(
+      new RegExp(`verdict sessions DIFFERENT:.*the prototype.*\\/sessions\\/0\\/${field}`)
+    );
+  }
+);
+
+test("parity rejects a published session host absent from its own other-issue host list", async () => {
+  const base = withUnknownSessions(sessionsAnswer());
+  const prototype = { ...base, others: { ...base.others, hosts: ["box-a"] } };
+  const result = await compare(base, prototype, "known", clockText);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toMatch(
+    /verdict sessions DIFFERENT:.*the prototype.*\/others\/hosts.*box-z/
+  );
+});
+
+test.each([null, 3])(
+  "parity rejects a per-proof divisor of %j when two proofs are known",
+  async (proofs) => {
+    const base = answer(window);
+    const dispatch = {
+      ...base,
+      delivered: { ...base.delivered, proofs: 2 },
+      per_proof: { ...base.per_proof, proofs: 2 },
+      sources: {
+        ...base.sources,
+        merges: { ...base.sources.merges, reason: "no common merge publication" },
+      },
+    };
+    const result = await compare(
+      dispatch,
+      { ...dispatch, per_proof: { ...dispatch.per_proof, proofs } },
+      "known",
+      clockText
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("verdict merges UNKNOWN:");
+    expect(result.stdout).toMatch(
+      /verdict per_proof DIFFERENT:.*the prototype.*\/per_proof\/proofs.*\/delivered\/proofs/
+    );
+  }
+);
+
+test.each([undefined, null, " "])(
+  "parity rejects a missing open-time reason of %j even when the source is unknown",
+  async (reason) => {
+    const base = withUnknownSessions(sessionsAnswer());
+    const held = {
+      ...base,
+      sessions: [
+        {
+          ...earlySession,
+          open_ms: null,
+          open_ms_unknown: "the held measurements were unavailable",
+        },
+        lateSession,
+        repeatedId,
+      ],
+    };
+    const prototype = {
+      ...held,
+      sessions: [{ ...held.sessions[0], open_ms_unknown: reason }, lateSession, repeatedId],
+    };
+    const result = await compare(held, prototype, "known", clockText);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toMatch(
+      /verdict sessions DIFFERENT:.*the prototype.*\/sessions\/0\/open_ms_unknown/
+    );
+  }
+);
+
 test("parity distinguishes one nanosecond from two", async () => {
   const base = answer(window);
-  const one = { ...base, total: { ...base.total, open_ms: 0.000001 } };
-  const two = { ...base, total: { ...base.total, open_ms: 0.000002 } };
+  const one = { ...base, total: { ...base.total, open_ms: 0.000001, open_ms_unknown: null } };
+  const two = { ...base, total: { ...base.total, open_ms: 0.000002, open_ms_unknown: null } };
   const result = await compare(one, two);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toContain("verdict sessions DIFFERENT:");
@@ -624,4 +1055,372 @@ test("parity accepts unavailable records that each give a reason", async () => {
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toContain("verdict record EQUAL: unavailable on both servers");
+});
+
+test.each(["sessions_unknown", "usd_unknown", "tools_unknown"] as const)(
+  "parity rejects the no-host claim in others.%s while membership is unproved",
+  async (field) => {
+    const dispatch = withheldAnswer("dispatch");
+    const prototype = withheldAnswer("prototype");
+    dispatch.sessions = [];
+    prototype.sessions = [];
+    dispatch.others = {
+      ...dispatch.others,
+      hosts: [],
+      [field]: "the experiment has no tied session in the window, so it has no known host",
+    };
+    prototype.others.hosts = [];
+    const result = await compareWithholding(dispatch, prototype);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      `verdict ${field === "usd_unknown" ? "calls" : "sessions"} DIFFERENT:`
+    );
+    expect(result.stdout).toContain(`Dispatch's /others/${field}`);
+  }
+);
+
+test("parity preserves a prior other-issue refusal while membership is unproved", async () => {
+  const dispatch = withheldAnswer("dispatch");
+  const prototype = withheldAnswer("prototype");
+  const prior = "the other-session read was refused";
+  dispatch.others = {
+    ...dispatch.others,
+    sessions_unknown: prior,
+    usd_unknown: prior,
+    tools_unknown: prior,
+  };
+  const result = await compareWithholding(dispatch, prototype);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).not.toContain("DIFFERENT:");
+});
+
+function savedAnswer({
+  dropFirstReading = false,
+  deliveredMerges = 2,
+  gradedFunctions = 4,
+  workPerProof = 10,
+} = {}) {
+  const base = answer(window, "fixture path evidence", "fixture-run");
+  const run = { build_functions: 2, build_proofs: 2, build_links: 1, points: 8, reason: null };
+  const later = "2026-06-01T20:00:00Z";
+  const readings = [
+    { at: window.from, step: 1, values: { "checked.points": 2 } },
+    { at: later, step: 2, values: { "checked.points": 3 } },
+  ];
+  return {
+    ...base,
+    cost: { ...base.cost, usd: 4, model_calls: 3 },
+    delivered: { ...base.delivered, merges: deliveredMerges, proofs: 2 },
+    per_proof: { proofs: 2, work_ms: workPerProof, work_ms_reason: null, usd: 2, usd_reason: null },
+    grades: {
+      measures: [
+        {
+          measure: "fixture-count",
+          coverage: [],
+          before: run,
+          runs: [{ ...run, build_functions: gradedFunctions, points: 16 }],
+          added: {
+            build_functions: 2,
+            points: 8,
+            from: window.from,
+            through: window.to,
+            covers_window: true,
+          },
+          reason: null,
+        },
+      ],
+      reason: null,
+    },
+    record: {
+      ...base.record,
+      metrics: ["checked.points"],
+      run_name: "fixture",
+      repository: "example/demo",
+      readings: dropFirstReading ? readings.slice(1) : readings,
+    },
+    sources: {
+      ...base.sources,
+      grades: { ...source, published_at: later, version: later },
+      record: { ...base.sources.record, published_at: later, version: later },
+    },
+  };
+}
+
+test.each([
+  ["record", "/record/readings/0/step", { dropFirstReading: true }],
+  ["merges", "/delivered/merges", { deliveredMerges: 3 }],
+  ["grades", "/grades/measures/0/runs/0/build_functions", { gradedFunctions: 5 }],
+  ["per_proof", "/per_proof/work_ms", { workPerProof: 11 }],
+] as const)("parity detects a one-sided saved-pair mutation in %s", async (name, at, mutation) => {
+  const dispatch = savedAnswer();
+  const baseline = await compare(dispatch, savedAnswer(), "known", clockText, "proved", "known");
+  expect(baseline.exitCode).toBe(0);
+  expect(baseline.stdout).toContain("7 verdicts EQUAL");
+
+  const changed = await compare(
+    dispatch,
+    savedAnswer(mutation),
+    "known",
+    clockText,
+    "proved",
+    "known"
+  );
+  expect(changed.exitCode).toBe(1);
+  expect(changed.stdout).toContain(`verdict ${name} DIFFERENT:`);
+  expect(changed.stdout).toContain(at);
+  for (const other of ["item", "sessions", "calls", "merges", "per_proof", "grades", "record"]) {
+    if (other !== name) expect(changed.stdout).toContain(`verdict ${other} EQUAL:`);
+  }
+});
+
+function collectionItem(experiment: string, sessions = 4) {
+  return { label: `experiment:${experiment}`, experiment, sessions, sessions_unknown: null };
+}
+
+function collection(items = [collectionItem("alpha"), collectionItem("beta")]) {
+  return { items, total: items.length, total_unknown: null, limit: 50, offset: 0, window };
+}
+
+function compareCollection(dispatch: object, prototype: object, page: Record<string, string> = {}) {
+  return replay(dispatch, prototype, "/api/v2/projects/SBX/activity/experiments", page, [
+    "--collection",
+    ...Object.entries(page).flatMap(([name, value]) => [`--${name}`, value]),
+  ]);
+}
+
+test("parity compares the selected collection page and keeps the total before pagination", async () => {
+  const answer = { ...collection([collectionItem("beta")]), total: 2, limit: 1, offset: 1 };
+  const result = await compareCollection(
+    {
+      ...answer,
+      items: [{ ...collectionItem("beta"), issues: 1 }],
+      pages: { read: 2, session_ids: [""] },
+      telemetry: { state: "configured", note: null },
+    },
+    {
+      ...answer,
+      window: { from: "2026-06-01T14:09:00-05:00", to: "2026-06-02T02:09:00+01:00" },
+    },
+    { limit: "1", offset: "1" }
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict collection EQUAL:");
+});
+
+test("parity checks exact collection offsets above the safe integer range", async () => {
+  const answer = { ...collection([]), total: 2, offset: numberJSON.rawJSON("9007199254740993") };
+  const page = { offset: "9007199254740993" };
+  const matched = await compareCollection(answer, answer, page);
+  expect(matched.exitCode).toBe(0);
+
+  const rounded = await compareCollection(answer, { ...answer, offset: 9007199254740992 }, page);
+  expect(rounded.exitCode).toBe(1);
+  expect(rounded.stdout).toContain("the prototype's /offset is 9007199254740992");
+});
+
+test("parity accepts a confirmed empty collection", async () => {
+  const answer = collection([]);
+  expect((await compareCollection(answer, answer)).exitCode).toBe(0);
+});
+
+test("parity compares the order of collection labels", async () => {
+  const result = await compareCollection(
+    collection(),
+    collection([collectionItem("beta"), collectionItem("alpha")])
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("/items/0/label");
+});
+
+test("parity compares collection session counts without rounding", async () => {
+  const left = { ...collectionItem("alpha"), sessions: numberJSON.rawJSON("9007199254740993") };
+  const right = { ...left, sessions: numberJSON.rawJSON("9007199254740992") };
+  const result = await compareCollection(
+    { ...collection(), items: [left, collectionItem("beta")] },
+    {
+      ...collection(),
+      items: [right, collectionItem("beta")],
+    }
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain(
+    "/items/0/sessions: Dispatch 9007199254740993, prototype 9007199254740992"
+  );
+});
+
+test.each([
+  ["page size", { ...collection([]), total: 1 }, "/items"],
+  ["window bounds", { ...collection(), window: { ...window, to: clockText } }, "/window/to"],
+  ["a zero session count", collection([collectionItem("alpha", 0)]), "/items/0/sessions"],
+  [
+    "a duplicate label",
+    collection([collectionItem("alpha"), collectionItem("alpha")]),
+    "/items/1/label",
+  ],
+  ["a total without its reason", { ...collection(), total: null }, "/total_unknown"],
+  [
+    "a mismatched label key",
+    {
+      ...collection(),
+      items: [{ ...collectionItem("alpha"), experiment: "wrong" }, collectionItem("beta")],
+    },
+    "/items/0/experiment",
+  ],
+  [
+    "an issue key outside the shape",
+    {
+      ...collection(),
+      items: [{ ...collectionItem("alpha"), issue_key: "SBX-2" }, collectionItem("beta")],
+    },
+    "/items/0/issue_key",
+  ],
+] as const)("parity rejects %s even when both collection answers agree", async (_, body, at) => {
+  const result = await compareCollection(body, body);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain(`Dispatch's ${at}`);
+});
+
+test("parity keeps Dispatch-only collection members out of the prototype shape", async () => {
+  const answer = {
+    ...collection(),
+    items: [{ ...collectionItem("alpha"), issues: 1 }, collectionItem("beta")],
+  };
+  const result = await compareCollection(answer, answer);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("the prototype's /items/0/issues");
+});
+
+test("parity checks unproved membership even behind an earlier collection reason", async () => {
+  const earlier = {
+    reason: "unverified_candidate",
+    detail: "one linked label has no confirmed tie",
+  };
+  const withheld = {
+    ...collectionItem("alpha"),
+    sessions: null,
+    sessions_unknown: membershipReason,
+  };
+  const answer = { ...collection(), items: [withheld], total: null, total_unknown: earlier };
+  expect((await compareCollection(answer, answer)).exitCode).toBe(0);
+
+  const leaked = { ...answer, items: [withheld, collectionItem("beta")] };
+  const result = await compareCollection(leaked, leaked);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("Dispatch's /items/1/sessions");
+});
+
+test("parity rejects a shared collection reorder while membership is unproved", async () => {
+  const withheld = ["beta", "alpha"].map((id) => ({
+    ...collectionItem(id),
+    sessions: null,
+    sessions_unknown: membershipReason,
+  }));
+  const answer = {
+    ...collection(),
+    items: withheld,
+    total: null,
+    total_unknown: { reason: "membership_not_proved", detail: membershipReason },
+  };
+  const result = await compareCollection(answer, answer);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("Dispatch's /items/1/label is out of label order");
+});
+
+test("parity compares earlier collection reason codes without comparing their prose", async () => {
+  const dispatch = {
+    ...collection([]),
+    total: null,
+    total_unknown: {
+      reason: "unverified_candidate",
+      detail: "one linked label has no confirmed tie",
+    },
+  };
+  const matched = {
+    ...dispatch,
+    total_unknown: {
+      ...dispatch.total_unknown,
+      detail: "a linked label is still unverified",
+    },
+  };
+  expect((await compareCollection(dispatch, matched)).exitCode).toBe(0);
+  const changed = {
+    ...matched,
+    total_unknown: { ...matched.total_unknown, reason: "membership_refused" },
+  };
+  const result = await compareCollection(dispatch, changed);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("/total_unknown/reason");
+});
+
+const modelFrom = "2026-06-01T20:00:00Z";
+const clippedDetail = `The available window is ${modelFrom} to ${window.to}.`;
+const disjointDetail = `The read model covers ${window.to} to ${clockText}.`;
+
+test.each([
+  ["partly", [collectionItem("beta")], { ...window, from: modelFrom }, clippedDetail],
+  ["wholly", [], window, disjointDetail],
+] as const)(
+  "parity reports a %s uncovered prototype collection as unknown",
+  async (_, items, bounds, detail) => {
+    const result = await compareCollection(collection(), {
+      ...collection(),
+      items,
+      window: bounds,
+      total: null,
+      total_unknown: { reason: "window_not_covered", detail },
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toContain("verdict collection UNKNOWN:");
+    expect(result.stdout).toContain(detail);
+  }
+);
+
+test("parity retains the earlier refusal when the prototype's admitted window is clipped", async () => {
+  const detail = "the membership snapshot could not be read";
+  const result = await compareCollection(collection(), {
+    ...collection([]),
+    window: { ...window, from: modelFrom },
+    total: null,
+    total_unknown: { reason: "membership_refused", detail },
+  });
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict collection UNKNOWN:");
+  expect(result.stdout).toContain(`membership_refused: ${detail}`);
+});
+
+test.each([
+  ["does not name model bounds", { items: [], window, detail: "the model is incomplete" }],
+  [
+    "claims a larger available window",
+    { items: [], window: { ...window, from: modelFrom }, detail: disjointDetail },
+  ],
+  [
+    "carries rows for a disjoint window",
+    { items: [collectionItem("beta")], window, detail: disjointDetail },
+  ],
+] as const)(
+  "parity rejects a prototype coverage reason that %s",
+  async (_, { items, window, detail }) => {
+    const result = await compareCollection(collection(), {
+      ...collection(),
+      items,
+      window,
+      total: null,
+      total_unknown: { reason: "window_not_covered", detail },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("verdict collection DIFFERENT:");
+  }
+);
+
+test("parity rejects a Dispatch-only field on an uncovered prototype response", async () => {
+  const result = await compareCollection(collection(), {
+    ...collection(),
+    items: [],
+    total: null,
+    total_unknown: { reason: "window_not_covered", detail: disjointDetail },
+    telemetry: { state: "configured", note: null },
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("the prototype's /telemetry");
 });

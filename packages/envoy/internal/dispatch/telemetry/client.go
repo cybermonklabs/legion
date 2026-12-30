@@ -73,13 +73,27 @@ func (c *Client) QueryWith(ctx context.Context, statement string, params map[str
 }
 
 func (c *Client) send(ctx context.Context, statement string, values map[string]string) (string, error) {
+	body, err := c.queryBody(ctx, statement, values)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = body.Close() }()
+	answer, err := io.ReadAll(body)
+	if err != nil {
+		return "", fmt.Errorf("read clickhouse's answer: %w", err)
+	}
+	return string(answer), nil
+}
+
+// queryBody returns the successful response body. The caller closes it.
+func (c *Client) queryBody(ctx context.Context, statement string, values map[string]string) (io.ReadCloser, error) {
 	params := url.Values{"wait_end_of_query": {"1"}, "output_format_json_quote_64bit_integers": {"0"}}
 	for name, value := range values {
 		params.Set("param_"+name, value)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+params.Encode(), strings.NewReader(statement))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	request.Header.Set("X-ClickHouse-User", c.login.User)
 	if c.login.Password != "" {
@@ -87,22 +101,22 @@ func (c *Client) send(ctx context.Context, statement string, values map[string]s
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("send a statement to clickhouse: %w", err)
+		return nil, fmt.Errorf("send a statement to clickhouse: %w", err)
+	}
+	if response.StatusCode == http.StatusOK {
+		return response.Body, nil
 	}
 	defer func() { _ = response.Body.Close() }()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		return "", fmt.Errorf("read clickhouse's answer: %w", err)
+		return nil, fmt.Errorf("read clickhouse's answer: %w", err)
 	}
-	if response.StatusCode != http.StatusOK {
-		code, _ := strconv.Atoi(response.Header.Get("X-ClickHouse-Exception-Code"))
-		detail := strings.TrimSpace(string(answer))
-		if len(detail) > errorBodyLimit {
-			detail = detail[:errorBodyLimit]
-		}
-		return "", &Error{Status: response.StatusCode, Code: code, Detail: detail}
+	code, _ := strconv.Atoi(response.Header.Get("X-ClickHouse-Exception-Code"))
+	detail := strings.TrimSpace(string(answer))
+	if len(detail) > errorBodyLimit {
+		detail = detail[:errorBodyLimit]
 	}
-	return string(answer), nil
+	return nil, &Error{Status: response.StatusCode, Code: code, Detail: detail}
 }
 
 func IsCode(err error, code int) bool {

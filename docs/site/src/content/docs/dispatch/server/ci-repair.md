@@ -29,6 +29,11 @@ Check runs, suites and workflow jobs are read by object ID; workflow runs by ID 
 A commit status is read with one GraphQL query that asks for its own cost (`rateLimit` `cost`), so its receipt is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
+A receipt stays for as long as nothing covers it.
+Once its own message is applied, the next delivery reconcile pass deletes it, with three exceptions.
+A receipt whose message is still held in part stays until the rest is applied.
+A receipt whose object a repair has read stays until it is 72 hours old, so that a later receipt of the object does not repeat the read.
+A receipt whose message was applied more than 4 days ago stays until it is 72 hours old too, because Dispatch could forget that message before the stream stops sending the receipt again.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
 A read GitHub refuses with a rate limit reaches the repair as that limit and not as GitHub's answer, so the repair publishes nothing for it.

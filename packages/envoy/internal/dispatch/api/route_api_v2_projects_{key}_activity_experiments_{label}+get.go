@@ -7,19 +7,23 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-var experimentLabelMissingRefusal = apicode.Refusal{Condition: apicode.ExperimentLabelMissing, Code: apicode.NotFound}
+var (
+	experimentLabelMissingRefusal     = apicode.Refusal{Condition: apicode.ExperimentLabelMissing, Code: apicode.NotFound}
+	experimentProjectMalformedRefusal = apicode.Refusal{Condition: apicode.PathProjectMalformed, Code: apicode.InvalidProject}
+)
 
-var _ = declareRow(func(s *server) routeRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	member := func(fields ...string) string { return experimentMember(experimentActivityRead{}, fields...) }
 	merge := func(field string) string { return experimentMember(experimentMergeRead{}, field) }
 	role := func(field string) string { return experimentMember(experimentRoleRead{}, field) }
 	source := func(field string) string { return experimentMember(experimentSourceRead{}, field) }
-	noFact := make([]string, 0, len(experimentPartsWithNoFact))
-	for _, field := range slices.Sorted(maps.Keys(experimentPartsWithNoFact)) {
-		noFact = append(noFact, experimentMember(experimentPartsRead{}, field))
+	waitCauses := make([]string, 0, len(experimentWaitCauseParts))
+	for _, field := range slices.Sorted(maps.Keys(experimentWaitCauseParts)) {
+		waitCauses = append(waitCauses, experimentMember(experimentPartsRead{}, field))
 	}
 	var grouping []string
 	for _, state := range slices.Sorted(maps.Keys(experimentStateParts)) {
@@ -29,14 +33,18 @@ var _ = declareRow(func(s *server) routeRow {
 		}
 		grouping = append(grouping, state+" to "+strings.Join(parts, " and "))
 	}
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments/{label}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+	handler := (&server{Server: s}).getProjectExperimentActivity
+	if s != nil && s.ExperimentActivityHandler != nil {
+		handler = s.ExperimentActivityHandler
+	}
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments/{label}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "What one experiment of a project delivered in a window, and where its agents' time and money went. " +
 			"The experiment is a label: " + member("Issues") + " names the project's issues that carry {label} and that the caller " +
 			"may read, by their exact keys, and every number below is of those issues alone. " + member("Experiment") +
-			" is the label's experiment ID, the text after " + experimentLabelPrefix + ", unchanged. The ID follows LINUX-3995's rule " +
+			" is the label's experiment ID, the text after " + experimentLabelPrefix + ", unchanged. The ID matches " +
 			experimentIDRule + ", and a label that is not " + experimentLabelPrefix + "<id> with such an ID is refused with 400 " +
 			"INVALID_QUERY naming the rule. from and to are required RFC3339 times exact to a nanosecond. Lowercase t and z are accepted. " +
 			"A leap second returns 400 INVALID_QUERY with the reason leap seconds are not supported. The window includes from and excludes to. " +
@@ -98,7 +106,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the count's, or \"" + experimentNoProof + "\"); a reason is null while its number is known. " +
 			member("Grades") + " comes from the store's scoped grade read " + telemetry.ExperimentGradeFactsRead + " alone, for the " +
 			"project and the experiment ID, unchanged, read over the window's pieces and over the pieces of the " +
-			countInWords(experimentGradesBeforeDays, "day") + " before it, keeping a run by its exact push time; Dispatch reads " +
+			core.CountInWords(experimentGradesBeforeDays, "day") + " before it, keeping a run by its exact push time; Dispatch reads " +
 			"no gate view and filters no branch. " +
 			"Ordinary grades use the authorized grading job's saved result. A publication-only retry that reuses the " +
 			"verified result keeps the grading job's original attempt and score. " +
@@ -124,8 +132,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"none, and a piece the store refuses each leave " + member("Grades", "Measures") + " empty beside " +
 			member("Grades", "Reason") + ", never a measure with no run. Until the store deploys that read and grants it to " +
 			"Dispatch's reader, the grades are unknown beside the store's refusal. " +
-			member("Record") + " is the experiment's run in MLflow's experiment " + experimentMLflowExperiment + ": the one active " +
-			"run whose tag experiment.id is the label's id, with its readings in the window of the keys " + member("Record", "Metrics") +
+			member("Record") + " gives the one active run whose experiment.id tag matches the label's ID in the MLflow experiment " +
+			"selected by DISPATCH_MLFLOW_EXPERIMENT_NAME, with its readings in the window of the keys " + member("Record", "Metrics") +
 			" lists. Each (timestamp, step) pair of the keys' histories is one reading, in order of " +
 			member("Record", "Readings", "At") + " and then " + member("Record", "Readings", "Step") + ", whose " +
 			member("Record", "Readings", "Values") + " holds each key with a point at that pair and leaves out the rest; a recorded 0 " +
@@ -133,15 +141,26 @@ var _ = declareRow(func(s *server) routeRow {
 			"GitHub repository URL, and null otherwise. The record is unknown, with no reading and " + member("Record", "Reason") +
 			" saying why, when MLflow refuses or fails a read, when no run or two runs match, when a value of the run's six keys " +
 			"is not a finite number or one key has two values at one pair, or when no reading is in the window. It is null beside " +
-			member("Sources", "Record", "Reason") + " while Dispatch's MLflow access (DISPATCH_MLFLOW_URL, DISPATCH_MLFLOW_AUDIENCE " +
-			"and DISPATCH_MLFLOW_ACCOUNT) is not configured. " +
+			member("Sources", "Record", "Reason") + " when any of DISPATCH_MLFLOW_URL, DISPATCH_MLFLOW_AUDIENCE, " +
+			"DISPATCH_MLFLOW_ACCOUNT or DISPATCH_MLFLOW_EXPERIMENT_NAME is unset. " +
+			"Until the Store proves membership complete through the window's end, the total, counts and split by role, " +
+			"aggregate cost, other-issue summary and per-proof work and cost are unavailable with reasons. Each role's " +
+			role("Top") + " is empty beside " + role("TopUnknown") + ". The other-issue summary keeps the observed hosts. " +
+			"Published session rows, delivered output, grades and the record remain available with their own coverage. " +
+			"With proved membership and a successful read of no tied sessions, " + member("Total", "Sessions") +
+			", " + member("Total", "Hours") + " and " + member("Total", "Unmeasured") + " are zero with null " +
+			member("Total", "SessionsUnknown") + " and " + member("Total", "HoursUnknown") + ". " +
+			"Where the Store supplies credited measurements, a public label tie keeps its session and only time in an overlap " +
+			"with an issue not proved to be in the project is left out of its measurements. The session counts once. " +
+			"When open time is known, " + member("Total", "OpenMSUnknown") + " or the session row's open_ms_unknown says \"" +
+			experimentUnattributedTime + "\". A session whose entire period is excluded has zero credited hours. " +
 			member("Total") + ", " + member("Roles") + " and " + member("Cost") + " come from the transcript store. By default " +
 			experimentTiesSource + " supplies session ties, roles and periods. " + experimentHoursSource +
 			" supplies open time, activity states, tool classes and model cost, summed by the store for each session. " +
 			"Dispatch groups the raw state names (" + strings.Join(grouping, "; ") +
 			") and a state name the grouping does not know lands in " + experimentMember(experimentPartsRead{}, experimentUnknownPart) +
-			" and is folded into no other part. A part the store measures no fact of (" + strings.Join(noFact, ", ") + ") is null " +
-			"and named in " + member("Total", "PartsUnknown") + " beside the fact it waits on. " +
+			" and is folded into no other part. The unavailable wait causes (" + strings.Join(waitCauses, ", ") + ") are null " +
+			"and named in " + member("Total", "PartsUnknown") + " beside \"" + experimentWaitCauseUnknown + "\". " +
 			member("Total", "Parts", "ModelWork") + " and " + member("Total", "Parts", "FailedRequestInModel") + " are null " +
 			"in every parts object and named there beside \"" + experimentModelNetUnknown + "\": the hours give the model " +
 			"state with its failed requests inside, and Dispatch never sends that raw total as model work. Where a session of a group has " +
@@ -154,7 +173,7 @@ var _ = declareRow(func(s *server) routeRow {
 			experimentToolWorkUnknown + "\". " + member("Total", "PartsMayInclude") + ", each role's and each session's is " +
 			"an empty list: Dispatch runs no rule whose unread input could have taken a known part's seconds. Each role's " +
 			role("Top") + " is its " +
-			countInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
+			core.CountInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
 			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
 			"in the shape of a row of " + member("Sessions") + ". The total, role and session " + role("Hours") +
 			" fields count confirmed published hour rows for exact ties in the window, independently of measured work. " +
@@ -199,24 +218,35 @@ var _ = declareRow(func(s *server) routeRow {
 			"Dispatch retries each half after reauthorizing the page. If the prior-hour cost lookup or exact scope check " +
 			"still fails on a page that cannot be split, confirmed hour identities stay available under the rechecked access. " +
 			"The affected figures carry the refusal reason. Every store read uses a constant statement with bound parameters. " +
-			member("Telemetry", "State") + " is " + telemetryConfigured + " when the store answered, " + telemetryNotConfigured +
-			" when the deployment sets no telemetry reader, and " + telemetryFailed + " when a read failed, with the error in " +
+			"Dispatch-Experiment-Cache is live when the primary session window uses the ordinary read path and hit when " +
+			"it uses a process-local published result for the caller's current authorized issue keys and exact window. " +
+			"Only a hit carries Dispatch-Experiment-Generation (the process's publication number) and Dispatch-Experiment-Cutoff " +
+			"(the Dispatch clock's UTC timestamp at publication, separate from each source's observation time). " +
+			"The cutoff identifies the Dispatch reading. The Store reads run at their ordinary observation times. " +
+			"These headers describe the read path. The sources and their reasons report what the Store established. " +
+			"The response uses Cache-Control: no-store. " +
+			"If the required access proof for the primary session window cannot be established, Dispatch-Experiment-Cache is withheld " +
+			"and affected figures give \"" + experimentCacheUnavailable + "\". Merge, grade and record reads have their own coverage. " +
+			"With a configured access provider, other-issue figures without matching proof give the same reason. " +
+			member("Telemetry", "State") + " is " + core.TelemetryConfigured + " when the store answered, " + core.TelemetryNotConfigured +
+			" when the deployment sets no telemetry reader, and " + core.TelemetryFailed + " when a read failed, with the error in " +
 			member("Telemetry", "Note") + ". These replies have status 200. A failed tie page leaves membership counts " +
 			"null and keeps other authorized rows. If a held-mode query for the experiment's current hours returns ClickHouse " +
 			"exception 307 and the refused page cannot split, the response marks telemetry failed and omits the window's " +
 			"session and role rows. This applies to a one-session page and to a terminal refusal of an upper half after its lower half completed. " +
 			"Other hours-page failures keep the known ties and leave the affected hours, durations and cost unknown. " +
 			"A failure of the other-issue read leaves its affected figures unknown. " +
-			"It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a key that is not a project key, " +
-			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see, and 404 NOT_FOUND for a " +
-			"label that no issue of the project the caller may read carries.",
-		Handler:  s.getProjectExperimentActivity,
-		Resource: "experiments", Kind: kindItem, Key: "{label}",
+			"It writes nothing, and a read-only token may call it. " +
+			"400 INVALID_PROJECT for a malformed project key that reaches the handler. " +
+			"404 PROJECT_NOT_FOUND when the project is absent or the visibility lookup rejects the key. " +
+			"404 NOT_FOUND for a label that no issue of the project the caller may read carries.",
+		Handler:  handler,
+		Resource: "experiments", Kind: core.KindItemForAPI, Key: "{label}",
 		Query: experimentActivityV2Query{},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: experimentActivityRead{},
 			NoETag: "Its sources' read times are the clock (experimentSourceReads).",
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, experimentLabelMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, experimentProjectMalformedRefusal, experimentLabelMissingRefusal},
 	}
 })

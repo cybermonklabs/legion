@@ -92,6 +92,12 @@
       },
       "type": "array"
     },
+    "top_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "unmeasured": {
       "type": [
         "null",
@@ -137,7 +143,8 @@
     "usd_unknown",
     "unpriced",
     "unmeasured",
-    "top"
+    "top",
+    "top_unknown"
   ],
   "type": "object"
 }

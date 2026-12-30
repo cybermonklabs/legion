@@ -239,11 +239,11 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	listening := pprofListening.FindStringSubmatch(process.Output.String())
-	if listening == nil {
+	address, listening := pprofListeningAddress(process.Output.String())
+	if !listening {
 		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,6 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = writeFile(t, "projected-window-token", podToken)
 		env["DISPATCH_GITHUB_READ_BROKER_PROFILE"] = comparisonTestProfile
 		env["DISPATCH_GITHUB_READ_REPOSITORY"] = windowOffRepo
-		env["DISPATCH_TEST_HOOKS"] = "1"
 		env["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
 		env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 		env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"] = windowOffContentsProfile
@@ -332,7 +331,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		if brokerRead {
 			github.checkReadBoundary(t, env["DISPATCH_GITHUB_API_BASE"])
 			env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = github.startBrokerWorker(t)
-			boot := resolveWith(t, env)
+			boot := resolveWith(t, mapWithout(env, testSettingNames...))
 			for _, source := range []struct {
 				name string
 				read func(context.Context, string, string) (string, int64, time.Time, error)

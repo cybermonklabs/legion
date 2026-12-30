@@ -436,11 +436,15 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 
 func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var settlement cistore.Summary
-	for name, into := range map[string]any{
-		"check_runs": &settlement.CheckRuns, "check_runs_by_app": &settlement.CheckRunsByApp,
-		"generation": &settlement.Generation, "snapshot": &settlement.Snapshot,
-		"failed": &settlement.Failed, "cancelled": &settlement.Cancelled, "statuses": &settlement.Statuses,
+	for _, field := range []struct {
+		name string
+		into any
+	}{
+		{"check_runs", &settlement.CheckRuns}, {"check_runs_by_app", &settlement.CheckRunsByApp},
+		{"generation", &settlement.Generation}, {"snapshot", &settlement.Snapshot},
+		{"failed", &settlement.Failed}, {"cancelled", &settlement.Cancelled}, {"statuses", &settlement.Statuses},
 	} {
+		name, into := field.name, field.into
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)

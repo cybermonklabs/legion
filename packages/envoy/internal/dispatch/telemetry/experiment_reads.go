@@ -42,17 +42,33 @@ const experimentTieArguments = experimentIssueArgument + "since = {since:DateTim
 
 const experimentEdgeArguments = experimentIssueArgument + "since = {edge_since:DateTime64(3, 'UTC')}, until = " + experimentSince + ", " + experimentPageArguments
 
-const experimentScoped = ")\nWHERE project = {project:String} AND has({visible:Array(String)}, project)" +
+const experimentScoped = ")\n" + experimentScopeFilter
+
+const experimentScopeFilter = "WHERE project = {project:String} AND has({visible:Array(String)}, project)" +
 	" AND ({host_filter:String} = '' OR host = {host_filter:String})"
 
 const experimentScopedTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentTiesView + experimentTieArguments + experimentScoped
 
 const experimentScopedExactTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactTiesView + experimentTieArguments + experimentScoped
 
-const experimentScopedExactHours = "(SELECT issue_key, host, session_id, scope_binding, hour_utc, coverage, published_at, " +
+const experimentExactHourFields = "issue_key, host, session_id, scope_binding, hour_utc, coverage, published_at"
+
+const experimentOptionalMeasurementMarker = ", COLUMNS('^measurement_binding$')"
+const experimentAggregatedMeasurementMarker = experimentOptionalMeasurementMarker + " APPLY(max)"
+const experimentSelectedMeasurementMarker = ", COLUMNS('^max[(]measurement_binding[)]$')"
+const experimentMeasurementBeforeTies = "credited measurements need credited session ties"
+
+const experimentScopedExactHours = "(SELECT " + experimentExactHourFields + experimentOptionalMeasurementMarker + ", " +
 	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactHoursView + experimentTieArguments + experimentScoped
 
 const experimentScopedHours = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentHoursArguments + experimentScoped
+
+const experimentScopedCreditedExactHours = "(SELECT " + experimentExactHourFields + ", attributed_hour, measurement_binding, " +
+	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactHoursView + experimentTieArguments + experimentScoped
+
+const experimentScopedCreditedHeldHours = "(SELECT host, session_id, issue_key, tie_version, scope_binding, hour_utc, " +
+	"states, tools, open_ms, priced_usd, model_calls, unpriced, published_at, coverage, attributed_hour, measurement_binding, duration_precise, " +
+	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentTieArguments + ") AS held_rows\n" + experimentScopeFilter
 
 const experimentDistinctIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedTies + ")"
 const experimentDistinctExactIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedExactTies + ")"
@@ -68,13 +84,25 @@ const experimentMidpointStatement = experimentMidpointStart + experimentDistinct
 const experimentExactMidpointStatement = experimentMidpointStart + experimentDistinctExactIDs + experimentMidpointEnd
 
 const experimentTieFields = "SELECT session_id, host, issue_key, version, worker_role, found_by, started_at, ended_at, periods"
+const experimentTieOverlapFields = ", COLUMNS('^unattributed_overlap$'), COLUMNS('^fully_unattributed$')"
 const experimentTieOrder = "\nORDER BY session_id, host"
-const experimentTiesStatement = experimentTieFields + "\nFROM " + experimentScopedTies + experimentTieOrder
-const experimentExactTiesStatement = experimentTieFields + ", scope_binding\nFROM " + experimentScopedExactTies + experimentTieOrder
+const experimentTiesStatement = experimentTieFields + ", COLUMNS('^scope_binding$')" + experimentTieOverlapFields +
+	"\nFROM " + experimentScopedTies + experimentTieOrder
+const experimentExactTiesStatement = experimentTieFields + ", scope_binding" + experimentTieOverlapFields +
+	"\nFROM " + experimentScopedExactTies + experimentTieOrder
+const experimentExactTieBindingsStatement = "SELECT issue_key, host, session_id, scope_binding, version" +
+	experimentTieOverlapFields + "\nFROM " + experimentScopedExactTies
 
 const experimentExactHoursStatement = "SELECT issue_key, host, session_id, scope_binding, " +
-	"uniqExact(hour_utc) AS hours, uniqExactIf(hour_utc, coverage != 'none') AS observed_hours, max(published_at) AS published_at\n" +
-	"FROM " + experimentScopedExactHours + "\nGROUP BY issue_key, host, session_id, scope_binding"
+	"uniqExact(hour_utc) AS hours, uniqExactIf(hour_utc, coverage != 'none') AS observed_hours, max(published_at) AS published_at" +
+	experimentAggregatedMeasurementMarker + "\nFROM " + experimentScopedExactHours + "\nGROUP BY issue_key, host, session_id, scope_binding"
+
+const experimentMeasurementBindings = ", arraySort(groupArray(measurement_binding)) AS measurement_bindings"
+
+const experimentCreditedHoursStatement = "SELECT issue_key, host, session_id, scope_binding, " +
+	"uniqExact(hour_utc) AS hours, uniqExactIf(hour_utc, coverage != 'none') AS observed_hours, max(published_at) AS published_at" +
+	experimentMeasurementBindings + "\nFROM " + experimentScopedCreditedExactHours + " AND attributed_hour = 1" +
+	"\nGROUP BY issue_key, host, session_id, scope_binding"
 
 const experimentSumsHeader = "SELECT host, session_id, issue_key, tie_version, hours, first_hour, last_hour, unmeasured, open_ms,\n" +
 	"tupleElement(state_sums, 1) AS state_names, tupleElement(state_sums, 2) AS state_ms,\n" +
@@ -91,28 +119,36 @@ const experimentMetricSums = "sum(open_ms) AS open_ms,\n" +
 
 const experimentSumsOrder = "\nGROUP BY host, session_id, issue_key, tie_version)\nORDER BY session_id, host, issue_key, tie_version"
 
-const experimentSumsStatement = experimentSumsHeader + experimentSumsGroup +
-	"count() AS hours,\ncountIf(empty(states)) AS unmeasured, " + experimentMetricSums + "\n" +
-	"FROM " + experimentScopedHours + experimentSumsOrder
+const experimentSumsStatement = experimentSumsHeader + experimentSelectedMeasurementMarker + experimentSumsGroup +
+	"count() AS hours,\ncountIf(empty(states)) AS unmeasured, " + experimentMetricSums + experimentAggregatedMeasurementMarker +
+	"\nFROM " + experimentScopedHours + experimentSumsOrder
+
+const experimentCreditedSumsStatement = experimentSumsHeader + ", scope_binding, measurement_bindings, duration_precise, edge_hours, measured_published_at" +
+	experimentSumsGroup + "scope_binding, uniqExact(hour_utc) AS hours, " +
+	"hours - uniqExactIf(hour_utc, coverage != 'none') AS edge_hours,\n" +
+	"countIf(coverage != 'none' AND empty(states)) AS unmeasured, " + experimentMetricSums +
+	experimentMeasurementBindings + ", min(duration_precise) AS duration_precise, maxIf(held_rows.published_at, coverage != 'none') AS measured_published_at" +
+	"\nFROM " + experimentScopedCreditedHeldHours + " AND attributed_hour = 1" +
+	"\nGROUP BY host, session_id, issue_key, tie_version, scope_binding)\nORDER BY session_id, host, issue_key, tie_version, scope_binding"
 
 const experimentEdgeCounts = "uniqExact(hour_utc) AS hours, countIf(in_metrics AND empty(states)) AS unmeasured,\n" +
 	"hours - countIf(in_metrics) AS edge_hours, "
 
 const experimentEdgeRows = "\nFROM (SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
-	"open_ms, states, tools, priced_usd, model_calls, unpriced, 1 AS in_metrics\n" +
+	"open_ms, states, tools, priced_usd, model_calls, unpriced, 1 AS in_metrics" + experimentOptionalMeasurementMarker + "\n" +
 	"FROM " + experimentScopedHours + " AND " + experimentSince + " < " + experimentUntil + "\n" +
 	"UNION ALL\n" +
 	"SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
-	"0 AS open_ms, [] AS states, [] AS tools, NULL AS priced_usd, 0 AS model_calls, 0 AS unpriced, 0 AS in_metrics\n" +
-	"FROM (SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " +
+	"0 AS open_ms, [] AS states, [] AS tools, NULL AS priced_usd, 0 AS model_calls, 0 AS unpriced, 0 AS in_metrics" +
+	experimentOptionalMeasurementMarker + "\nFROM (SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " +
 	experimentHoursView + experimentEdgeArguments + experimentScoped + ")"
 
-const experimentEdgeSumsStatement = experimentSumsHeader + ", edge_hours" + experimentSumsGroup +
-	experimentEdgeCounts + experimentMetricSums + experimentEdgeRows + experimentSumsOrder
+const experimentEdgeSumsStatement = experimentSumsHeader + ", edge_hours" + experimentSelectedMeasurementMarker + experimentSumsGroup +
+	experimentEdgeCounts + experimentMetricSums + experimentAggregatedMeasurementMarker + experimentEdgeRows + experimentSumsOrder
 
-const experimentExactEdgeSumsStatement = experimentSumsHeader + ", edge_hours, measured_published_at" + experimentSumsGroup +
-	experimentEdgeCounts + experimentMetricSums + ", maxIf(held_rows.published_at, in_metrics) AS measured_published_at" +
-	experimentEdgeRows + " AS held_rows" + experimentSumsOrder
+const experimentExactEdgeSumsStatement = experimentSumsHeader + ", edge_hours, measured_published_at" + experimentSelectedMeasurementMarker +
+	experimentSumsGroup + experimentEdgeCounts + experimentMetricSums + ", maxIf(held_rows.published_at, in_metrics) AS measured_published_at" +
+	experimentAggregatedMeasurementMarker + experimentEdgeRows + " AS held_rows" + experimentSumsOrder
 
 // ExperimentPeriod is one period of a session's tie: a half-open window in UTC milliseconds, within
 // which the session's work counts towards the issue.
@@ -148,27 +184,29 @@ type ExperimentToolTime struct {
 
 // ExperimentSessionTie is a row of events.experiment_session_ties_public: one session tied to one
 // issue of the request, the role it worked as, how the tie was found, and the periods of the
-// window the tie covers. A nil EndedAt is a session the store has seen no end of. The store leaves
-// out a session with a second live tie, so a session the answer does not name is not a session
-// without work.
+// window the tie covers. A nil EndedAt is a session the store has seen no end of. A nil overlap
+// marker means the Store did not supply it. FullyUnattributed set to 1 certifies zero credited
+// work even when the Store has published no hour for the tie.
 type ExperimentSessionTie struct {
-	IssueKey     string             `json:"issue_key"`
-	Host         string             `json:"host"`
-	SessionID    string             `json:"session_id"`
-	WorkerRole   string             `json:"worker_role"`
-	FoundBy      string             `json:"found_by"`
-	StartedAt    time.Time          `json:"started_at"`
-	EndedAt      *time.Time         `json:"ended_at"`
-	Version      uint64             `json:"version"`
-	Periods      []ExperimentPeriod `json:"periods"`
-	ScopeBinding string             `json:"scope_binding"`
+	IssueKey            string             `json:"issue_key"`
+	Host                string             `json:"host"`
+	SessionID           string             `json:"session_id"`
+	WorkerRole          string             `json:"worker_role"`
+	FoundBy             string             `json:"found_by"`
+	StartedAt           time.Time          `json:"started_at"`
+	EndedAt             *time.Time         `json:"ended_at"`
+	Version             uint64             `json:"version"`
+	Periods             []ExperimentPeriod `json:"periods"`
+	ScopeBinding        string             `json:"scope_binding"`
+	UnattributedOverlap *uint8             `json:"unattributed_overlap,omitempty"`
+	FullyUnattributed   *uint8             `json:"fully_unattributed,omitempty"`
 }
 
 // ExperimentSessionSum is one tie's hours of events.experiment_session_hours_public in a window,
-// summed for its host, session, issue and tie version. FirstHour and LastHour are the earliest and
-// latest returned UTC hour identities, including EdgeHours, which have no row in the millisecond
-// metrics read. Unmeasured counts metric rows with an empty state list.
-// In exact mode, MeasuredPublishedAt gives the newest publication among metric rows.
+// summed for its host, session, issue and tie version. FirstHour and LastHour are the earliest
+// and latest returned UTC hour identities, including EdgeHours from the legacy read. Unmeasured
+// counts metric rows with an empty state list. MeasuredPublishedAt gives the newest publication
+// among metric rows for exact and credited reads.
 type ExperimentSessionSum struct {
 	Host, SessionID, IssueKey string
 	TieVersion                uint64
@@ -182,6 +220,9 @@ type ExperimentSessionSum struct {
 	ModelCalls, Unpriced      uint64
 	PublishedAt               time.Time
 	MeasuredPublishedAt       time.Time
+	ScopeBinding              string
+	MeasurementBindings       []string
+	DurationPrecise           uint8
 }
 
 // ExperimentPage is a half-open session-id range [FirstID, EndID) of one read: an empty FirstID is
@@ -281,21 +322,47 @@ func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues 
 	return ties, nil
 }
 
+// ExperimentExactTieBindings rereads the complete binding set for an exact page.
+func (r *Reader) ExperimentExactTieBindings(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentSessionTie, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	params, err := experimentTieParams(scope, issues, since, until, page, hostFilter)
+	if err != nil {
+		return nil, err
+	}
+	return queryWith[ExperimentSessionTie](ctx, r, experimentExactTiesView, experimentExactTieBindingsStatement, params)
+}
+
 // ExperimentPublishedHours contains the distinct published and observed hours for one exact tie
 // binding. A published hour counts even when no part of it was observed in the window.
 type ExperimentPublishedHours struct {
-	IssueKey      string `json:"issue_key"`
-	Host          string `json:"host"`
-	SessionID     string `json:"session_id"`
-	ScopeBinding  string `json:"scope_binding"`
-	Hours         uint64 `json:"hours"`
-	ObservedHours uint64 `json:"observed_hours"`
-	PublishedAt   time.Time
+	IssueKey            string   `json:"issue_key"`
+	Host                string   `json:"host"`
+	SessionID           string   `json:"session_id"`
+	ScopeBinding        string   `json:"scope_binding"`
+	Hours               uint64   `json:"hours"`
+	ObservedHours       uint64   `json:"observed_hours"`
+	MeasurementBindings []string `json:"measurement_bindings,omitempty"`
+	PublishedAt         time.Time
 }
 
 // ExperimentExactHours reports committed hour identities and their newest publication under the
 // same scope as ExperimentSessionTies, using the exact window and half-open session ID bounds.
 func (r *Reader) ExperimentExactHours(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentPublishedHours, error) {
+	return r.experimentPublishedHours(ctx, scope, issues, since, until, page, hostFilter, experimentExactHoursStatement)
+}
+
+// ExperimentCreditedHours reports committed attributed hour identities, their bindings and their
+// newest publication for the exact window and page.
+func (r *Reader) ExperimentCreditedHours(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentPublishedHours, error) {
+	if !since.Before(until) {
+		return nil, nil
+	}
+	return r.experimentPublishedHours(ctx, scope, issues, since, until, page, hostFilter, experimentCreditedHoursStatement)
+}
+
+func (r *Reader) experimentPublishedHours(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter, statement string) ([]ExperimentPublishedHours, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
@@ -305,14 +372,18 @@ func (r *Reader) ExperimentExactHours(ctx context.Context, scope Scope, issues [
 	}
 	type row struct {
 		ExperimentPublishedHours
-		PublishedAt storedTime `json:"published_at"`
+		PublishedAt    storedTime `json:"published_at"`
+		CreditedMarker *string    `json:"max(measurement_binding)"`
 	}
-	rows, err := queryWith[row](ctx, r, experimentExactHoursView, experimentExactHoursStatement, params)
+	rows, err := queryWith[row](ctx, r, experimentExactHoursView, statement, params)
 	if err != nil {
 		return nil, err
 	}
 	hours := make([]ExperimentPublishedHours, len(rows))
 	for i, row := range rows {
+		if row.CreditedMarker != nil {
+			return nil, fmt.Errorf("read %s: %s", experimentExactHoursView, experimentMeasurementBeforeTies)
+		}
 		hours[i] = row.ExperimentPublishedHours
 		hours[i].PublishedAt = row.PublishedAt.value()
 	}
@@ -343,6 +414,24 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 		}
 		params["edge_since"] = storeTime(floor)
 	}
+	return r.experimentSessionSums(ctx, statement, params, r.exactExperimentHours && !exactEdges)
+}
+
+// ExperimentCreditedSums sums the Store's attributed measurements for the exact window and page,
+// keeping their scope and per-hour bindings. DurationPrecise is 1 when all credited durations
+// can be represented exactly in milliseconds.
+func (r *Reader) ExperimentCreditedSums(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentSessionSum, error) {
+	if len(issues) == 0 || !since.Before(until) {
+		return nil, nil
+	}
+	params, err := experimentTieParams(scope, issues, since, until, page, hostFilter)
+	if err != nil {
+		return nil, err
+	}
+	return r.experimentSessionSums(ctx, experimentCreditedSumsStatement, params, false)
+}
+
+func (r *Reader) experimentSessionSums(ctx context.Context, statement string, params map[string]string, useLatestPublication bool) ([]ExperimentSessionSum, error) {
 	type row struct {
 		Host                string     `json:"host"`
 		SessionID           string     `json:"session_id"`
@@ -364,6 +453,10 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 		Unpriced            uint64     `json:"unpriced"`
 		PublishedAt         storedTime `json:"published_at"`
 		MeasuredPublishedAt storedTime `json:"measured_published_at"`
+		ScopeBinding        string     `json:"scope_binding"`
+		MeasurementBindings []string   `json:"measurement_bindings"`
+		DurationPrecise     uint8      `json:"duration_precise"`
+		CreditedMarker      *string    `json:"max(measurement_binding)"`
 	}
 	rows, err := queryWith[row](ctx, r, experimentHoursView, statement, params)
 	if err != nil {
@@ -371,6 +464,9 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 	}
 	sums := make([]ExperimentSessionSum, len(rows))
 	for i, row := range rows {
+		if row.CreditedMarker != nil {
+			return nil, fmt.Errorf("read %s: %s", experimentHoursView, experimentMeasurementBeforeTies)
+		}
 		if len(row.StateMS) != len(row.StateNames) || len(row.ToolMS) != len(row.ToolNames) || len(row.ToolStarts) != len(row.ToolNames) {
 			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer lists of unequal lengths", experimentHoursView, row.SessionID, row.Host)
 		}
@@ -380,11 +476,12 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 			Unmeasured: row.Unmeasured, OpenMS: row.OpenMS,
 			States: make([]ExperimentStateTime, len(row.StateNames)), Tools: make([]ExperimentToolTime, len(row.ToolNames)),
 			PricedUSD: row.PricedUSD, ModelCalls: row.ModelCalls, Unpriced: row.Unpriced, PublishedAt: row.PublishedAt.value(),
+			ScopeBinding: row.ScopeBinding, MeasurementBindings: row.MeasurementBindings, DurationPrecise: row.DurationPrecise,
 		}
-		if r.exactExperimentHours && sum.Hours > sum.EdgeHours {
-			sum.MeasuredPublishedAt = sum.PublishedAt
-			if exactEdges {
-				sum.MeasuredPublishedAt = row.MeasuredPublishedAt.value()
+		if sum.Hours > sum.EdgeHours {
+			sum.MeasuredPublishedAt = row.MeasuredPublishedAt.value()
+			if useLatestPublication {
+				sum.MeasuredPublishedAt = sum.PublishedAt
 			}
 		}
 		for at, state := range row.StateNames {

@@ -8,59 +8,59 @@ plugin and work with any Pulumi language.
 
 | Component | What it deploys |
 | --- | --- |
-| <a name="hostlistener"></a>[`host:Listener`](docs/host-listener.md) | A listener on a Docker host. |
-| <a name="the-aws-components"></a>[`aws:NatsService`](docs/aws-nats-and-webhooks.md#what-awsnatsservice-deploys) | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
-| [`aws:WebhookListener`](docs/aws-nats-and-webhooks.md#what-awswebhooklistener-deploys) | The webhook listener on Fargate, with a load balancer target and alarms. |
-| <a name="awsdispatch"></a>[`aws:Dispatch`](docs/aws-dispatch.md) | Dispatch on Fargate, with PostgreSQL, object storage, and backups. |
-| <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
-| <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
+| <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
+| <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
+| `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
+| <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | [`gcp:NatsHub`](docs/nats-hub.md) | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
-| <a name="gcpclusterednatshub"></a>[`gcp:ClusteredNatsHub`](docs/clustered-nats-hub.md) | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
-| <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) or follow the [deployment runbooks](docs/gcp-dispatch-operations.md). |
-| <a name="gcpeventstore"></a>[`gcp:EventStore`](docs/gcp-event-store.md) | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
+| <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
-The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and [permission sets](docs/nats-permissions.md#permission-sets) describe their refusals and owner rules.
+The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and permission sets describe their refusals and owner rules.
 
 ## Commands and runbooks
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
+- <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
-- [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
+- `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
-- [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
-- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
+- Role holder generation: advance or read the generation in Cloud Storage before recovery.
+- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
-- <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
-- <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
-- <a name="the-listeners-sender-limit"></a>[Listener sender limits](docs/listener-tuning.md): set a rate and burst per session.
-- <a name="the-consumer-name-mode-and-the-writer-holds-update-rule"></a>[Writer hold and consumer names](docs/writer-hold.md): configure deployments for a writer hold; see also [hold recovery](#restoring-a-lost-hold-row) and [hold signing-key rotation](#rotating-the-hold-signing-key).
-- <a name="proving-a-move-with-a-preview"></a>[Adopting resources with Pulumi](docs/pulumi-adoption.md): read the preview before applying a move.
-- <a name="changing-the-module"></a>[Changing the module](docs/development.md): build and test the module and find the release inputs.
+- <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
+- <a name="nats-authorization"></a>NATS authorization and <a name="permission-sets"></a>permission sets: configure static users and the broker's authorization callout.
+- <a name="the-listeners-sender-limit"></a>Listener sender limits: set a rate and burst per session.
+- <a name="the-consumer-name-mode-and-the-writer-holds-update-rule"></a>Writer hold and consumer names: configure deployments for a writer hold; see also [hold recovery](#restoring-a-lost-hold-row) and [hold signing-key rotation](#rotating-the-hold-signing-key).
+- <a name="proving-a-move-with-a-preview"></a>Adopting resources with Pulumi: read the preview before applying a move.
+- <a name="changing-the-module"></a>Changing the module: build and test the module and find the release inputs.
 
 ### Deployment references
 
-- <a name="providers"></a>[Pulumi providers](docs/host-listener.md#providers) and <a name="providers-and-transformations"></a>[resource transforms](docs/aws-nats-and-webhooks.md#providers-and-transformations).
-- <a name="yaml"></a>[Docker listener YAML example](docs/host-listener.md#yaml) and <a name="python-example"></a>[AWS NATS service and listener Python examples](docs/aws-nats-and-webhooks.md#python-example).
+- <a name="providers"></a>Pulumi providers and <a name="providers-and-transformations"></a>resource transforms.
+- <a name="yaml"></a>Docker listener YAML example and <a name="python-example"></a>AWS NATS service and listener Python examples.
 - <a name="inputs-1"></a>[Google Cloud Dispatch inputs](docs/gcp-dispatch-inputs.md#inputs),
-  <a name="the-pods"></a>[the pods](docs/gcp-dispatch-operations.md#the-pods), and
-  <a name="the-front-door"></a>[the front door](docs/gcp-dispatch-operations.md#the-front-door).
-- Google Cloud Dispatch migrations: <a name="moving-from-a-single-front-door-node"></a>[move from
-  one front-door node](docs/gcp-dispatch-operations.md#moving-from-a-single-front-door-node),
-  <a name="moving-a-stack-that-declares-the-service-itself"></a>[adopt a Tailscale Service](docs/gcp-dispatch-operations.md#moving-a-stack-that-declares-the-service-itself),
-  or <a name="moving-from-the-tailnet-address-to-a-load-balancers-address"></a>[move to a load balancer](docs/gcp-dispatch-operations.md#moving-from-the-tailnet-address-to-a-load-balancers-address).
-- <a name="the-session-listener"></a>[Clustered hub session listener](docs/clustered-nats-hub.md#the-session-listener) and <a name="the-protected-statefulset"></a>[growing its disk](docs/clustered-nats-hub.md#the-protected-statefulset).
+  <a name="the-pods"></a>the pods, and
+  <a name="the-front-door"></a>the front door.
+- Google Cloud Dispatch migrations: <a name="moving-from-a-single-front-door-node"></a>move from
+  one front-door node,
+  <a name="moving-a-stack-that-declares-the-service-itself"></a>adopt a Tailscale Service,
+  or <a name="moving-from-the-tailnet-address-to-a-load-balancers-address"></a>move to a load balancer.
+- <a name="the-session-listener"></a>Clustered hub session listener and <a name="the-protected-statefulset"></a>growing its disk.
 - <a name="making-a-seed"></a>[Making a NATS seed](docs/nats-seeds.md#making-a-seed), <a name="what-check-and-verify-print"></a>[checking a stored seed](docs/nats-seeds.md#what-check-and-verify-print), and <a name="what-a-mounted-seed-shows"></a>[checking a mounted seed](docs/nats-seeds.md#what-a-mounted-seed-shows).
 - <a name="until-the-cutover-create---break-glass"></a>[Creating a bucket with a listener credential](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](docs/nats-permissions.md#standalone-intake-receiver-permissions).
+- <a name="standalone-intake-receiver-permissions"></a>Standalone intake receiver permissions.
 
 ## Install
 
-- <a name="the-plugin"></a>[Install and verify the Pulumi plugin](docs/install.md#the-plugin).
-- <a name="the-command"></a>[Install and verify the `envoy-infra` command](docs/install.md#the-command).
-- [Install and verify the corrected AWS provider](docs/install.md#the-aws-provider-for-awsnatsservice) required by `aws:NatsService`.
+- <a name="the-plugin"></a>Install and verify the Pulumi plugin.
+- <a name="the-command"></a>Install and verify the `envoy-infra` command.
+- Install and verify the corrected AWS provider required by `aws:NatsService`.
 
 ### The AWS provider for `aws:NatsService`
 
@@ -98,10 +98,14 @@ envoy-infra census read \
 
 The command clones the live `nats-census` CronJob into the fixed Job `nats-census-read`.
 It waits for conflicting runs and deletes only a Job whose observed UID still matches.
+Before it deletes any Job it reads the hold row, so a read without a hold's id removes nothing while a hold stands.
+A kubeconfig whose server address carries user information is refused.
 Before and after its run it reads the broker's verified hold row and the hub's StatefulSet, and it reads no ConfigMap and no pod of the hub.
 Every server that the StatefulSet declares must answer, under the caller's own hold too.
 A server that `replicas` or `ordinals.start` leaves out counts as stopped only once the StatefulSet's status is settled: `observedGeneration` is the object's generation, and `status.replicas` is the declared count.
-Until then, or where the declared servers change during the run, the read gives `server_missing`.
+Until then, or where the StatefulSet changes during the run, the read gives `server_missing`.
+The census log, once unpacked, names the hub that its Job read in one line, `reading start=<time> hub=<namespace>/<statefulset>`.
+A log that names another hub than `--hub-namespace` and `--statefulset`, no hub or two gives `census_output`.
 Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` and requires the broker's matching `X-Envoy-Hold-Snapshot: 1` acknowledgment on `200` or `404 no_row`.
 The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
@@ -121,12 +125,16 @@ The `envoy-infra:index:CensusGate` resource refuses missing or unusable output, 
 Its preview starts no Job and reads no credential.
 A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
+The gate refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
 
 A reading requires the versioned census machine record and complete connection-window evidence.
 Older census logs give no reading.
 In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
 A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
 The command retains every open connection and each required recent closed connection.
+When `census-files-v1` is present, it also keeps each server's login level, the answering and other login-service connection names separately, and admitted clients' totals by kind and level tag for the last 30 minutes.
+A full closed list must cover one minute on a marked teardown-fixed build, or 30 minutes on other builds.
+A supplied `census.Request.HoldID` must match a broker row in `prepare` or `held`; a released or absent row refuses it, before another caller's census Job is deleted.
 Output above the transport bound gives no reading rather than truncated evidence.
 
 The same plugin exposes `envoy-infra:index:declaredGraphDigest`, which takes secret `authConf` content, calls the shared declared-graph helper and reads no cluster.
@@ -134,7 +142,7 @@ The [released-interface proof](../../../scripts/e2e/docs/early-provider-release-
 
 ## `envoy-infra roles generation`
 
-See [the role generation command reference](docs/roles-generation.md) for `advance`, `show`, and the
+See the role generation command reference for `advance`, `show`, and the
 Cloud Storage object format.
 
 ### How the commands are proved
@@ -190,7 +198,7 @@ Its header lists the negative controls, the faults its checks catch.
 
 ## Writer hold recovery
 
-See [the writer hold guide](docs/writer-hold.md) for deployment settings, the operator audit, and
+See the writer hold guide for deployment settings, the operator audit, and
 how broker replicas read the hold row and journal.
 
 ### Restoring a lost hold row
@@ -279,7 +287,7 @@ because of the binding but because that entry ends the hold by the rule for a `r
 above: its journal shows `hold release`'s intent as that command's latest entry, cut before its
 done entry. Any copy of the hold tables taken while a hold was live is the third case's input, so
 a saved copy of them from mid-hold is as sensitive as a writer's access. A floor both
-replicas share, kept outside the database, is the remedy for this case (see [broker replica floors](docs/writer-hold.md#broker-replica-floors)).
+replicas share, kept outside the database, is the remedy for this case (see broker replica floors).
 
 The residual: a database writer can leave the operator no restore on any route, and that lasts
 after the writer stops. Each of these does it: one unsigned insert of a done record under a hold
@@ -375,10 +383,11 @@ takes any write a listed key signs. So a rotation goes in this order:
    ```
 
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
-   in the same database, every row the first read lists, the hold row and the cutover rows included, and for each log
-   entry it lists, first the journal of that entry's hold, since the journal names the entry (one
-   the new key wrote last, of a hold that began under the old key, still names rows the old key
-   signed, and the restore reads a journal naming rows its log does not hold as unknown):
+   in the same database, every row the first read lists, the hold row and the cutover rows included,
+   and for each log entry it lists, first the journal of that entry's hold, since the journal names
+   the entry (one the new key wrote last, of a hold that began under the old key, still names rows
+   the old key signed, and the restore reads a journal naming rows its log does not hold as
+   unknown):
 
    ```sql
    delete from nats_hold where gen = <gen>;

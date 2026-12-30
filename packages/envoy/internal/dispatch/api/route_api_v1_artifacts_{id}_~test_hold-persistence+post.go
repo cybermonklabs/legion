@@ -1,18 +1,24 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/hold-persistence",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "Test hook: hold this process's appends of a document's browser updates for a duration, or until another process's flush query for the document arrives.",
-	Handler:     (*server).holdRoomPersistence,
-	TestHook:    true,
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
-	Shape:       routeShape{Status: http.StatusNoContent, Request: holdPersistenceInput{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).holdRoomPersistence(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
+	Shape:      core.RouteShape{Status: http.StatusNoContent, Request: holdPersistenceInput{}},
 })

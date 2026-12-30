@@ -63,7 +63,7 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	defer d.close()
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	create := d.create(jetstream.ConsumerConfig{Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy})
 	if _, err := create(ctx, consumernames.FreshName(wake), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", wake, notificationStream, err, jetstream.ErrStreamNotFound)
@@ -75,6 +75,40 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Fatalf("the missing stream wrote the API error lines %+v, want %+v", got, want)
+	}
+}
+
+type goneAfterStreamRead struct{ jetstream.JetStream }
+
+func (js goneAfterStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := js.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return stream, js.DeleteStream(ctx, name)
+}
+
+// The read of the stream's deleted sequences asks for the stream's info a second time, and a stream
+// that is gone by then writes one line for that answer.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestARefusedReadOfTheStreamsDeletedSequencesWritesOneLine(t *testing.T) {
+	js, stream := testJetStream(t)
+	ctx := testwait.Context(t)
+	first := publish(t, js, "notifications.test.first", []byte("first")).Sequence
+	deleted := publish(t, js, "notifications.test.deleted", []byte("deleted")).Sequence
+	last := publish(t, js, "notifications.test.last", []byte("last")).Sequence
+	if err := stream.DeleteMsg(ctx, deleted); err != nil {
+		t.Fatalf("delete message %d: %v", deleted, err)
+	}
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	consumers := &Consumers{js: goneAfterStreamRead{js}}
+	if _, err := consumers.taskStreamSequenceMissing(ctx, first, last); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("the read of a stream that is gone = %v, want %v", err, jetstream.ErrStreamNotFound)
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readDeletedSequences"}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Fatalf("the refused read wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 
@@ -124,11 +158,7 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 		read          func(context.Context, jetstream.JetStream, *jetstream.ConsumerInfo) (uint64, error)
 	}{
 		{"scopedReads.firstStoredAfter", logical + "-probe", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-			message, err := new(scopedReads).firstStoredAfter(ctx, js, info, 0)
-			if message == nil {
-				return 0, err
-			}
-			return message.Sequence, err
+			return new(scopedReads).firstStoredAfter(ctx, js, info, 0)
 		}},
 		{"leaderProbe", logical + "-probe-leader", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 			return new(scopedReads).lastStored(ctx, js, info)
@@ -238,7 +268,7 @@ func answerLinesOnFreshNames(t *testing.T) {
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
 	dispatch := dispatchConsumerName(spec.Project)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	physical := currentName(t, pool, dispatch)
 	physicalWake := currentName(t, pool, wake)
 	if physical == dispatch {
@@ -279,7 +309,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 	}
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
-	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fixed-answer"))

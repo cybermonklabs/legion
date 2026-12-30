@@ -6,7 +6,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
-load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 
@@ -212,7 +212,7 @@ tool_harness_test(
         "//bazel/images:ci_busybox",
         "//packages/envoy:dispatch_proof_image_built_load",
     ],
-    services = ["postgres"],
+    services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
         "cpu:4",
@@ -531,6 +531,18 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_host_records_controls",
+    size = "small",
+    srcs = ["e2e/host-records-controls.test.ts"],
+    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
+    data = glob(["e2e/controls/host-records/*.patch"]) + [
+        "//packages/pi-envoy:callout_clients",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks",
     size = "small",
     srcs = ["semantic-line-breaks.test.ts"],
@@ -688,6 +700,7 @@ bun_test(
     bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
     data = [
         ":e2e_files",
+        "//packages/dispatch:fake_github_ids",
         "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
@@ -758,6 +771,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "plugin-skills.ts",
@@ -773,6 +787,9 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/claude-code-cipher:__pkg__",
+        "//plugins/codex-cipher:__pkg__",
+        "//plugins/pi-cipher:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
@@ -832,7 +849,7 @@ exports_files(
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
         "//packages/envoy/internal/dispatch/workflowstore:__pkg__",

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -190,6 +191,82 @@ func create(t testing.TB, store *telemetrytest.Store, named bool) {
 func Create(t testing.TB, store *telemetrytest.Store) {
 	t.Helper()
 	create(t, store, false)
+}
+
+var tieScopeBinding = viewColumn{"scope_binding", "String", "concat(issue_key, ':', host, ':', session_id)"}
+
+var hourScopeBinding = viewColumn{"scope_binding", "String", "concat(ties.issue_key, ':', hours.host, ':', hours.session_id)"}
+
+var hourCoverage = viewColumn{"coverage", "String", "if(hours.published_at <= greatest(" + tiesSinceParameter + ", hours.hour_utc), 'none', 'full')"}
+
+func creditedTieColumns(partial, full string) []viewColumn {
+	return append(slices.Clone(tieColumns),
+		viewColumn{"unattributed_overlap", "UInt8", "toUInt8(session_id IN (" + quote(partial) + ", " + quote(full) + "))"},
+		viewColumn{"fully_unattributed", "UInt8", "toUInt8(session_id = " + quote(full) + ")"},
+		tieScopeBinding,
+	)
+}
+
+// UseUnattributedOverlap gives the fixture the Store's credited measurements schema.
+// The hour rows supply only the measurements of the periods still attributed.
+func UseUnattributedOverlap(t testing.TB, store *telemetrytest.Store, partial, full string) {
+	t.Helper()
+	ties := creditedTieColumns(partial, full)
+	hours := append(slices.Clone(hourColumns),
+		viewColumn{"attributed_hour", "UInt8", "toUInt8(1)"},
+		hourCoverage,
+		viewColumn{"duration_precise", "UInt8", "toUInt8(1)"},
+		hourScopeBinding,
+		viewColumn{"measurement_binding", "String", "concat(hours.host, ':', hours.session_id, ':', toString(hours.hour_utc))"},
+	)
+	exec(t, store, viewStatement(TiesView, ties, false, tiesSource(hostFilterPredicate)))
+	source := strings.ReplaceAll(hoursSource(hostFilterArgument), "DateTime64(3, 'UTC')", "DateTime64(9, 'UTC')")
+	exec(t, store, viewStatement(HoursView, hours, false, source))
+}
+
+// CreditedHourFixture identifies the synthetic hours to exclude and to mark as imprecise.
+type CreditedHourFixture struct {
+	Unattributed, Imprecise time.Time
+}
+
+// UseExactViews adds the exact projections to a Store set up by Create.
+// Non-nil credited hours upgrade both hours views. Partial and full session IDs upgrade
+// both ties views independently of the hours views.
+func UseExactViews(t testing.TB, store *telemetrytest.Store, partial, full string, credited *CreditedHourFixture) {
+	t.Helper()
+	const exactTiesView = "events.experiment_session_ties_exact_public"
+	const exactHoursView = "events.experiment_session_hours_exact_public"
+	exactTies := append(slices.Clone(tieColumns), tieScopeBinding)
+	tieSource := tiesSource(hostFilterPredicate)
+	if partial != "" || full != "" {
+		exactTies = creditedTieColumns(partial, full)
+		exec(t, store, viewStatement(TiesView, exactTies, false, tieSource))
+	}
+	exec(t, store, viewStatement(exactTiesView, exactTies, false, tieSource))
+
+	exactHours := []viewColumn{
+		{"issue_key", "String", "ties.issue_key"},
+		{"host", "String", "hours.host"},
+		{"session_id", "String", "hours.session_id"},
+		hourScopeBinding,
+		{"hour_utc", "DateTime('UTC')", "hours.hour_utc"},
+		hourCoverage,
+		{"published_at", "DateTime64(6, 'UTC')", "hours.published_at"},
+	}
+	hourSource := strings.ReplaceAll(hoursSource(hostFilterArgument), "DateTime64(3, 'UTC')", "DateTime64(9, 'UTC')")
+	if credited != nil {
+		except := func(at time.Time) string {
+			return "toUInt8(hours.hour_utc != " + storeTime(at, 0, secondLayout) + ")"
+		}
+		attributed := viewColumn{"attributed_hour", "UInt8", except(credited.Unattributed)}
+		binding := viewColumn{"measurement_binding", "String", "concat(hours.session_id, '/', toString(hours.set_version))"}
+		heldHours := append(slices.Clone(hourColumns), hourScopeBinding, hourCoverage, attributed, binding,
+			viewColumn{"duration_precise", "UInt8", except(credited.Imprecise)})
+		exec(t, store, viewStatement(HoursView, heldHours, false, hourSource))
+		exactHours = append(exactHours, attributed, binding)
+	}
+	exec(t, store, viewStatement(exactHoursView, exactHours, false, hourSource))
+	exec(t, store, "GRANT ON CLUSTER events SELECT ON "+exactTiesView+", SELECT ON "+exactHoursView+" TO "+telemetry.RoleDispatchReader)
 }
 
 // UseLegacyViews replaces the two stand-ins with five-parameter views over their existing rows.

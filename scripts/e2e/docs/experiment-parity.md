@@ -1,16 +1,14 @@
 # experiment-parity.ts
 
-- `experiment-parity.ts`
-
-  one experiment read, served by Dispatch and by the prototype with the same path, window and `include`, read from both at once and compared with one verdict per source:
-  every compared member of the two answers, by its JSON pointer, must be equal.
+`experiment-parity.ts` sends the same signed-in experiment request to Dispatch and to the prototype.
+It compares the item by source and the collection as one page.
 
 ```sh
 bun scripts/e2e/experiment-parity.ts \
   --dispatch http://127.0.0.1:18080 --prototype http://127.0.0.1:8787 \
   --project SBX --label experiment:exp-xb \
   --from 2026-12-26T19:00:00Z --to 2026-12-27T01:00:00Z --include sessions \
-  --expect grades=unavailable --expect record=known
+  --expect grades=unavailable --expect record=known --expect membership=proved
 # → "PASS experiment-parity: 7 verdicts EQUAL over <n> compared members", exit 0
 ```
 
@@ -23,6 +21,13 @@ It sends the label unchanged.
 Neither answer carries a run key, so a launch whose run key differs from its experiment ID compares like any other.
 Each base gets its own credential through `--dispatch-header` and `--prototype-header`, which may be repeated.
 
+For the collection, pass `--collection` in place of `--label`. The script reads
+`GET /api/v2/projects/{project}/activity/experiments` with `from` and `to`.
+Pass `--limit` or `--offset` to compare a selected page. They default to 50 and 0.
+The collection does not take `--include`, `--cutoff` or grade and record expectations.
+If you pass `--expect membership=unproved`, both replies must withhold membership figures.
+The script also checks this when a reply gives the membership reason.
+
 Each item below names an input and its default, then what it means.
 
 - `--dispatch` — required
@@ -34,9 +39,9 @@ Each item below names an input and its default, then what it means.
   the base URL of the prototype serving the same route shape.
   Unset, the script reads Dispatch alone, prints every member of its answer by pointer, and exits 2 with `UNKNOWN`: one answer is no comparison
 
-- `--project`, `--label` — required
+- `--project` is required on both routes. `--label` is required for the item.
 
-  the project key and the experiment label, each as the path takes them
+  Each is passed to the path unchanged.
 
 - `--from`, `--to` — required
 
@@ -52,6 +57,11 @@ Each item below names an input and its default, then what it means.
 
   the state the run expects of the grades and of the record, `known` or `unavailable`.
   A run that does not name a state for each of the two is a usage error
+
+- `--expect membership=<state>` defaults to `unproved`
+
+  Use `proved` for a fixture where the Store proves membership complete through the window’s end.
+  A membership reason from either reply still requires both replies to withhold the affected figures.
 
 - `--include` — unset
 
@@ -75,6 +85,12 @@ Two responses that agree on a different window fail the `item` verdict.
 A member present in one answer and absent from the other differs,
 except the members that the script checks on each side alone, below.
 
+The collection compares the reported window, total, total reason code, page bounds and labels in
+order, with the session count and presence of a reason for each label. It checks Dispatch's
+`issues`, `pages` and `telemetry` separately.
+When the prototype cannot cover the window, the collection verdict is `UNKNOWN` and names
+the reported coverage gap. A malformed reply is `DIFFERENT` even if the other reply has a coverage gap.
+
 Prose compares only by whether it is null:
 each `reason` and `note`, each member whose name ends in `_reason` or `_unknown`, and so each `parts_unknown[].reason`.
 The `reason` of each `changed_paths` item of `delivered.pulls` and `delivered.commits` is not prose: it compares exactly, as the design asks.
@@ -87,6 +103,13 @@ Each `sources.*.observed_at` is the time of that server's own read, so the two m
 The script checks on each side that the window ends before it.
 
 ## Members checked on each side alone
+
+While membership is unproved, each reply must withhold session totals, role splits and rankings, cost,
+the other-issue summary, and work and cost per proof. The script checks each reply before it checks
+source availability. A missing reason or a figure returned as known makes its verdict `DIFFERENT`.
+Published session rows, delivered proofs, grades and records retain their own coverage.
+
+A notice beside known open time must use the shared sentence `time also tied to an issue not proved to be in the project is left out`.
 
 Each server's `sources.sessions.version` and `sources.calls.version` must be at or before the comparison cutoff.
 A valid version is required when that side has a known number for the source, including zero.
@@ -128,7 +151,8 @@ A fault of these members on either side fails `sessions` whatever the cutoff.
 
 ## The verdicts
 
-Each verdict line is `verdict <name> <EQUAL|DIFFERENT|UNKNOWN>: <detail>`, in this order.
+Each verdict line is `verdict <name> <EQUAL|DIFFERENT|UNKNOWN>: <detail>`.
+The collection has one verdict, `collection`. The item prints the verdicts below in order.
 Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispatch <value>, prototype <value>`.
 
 - `item` — the members of no source:

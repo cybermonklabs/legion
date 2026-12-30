@@ -195,7 +195,7 @@ func (r *Reader) ExperimentMergeFacts(ctx context.Context, project, experimentID
 	for i, row := range rows {
 		fact := ExperimentMergeFact{
 			Kind: row.Kind, Project: row.Project, ExperimentID: row.ExperimentID, Measure: row.Measure.text, RunKey: row.RunKey.text,
-			RegistrationVersion: row.RegistrationVersion.text, Repo: row.Repo, Version: row.Version, RunAt: row.RunAt.value(),
+			RegistrationVersion: row.RegistrationVersion.text, Repo: row.Repo, Version: row.Version, RunAt: storedTime(row.RunAt).value(),
 			State: row.State, Reason: row.Reason,
 			SHA: row.SHA, FirstParent: row.FirstParent, PRState: row.PRState, MergedAt: row.MergedAt.at,
 			CommittedAt: row.CommittedAt.at, Evidence: row.Evidence, Files: row.Files,
@@ -209,7 +209,7 @@ func (r *Reader) ExperimentMergeFacts(ctx context.Context, project, experimentID
 
 // storedInstant decodes a time the merge facts give either as Unix milliseconds or as a
 // DateTime64(3, 'UTC') column, NULL as nil.
-type storedInstant struct{ storedTime }
+type storedInstant storedTime
 
 func (s *storedInstant) UnmarshalJSON(data []byte) error {
 	var ms int64
@@ -221,7 +221,7 @@ func (s *storedInstant) UnmarshalJSON(data []byte) error {
 		s.at = new(time.UnixMilli(ms).UTC())
 		return nil
 	}
-	return s.storedTime.UnmarshalJSON(data)
+	return json.Unmarshal(data, (*storedTime)(s))
 }
 
 // storedText decodes a column the store may give as text or as a number, such as a registration

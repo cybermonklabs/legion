@@ -302,8 +302,118 @@ func testExperimentTieRequestsBindTheExactWindow(t *testing.T) {
 		!ties[0].StartedAt.Equal(from.Add(-3*time.Nanosecond)) || ties[0].EndedAt == nil || !ties[0].EndedAt.Equal(from.Add(time.Nanosecond)) {
 		t.Fatalf("ties = %+v, %v", ties, err)
 	}
+	if ties[0].UnattributedOverlap != nil || ties[0].FullyUnattributed != nil || ties[0].ScopeBinding != "" {
+		t.Fatalf("the legacy row without attribution fields decoded as %+v", ties[0])
+	}
 	if requests.Load() != 3 {
 		t.Fatalf("store requests = %d, want three", requests.Load())
+	}
+}
+
+func TestExperimentAttributionReads(t *testing.T) {
+	t.Run("held ties without attribution fields", testExperimentTieRequestsBindTheExactWindow)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := requests.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read statement: %v", err)
+			return
+		}
+		statement := string(body)
+		params := r.URL.Query()
+		for key, want := range map[string]string{
+			"project": "XA", "visible": "['XA']", "issues": "['XA-1']",
+			"since": "2026-12-24 20:00:00.000000002", "until": "2026-12-24 22:00:00.000000003",
+			"first_id": "aaa", "end_id": "zzz", "host_filter": "host",
+		} {
+			if got := params.Get("param_" + key); got != want {
+				t.Errorf("bound %s = %q, want %q", key, got, want)
+			}
+		}
+		for _, fragment := range []string{
+			"{since:DateTime64(9, 'UTC')}", "{until:DateTime64(9, 'UTC')}", "has({visible:Array(String)}, project)",
+			"issues = {issues:Array(String)}", "first_id = {first_id:String}", "end_id = {end_id:String}", "host_filter = {host_filter:String}",
+		} {
+			if !strings.Contains(statement, fragment) {
+				t.Errorf("missing from the fixed projection: %q", fragment)
+			}
+		}
+		if params.Has("param_edge_since") || params.Has("param_exact_since") {
+			t.Error("credited reads must bind the same window as ties")
+		}
+		var response, view string
+		switch request {
+		case 1, 2:
+			view = experimenttest.TiesView
+			if request == 2 {
+				view = "events.experiment_session_ties_exact_public"
+			}
+			response = `{"issue_key":"XA-1","host":"host","session_id":"one","version":7,"worker_role":"worker","found_by":"claim","started_at":"2026-12-24 19:59:00","ended_at":null,"periods":[],"scope_binding":"scope-1","unattributed_overlap":0,"fully_unattributed":0}` + "\n" +
+				`{"issue_key":"XA-1","host":"host","session_id":"two","version":8,"worker_role":"worker","found_by":"claim","started_at":"2026-12-24 19:59:00","ended_at":null,"periods":[],"scope_binding":"scope-2","unattributed_overlap":1,"fully_unattributed":1}`
+		case 3:
+			view = "events.experiment_session_hours_exact_public"
+			response = `{"issue_key":"XA-1","host":"host","session_id":"one","scope_binding":"scope-1","hours":3,"observed_hours":2,"published_at":"2026-12-25 01:02:03.123456","measurement_bindings":["a","a","b"]}`
+		case 4:
+			view = experimenttest.HoursView
+			response = `{"issue_key":"XA-1","host":"host","session_id":"one","tie_version":7,"scope_binding":"scope-1","hours":3,"edge_hours":1,"first_hour":"2026-12-24 20:00:00","last_hour":"2026-12-24 22:00:00","unmeasured":1,"open_ms":1500,"state_names":["model"],"state_ms":[600],"tool_names":["bash"],"tool_ms":[300],"tool_starts":[1],"priced_usd":0.25,"model_calls":2,"unpriced":1,"published_at":"2026-12-25 01:02:03.123456","measured_published_at":"2026-12-25 00:02:03.123456","measurement_bindings":["a","a","b"],"duration_precise":1}`
+		default:
+			t.Errorf("unexpected Store projection: %s", statement)
+			http.Error(w, "unexpected projection", http.StatusBadRequest)
+			return
+		}
+		if !strings.Contains(statement, view+"(") {
+			t.Errorf("request %d must read %s", request, view)
+		}
+		_, _ = io.WriteString(w, response+"\n")
+	}))
+	t.Cleanup(server.Close)
+	cfg := telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "fixture", Password: "fixture"}}
+	from := time.Date(2026, 12, 24, 15, 0, 0, 2, time.FixedZone("UTC-5", -5*60*60))
+	to := from.Add(2*time.Hour + time.Nanosecond)
+	page := experimentPage("aaa", "zzz")
+	issues := []string{"XA-1"}
+
+	for _, exact := range []bool{false, true} {
+		cfg.ExactExperimentHours = exact
+		ties, err := telemetry.NewReader(cfg).ExperimentSessionTies(t.Context(), experimentsScope, issues, from, to, page, "host")
+		if err != nil || len(ties) != 2 {
+			t.Fatalf("exact=%v ties = %+v, %v", exact, ties, err)
+		}
+		for i, marker := range []uint8{0, 1} {
+			tie := ties[i]
+			if tie.ScopeBinding != fmt.Sprintf("scope-%d", i+1) || tie.UnattributedOverlap == nil || *tie.UnattributedOverlap != marker ||
+				tie.FullyUnattributed == nil || *tie.FullyUnattributed != marker {
+				t.Errorf("exact=%v tie %d did not preserve binding and marker values: %+v", exact, i, tie)
+			}
+		}
+	}
+
+	reader := telemetry.NewReader(cfg)
+	bindings := []string{"a", "a", "b"}
+	published := time.Date(2026, 12, 25, 1, 2, 3, 123456000, time.UTC)
+	hours, err := reader.ExperimentCreditedHours(t.Context(), experimentsScope, issues, from, to, page, "host")
+	if err != nil || len(hours) != 1 || hours[0].Hours != 3 || hours[0].ObservedHours != 2 || hours[0].ScopeBinding != "scope-1" ||
+		!slices.Equal(hours[0].MeasurementBindings, bindings) || !hours[0].PublishedAt.Equal(published) {
+		t.Fatalf("credited hours = %+v, %v", hours, err)
+	}
+	sums, err := reader.ExperimentCreditedSums(t.Context(), experimentsScope, issues, from, to, page, "host")
+	if err != nil || len(sums) != 1 || sums[0].Hours != 3 || sums[0].Unmeasured != 1 || sums[0].EdgeHours != 1 ||
+		sums[0].ScopeBinding != "scope-1" || sums[0].DurationPrecise != 1 || !slices.Equal(sums[0].MeasurementBindings, bindings) ||
+		!sums[0].FirstHour.Equal(from.Truncate(time.Hour)) || !sums[0].LastHour.Equal(to.Truncate(time.Hour)) ||
+		!sums[0].PublishedAt.Equal(published) || !sums[0].MeasuredPublishedAt.Equal(time.Date(2026, 12, 25, 0, 2, 3, 123456000, time.UTC)) {
+		t.Fatalf("credited sums = %+v, %v", sums, err)
+	}
+	foreignIssues := []string{"XB-1"}
+	if _, err := reader.ExperimentCreditedHours(t.Context(), experimentsScope, foreignIssues, from, to, page, "host"); err == nil {
+		t.Error("credited hours accepted an issue from another project")
+	}
+	if _, err := reader.ExperimentCreditedSums(t.Context(), experimentsScope, foreignIssues, from, to, page, "host"); err == nil {
+		t.Error("credited sums accepted an issue from another project")
+	}
+	if requests.Load() != 4 {
+		t.Errorf("Store requests = %d, want one per read", requests.Load())
 	}
 }
 

@@ -2,15 +2,17 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	member := func(fields ...string) string { return experimentMember(experimentLabelsRead{}, fields...) }
 	item := func(field string) string { return experimentMember(experimentLabelRead{}, field) }
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/activity/experiments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "List experiments confirmed by a session tie to a readable issue in the requested window. " +
 			"The issue label begins " + experimentLabelPrefix + ". Items are in label order and include " +
 			item("Experiment") + ", the label's experiment ID, or null if the ID fails the required format. " +
@@ -27,20 +29,20 @@ var _ = declareRow(func(s *server) routeRow {
 			experimentWindowDaysText + ", or the route returns 400 INVALID_QUERY. limit 1 to 200 (default 50) and offset page the " +
 			"confirmed list (400 INVALID_LIMIT and 400 INVALID_OFFSET out of range). " + member("Total") +
 			" counts confirmed experiments before pagination. It is null with " + member("TotalUnknown") +
-			" when a readable candidate is unverified or a membership read is refused or withheld. " +
-			"Confirmed items keep their issue counts. An incomplete membership read leaves " + item("Sessions") +
-			" null beside " + item("SessionsUnknown") + ". " + member("Telemetry", "State") + " is " + telemetryConfigured +
-			" when the store answered, " + telemetryNotConfigured + " when the deployment sets no telemetry reader, and " +
-			telemetryFailed + " when a read failed, with the error in " + member("Telemetry", "Note") + ". " +
+			" when a readable candidate is unverified, a membership read is refused or withheld, or the Store has yet to " +
+			"prove membership complete through the window's end. In that last case the reason is " + experimentMembershipNotProved +
+			" and " + item("Sessions") + " is null beside " + item("SessionsUnknown") + ". Confirmed items keep their issue counts. " +
+			"An incomplete membership read also leaves " + item("Sessions") + " null with its reason. " + member("Telemetry", "State") + " is " + core.TelemetryConfigured +
+			" when the store answered, " + core.TelemetryNotConfigured + " when the deployment sets no telemetry reader, and " +
+			core.TelemetryFailed + " when a read failed, with the error in " + member("Telemetry", "Note") + ". " +
 			member("Pages") + " counts successful page reads and gives the empty first marker and only starts present in " +
-			"the authorized page. It writes nothing, and a read-only " +
-			"token may call it. 400 INVALID_PROJECT for a " +
-			"key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does " +
-			"not see.",
-		Handler:  s.listProjectExperiments,
-		Resource: "experiments", Kind: kindCollection,
+			"the authorized page. It writes nothing, and a read-only token may call it. " +
+			"400 INVALID_PROJECT for a malformed project key that reaches the handler. " +
+			"404 PROJECT_NOT_FOUND when the project is absent or the visibility lookup rejects the key.",
+		Handler:  (&server{Server: s}).listProjectExperiments,
+		Resource: "experiments", Kind: core.KindCollectionForAPI,
 		Query:    experimentsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: experimentLabelsRead{}},
-		Refusals: listRefusals(projectMissingRefusal),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: experimentLabelsRead{}},
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal, experimentProjectMalformedRefusal),
 	}
 })

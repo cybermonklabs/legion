@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/experimenttest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -103,6 +105,175 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 			if got := parameterProblems(view, definitionOf(t, view)); !slices.Equal(got, []string{want}) {
 				t.Errorf("legacy declaration of %s gives %q, want only %q", view, got, want)
 			}
+		}
+	})
+}
+
+func TestExperimentStoreAttribution(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	experimenttest.Public(t, store, experimentsProject)
+	experimenttest.Create(t, store)
+
+	const host = "fixture-box"
+	issues := []string{"XA-1"}
+	start := experimentTime(17, 5, 0)
+	end := experimentTime(17, 9, 0)
+	var tieRows []experimenttest.Tie
+	for _, id := range []string{"clean", "full", "mixed"} {
+		tieRows = append(tieRows, experimenttest.Tie{
+			IssueKey: "XA-1", Host: host, SessionID: id, WorkerRole: "worker", FoundBy: "claim",
+			Version: 7, StartedAt: start, EndedAt: &end,
+			Periods: []experimenttest.Period{{FromMS: start.UnixMilli(), ToMS: end.UnixMilli()}},
+		})
+	}
+	experimenttest.WriteTies(t, store, tieRows...)
+	firstPublication := experimentTime(17, 6, 10).Add(123456 * time.Microsecond)
+	secondPublication := experimentTime(17, 6, 50).Add(234567 * time.Microsecond)
+	experimenttest.WriteHours(t, store,
+		experimenttest.Hour{Host: host, SessionID: "clean", HourUTC: start, PublishedAt: firstPublication,
+			OpenMS: 500, PricedUSD: new(0.125), ModelCalls: 1, SetVersion: 27,
+			States: []experimenttest.StateTime{{State: "model", MS: 500}}},
+		experimenttest.Hour{Host: host, SessionID: "mixed", HourUTC: start, PublishedAt: firstPublication,
+			OpenMS: 1300, PricedUSD: new(0.5), ModelCalls: 2, SetVersion: 92,
+			States: []experimenttest.StateTime{{State: "model", MS: 900}},
+			Tools:  []experimenttest.ToolTime{{Class: "bash", MS: 240, Starts: 2}}},
+		experimenttest.Hour{Host: host, SessionID: "mixed", HourUTC: experimentTime(17, 6, 0), PublishedAt: secondPublication,
+			OpenMS: 600, PricedUSD: new(0.25), ModelCalls: 3, Unpriced: 2, SetVersion: 11,
+			Tools: []experimenttest.ToolTime{{Class: "read", MS: 120, Starts: 1}}},
+		experimenttest.Hour{Host: host, SessionID: "mixed", HourUTC: experimentTime(17, 7, 0),
+			PublishedAt: experimentTime(17, 7, 0), SetVersion: 43},
+		experimenttest.Hour{Host: host, SessionID: "mixed", HourUTC: experimentTime(17, 8, 0),
+			PublishedAt: experimentTime(17, 8, 20), OpenMS: 9000, PricedUSD: new(8.0), ModelCalls: 7, Unpriced: 1, SetVersion: 88,
+			States: []experimenttest.StateTime{{State: "model", MS: 7000}},
+			Tools:  []experimenttest.ToolTime{{Class: "bash", MS: 1000, Starts: 4}}},
+	)
+	credits := &experimenttest.CreditedHourFixture{
+		Unattributed: experimentTime(17, 8, 0),
+		Imprecise:    experimentTime(17, 6, 0),
+	}
+	held := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
+	exact := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader, ExactExperimentHours: true})
+	readers := []struct {
+		name, oldScopeBinding string
+		reader                *telemetry.Reader
+	}{
+		{"held", "", held},
+		{"exact", "XA-1:fixture-box:mixed", exact},
+	}
+
+	t.Run("rollout guard", func(t *testing.T) {
+		page := experimentPage("mixed", "n")
+		to := experimentTime(17, 6, 0)
+		for _, upgraded := range []bool{false, true} {
+			var projection *experimenttest.CreditedHourFixture
+			if upgraded {
+				projection = credits
+			}
+			experimenttest.UseExactViews(t, store, "", "", projection)
+			for _, mode := range readers {
+				ties, err := mode.reader.ExperimentSessionTies(t.Context(), experimentsScope, issues, start, to, page, host)
+				if err != nil || len(ties) != 1 || ties[0].SessionID != "mixed" || ties[0].ScopeBinding != mode.oldScopeBinding ||
+					ties[0].UnattributedOverlap != nil || ties[0].FullyUnattributed != nil {
+					t.Fatalf("%s old ties with upgraded hours=%t = %+v, %v", mode.name, upgraded, ties, err)
+				}
+				for _, offset := range []time.Duration{0, time.Nanosecond} {
+					sums, err := mode.reader.ExperimentSessionSums(t.Context(), experimentsScope, issues, start.Add(offset), to, page, host)
+					if upgraded {
+						const want = "read events.experiment_session_hours_public: credited measurements need credited session ties"
+						if len(sums) != 0 || err == nil || err.Error() != want {
+							t.Errorf("upgraded held hours (%s mode, offset %s) = %+v, %v, want no rows and %q", mode.name, offset, sums, err, want)
+						}
+					} else if err != nil || len(sums) != 1 || sums[0].SessionID != "mixed" || sums[0].Hours != 1 ||
+						sums[0].OpenMS != 1300 || sums[0].PricedUSD != 0.5 || sums[0].ModelCalls != 2 {
+						t.Errorf("readable old held hours (%s mode, offset %s) = %+v, %v, want one hour with 1300 ms, $0.50 and two calls", mode.name, offset, sums, err)
+					}
+				}
+			}
+			hours, err := exact.ExperimentExactHours(t.Context(), experimentsScope, issues, start, to, page, host)
+			if upgraded {
+				const want = "read events.experiment_session_hours_exact_public: credited measurements need credited session ties"
+				if len(hours) != 0 || err == nil || err.Error() != want {
+					t.Errorf("upgraded exact hours = %+v, %v, want no rows and %q", hours, err, want)
+				}
+			} else if err != nil || len(hours) != 1 || hours[0].SessionID != "mixed" || hours[0].Hours != 1 || hours[0].ObservedHours != 1 ||
+				!hours[0].PublishedAt.Equal(firstPublication) {
+				t.Errorf("readable old exact hours = %+v, %v, want one published and observed hour for mixed", hours, err)
+			}
+		}
+	})
+
+	t.Run("credited rows", func(t *testing.T) {
+		experimenttest.UseExactViews(t, store, "mixed", "full", credits)
+		page := experimentPage("clean", "n")
+		from, to := start.Add(2*time.Nanosecond), end.Add(-3*time.Nanosecond)
+		checkTies := func(read string, ties []telemetry.ExperimentSessionTie, err error) {
+			t.Helper()
+			want := []struct {
+				id, scope     string
+				overlap, full uint8
+			}{
+				{"clean", "XA-1:fixture-box:clean", 0, 0},
+				{"full", "XA-1:fixture-box:full", 1, 1},
+				{"mixed", "XA-1:fixture-box:mixed", 1, 0},
+			}
+			if err != nil || len(ties) != len(want) {
+				t.Fatalf("%s ties = %+v, %v", read, ties, err)
+			}
+			slices.SortFunc(ties, func(a, b telemetry.ExperimentSessionTie) int { return cmp.Compare(a.SessionID, b.SessionID) })
+			for i, tie := range ties {
+				expected := want[i]
+				if tie.SessionID != expected.id || tie.IssueKey != "XA-1" || tie.Host != host || tie.Version != 7 ||
+					tie.ScopeBinding != expected.scope || tie.UnattributedOverlap == nil || *tie.UnattributedOverlap != expected.overlap ||
+					tie.FullyUnattributed == nil || *tie.FullyUnattributed != expected.full {
+					t.Errorf("%s tie = %+v, want %+v", read, tie, expected)
+				}
+			}
+		}
+		for _, mode := range readers {
+			ties, err := mode.reader.ExperimentSessionTies(t.Context(), experimentsScope, issues, from, to, page, host)
+			checkTies(mode.name, ties, err)
+		}
+		ties, err := exact.ExperimentExactTieBindings(t.Context(), experimentsScope, issues, from, to, page, host)
+		checkTies("exact binding recheck", ties, err)
+
+		wantBindings := []string{"mixed/11", "mixed/43", "mixed/92"}
+		hours, err := exact.ExperimentCreditedHours(t.Context(), experimentsScope, issues, from, to, page, host)
+		if err != nil || len(hours) != 2 {
+			t.Fatalf("credited exact hours = %+v, %v", hours, err)
+		}
+		slices.SortFunc(hours, func(a, b telemetry.ExperimentPublishedHours) int { return cmp.Compare(a.SessionID, b.SessionID) })
+		if clean := hours[0]; clean.SessionID != "clean" || clean.Hours != 1 || clean.ObservedHours != 1 {
+			t.Errorf("exact hours of clean session = %+v, want one published and observed hour", clean)
+		}
+		if mixed := hours[1]; mixed.SessionID != "mixed" || mixed.ScopeBinding != "XA-1:fixture-box:mixed" ||
+			mixed.Hours != 3 || mixed.ObservedHours != 2 || !mixed.PublishedAt.Equal(experimentTime(17, 7, 0)) ||
+			!slices.Equal(mixed.MeasurementBindings, wantBindings) {
+			t.Errorf("exact hours of mixed session = %+v, want three published hours with two observed and bindings %v", mixed, wantBindings)
+		}
+
+		sums, err := held.ExperimentCreditedSums(t.Context(), experimentsScope, issues, from, to, page, host)
+		if err != nil || len(sums) != 2 {
+			t.Fatalf("credited held sums = %+v, %v", sums, err)
+		}
+		if clean := sums[0]; clean.SessionID != "clean" || clean.DurationPrecise != 1 || clean.OpenMS != 500 || clean.Hours != 1 || clean.EdgeHours != 0 {
+			t.Errorf("held sums of clean session = %+v, want one observed hour with a precise duration of 500 ms", clean)
+		}
+		mixed := sums[1]
+		if mixed.SessionID != "mixed" || mixed.ScopeBinding != "XA-1:fixture-box:mixed" || mixed.TieVersion != 7 ||
+			mixed.Hours != 3 || mixed.EdgeHours != 1 || mixed.Unmeasured != 1 || mixed.DurationPrecise != 0 ||
+			!mixed.FirstHour.Equal(experimentTime(17, 5, 0)) || !mixed.LastHour.Equal(experimentTime(17, 7, 0)) ||
+			!mixed.PublishedAt.Equal(experimentTime(17, 7, 0)) ||
+			!mixed.MeasuredPublishedAt.Equal(experimentTime(17, 6, 50).Add(234567*time.Microsecond)) ||
+			!slices.Equal(mixed.MeasurementBindings, wantBindings) {
+			t.Errorf("held hour identities, coverage, or precision of mixed session = %+v", mixed)
+		}
+		wantStates := []telemetry.ExperimentStateTime{{State: "model", MS: 900}}
+		wantTools := []telemetry.ExperimentToolTime{{Class: "bash", MS: 240, Starts: 2}, {Class: "read", MS: 120, Starts: 1}}
+		if mixed.OpenMS != 1900 || !slices.Equal(mixed.States, wantStates) || !slices.Equal(mixed.Tools, wantTools) ||
+			mixed.PricedUSD != 0.75 || mixed.ModelCalls != 5 || mixed.Unpriced != 2 {
+			t.Errorf("held measurements of mixed session = %+v, want 1900 ms, states %v, tools %v, $0.75, five calls and two unpriced", mixed, wantStates, wantTools)
 		}
 	})
 }

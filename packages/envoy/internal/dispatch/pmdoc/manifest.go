@@ -603,12 +603,18 @@ func SchemaVersion() int {
 // A declaration above it is a version a newer build wrote while two builds serve one database, and
 // its error is a schema refusal of an element this build does not know (ErrSchema and
 // ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
-func AdmitDeclared(declared int) error {
-	if reads := SchemaVersion(); declared > reads {
-		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
-			ErrSchema, ErrUnknownElement, declared, reads)
+// Only once it has refused does it parse text, the version's, to name that element first, as a
+// parse refuses it (UnknownElements); a parse that finds no such element leaves the versions alone.
+func AdmitDeclared(declared int, text string) error {
+	reads := SchemaVersion()
+	if declared <= reads {
+		return nil
 	}
-	return nil
+	if _, err := ParseRendering(text); errors.Is(err, ErrUnknownElement) {
+		return fmt.Errorf("%w; the version declares schema version %d, and this build reads schema version %d and below", err, declared, reads)
+	}
+	return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
@@ -624,7 +630,7 @@ func creatable(element Element) bool {
 // createsElement reports whether this build may write element now: one its manifest creates, or
 // one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createStaged.Load()
+	return creatable(element) || createsStaged()
 }
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
@@ -752,7 +758,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 		return err
 	}
 	manifest := active.Load()
-	if len(manifest.uncreatable) == 0 || createStaged.Load() {
+	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
 	}
 	var made []Element

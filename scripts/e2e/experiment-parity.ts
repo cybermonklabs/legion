@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Compares one experiment read served by Dispatch with the same read served by the prototype:
- * the same path, window and `include`, read from both at once, with one verdict per source.
+ * the same path and window, with one verdict per item source or one for the collection.
  *
  * Usage:
  *   bun scripts/e2e/experiment-parity.ts \
@@ -9,8 +9,9 @@
  *     --project SBX --label experiment:exp-xb \
  *     --from 2026-12-26T19:00:00Z --to 2026-12-27T01:00:00Z \
  *     --expect grades=unavailable --expect record=known \
- *     [--include sessions] [--cutoff <RFC3339 time>] \
+ *     [--expect membership=proved] [--include sessions] [--cutoff <RFC3339 time>] \
  *     [--dispatch-header 'Cookie: …'] [--prototype-header 'Cookie: …']
+ *   For the collection, replace --label and the item flags with --collection [--limit N] [--offset N].
  *
  * Exits 1 when a verdict is DIFFERENT, else 2 when a verdict is UNKNOWN, else 0; a usage error
  * exits 2. Without --prototype it reads Dispatch alone, prints every member of the answer, and
@@ -32,6 +33,16 @@ type Expected = "known" | "unavailable";
 /** The sources that the run always compares, each with the state that `--expect` names. */
 const expectable = ["grades", "record"] as const;
 type ExpectedSource = (typeof expectable)[number];
+type Expectations = Record<ExpectedSource, Expected> & { membership: "proved" | "unproved" };
+
+const membershipNotProved = "membership_not_proved";
+const membershipReason =
+  "the store does not yet show whether its records of which sessions belong to the experiment are complete, so a sum over its sessions could leave some out";
+const noTieReasons = [
+  "no session of the experiment is in the window",
+  "the store answered no session of these issues in the window",
+  "the experiment has no tied session in the window, so it has no known host",
+];
 
 const gated = ["sessions", "calls", "merges"] as const;
 type GatedSource = (typeof gated)[number];
@@ -77,19 +88,32 @@ interface Cutoff {
   at: bigint;
 }
 
-interface Options {
+interface CommonOptions {
   dispatch: string;
   prototype: string | null;
   project: string;
-  label: string;
   from: string;
   to: string;
-  cutoff: Cutoff | null;
-  include: string[];
-  expect: Record<ExpectedSource, Expected>;
   dispatchHeaders: Record<string, string>;
   prototypeHeaders: Record<string, string>;
 }
+
+interface ItemOptions extends CommonOptions {
+  route: "item";
+  label: string;
+  cutoff: Cutoff | null;
+  include: string[];
+  expect: Expectations;
+}
+
+interface CollectionOptions extends CommonOptions {
+  route: "collection";
+  limit?: bigint;
+  offset?: bigint;
+  membership?: Expectations["membership"];
+}
+
+type Options = ItemOptions | CollectionOptions;
 
 /** One leaf of an answer: a scalar, an empty list or object, or the count of a `notes` list. */
 interface Leaf {
@@ -107,7 +131,7 @@ interface Difference {
 }
 
 interface Verdict {
-  name: Verdicted | "refusal";
+  name: Verdicted | "collection" | "refusal";
   word: Word;
   detail: string;
   differences: Difference[];
@@ -138,6 +162,7 @@ const callMembers: Record<string, true> = {
 };
 
 const rfc3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
+const maxPageOffset = 9_223_372_036_854_775_807n;
 
 function usage(message: string): never {
   console.error(`experiment-parity: ${message}`);
@@ -145,7 +170,14 @@ function usage(message: string): never {
     "usage: bun scripts/e2e/experiment-parity.ts --dispatch <base> [--prototype <base>] " +
       "--project <key> --label <label> --from <RFC3339 time> --to <RFC3339 time> " +
       "--expect grades=<known|unavailable> --expect record=<known|unavailable> " +
+      "[--expect membership=<unproved|proved> (default: unproved)] " +
       "[--cutoff <RFC3339 time>] [--include sessions] [--dispatch-header <h>] [--prototype-header <h>]"
+  );
+  console.error(
+    "   or: bun scripts/e2e/experiment-parity.ts --dispatch <base> [--prototype <base>] " +
+      "--project <key> --collection --from <RFC3339 time> --to <RFC3339 time> " +
+      "[--limit <1-200>] [--offset <nonnegative integer>] [--expect membership=<unproved|proved>] " +
+      "[--dispatch-header <h>] [--prototype-header <h>]"
   );
   process.exit(2);
 }
@@ -176,11 +208,21 @@ function isExpectable(name: string): name is ExpectedSource {
 }
 
 /** Reads one `--expect <source>=<state>`. */
-function expectation(into: Partial<Record<ExpectedSource, Expected>>, raw: string) {
+function expectation(into: Partial<Expectations>, raw: string) {
   const [source = "", state, ...rest] = raw.split("=");
+  if (
+    rest.length === 0 &&
+    source === "membership" &&
+    (state === "proved" || state === "unproved")
+  ) {
+    if (into.membership !== undefined && into.membership !== state)
+      usage("--expect names two states for membership");
+    into.membership = state;
+    return;
+  }
   if (rest.length > 0 || !isExpectable(source) || (state !== "known" && state !== "unavailable")) {
     usage(
-      `--expect takes grades=<state> or record=<state>, the state known or unavailable, not ${JSON.stringify(raw)}`
+      `--expect takes grades=<known|unavailable>, record=<known|unavailable>, or membership=<unproved|proved>, not ${JSON.stringify(raw)}`
     );
   }
   if (into[source] !== undefined && into[source] !== state)
@@ -188,27 +230,55 @@ function expectation(into: Partial<Record<ExpectedSource, Expected>>, raw: strin
   into[source] = state;
 }
 
+function pageOption(name: "limit" | "offset", raw: string | undefined, min: bigint, max: bigint) {
+  if (raw === undefined) return undefined;
+  const value = /^\d+$/.test(raw) ? BigInt(raw) : null;
+  if (value === null || value < min || value > max)
+    usage(`--${name} must be an integer from ${min} to ${max}`);
+  return value;
+}
+
 function options(argv: readonly string[]): Options {
   const read: Record<string, string> = {};
   const include: string[] = [];
-  const expect: Partial<Record<ExpectedSource, Expected>> = {};
+  const expect: Partial<Expectations> = {};
   const dispatchHeaders: Record<string, string> = {};
   const prototypeHeaders: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i += 2) {
-    const flag = argv[i];
-    const value = argv[i + 1];
+  let collection = false;
+  for (let i = 0; i < argv.length; ) {
+    const flag = argv[i++];
+    if (flag === "--collection") {
+      collection = true;
+      continue;
+    }
+    const value = argv[i++];
     if (!flag?.startsWith("--") || value === undefined)
-      usage(`cannot read ${argv.slice(i).join(" ")}`);
+      usage(`cannot read ${[flag, value].filter((arg) => arg !== undefined).join(" ")}`);
     const name = flag.slice(2);
     if (name === "include") include.push(...value.split(",").filter((member) => member !== ""));
     else if (name === "expect") expectation(expect, value);
     else if (name === "dispatch-header") header(dispatchHeaders, value);
     else if (name === "prototype-header") header(prototypeHeaders, value);
-    else if (["dispatch", "prototype", "project", "label", "from", "to", "cutoff"].includes(name))
+    else if (
+      [
+        "dispatch",
+        "prototype",
+        "project",
+        "label",
+        "from",
+        "to",
+        "cutoff",
+        "limit",
+        "offset",
+      ].includes(name)
+    ) {
       read[name] = value;
-    else usage(`--${name} is no option`);
+    } else usage(`--${name} is no option`);
   }
-  for (const required of ["dispatch", "project", "label", "from", "to"]) {
+  const requiredFlags = collection
+    ? ["dispatch", "project", "from", "to"]
+    : ["dispatch", "project", "label", "from", "to"];
+  for (const required of requiredFlags) {
     if (!read[required]) usage(`--${required} is required`);
   }
   const bounds: bigint[] = [];
@@ -218,6 +288,33 @@ function options(argv: readonly string[]): Options {
     bounds.push(at);
   }
   if ((bounds[1] ?? 0n) <= (bounds[0] ?? 0n)) usage("--from must be before --to");
+
+  const common = {
+    dispatch: read.dispatch.replace(/\/+$/, ""),
+    prototype: read.prototype ? read.prototype.replace(/\/+$/, "") : null,
+    project: read.project,
+    from: read.from,
+    to: read.to,
+    dispatchHeaders,
+    prototypeHeaders,
+  };
+  if (collection) {
+    if (read.label !== undefined || include.length > 0 || read.cutoff !== undefined)
+      usage("--collection does not take --label, --include or --cutoff");
+    if (expect.grades !== undefined || expect.record !== undefined)
+      usage("--collection does not take grade or record expectations");
+    const limit = pageOption("limit", read.limit, 1n, 200n);
+    const offset = pageOption("offset", read.offset, 0n, maxPageOffset);
+    return {
+      ...common,
+      route: "collection",
+      ...(limit === undefined ? {} : { limit }),
+      ...(offset === undefined ? {} : { offset }),
+      ...(expect.membership === undefined ? {} : { membership: expect.membership }),
+    };
+  }
+  if (read.limit !== undefined || read.offset !== undefined)
+    usage("--limit and --offset require --collection");
   let cutoff: Cutoff | null = null;
   if (read.cutoff !== undefined) {
     const at = instant(read.cutoff);
@@ -234,17 +331,16 @@ function options(argv: readonly string[]): Options {
       usage(`--expect ${source}=known or --expect ${source}=unavailable is required`);
   }
   return {
-    dispatch: read.dispatch.replace(/\/+$/, ""),
-    prototype: read.prototype ? read.prototype.replace(/\/+$/, "") : null,
-    project: read.project,
+    ...common,
+    route: "item",
     label: read.label,
-    from: read.from,
-    to: read.to,
     cutoff,
     include,
-    expect: { grades: grades ?? "unavailable", record: record ?? "unavailable" },
-    dispatchHeaders,
-    prototypeHeaders,
+    expect: {
+      grades: grades ?? "unavailable",
+      record: record ?? "unavailable",
+      membership: expect.membership ?? "unproved",
+    },
   };
 }
 
@@ -255,11 +351,14 @@ function segment(value: string): string {
 
 function path(options: Options): string {
   const query = new URLSearchParams({ from: options.from, to: options.to });
+  const base = `/api/v2/projects/${segment(options.project)}/activity/experiments`;
+  if (options.route === "collection") {
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.offset !== undefined) query.set("offset", String(options.offset));
+    return `${base}?${query}`;
+  }
   if (options.include.length > 0) query.set("include", options.include.join(","));
-  return (
-    `/api/v2/projects/${segment(options.project)}/activity/experiments/` +
-    `${segment(options.label)}?${query.toString()}`
-  );
+  return `${base}/${segment(options.label)}?${query}`;
 }
 
 async function read(base: string, target: string, headers: Record<string, string>): Promise<Reply> {
@@ -307,6 +406,13 @@ function pointer(tokens: readonly string[]): string {
 function isReason(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
 }
+
+function isMembershipReason(value: unknown): boolean {
+  return typeof value === "string" && value.startsWith(membershipReason);
+}
+
+const openTimeOverlapReason =
+  "time also tied to an issue not proved to be in the project is left out";
 
 /** A member as a verdict line shows it: its JSON, or `absent`. */
 function described(value: unknown): string {
@@ -366,6 +472,27 @@ function leaves(value: unknown, tokens: string[] = [], into = new Map<string, Le
   return into;
 }
 
+function sessionIdentity(row: unknown): string | null {
+  const host = member(row, "host");
+  const id = member(row, "session_id");
+  return typeof host === "string" && isReason(id) ? JSON.stringify([host, id]) : null;
+}
+
+function comparisonLeaves(answer: unknown): Map<string, Leaf> {
+  const compared = comparable(answer);
+  const sessions = member(compared, "sessions");
+  if (!Array.isArray(sessions)) return leaves(compared);
+  const ordered = sessions
+    .map((row) => ({ row, key: sessionIdentity(row) ?? "" }))
+    .sort((a, b) => (a.key < b.key ? -1 : Number(a.key > b.key)))
+    .map(({ row }) => row);
+  return leaves({ ...(compared as Record<string, unknown>), sessions: ordered });
+}
+
+function inRoleSessionReason(tokens: readonly string[]): boolean {
+  return tokens.length === 4 && tokens[0] === "roles" && tokens[2] === "sessions_unknown";
+}
+
 /**
  * Whether a leaf is prose, compared only by whether it is null. The reason of a changed path, in
  * `delivered.pulls[].changed_paths[]` and `delivered.commits[].changed_paths[]`, is not prose: it
@@ -376,7 +503,11 @@ function isProse(leaf: Leaf): boolean {
   if (key === "reason" && leaf.tokens.at(-3) === "changed_paths") return false;
   const textual = leaf.value === null || typeof leaf.value === "string";
   const named =
-    key === "reason" || key === "note" || key.endsWith("_reason") || key.endsWith("_unknown");
+    key === "reason" ||
+    key === "note" ||
+    key.endsWith("_reason") ||
+    key.endsWith("_unknown") ||
+    (key === "detail" && inRoleSessionReason(leaf.tokens) && isReason(leaf.value));
   return textual && named;
 }
 
@@ -411,12 +542,15 @@ function canonicalNumber(token: string): string {
 }
 
 /** The form in which two leaves must be equal. */
-function canonical(leaf: Leaf): string {
+function canonical(leaf: Leaf, collection: boolean): string {
   if (leaf.notes !== null) return `notes:${leaf.notes}`;
-  if (isProse(leaf)) return leaf.value === null ? "null" : "prose";
-  if (numberJSON.isRawJSON(leaf.value)) return canonicalNumber(leaf.value.rawJSON);
-  const key = leaf.tokens.at(-1) ?? "";
   const [top, source] = leaf.tokens;
+  const key = leaf.tokens.at(-1) ?? "";
+  const prose = collection
+    ? key === "sessions_unknown" || (top === "total_unknown" && key === "detail")
+    : isProse(leaf);
+  if (prose) return leaf.value === null ? "null" : "prose";
+  if (numberJSON.isRawJSON(leaf.value)) return canonicalNumber(leaf.value.rawJSON);
   const versionTime =
     key === "version" && top === "sources" && (source === "grades" || source === "record");
   if (timestampMembers[key] === true || versionTime) {
@@ -477,11 +611,175 @@ function owner(tokens: readonly string[]): Owner {
   }
 }
 
+const membershipParts = [
+  "work",
+  ...expectedNullParts,
+  "waiting",
+  "stalled",
+  "interrupted",
+  "outside_classifier",
+  "residual_gap",
+  "unknown",
+  "build_wait",
+  "ci_wait",
+  "merge_queue_wait",
+  "person_wait",
+  "refused_model_call",
+  "failed_model_request",
+  "agent_wait",
+  "command_wait",
+  "idle",
+  "interrupted_other",
+  "cause_unknown",
+];
+
+function expectsUnprovedMembership(
+  options: ItemOptions,
+  answers: readonly [Answer, Answer]
+): boolean {
+  if (options.expect.membership === "unproved") return true;
+  return answers.some(([, , rawLeaves]) =>
+    [...rawLeaves.values()].some(
+      (leaf) =>
+        (isProse(leaf) && isMembershipReason(leaf.value)) ||
+        (inRoleSessionReason(leaf.tokens) &&
+          leaf.tokens.at(-1) === "reason" &&
+          leaf.value === membershipNotProved)
+    )
+  );
+}
+
+type MembershipFaults = Partial<Record<Owner, string[]>>;
+
+function itemMembershipFaults(answers: readonly [Answer, Answer]): MembershipFaults {
+  const faults: MembershipFaults = {};
+  for (const [side, answer] of answers) {
+    const fault = (at: string[], message: string) => {
+      const source = owner(at);
+      faults[source] ??= [];
+      faults[source].push(`${side}'s ${pointer(at)} ${message}`);
+    };
+    const requires = (at: string[], test: (value: unknown) => boolean, expected: string) => {
+      const value = member(answer, ...at);
+      if (!test(value))
+        fault(at, `is ${described(value)}, expected ${expected} while membership is unproved`);
+    };
+    const emptyList = (at: string[]) =>
+      requires(at, (value) => Array.isArray(value) && value.length === 0, "[]");
+    const reason = (at: string[], membershipOnly = false) =>
+      requires(
+        at,
+        membershipOnly
+          ? isMembershipReason
+          : (value) => isReason(value) && !noTieReasons.includes(value),
+        membershipOnly ? "the membership reason" : "a reason for withholding"
+      );
+    const withheld = (at: string[], keys: Iterable<string>, reasonKey?: string) => {
+      for (const key of keys) requires([...at, key], (value) => value === null, "null");
+      if (reasonKey !== undefined) reason([...at, reasonKey]);
+    };
+    const tools = (at: string[]) => {
+      emptyList([...at, "tools"]);
+      reason([...at, "tools_unknown"]);
+    };
+    const split = (at: string[]) => {
+      const parts = member(answer, ...at, "parts");
+      const names = new Set([
+        ...membershipParts,
+        ...(parts !== null && typeof parts === "object" && !numberJSON.isRawJSON(parts)
+          ? Object.keys(parts)
+          : []),
+      ]);
+      withheld([...at, "parts"], names);
+      emptyList([...at, "parts_may_include"]);
+      const unknownAt = [...at, "parts_unknown"];
+      const unknowns = member(answer, ...unknownAt);
+      if (!Array.isArray(unknowns)) {
+        fault(unknownAt, `is ${described(unknowns)}, expected a list of reasons`);
+        return;
+      }
+      const seen = new Set<string>();
+      for (const [index, entry] of unknowns.entries()) {
+        const part = member(entry, "part");
+        const entryAt = [...unknownAt, String(index)];
+        if (typeof part !== "string" || !names.has(part) || seen.has(part)) {
+          fault([...entryAt, "part"], `is ${described(part)}, expected one entry per part`);
+          continue;
+        }
+        seen.add(part);
+        reason([...entryAt, "reason"]);
+      }
+      for (const part of names) {
+        if (!seen.has(part))
+          fault(unknownAt, `does not give a reason for ${pointer([...at, "parts", part])}`);
+      }
+    };
+
+    const total = ["total"];
+    withheld(total, ["sessions", "unmeasured"], "sessions_unknown");
+    withheld(total, ["hours"], "hours_unknown");
+    withheld(total, ["open_ms"], "open_ms_unknown");
+    split(total);
+    tools(total);
+
+    const roles = member(answer, "roles");
+    if (!Array.isArray(roles)) {
+      fault(["roles"], `is ${described(roles)}, expected a list`);
+    } else {
+      for (const index of roles.keys()) {
+        const role = ["roles", String(index)];
+        withheld(role, ["sessions", "unmeasured"]);
+        const roleReason = [...role, "sessions_unknown"];
+        const code = member(answer, ...roleReason, "reason");
+        const detail = member(answer, ...roleReason, "detail");
+        reason([...roleReason, "detail"], code === membershipNotProved);
+        if (isMembershipReason(detail)) {
+          requires(
+            [...roleReason, "reason"],
+            (value) => value === membershipNotProved,
+            membershipNotProved
+          );
+        } else {
+          reason([...roleReason, "reason"]);
+        }
+        withheld(role, ["hours"], "hours_unknown");
+        split(role);
+        requires(
+          [...role, "states"],
+          (value) =>
+            value !== null &&
+            typeof value === "object" &&
+            !Array.isArray(value) &&
+            !numberJSON.isRawJSON(value) &&
+            Object.keys(value).length === 0,
+          "{}"
+        );
+        tools(role);
+        withheld(role, ["model_calls", "unpriced"], "calls_unknown");
+        withheld(role, ["usd"], "usd_unknown");
+        emptyList([...role, "top"]);
+        reason([...role, "top_unknown"], true);
+      }
+    }
+
+    const others = ["others"];
+    withheld(others, ["sessions"], "sessions_unknown");
+    withheld(others, ["usd"], "usd_unknown");
+    tools(others);
+
+    withheld(["cost"], ["model_calls", "unpriced", "uncosted"], "calls_unknown");
+    withheld(["cost"], ["usd"], "usd_unknown");
+    withheld(["per_proof"], ["work_ms"], "work_ms_reason");
+    withheld(["per_proof"], ["usd"], "usd_reason");
+  }
+  return faults;
+}
+
 /** The members of one verdict in either answer, and those whose two leaves are not equal. */
 function compare(
   left: Map<string, Leaf>,
   right: Map<string, Leaf>,
-  name: Verdicted
+  name: Verdicted | "collection"
 ): { members: number; hasPayload: boolean; differences: Difference[] } {
   const pointers = [...new Set([...left.keys(), ...right.keys()])].sort();
   let members = 0;
@@ -491,9 +789,13 @@ function compare(
     const a = left.get(at);
     const b = right.get(at);
     const tokens = a?.tokens ?? b?.tokens ?? [];
-    if (owner(tokens) !== name) continue;
+    if (name !== "collection" && owner(tokens) !== name) continue;
     members += 1;
-    if (a !== undefined && b !== undefined && canonical(a) === canonical(b)) {
+    if (
+      a !== undefined &&
+      b !== undefined &&
+      canonical(a, name === "collection") === canonical(b, name === "collection")
+    ) {
       hasPayload ||=
         tokens[0] !== "sources" &&
         tokens.length > 1 &&
@@ -505,6 +807,279 @@ function compare(
     differences.push({ pointer: at, dispatch: shown(a), prototype: shown(b) });
   }
   return { members, hasPayload, differences };
+}
+
+const collectionReasons = [
+  "unverified_candidate",
+  "membership_refused",
+  "window_not_covered",
+  membershipNotProved,
+];
+
+function collectionCount(value: unknown): bigint | null {
+  if (!numberJSON.isRawJSON(value)) return null;
+  const match = /^number:(\d+)(?:e(\d+))?$/.exec(canonicalNumber(value.rawJSON));
+  if (match === null) return null;
+  const [, digits, power = "0"] = match;
+  const shift = BigInt(power);
+  if (BigInt(digits.length) + shift > 19n) return null;
+  const count = BigInt(digits) * 10n ** shift;
+  return count <= maxPageOffset ? count : null;
+}
+
+function collectionBounds(
+  side: Side,
+  window: unknown,
+  options: CollectionOptions,
+  gap: { reason: string; detail: string } | null,
+  items: number
+) {
+  const fromText = member(window, "from");
+  const toText = member(window, "to");
+  const from = instant(fromText);
+  const to = instant(toText);
+  const requestedFrom = instant(options.from);
+  const requestedTo = instant(options.to);
+  if (requestedFrom === null || requestedTo === null) throw new Error("invalid requested window");
+  const exact = from === requestedFrom && to === requestedTo;
+  if (gap?.reason !== "window_not_covered") {
+    if (
+      gap !== null &&
+      !exact &&
+      from !== null &&
+      to !== null &&
+      requestedFrom <= from &&
+      from < to &&
+      to <= requestedTo
+    ) {
+      return {
+        faults: [],
+        unknown: `${side} read only ${fromText} to ${toText} and reports ${gap.reason}: ${gap.detail}`,
+      };
+    }
+    const faults = [];
+    if (from !== requestedFrom)
+      faults.push(`${side}'s /window/from is ${described(fromText)}, expected ${options.from}`);
+    if (to !== requestedTo)
+      faults.push(`${side}'s /window/to is ${described(toText)}, expected ${options.to}`);
+    return { faults, unknown: null };
+  }
+  const stamps = gap.detail.match(new RegExp(rfc3339.source.slice(1, -1), "gi")) ?? [];
+  const [coveredFrom, coveredTo] = stamps.map(instant);
+  if (stamps.length !== 2 || coveredFrom == null || coveredTo == null || coveredFrom >= coveredTo)
+    return {
+      faults: [`${side}'s /total_unknown/detail must name the model's covered time span`],
+      unknown: null,
+    };
+
+  const unknown = `${side} reports window_not_covered: ${gap.detail}`;
+  const clippedFrom = coveredFrom > requestedFrom ? coveredFrom : requestedFrom;
+  const clippedTo = coveredTo < requestedTo ? coveredTo : requestedTo;
+  if (clippedFrom >= clippedTo) {
+    const faults =
+      exact && items === 0
+        ? []
+        : [`${side}'s /window must echo the requested bounds with no items for a disjoint model`];
+    return { faults, unknown };
+  }
+  if (
+    (clippedFrom === requestedFrom && clippedTo === requestedTo) ||
+    from !== clippedFrom ||
+    to !== clippedTo
+  )
+    return {
+      faults: [
+        `${side}'s /window must equal the clipped model span named in /total_unknown/detail`,
+      ],
+      unknown,
+    };
+  return { faults: [], unknown };
+}
+
+function collectionFaults(side: Side, answer: unknown, options: CollectionOptions) {
+  const faults: string[] = [];
+  const fault = (at: string, message: string) => faults.push(`${side}'s ${at} ${message}`);
+  const checkKeys = (value: unknown, at: string, keys: string[]) => {
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      numberJSON.isRawJSON(value)
+    ) {
+      fault(at || "/", "must be an object");
+      return;
+    }
+    for (const key of Object.keys(value)) {
+      if (!keys.includes(key))
+        fault(`${at}${pointer([key])}`, "is outside the collection contract");
+    }
+  };
+  checkKeys(answer, "", [
+    "items",
+    "total",
+    "total_unknown",
+    "limit",
+    "offset",
+    "window",
+    ...(side === "Dispatch" ? ["pages", "telemetry"] : []),
+  ]);
+  const window = member(answer, "window");
+  checkKeys(window, "/window", ["from", "to"]);
+  const items = member(answer, "items");
+  if (!Array.isArray(items)) fault("/items", "must be an array");
+  const rows = Array.isArray(items) ? items : [];
+
+  const rawTotal = member(answer, "total");
+  const total = collectionCount(rawTotal);
+  const unknown = member(answer, "total_unknown");
+  const reason = member(unknown, "reason");
+  const detail = member(unknown, "detail");
+  let gap: { reason: string; detail: string } | null = null;
+  if (rawTotal === null) {
+    checkKeys(unknown, "/total_unknown", ["reason", "detail"]);
+    if (typeof reason !== "string" || !collectionReasons.includes(reason))
+      fault("/total_unknown/reason", "must be a declared collection reason");
+    if (!isReason(detail)) fault("/total_unknown/detail", "must explain the unknown total");
+    if (side === "Dispatch" && reason === "window_not_covered")
+      fault("/total_unknown/reason", "cannot report a read model gap");
+    if (
+      side === "the prototype" &&
+      isReason(detail) &&
+      (reason === "window_not_covered" ||
+        reason === "unverified_candidate" ||
+        reason === "membership_refused")
+    ) {
+      gap = { reason, detail };
+    }
+    if (reason === membershipNotProved && !isMembershipReason(detail))
+      fault("/total_unknown/detail", "must give the membership reason");
+  } else {
+    if (total === null) fault("/total", "must be a nonnegative integer or null");
+    if (unknown !== null) fault("/total_unknown", "must be null beside a known total");
+  }
+  const bounds = collectionBounds(side, window, options, gap, rows.length);
+  faults.push(...bounds.faults);
+
+  const limit = options.limit ?? 50n;
+  const offset = options.offset ?? 0n;
+  for (const [key, expected] of [
+    ["limit", limit],
+    ["offset", offset],
+  ] as const) {
+    const value = member(answer, key);
+    if (collectionCount(value) !== expected)
+      fault(`/${key}`, `is ${described(value)}, expected ${expected}`);
+  }
+  if (BigInt(rows.length) > limit) fault("/items", `has more than the ${limit} requested rows`);
+  if (total !== null) {
+    const remaining = total > offset ? total - offset : 0n;
+    const length = remaining < limit ? remaining : limit;
+    if (BigInt(rows.length) !== length)
+      fault(
+        "/items",
+        `has ${rows.length} rows, expected ${length} at offset ${offset} of ${total}`
+      );
+  }
+
+  const unproved =
+    options.membership === "unproved" ||
+    reason === membershipNotProved ||
+    rows.some((row) => isMembershipReason(member(row, "sessions_unknown")));
+  if (unproved && total !== null && total > 0n)
+    fault("/total", "must be null while membership is unproved");
+  const labels = new Set<string>();
+  let previousLabel: string | null = null;
+  for (const [index, row] of rows.entries()) {
+    const at = `/items/${index}`;
+    checkKeys(row, at, [
+      "label",
+      "experiment",
+      "sessions",
+      "sessions_unknown",
+      ...(side === "Dispatch" ? ["issues"] : []),
+    ]);
+    const label = member(row, "label");
+    const experiment = member(row, "experiment");
+    if (typeof label !== "string" || !/^experiment:[a-z][a-z0-9-]{1,29}$/.test(label)) {
+      fault(`${at}/label`, "must name an experiment label");
+    } else {
+      if (typeof experiment !== "string" || label !== `experiment:${experiment}`)
+        fault(`${at}/experiment`, "must be the ID from the label");
+      if (labels.has(label)) fault(`${at}/label`, "duplicates a label on the page");
+      else if (unproved && previousLabel !== null && previousLabel > label)
+        fault(`${at}/label`, "is out of label order while membership is unproved");
+      labels.add(label);
+      previousLabel = label;
+    }
+    const rawCount = member(row, "sessions");
+    const count = collectionCount(rawCount);
+    const countReason = member(row, "sessions_unknown");
+    if (rawCount === null) {
+      if (!isReason(countReason) || (unproved && noTieReasons.includes(countReason)))
+        fault(`${at}/sessions_unknown`, "must explain the withheld session count");
+    } else {
+      if (unproved || reason === "membership_refused" || count === null || count === 0n)
+        fault(`${at}/sessions`, "must be a proved positive count or null");
+      if (countReason !== null)
+        fault(`${at}/sessions_unknown`, "must be null beside a known session count");
+    }
+    const issues = member(row, "issues");
+    if (side === "Dispatch" && issues !== undefined && (collectionCount(issues) ?? 0n) === 0n)
+      fault(`${at}/issues`, "must count at least one readable issue");
+  }
+
+  if (side === "Dispatch") {
+    const pages = member(answer, "pages");
+    if (pages !== undefined) {
+      checkKeys(pages, "/pages", ["read", "session_ids"]);
+      const ids = member(pages, "session_ids");
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string"))
+        fault("/pages/session_ids", "must contain only boundary strings");
+      else if ((collectionCount(member(pages, "read")) ?? -1n) < BigInt(ids.length))
+        fault("/pages/read", "must be at least the number of returned boundaries");
+    }
+    const telemetry = member(answer, "telemetry");
+    if (telemetry !== undefined) {
+      checkKeys(telemetry, "/telemetry", ["state", "note"]);
+      const state = member(telemetry, "state");
+      if (state !== "configured" && state !== "not_configured" && state !== "failed")
+        fault("/telemetry/state", "must be a declared telemetry state");
+      const note = member(telemetry, "note");
+      if (note !== null && !isReason(note)) fault("/telemetry/note", "must be null or a reason");
+    }
+  }
+  return { faults, unknown: bounds.unknown };
+}
+
+function judgeCollection(answers: readonly [Answer, Answer], options: CollectionOptions) {
+  const [dispatch, prototype] = answers;
+  const left = collectionFaults(dispatch[0], dispatch[1], options);
+  const right = collectionFaults(prototype[0], prototype[1], options);
+  const faults = [...left.faults, ...right.faults];
+  const unknown = right.unknown;
+  if (faults.length > 0 || unknown !== null) {
+    const verdict: Verdict = {
+      name: "collection",
+      word: faults.length > 0 ? "DIFFERENT" : "UNKNOWN",
+      detail: [...faults, ...(unknown === null ? [] : [unknown])].join("; "),
+      differences: [],
+    };
+    return { verdict, compared: 0 };
+  }
+  const shared = new Map(
+    [...dispatch[2]].filter(
+      ([, { tokens }]) =>
+        tokens[0] !== "pages" &&
+        tokens[0] !== "telemetry" &&
+        !(tokens[0] === "items" && tokens[2] === "issues")
+    )
+  );
+  const { members, differences } = compare(shared, prototype[2], "collection");
+  const verdict: Verdict =
+    differences.length > 0
+      ? differing("collection", members, differences)
+      : { name: "collection", word: "EQUAL", detail: `${members} members`, differences };
+  return { verdict, compared: members };
 }
 
 /** Why one side's `sources.<source>.observed_at` does not follow the window, or null. */
@@ -710,7 +1285,7 @@ function expectationFaults(
   source: ExpectedSource,
   side: string,
   answer: unknown,
-  options: Options
+  options: ItemOptions
 ): string[] {
   const expected = options.expect[source];
   const faults: string[] = [];
@@ -740,7 +1315,11 @@ function expectationFaults(
   return faults;
 }
 
-function differing(name: Verdicted, members: number, differences: Difference[]): Verdict {
+function differing(
+  name: Verdicted | "collection",
+  members: number,
+  differences: Difference[]
+): Verdict {
   return {
     name,
     word: "DIFFERENT",
@@ -901,6 +1480,31 @@ function sideFindings(
   }
   if (value === null || typeof value !== "object" || numberJSON.isRawJSON(value)) return found;
   const object = value as Record<string, unknown>;
+  if (inSessionRow([...at, "role"])) {
+    if (typeof object.role !== "string") {
+      found.faults.push(`${side}'s ${pointer([...at, "role"])} must give the published role`);
+    }
+    if (
+      typeof object.issue_key !== "string" &&
+      !(side === "the prototype" && object.issue_key === null)
+    ) {
+      found.faults.push(`${side}'s ${pointer([...at, "issue_key"])} must give the published issue`);
+    }
+  }
+  if (object.open_ms === null && !isReason(object.open_ms_unknown)) {
+    found.faults.push(
+      `${side}'s ${pointer([...at, "open_ms_unknown"])} must explain null open time`
+    );
+  }
+  if (
+    numberJSON.isRawJSON(object.open_ms) &&
+    object.open_ms_unknown !== null &&
+    object.open_ms_unknown !== openTimeOverlapReason
+  ) {
+    found.faults.push(
+      `${side}'s ${pointer([...at, "open_ms_unknown"])} gives an invalid overlap notice beside known open time`
+    );
+  }
   const parts = object.parts;
   if (parts !== null && typeof parts === "object" && !Array.isArray(parts)) {
     modelPartFindings(side, object, parts as Record<string, unknown>, at, found);
@@ -912,11 +1516,57 @@ function sideFindings(
   return found;
 }
 
+function sessionListFaults(side: Side, answer: unknown): string[] {
+  const sessions = member(answer, "sessions");
+  if (!Array.isArray(sessions)) return [];
+  const hosts = member(answer, "others", "hosts");
+  const listed = new Set(Array.isArray(hosts) ? hosts : []);
+  const missing = new Set<string>();
+  const seen = new Set<string>();
+  const faults: string[] = [];
+  for (const [index, session] of sessions.entries()) {
+    const identity = sessionIdentity(session);
+    if (identity === null) {
+      faults.push(`${side} supplies no session identity at /sessions/${index}`);
+    } else if (seen.has(identity)) {
+      faults.push(`${side} supplies duplicate session identity ${identity} at /sessions/${index}`);
+    } else {
+      seen.add(identity);
+    }
+    const host = member(session, "host");
+    if (typeof host === "string" && host !== "" && !listed.has(host)) missing.add(host);
+  }
+  for (const host of missing)
+    faults.push(`${side}'s /others/hosts omits published session host ${described(host)}`);
+  return faults;
+}
+
+function perProofCountFaults(side: Side, answer: unknown): string[] {
+  const delivered = member(answer, "delivered", "proofs");
+  const perProof = member(answer, "per_proof");
+  if (!numberJSON.isRawJSON(delivered) || perProof === undefined) return [];
+  const divisor = member(perProof, "proofs");
+  if (
+    numberJSON.isRawJSON(divisor) &&
+    canonicalNumber(divisor.rawJSON) === canonicalNumber(delivered.rawJSON)
+  )
+    return [];
+  return [
+    `${side}'s /per_proof/proofs is ${described(divisor)}, expected /delivered/proofs ${described(delivered)}`,
+  ];
+}
+
 /** The verdict of each source, of `per_proof` and of the members that belong to no source. */
-function judge(answers: readonly [Answer, Answer], options: Options, cutoff: Cutoff): Verdict[] {
-  const left = leaves(comparable(answers[0][1]));
-  const right = leaves(comparable(answers[1][1]));
+function judge(
+  answers: readonly [Answer, Answer],
+  options: ItemOptions,
+  cutoff: Cutoff,
+  membershipFaults: MembershipFaults
+): Verdict[] {
+  const left = comparisonLeaves(answers[0][1]);
+  const right = comparisonLeaves(answers[1][1]);
   const findings = answers.map(([side, answer]) => sideFindings(side, answer));
+  const sessionFaults = answers.flatMap(([side, answer]) => sessionListFaults(side, answer));
   const out = new Map<Verdicted, Verdict>();
   const item = compare(left, right, "item");
   const itemFaults = answers.flatMap(([side, answer]) =>
@@ -940,7 +1590,12 @@ function judge(answers: readonly [Answer, Answer], options: Options, cutoff: Cut
   for (const source of gated) {
     const causes = cutoffCauses(source, answers, options, cutoff);
     if (causes.length > 0) gatedOff.push(source);
-    const faults = source === "sessions" ? findings.flatMap((found) => found.faults) : [];
+    const faults = [
+      ...(membershipFaults[source] ?? []),
+      ...(source === "sessions"
+        ? [...sessionFaults, ...findings.flatMap((found) => found.faults)]
+        : []),
+    ];
     const unknown = source === "sessions" ? findings.flatMap((found) => found.unknown) : [];
     if (faults.length > 0) {
       out.set(source, {
@@ -986,7 +1641,18 @@ function judge(answers: readonly [Answer, Answer], options: Options, cutoff: Cut
   const missing = gated.filter(
     (source) => gatedOff.includes(source) || out.get(source)?.word === "UNKNOWN"
   );
-  if (missing.length > 0) {
+  const proofFaults = [
+    ...(membershipFaults.per_proof ?? []),
+    ...answers.flatMap(([side, answer]) => perProofCountFaults(side, answer)),
+  ];
+  if (proofFaults.length > 0) {
+    out.set("per_proof", {
+      name: "per_proof",
+      word: "DIFFERENT",
+      detail: proofFaults.join("; "),
+      differences: [],
+    });
+  } else if (missing.length > 0) {
     out.set("per_proof", {
       name: "per_proof",
       word: "UNKNOWN",
@@ -1078,7 +1744,7 @@ const target = path(chosen);
 console.log(`== the read\n${target}`);
 
 const started = new Date();
-const cutoff = chosen.cutoff ?? {
+const cutoff = (chosen.route === "item" ? chosen.cutoff : null) ?? {
   text: started.toISOString(),
   at: BigInt(started.getTime()) * 1_000_000n,
 };
@@ -1164,13 +1830,23 @@ const answers = [
   ["Dispatch", dispatchReply.body, dispatchLeaves],
   ["the prototype", prototypeReply.body, prototypeLeaves],
 ] as const satisfies readonly [Answer, Answer];
-for (const [side, , leaves] of answers) {
-  if (![...leaves.values()].some((leaf) => numberJSON.isRawJSON(leaf.value))) {
-    console.error(
-      `UNKNOWN experiment-parity: ${side}'s answer holds no number, so nothing was compared`
-    );
-    process.exit(2);
-  }
+if (chosen.route === "collection") {
+  console.log("== verdicts");
+  const { verdict, compared } = judgeCollection(answers, chosen);
+  print(verdict);
+  finish([verdict], compared);
+}
+
+const unproved = expectsUnprovedMembership(chosen, answers);
+const membershipFaults = unproved ? itemMembershipFaults(answers) : {};
+const numberless = answers.find(
+  ([, , values]) => ![...values.values()].some((leaf) => numberJSON.isRawJSON(leaf.value))
+);
+if (!unproved && numberless !== undefined) {
+  console.error(
+    `UNKNOWN experiment-parity: ${numberless[0]}'s answer holds no number, so nothing was compared`
+  );
+  process.exit(2);
 }
 
 console.log(
@@ -1181,6 +1857,7 @@ console.log(
   "== checked on each side alone, not compared: model_work, failed_request_in_model and " +
     "parts_may_include beside each parts, and each tools item's work_ms with tools_work_unknown"
 );
+if (unproved) console.log("== expected membership unproved on both servers");
 console.log("== observed_at, each server's own read time: checked against the window's end");
 for (const source of [...gated, ...expectable]) {
   const at = (answer: unknown) =>
@@ -1192,10 +1869,14 @@ for (const source of [...gated, ...expectable]) {
 console.log(`== session and call publication cutoff ${cutoff.text}`);
 
 console.log("== verdicts");
-const all = judge(answers, chosen, cutoff);
+const all = judge(answers, chosen, cutoff, membershipFaults);
 for (const verdict of all) print(verdict);
-const left = leaves(comparable(dispatchReply.body));
-const right = leaves(comparable(prototypeReply.body));
+if (numberless !== undefined && !all.some((verdict) => verdict.word === "DIFFERENT")) {
+  console.error(`UNKNOWN experiment-parity: ${numberless[0]}'s answer holds no number`);
+  process.exit(2);
+}
+const left = comparisonLeaves(dispatchReply.body);
+const right = comparisonLeaves(prototypeReply.body);
 const compared = [...new Set([...left.keys(), ...right.keys()])].filter((at) => {
   const tokens = left.get(at)?.tokens ?? right.get(at)?.tokens ?? [];
   const name = owner(tokens);

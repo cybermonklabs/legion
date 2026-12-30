@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -113,10 +114,10 @@ func experimentGradeRunOf(fact telemetry.ExperimentGradeFact) experimentGradeRun
 		GradedAt: fact.GradedAt, LoadedAt: fact.LoadedAt, State: fact.State, DecisionURL: fact.DecisionURL,
 	}
 	var reasons []string
-	if deref(fact.Reason) != "" {
+	if core.Deref(fact.Reason) != "" {
 		reasons = append(reasons, *fact.Reason)
 	}
-	switch state := deref(fact.State); {
+	switch state := core.Deref(fact.State); {
 	case state != experimentGraded:
 		reasons = append(reasons, fmt.Sprintf("a run in the state %q supplies no counts", state))
 	case fact.GradeFailed == nil:
@@ -156,7 +157,7 @@ func experimentGradeRunOf(fact telemetry.ExperimentGradeFact) experimentGradeRun
 // time, workflow run and attempt, an unknown time first.
 func experimentGradeRunCompare(left, right experimentGradeRunRead) int {
 	return cmp.Or(experimentTimeCompare(left.PushedAt, right.PushedAt), experimentTimeCompare(left.GradedAt, right.GradedAt),
-		strings.Compare(deref(left.RunID), deref(right.RunID)), experimentNumberCompare(left.RunAttempt, right.RunAttempt))
+		strings.Compare(core.Deref(left.RunID), core.Deref(right.RunID)), experimentNumberCompare(left.RunAttempt, right.RunAttempt))
 }
 
 // experimentGradeListing reads one measure's rows of a grade read over [from, to), answered in
@@ -185,7 +186,7 @@ func experimentGradeListing(read experimentGradeRead, measure string, from, to t
 		listed := false
 		for _, row := range answer.facts {
 			switch {
-			case deref(row.Measure) != measure:
+			case core.Deref(row.Measure) != measure:
 			case row.Kind != "coverage" && row.PushedAt == nil:
 				if answer.since.Before(from) || answer.until.After(to) {
 					because("a run of the measure has no push time, so it cannot be placed in the period")
@@ -206,9 +207,9 @@ func experimentGradeListing(read experimentGradeRead, measure string, from, to t
 				if !slices.ContainsFunc(coverage, func(held experimentGradeCoverageRead) bool { return experimentSameListing(held, listing) }) {
 					coverage = append(coverage, listing)
 				}
-				if deref(row.State) != experimentListingComplete || row.CoveredFrom == nil || row.CoveredFrom.After(since) ||
+				if core.Deref(row.State) != experimentListingComplete || row.CoveredFrom == nil || row.CoveredFrom.After(since) ||
 					row.CoveredUntil == nil || row.CoveredUntil.Before(until) {
-					because(cmp.Or(deref(row.Reason), "a listing of the measure's sources is not complete over the period"))
+					because(cmp.Or(core.Deref(row.Reason), "a listing of the measure's sources is not complete over the period"))
 				}
 			}
 		}
@@ -235,8 +236,8 @@ func experimentGradeListingOutside(row telemetry.ExperimentGradeFact, from, to t
 // both answer when its covered period reaches into both.
 func experimentSameListing(left, right experimentGradeCoverageRead) bool {
 	return experimentTimeCompare(left.CoveredFrom, right.CoveredFrom) == 0 && experimentTimeCompare(left.CoveredUntil, right.CoveredUntil) == 0 &&
-		experimentTimeCompare(left.ListedAt, right.ListedAt) == 0 && deref(left.State) == deref(right.State) &&
-		deref(left.Reason) == deref(right.Reason)
+		experimentTimeCompare(left.ListedAt, right.ListedAt) == 0 && core.Deref(left.State) == core.Deref(right.State) &&
+		core.Deref(left.Reason) == core.Deref(right.Reason)
 }
 
 func experimentTimeCompare(left, right *time.Time) int {
@@ -281,10 +282,10 @@ func experimentGradeAttribution(project, id string, read experimentGradeRead) (s
 		if fact.Project != project || fact.ExperimentID != id {
 			return "", "the grade read answered rows of another project or experiment than " + project + "'s " + id
 		}
-		if deref(fact.Measure) == "" {
+		if core.Deref(fact.Measure) == "" {
 			return "", "the grade read answered a row with no measure"
 		}
-		launches[deref(fact.RunKey)] = true
+		launches[core.Deref(fact.RunKey)] = true
 	}
 	if len(launches) > 1 || launches[""] {
 		return "", "the grade read binds the experiment " + id + " to more than one saved attempt, or to none, so no attempt's grades are read"
@@ -304,7 +305,7 @@ func experimentByMeasure(facts []telemetry.ExperimentGradeFact) map[string][]tel
 }
 
 func experimentGradedRuns(runs []experimentGradeRunRead) []experimentGradeRunRead {
-	return slices.DeleteFunc(slices.Clone(runs), func(run experimentGradeRunRead) bool { return deref(run.State) != experimentGraded })
+	return slices.DeleteFunc(slices.Clone(runs), func(run experimentGradeRunRead) bool { return core.Deref(run.State) != experimentGraded })
 }
 
 // experimentGradeChange is the signed change of one count from the run first to the run last,
@@ -468,15 +469,15 @@ func experimentGradeReadListedAt(project, id string, read experimentGradeRead, f
 }
 
 func (s *server) experimentGradesRead(ctx context.Context, project, id string, from, to time.Time) (experimentGradesRead, experimentSourceRead) {
-	if s.telemetry == nil {
-		note := telemetryStatusOf(nil, nil).Note
+	if s.Telemetry == nil {
+		note := core.TelemetryStatusOf(nil, nil).Note
 		return experimentGradesUnknown(*note), experimentSourceRead{Reason: note}
 	}
-	observed := s.clock().Now().UTC()
+	observed := s.Clock().Now().UTC()
 	read := func(from, to time.Time) experimentGradeRead {
 		var answers []experimentGradeAnswer
 		for _, piece := range experimentCoveringPieces(from, to) {
-			facts, err := s.telemetry.ExperimentGradeFacts(ctx, project, id, piece.since, piece.until)
+			facts, err := s.Telemetry.ExperimentGradeFacts(ctx, project, id, piece.since, piece.until)
 			if err != nil {
 				return experimentGradeRead{answers: answers, reason: experimentGradeReadReason(err)}
 			}

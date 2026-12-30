@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -89,6 +90,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return fmt.Errorf("open the CI bucket %s: %w", bus.CIStateBucket, err)
 	}
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("recordWatch.watch", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read the age limit of the CI bucket: %w", err)
 	}
@@ -99,10 +101,10 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return fmt.Errorf("watch the CI records: %w", err)
 	}
 	defer func() {
-		_ = watcher.Stop()
+		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
-	seen, err := refillRecordFacts(ctx, kv)
+	seen, err := refillRecordFacts(ctx, kv, w.tuning.clock)
 	if err != nil {
 		return err
 	}
@@ -223,28 +225,36 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 	return digest
 }
 
-func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error) {
+func refillRecordFacts(ctx context.Context, kv bus.KeyValue, idleClock intakeClock) (recordFacts, error) {
 	reading, stop := context.WithCancel(ctx)
 	defer stop()
-	watcher, err := kv.WatchKeys(reading, recordWatchKeys, jetstream.IgnoreDeletes())
+	watcher, err := kv.WatchKeys(reading, recordWatchKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read the CI records' suites: %w", err)
 	}
 	defer func() {
-		_ = watcher.Stop()
+		eventline.APIError("refillRecordFacts", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
 	seen := recordFacts{}
+	silent := idleClock.NewTimer(kvwatch.BackoffScanIdleTimeout)
+	defer silent.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-silent.C():
+			return nil, fmt.Errorf("the read of the CI records' suites delivered nothing for %s before its end marker: %w", kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil, errors.New("the read of the CI records' suites ended before it had read every record")
 			}
 			if entry == nil {
 				return seen, nil
+			}
+			silent.Reset(kvwatch.BackoffScanIdleTimeout)
+			if entry.Operation() != jetstream.KeyValuePut {
+				continue
 			}
 			if st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry)); err == nil && kept {
 				seen.see(entry.Key(), st, entry.Created())

@@ -3,7 +3,11 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -369,16 +373,19 @@ func storeTime(at time.Time) string { return at.UTC().Format(storedTimeLayout) }
 // nil.
 type storedTime struct{ at *time.Time }
 
-func (s *storedTime) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
+func (s *storedTime) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
+	token, err := decoder.ReadToken()
+	if err != nil {
+		return err
+	}
+	if token.Kind() == 'n' {
 		s.at = nil
 		return nil
 	}
-	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
-		return err
+	if token.Kind() != '"' {
+		return errors.New("expected a ClickHouse timestamp string or null")
 	}
-	at, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", text, time.UTC)
+	at, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", token.String(), time.UTC)
 	if err != nil {
 		return err
 	}
@@ -400,18 +407,22 @@ func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, 
 }
 
 func queryWith[T any](ctx context.Context, r *Reader, view, statement string, params map[string]string) ([]T, error) {
-	answer, err := r.client.QueryWith(ctx, statement+"\nFORMAT JSONEachRow", params)
+	body, err := r.client.queryBody(ctx, statement+"\nFORMAT JSONEachRow", params)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)
 	}
+	defer func() { _ = body.Close() }()
 	var rows []T
-	decoder := json.NewDecoder(strings.NewReader(answer))
-	for decoder.More() {
+	decoder := jsontext.NewDecoder(body, json.DefaultOptionsV1())
+	for {
 		var row T
-		if err := decoder.Decode(&row); err != nil {
+		err := jsonv2.UnmarshalDecode(decoder, &row)
+		if errors.Is(err, io.EOF) {
+			return rows, nil
+		}
+		if err != nil {
 			return nil, fmt.Errorf("read %s: decode a row: %w", view, err)
 		}
 		rows = append(rows, row)
 	}
-	return rows, nil
 }

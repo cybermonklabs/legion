@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -18,7 +19,7 @@ import (
 
 const fixedNamingRetry = 2 * time.Second
 
-func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
+func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, finished *finishedDeletes, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
 		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}
 		return guardFixedNaming(context.Background(), cfg, gated, logger, fixedNamingRetry, converted)
@@ -27,6 +28,8 @@ func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, cl
 	consumers.ObserveNames(func(op consumernames.Operation, outcome consumernames.Outcome) {
 		names.Inc([2]string{"op", string(op)}, [2]string{"outcome", string(outcome)})
 	})
+	consumers.SetDeleteFinished(finished.finished)
+	client.SetDeleteFinished(finished.finished)
 	checkCtx, cancel := context.WithTimeout(context.Background(), sessionConsumerCallTimeout)
 	defer cancel()
 	if err := consumers.CheckSelection(checkCtx); err != nil {
@@ -134,6 +137,10 @@ func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err
 	if errors.Is(hookErr, bus.ErrMarkerRead) {
 		dependency, step = "cutover marker read", "read"
 		extra = listenerwire.Health{Bucket: consumernames.SessionBucket, Key: consumernames.SentinelKey}
+		joined, ok := hookErr.(interface{ Unwrap() []error })
+		if ok && slices.ContainsFunc(joined.Unwrap(), func(failure error) bool { return !errors.Is(failure, bus.ErrMarkerRead) }) {
+			dependency, step = "KV watch rebuild and cutover marker read", "rebuild or read"
+		}
 	}
 	err = fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
 	if hookErr != nil {

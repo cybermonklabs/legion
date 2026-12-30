@@ -32,7 +32,7 @@ import time
 import zlib
 from collections import deque
 from contextlib import closing, contextmanager, nullcontext
-from datetime import date, datetime, time as clock_time, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -76,11 +76,9 @@ PLACEHOLDER = re.compile(
 RUN_REFUSAL = re.compile(
     rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
-TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
-                    .read_text(encoding="ascii").splitlines())
-TABLES = tuple(fields[0] for fields in TABLE_LINES)
+TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
+               .read_text(encoding="ascii").splitlines())
 
-OPTIONAL_TABLES = frozenset(fields[0] for fields in TABLE_LINES if fields[1:] == ["optional"])
 MIGRATIONS_DIR = Path("packages/envoy/internal/dispatch/store/migrations")
 MIGRATION_FILE = re.compile(r"([0-9]+)_.+\.up\.sql")
 COVERAGE_COUNTS_MIGRATION = 20261124011834
@@ -104,6 +102,9 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues;
+SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
+WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
+\gexec
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
@@ -258,7 +259,7 @@ def public_bucket_item(row, prefix):
     expected_prefix = directory + stamp.date().isoformat() + "/"
     file = name.removeprefix(expected_prefix)
     scheduled = (name.startswith(expected_prefix) and file.removesuffix(".sql.gz") in TABLES
-                 and file.endswith(".sql.gz") and stamp.time() >= clock_time(2))
+                 and file.endswith(".sql.gz"))
     digest = token(hashlib.sha256(name.encode()).hexdigest(), "object name digest", "sha256")
     return fields(name=message("sha256:{}", digest), generation=int(generation), timeCreated=created,
                   scheduled=scheduled)
@@ -274,8 +275,8 @@ SEARCH_DELETION_IDS = {
     "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
 }
 RESTORE_PARTS = (
-    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
-    "rewrite", "indexes", "analyze", "restart", "textsearch",
+    "start", "download", "read_versions", "migrate", "prepare", "load", "version_texts", "sequences",
+    "keys", "labels", "projections", "state", "rewrite", "indexes", "analyze", "restart", "textsearch",
 )
 RESTORE_KINDS = (
     "account", "cascade", "deleted", "file", "ignored", "in_force", "key", "night", "refused",
@@ -1194,11 +1195,6 @@ class CopyJob:
             dump = self.work / "dump"
             dump.mkdir()
             for table in TABLES:
-
-
-                if table in OPTIONAL_TABLES and self.psql("SELECT to_regclass(:'name') IS NULL;",
-                                                          name=f"public.{table}") == "t":
-                    continue
                 self.command([PG_BIN / "pg_dump", "--dbname", self.database, f"--table=public.{table}",
                               "--no-owner", "--no-privileges", "--compress=gzip", "--file", dump / f"{table}.sql.gz"])
             if "omit_version" in options:

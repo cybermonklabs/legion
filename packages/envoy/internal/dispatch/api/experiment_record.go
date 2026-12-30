@@ -20,33 +20,15 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 // ExperimentSettings gives Dispatch access to an experiment's MLflow run.
-// If any of MLflowURL, MLflowAudience and MLflowAccount is empty, Dispatch returns a null
-// record with the reason.
-type ExperimentSettings struct {
-	// MLflowURL is DISPATCH_MLFLOW_URL, the https base URL of the MLflow that holds the
-	// experiments' runs.
-	MLflowURL string
-	// MLflowAudience is DISPATCH_MLFLOW_AUDIENCE, the audience of the Google identity token that
-	// MLflow's proxy admits.
-	MLflowAudience string
-	// MLflowAccount is DISPATCH_MLFLOW_ACCOUNT, the service account whose identity token Dispatch
-	// mints at IAM Credentials with its own access token (cipherclient.NewAccountIdentity).
-	MLflowAccount string
-	// IAMCredentialsURL is the origin of IAM Credentials; empty is Google's. A test names its
-	// stand-in.
-	IAMCredentialsURL string
-	// HTTP is the client of the reads of IAM Credentials and MLflow, which follows no redirect; nil
-	// is a client that ends each call after a minute.
-	HTTP *http.Client
-}
+type ExperimentSettings = core.ExperimentSettings
 
 const (
-	experimentMLflowExperiment  = "linux-proof-experiments"
 	experimentMLflowHistoryPage = "25000"
 	experimentMLflowMaxPages    = 8
 	experimentMLflowTimeout     = time.Minute
@@ -92,9 +74,13 @@ type experimentRecordUnknown string
 func (u experimentRecordUnknown) Error() string { return string(u) }
 
 func (s *server) experimentRecord(ctx context.Context, id string, from, to time.Time) (*experimentRecordRead, *time.Time, *time.Time, *string) {
-	settings := s.deps.Experiments
+	settings := s.Deps.Experiments
 	if settings.MLflowURL == "" || settings.MLflowAudience == "" || settings.MLflowAccount == "" {
 		reason := experimentRecordNotConfigured
+		return nil, nil, nil, &reason
+	}
+	if settings.MLflowExperimentName == "" {
+		reason := "Dispatch's MLflow access is not configured: DISPATCH_MLFLOW_EXPERIMENT_NAME is unset"
 		return nil, nil, nil, &reason
 	}
 	record := &experimentRecordRead{Metrics: slices.Clone(experimentRecordMetrics), Readings: []experimentRecordReadingRead{}}
@@ -141,7 +127,7 @@ func (s *server) readExperimentRun(ctx context.Context, settings ExperimentSetti
 	if err != nil {
 		return nil, nil, experimentRecordUnknown("Dispatch has no identity token to read MLflow with: " + err.Error())
 	}
-	observedAt := s.clock().Now().UTC()
+	observedAt := s.Clock().Now().UTC()
 	mlflow := experimentMLflow{base: strings.TrimRight(settings.MLflowURL, "/"), bearer: bearer, client: client}
 	var named struct {
 		Experiment struct {
@@ -149,7 +135,7 @@ func (s *server) readExperimentRun(ctx context.Context, settings ExperimentSetti
 		} `json:"experiment"`
 	}
 	const getByName = "experiments/get-by-name"
-	if err := mlflow.call(ctx, getByName, url.Values{"experiment_name": {experimentMLflowExperiment}}, nil, &named); err != nil {
+	if err := mlflow.call(ctx, getByName, url.Values{"experiment_name": {settings.MLflowExperimentName}}, nil, &named); err != nil {
 		return nil, &observedAt, err
 	}
 	if named.Experiment.ExperimentID == "" {
@@ -186,11 +172,11 @@ func (s *server) readExperimentRun(ctx context.Context, settings ExperimentSetti
 	}
 	switch len(searched.Runs) {
 	case 0:
-		return nil, &observedAt, experimentRecordUnknown(fmt.Sprintf("MLflow holds no active run of the experiment %s in %s", id, experimentMLflowExperiment))
+		return nil, &observedAt, experimentRecordUnknown(fmt.Sprintf("MLflow holds no active run of the experiment %s", id))
 	case 1:
 	default:
-		return nil, &observedAt, experimentRecordUnknown(fmt.Sprintf("MLflow holds more than one active run of the experiment %s in %s, "+
-			"and an experiment ID names one run, so no run is chosen", id, experimentMLflowExperiment))
+		return nil, &observedAt, experimentRecordUnknown(fmt.Sprintf("MLflow holds more than one active run of the experiment %s, "+
+			"and an experiment ID names one run, so no run is chosen", id))
 	}
 	found := searched.Runs[0]
 	run := &experimentRun{id: found.Info.RunID, name: *found.Info.RunName}

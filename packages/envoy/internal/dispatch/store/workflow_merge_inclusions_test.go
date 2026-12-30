@@ -2,13 +2,15 @@ package store
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
-	inclusionTableMigration = "20261226042116_workflow_merge_inclusions"
 	inclusionScopeMigration = "20261226044647_workflow_merge_inclusions_attempt"
 	legacyInclusionInsert   = `insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, included)
 		values ('acme/widgets', 'reported', 'head', 'merge', true) on conflict do nothing`
@@ -52,30 +54,42 @@ func TestWorkflowMergeInclusionMigrationScopesSavedAnswers(t *testing.T) {
 
 func TestWorkflowMergeInclusionMigrationAgreesInBothOrders(t *testing.T) {
 	t.Parallel()
-	read := func(name string) string {
+	ctx := t.Context()
+	tableAfter := func(earlierBuildWritesFirst bool) []string {
 		t.Helper()
-		text, err := migrationFiles.ReadFile("migrations/" + name + ".up.sql")
+		database := openMigratedTestStore(t, 20261226042116)
+		write := func(statement string) {
+			t.Helper()
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		write(`insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, included)
+			values ('acme/other', 'reported', 'head', 'merge', false)`)
+		if earlierBuildWritesFirst {
+			write(legacyInclusionInsert)
+		}
+		applyMigrationFile(t, database, inclusionScopeMigration+".up.sql")
+		if !earlierBuildWritesFirst {
+			write(legacyInclusionInsert)
+		}
+		rows, err := database.Pool.Query(ctx, `select to_jsonb(w)::text as line from workflow_merge_inclusions w order by line`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(text)
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines
 	}
-	const earlierWrite = "0003_earlier_build_write.up.sql"
-	const scope = "0002_workflow_merge_inclusions_attempt.up.sql"
-	base := map[string]string{
-		"0001_workflow_merge_inclusions.up.sql": `
-			create table pull_request_heads (id bigint primary key);
-			create table workflow_run_reports (id uuid primary key);
-		` + read(inclusionTableMigration),
-		earlierWrite: legacyInclusionInsert,
+	writeFirst, migrationFirst := tableAfter(true), tableAfter(false)
+	if !slices.Equal(writeFirst, migrationFirst) {
+		t.Errorf("the earlier build's write before the migration leaves\n%s\nand after it\n%s",
+			strings.Join(writeFirst, "\n"), strings.Join(migrationFirst, "\n"))
 	}
-	result := compareApplyOrders(t, t.Context(), craftedSet(base), craftedSet(base, map[string]string{
-		scope: read(inclusionScopeMigration),
-	}), seedStatements(`insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, included)
-		values ('acme/other', 'reported', 'head', 'merge', false)`), nil)
-	requirePairs(t, result, [2]string{scope, earlierWrite})
-	if result.difference != "" {
-		t.Fatal(result.difference)
+	if len(writeFirst) != 2 {
+		t.Errorf("the table holds\n%s\nwant the row that was there and the earlier build's", strings.Join(writeFirst, "\n"))
 	}
 }
 

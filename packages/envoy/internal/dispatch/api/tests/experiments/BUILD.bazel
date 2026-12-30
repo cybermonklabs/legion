@@ -1,0 +1,145 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+_NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
+_EXPERIMENT_TELEMETRY = [path.removeprefix("test_membership/experiment_telemetry/") for path in glob(["test_membership/experiment_telemetry/*"])]
+
+_EXPERIMENT_TELEMETRY_NORACE = [path.removeprefix("test_membership/experiment_telemetry_norace/") for path in glob(["test_membership/experiment_telemetry_norace/*"])]
+
+_ON_REQUEST = [path.removeprefix("test_membership/on_request/") for path in glob(["test_membership/on_request/*"])]
+
+_EXPERIMENT_SERVICES = [
+    "clickhouse_migrated",
+    "nats_event_store",
+    "postgres",
+]
+
+_EXPERIMENT_MEMORY = ["resources:memory:5500"]
+
+go_test(
+    name = "experiments_test",
+    size = "small",  # keep
+    srcs = [
+        "experiment_activity_pages_test.go",
+        "experiment_activity_test.go",
+        "experiment_answer_test.go",
+        "experiment_grade_piece_publication_regression_test.go",
+        "experiment_grades_test.go",
+        "experiment_label_test.go",
+        "experiment_merge_rule_test.go",
+        "experiment_merges_test.go",
+        "experiment_record_test.go",
+        "experiment_refusal_test.go",
+        "experiment_server_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_NO_DATABASE + _EXPERIMENT_TELEMETRY + _EXPERIMENT_TELEMETRY_NORACE + _ON_REQUEST),
+    ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "testdata/mlflow-record-cases.json",
+        "testdata/proof-rule-v5-cases.json",
+    ],  # keep
+    deadline = 60,  # keep
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    race = "on",  # keep
+    services = ["postgres_dispatch"],  # keep
+    shared_inner = True,  # keep
+    tags = _EXPERIMENT_MEMORY,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/experimenttest",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "no_database_test",
+    size = "small",
+    timeout = "short",
+    of = "experiments_test",
+    args = [
+        "-test.run",
+        anchored(_NO_DATABASE),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    deadline = 60,
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+_EXPERIMENT_TARGETS = {
+    test: "experiment%s_test" % "".join([
+        "_" + letter.lower() if letter.isupper() else letter
+        for letter in test.removeprefix("Test").elems()
+    ])
+    for test in _EXPERIMENT_TELEMETRY + _EXPERIMENT_TELEMETRY_NORACE
+}
+
+_PLAIN_EXPERIMENT_CASE = _EXPERIMENT_TELEMETRY_NORACE[0]
+
+_PLAIN_EXPERIMENT_TEST = _EXPERIMENT_TARGETS[_PLAIN_EXPERIMENT_CASE]
+
+# keep
+[
+    go_test_part(
+        name = _EXPERIMENT_TARGETS[test],
+        size = "small",
+        timeout = "short",
+        of = "experiments_test" if test in _EXPERIMENT_TELEMETRY or test == _PLAIN_EXPERIMENT_CASE else _PLAIN_EXPERIMENT_TEST,
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = _EXPERIMENT_SERVICES,
+        shared = test != _PLAIN_EXPERIMENT_CASE,
+        shared_inner = test == _PLAIN_EXPERIMENT_CASE,
+        tags = _EXPERIMENT_MEMORY,
+    )
+    for test in _EXPERIMENT_TELEMETRY + _EXPERIMENT_TELEMETRY_NORACE
+]
+
+# keep
+go_test_part(
+    name = "on_request_test",
+    size = "small",
+    timeout = "short",
+    of = _PLAIN_EXPERIMENT_TEST,
+    args = [
+        "-test.run",
+        anchored(_ON_REQUEST),
+    ],
+    deadline = 60,
+    env_inherit = ["DISPATCH_EXPERIMENT_TIMES"],
+    services = _EXPERIMENT_SERVICES,
+    shared = True,
+    tags = _EXPERIMENT_MEMORY + [
+        "ci-excluded",
+        "manual",
+    ],
+)
