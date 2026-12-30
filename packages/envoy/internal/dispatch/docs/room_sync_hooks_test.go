@@ -3,13 +3,51 @@
 package docs
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func hearRoomNotifications(t *testing.T, database *store.Store) (requireSilence func(what string)) {
+	t.Helper()
+	const fence = "test_room_notification_fence"
+	ctx := testwait.Context(t)
+	listener, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("connect a listener for the rooms' channels: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = listener.Close(context.Background()) })
+	for _, channel := range []string{
+		"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed", "dispatch_doc_query", "dispatch_doc_answer",
+		"dispatch_doc_awareness", "dispatch_issue_open_changed", fence,
+	} {
+		if _, err := listener.Exec(ctx, "listen "+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+	return func(what string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, fence); err != nil {
+			t.Fatalf("send the notification that ends the listener's reading: %v", err)
+		}
+		for {
+			heard, err := listener.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("read the rooms' channels after %s: %v", what, err)
+			}
+			if heard.Channel == fence {
+				return
+			}
+			t.Errorf("with the bus up, %s sent %q on %s, want no notification", what, heard.Payload, heard.Channel)
+		}
+	}
+}
 
 func TestNoRoomNotificationIsSentWhileTheBusIsUp(t *testing.T) {
 	t.Parallel()

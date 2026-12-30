@@ -51,13 +51,6 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	return pair
 }
 
-func newResidentProcessPair(t *testing.T) processPair {
-	t.Helper()
-	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
-	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
-	return pair
-}
-
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
 	return newSeededProcessPairTo(t, markdown, nil)

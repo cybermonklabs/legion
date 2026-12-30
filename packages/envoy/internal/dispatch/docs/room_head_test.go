@@ -3,14 +3,12 @@ package docs
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,15 +26,6 @@ func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	if got != want {
 		t.Fatalf("%s: the room head reads %+v, want %+v", what, got, want)
 	}
-}
-
-func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
-	t.Helper()
-	kept, ok := service.ResidentRoomHead(artifactID)
-	if !ok {
-		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
-	}
-	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
 }
 
 func appendAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int64 {
@@ -252,24 +241,4 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "through the pool after the rollback"),
 			committed, "through the pool after the rollback")
 	})
-}
-
-func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
-	t.Helper()
-	service.catchUps.mu.Lock()
-	lane := service.catchUps.lane
-	service.catchUps.mu.Unlock()
-	if lane == nil {
-		t.Fatal("the process runs no catch-up lane")
-	}
-	held, reached := make(chan struct{}), make(chan struct{})
-	lane.push(func(context.Context) {
-		close(reached)
-		<-held
-	})
-	var once sync.Once
-	release = func() { once.Do(func() { close(held) }) }
-	testcleanup.Add(t, release)
-	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
-	return release
 }

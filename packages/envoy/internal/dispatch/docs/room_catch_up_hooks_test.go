@@ -26,6 +26,25 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	catchUps := service.catchUps
+	waitFor(t, roomWait(t), "the room's scheduled catch-up to run", func() bool {
+		catchUps.mu.Lock()
+		defer catchUps.mu.Unlock()
+		_, loading := catchUps.loading[artifactID]
+		_, deferred := catchUps.deferred[artifactID]
+		return !catchUps.pending[artifactID] && !loading && !deferred
+	})
+}
+
+func newResidentProcessPair(t *testing.T) processPair {
+	t.Helper()
+	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
+}
+
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

@@ -641,18 +641,6 @@ func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 	}
 }
 
-func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	catchUps := service.catchUps
-	waitFor(t, roomWait(t), "the room's scheduled catch-up to run", func() bool {
-		catchUps.mu.Lock()
-		defer catchUps.mu.Unlock()
-		_, loading := catchUps.loading[artifactID]
-		_, deferred := catchUps.deferred[artifactID]
-		return !catchUps.pending[artifactID] && !loading && !deferred
-	})
-}
-
 func newRecordedService(t *testing.T, database *store.Store) (service *Service, sent func() []roombus.Signal) {
 	t.Helper()
 	rooms := docstest.NewSignalRecorder()

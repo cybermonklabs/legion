@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,8 +15,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
+	t.Helper()
+	kept, ok := service.ResidentRoomHead(artifactID)
+	if !ok {
+		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
+	}
+	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
+}
+
+func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
+	t.Helper()
+	service.catchUps.mu.Lock()
+	lane := service.catchUps.lane
+	service.catchUps.mu.Unlock()
+	if lane == nil {
+		t.Fatal("the process runs no catch-up lane")
+	}
+	held, reached := make(chan struct{}), make(chan struct{})
+	lane.push(func(context.Context) {
+		close(reached)
+		<-held
+	})
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	testcleanup.Add(t, release)
+	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
+	return release
+}
 
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
