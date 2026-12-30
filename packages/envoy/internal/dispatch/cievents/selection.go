@@ -43,34 +43,24 @@ func (r StoreReader) AtReceiptBoundary(ctx context.Context) (StoreReader, bool, 
 
 // Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
-	heads, err := r.ReadHeads(ctx, []HeadRef{{Repo: repo, SHA: sha}})
-	if err != nil {
-		return Head{}, err
-	}
-	return heads[0], nil
-}
-
-// ReadHeads is the record of each of refs in r's database (ReadHeads), read after one sample of
-// receipt coverage.
-func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
-	if len(refs) == 0 {
-		return nil, nil
-	}
 	covered := true
 	if r.receiptCoverage != nil {
 		var err error
 		covered, err = r.receiptCoverage(ctx, r.Queryer)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
+			return Head{}, fmt.Errorf("%w: %w", ErrReceiptCoverage, err)
 		}
 	}
-	heads, err := ReadHeads(ctx, r.Queryer, refs)
+	head, err := Read(ctx, r.Queryer, repo, sha)
 	if err == nil && !covered {
-		for i := range heads {
-			heads[i].Missing = append(heads[i].Missing, Gap{Reason: GapCIReceiptsUnprocessed})
-		}
+		head.Missing = append(head.Missing, Gap{Reason: GapCIReceiptsUnprocessed})
 	}
-	return heads, err
+	return head, err
+}
+
+// ReadHeads is the record of each of refs in r's database (ReadHeads).
+func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
+	return ReadHeads(ctx, r.Queryer, refs)
 }
 
 // Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
