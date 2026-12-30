@@ -346,7 +346,7 @@ func (run *issueStateRun) plan(
 	}
 	discovery := &issueStateDiscovery{projections: make(map[string]*core.IssueStateVerification)}
 	for _, step := range steps {
-		if !step.ChangesStatus() || *step.StatusAfter != "done" {
+		if !step.Closes() {
 			continue
 		}
 		var projection *core.IssueStateVerification
