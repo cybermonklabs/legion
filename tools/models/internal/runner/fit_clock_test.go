@@ -742,9 +742,124 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 }
 
-// Use MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES to choose trial counts.
-// The second cohort runs every Git command at zero time and every other command at its cap.
-// Neither cohort proves a bound on shorter runs.
+// fitAnomalySeed seeds the shortened commands of every sample trial.
+const fitAnomalySeed = 0xA24B
+
+// fitTrial is one early-exit trial on a deep leg. A sample trial shortens commands by a draw
+// seeded with its sample number. A zero-Git trial runs every Git command at zero time and every
+// other command at its cap.
+type fitTrial struct {
+	sample  int
+	zeroGit bool
+}
+
+// shorten gives the trial's command bounds on a leg whose full-cap control ran commands commands.
+func (trial fitTrial) shorten(commands int) func(int, bool, time.Duration) time.Duration {
+	i := trial.sample
+	return func(index int, git bool, bound time.Duration) time.Duration {
+		if trial.zeroGit {
+			if git {
+				return 0
+			}
+			return bound
+		}
+		if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%commands {
+			return bound
+		}
+		if bound <= 0 {
+			return bound
+		}
+		r := rand.New(rand.NewPCG(fitAnomalySeed+uint64(i), uint64(index)))
+		if i >= 200 {
+			switch i % 4 {
+			case 1:
+				if r.IntN(3) != 0 {
+					return bound
+				}
+			case 2:
+				return max(1, time.Duration(float64(bound)*(0.97+0.03*r.Float64())))
+			}
+		}
+		return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
+	}
+}
+
+// fitAnomalies runs the trials on every deep leg of the catalog at the hosted runner's CPUs.
+// Each trial must run the commands of the leg's full-cap control, and the longest trial may end
+// at most manifest.ScheduleAnomalyAllowance past the leg's bound. That proves no bound on
+// shorter runs. With parallel, the models' legs run at once.
+func fitAnomalies(t *testing.T, trials []fitTrial, parallel bool) {
+	t.Helper()
+	legs := 0
+	for _, model := range fitModels(t) {
+		deep, ok := model.Depths["deep"]
+		if !ok {
+			continue
+		}
+		modelLegs := deep.Legs
+		if len(modelLegs) == 0 {
+			modelLegs = []manifest.Leg{{}}
+		}
+		legs += len(modelLegs)
+		t.Run(model.ID, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
+			root := t.TempDir()
+			families := fitTree(t, root, model)
+			for _, leg := range modelLegs {
+				name := leg.Name
+				if name == "" {
+					name = "whole"
+				}
+				t.Run(name, func(t *testing.T) {
+					jobs := manifest.HostedRunner.CPUs
+					selected := fitSelect(t, root, model, leg.Name, jobs)
+					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
+					_, baseline := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
+					if baseline.commands == 0 {
+						t.Fatal("the full-cap control ran no commands")
+					}
+					var longest time.Duration
+					worstTrial := -1
+					for i, trial := range trials {
+						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true, shorten: trial.shorten(baseline.commands)})
+						if end > longest {
+							longest, worstTrial = end, i
+						}
+						if meter.commands != baseline.commands {
+							t.Fatalf("trial %d %+v ran %d commands, want %d", i, trial, meter.commands, baseline.commands)
+						}
+					}
+					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
+					overshoot := max(0, longest-estimate)
+					t.Logf("trials=%d seed=%d longest=%s cap=%s overshoot=%s longest_trial=%d", len(trials), fitAnomalySeed, longest, estimate, overshoot, worstTrial)
+					if overshoot > manifest.ScheduleAnomalyAllowance {
+						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
+					}
+				})
+			}
+		})
+	}
+	if legs == 0 {
+		t.Fatal("UNKNOWN: the catalog has no deep leg")
+	}
+}
+
+// fitAnomalyTrials reach each branch of fitTrial.shorten: every command drawn (sample 0), one
+// command drawn (1 and 200), each command drawn with chance one in three (201), every command near
+// its cap (202), and every Git command at zero time.
+var fitAnomalyTrials = []fitTrial{{sample: 0}, {sample: 1}, {sample: 200}, {sample: 201}, {sample: 202}, {zeroGit: true}}
+
+// Each deep leg runs one trial of each kind of TestFitDurationAnomalies, one leg at a time.
+func TestFitEarlyExitTrialsStayWithinTheAnomalyAllowance(t *testing.T) {
+	fitAnomalies(t, fitAnomalyTrials, false)
+}
+
+// TestFitDurationAnomalies is the early-exit sweep that a person runs by hand, with
+// `bazel run //tools/models/internal/runner:runner_fit_anomalies`; runner_test leaves it out.
+// MODELS_FIT_DURATION_SAMPLES chooses the number of sample trials, and MODELS_FIT_ZERO_GIT_SAMPLES
+// the number of zero-Git trials after them. The deep legs of all models run at once.
 func TestFitDurationAnomalies(t *testing.T) {
 	samples := func(key string) int {
 		t.Helper()
@@ -760,82 +875,17 @@ func TestFitDurationAnomalies(t *testing.T) {
 	}
 	count, zeroGit := samples("MODELS_FIT_DURATION_SAMPLES"), samples("MODELS_FIT_ZERO_GIT_SAMPLES")
 	if count == 0 && zeroGit == 0 {
-		t.Skip("set MODELS_FIT_DURATION_SAMPLES or MODELS_FIT_ZERO_GIT_SAMPLES to run the early-exit experiment")
+		t.Fatal("set MODELS_FIT_DURATION_SAMPLES or MODELS_FIT_ZERO_GIT_SAMPLES to run the early-exit experiment")
 	}
-	const seed = 0xA24B
-	for _, model := range fitModels(t) {
-		deep, ok := model.Depths["deep"]
-		if !ok {
-			continue
-		}
-		t.Run(model.ID, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			families := fitTree(t, root, model)
-			legs := deep.Legs
-			if len(legs) == 0 {
-				legs = []manifest.Leg{{}}
-			}
-			for _, leg := range legs {
-				name := leg.Name
-				if name == "" {
-					name = "whole"
-				}
-				t.Run(name, func(t *testing.T) {
-					jobs := manifest.HostedRunner.CPUs
-					selected := fitSelect(t, root, model, leg.Name, jobs)
-					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
-					_, baseline := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
-					if baseline.commands == 0 {
-						t.Fatal("the full-cap control ran no commands")
-					}
-					var longest time.Duration
-					worstSample := -1
-					for i := range count + zeroGit {
-						shorten := func(index int, git bool, bound time.Duration) time.Duration {
-							if i >= count {
-								if git {
-									return 0
-								}
-								return bound
-							}
-							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
-								return bound
-							}
-							if bound <= 0 {
-								return bound
-							}
-							r := rand.New(rand.NewPCG(seed+uint64(i), uint64(index)))
-							if i >= 200 {
-								switch i % 4 {
-								case 1:
-									if r.IntN(3) != 0 {
-										return bound
-									}
-								case 2:
-									return max(1, time.Duration(float64(bound)*(0.97+0.03*r.Float64())))
-								}
-							}
-							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
-						}
-						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true, shorten: shorten})
-						if end > longest {
-							longest, worstSample = end, i
-						}
-						if meter.commands != baseline.commands {
-							t.Fatalf("sample %d ran %d commands, want %d", i, meter.commands, baseline.commands)
-						}
-					}
-					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
-					overshoot := max(0, longest-estimate)
-					t.Logf("duration samples=%d zero_git_samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, zeroGit, seed, longest, estimate, overshoot, worstSample)
-					if overshoot > manifest.ScheduleAnomalyAllowance {
-						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
-					}
-				})
-			}
-		})
+	trials := make([]fitTrial, 0, count+zeroGit)
+	for i := range count {
+		trials = append(trials, fitTrial{sample: i})
 	}
+	for range zeroGit {
+		trials = append(trials, fitTrial{zeroGit: true})
+	}
+	t.Logf("duration samples=%d zero_git_samples=%d", count, zeroGit)
+	fitAnomalies(t, trials, true)
 }
 
 // This Lean fixture covers a cold build, axioms, a Go comparison, fuzzing, and two

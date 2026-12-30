@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -106,6 +107,7 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestFitDurationAnomalies",
             "TestLeanGoCheckCompilesAgainstLakeOutput",
             "TestLinkedLeanBuildGoLinksTheLakeOutput",
             "TestLinkedLeanFaultsStayWithinTheirInputs",
@@ -248,4 +250,17 @@ go_test_part(
         "go",
         "go_stdlib_cgo",
     ],
+)
+
+# On demand: the early-exit sweep runs as many trials on every deep leg as
+# MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES ask for, which only the shell's
+# environment names, so it is no test target. runner_test runs one trial of each kind on every deep
+# leg in TestFitEarlyExitTrialsStayWithinTheAnomalyAllowance. Run the sweep when the schedule or
+# manifest.ScheduleAnomalyAllowance changes:
+# MODELS_FIT_DURATION_SAMPLES=400 MODELS_FIT_ZERO_GIT_SAMPLES=1 bazel run //tools/models/internal/runner:runner_fit_anomalies
+# keep
+go_test_by_hand(
+    name = "runner_fit_anomalies",
+    of = "runner_test",
+    tests = ["TestFitDurationAnomalies"],
 )
