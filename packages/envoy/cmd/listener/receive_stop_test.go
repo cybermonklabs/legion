@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,6 +179,51 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 			t.Fatalf("the term's answer %d to stream sequence 7 is %s, want a NAK of delivery %d with the %s hand-back delay", i+1, answer, i+1, handBackDelay)
 		}
 	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestATermWritesOneLineForEachAnswerItSends(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "hand-back", time.Hour)
+	uri := testnats.URL(t)
+	client := connectStreamOwner(t, uri)
+	sub := ackBoundSubscription(t, uri)
+	const durable = "listener-box-lines"
+	term := &receiveTerm{
+		receiver:  &durableReceiver{durableReceiverOptions: durableReceiverOptions{client: client, consumer: durable}},
+		queue:     make(chan *natsgo.Msg, 8),
+		unsettled: map[*natsgo.Msg]struct{}{},
+		closing:   make(chan struct{}),
+	}
+	requireOutcomes := func(what string, stream, delivered uint64, want ...string) {
+		t.Helper()
+		if got := durableOutcomesOf(t, lines, durable, stream, delivered); !slices.Equal(got, want) {
+			t.Errorf("%s has the outcomes %v in the lines, want %v", what, got, want)
+		}
+	}
+
+	queued := ackedDelivery(sub, durable, 6, 1)
+	term.intake(queued)
+	if err := term.answer(queued, durableProgress, 0); err != nil {
+		t.Fatalf("send a progress note: %v", err)
+	}
+	requireOutcomes("a progress note", 6, 1)
+	term.handBack(handBackDelay)
+	if err := term.answer(queued, durableAck, 0); !errors.Is(err, natsgo.ErrMsgAlreadyAckd) {
+		t.Fatalf("answer a message already handed back: %v, want %v", err, natsgo.ErrMsgAlreadyAckd)
+	}
+	requireOutcomes("a queued message handed back once", 6, 1, "nak")
+
+	for delivered := uint64(1); delivered <= handBackNaksMax+1; delivered++ {
+		term.intake(ackedDelivery(sub, durable, 7, delivered))
+	}
+	for delivered := uint64(1); delivered <= handBackNaksMax; delivered++ {
+		requireOutcomes("a repeat handed back", 7, delivered, "nak")
+	}
+	requireOutcomes("a repeat dropped past the cap", 7, handBackNaksMax+1)
+
+	client.Close()
+	term.intake(ackedDelivery(sub, durable, 8, 1))
+	requireOutcomes("a hand-back that a closed connection did not send", 8, 1)
 }
 
 func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
