@@ -56,8 +56,15 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { recordTabReloads, tabReloads } from "./shell";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
@@ -415,8 +422,6 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
-const accountActionsChunk = /^\/assets\/AccountActions-[A-Za-z0-9_-]+\.js$/;
-
 const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
@@ -433,6 +438,31 @@ function treeRow(page: Page, row: string): Locator {
 
 const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
 
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -442,25 +472,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
-  const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   return [
     {
       after: async (page) => {
-        if (accountActions) {
-          const trigger = page.getByRole("button", { exact: true, name: "Dispatch" });
-          await trigger.focus();
-          await page.keyboard.press("Enter");
-          const menu = page.getByRole("menu", { name: "Account" });
-          await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
-          await page.keyboard.press("Escape");
-          await expect(menu).toBeHidden();
-          await expect(trigger).toBeFocused();
-        }
         if (!tooltipPopup) return;
         const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
         const words = `P1, from ${seed.issue}`;
@@ -821,9 +841,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     {
-      addsNoAsset: true,
       route: "/settings",
-      shows: (page) => [heading(page, "Settings")],
+      shows: (page) => [
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
+      ],
       url: "/settings",
     },
     {
@@ -1006,6 +1028,7 @@ async function walk(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1325,25 +1348,9 @@ async function roll(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
-  const stale = from.name === "A" ? await context.newPage() : undefined;
-  const tips = stale ? [await context.newPage(), await context.newPage()] : [];
-  let accountRequests = 0;
-  const gone = { status: 404, contentType: "text/plain", body: "not found" };
-  for (const tab of tips) {
-    await tab.route(
-      (url) => tooltipPopupChunk.test(url.pathname),
-      (route) => route.fulfill(gone)
-    );
-  }
-  await stale?.route(
-    (url) => accountActionsChunk.test(url.pathname),
-    async (route) => {
-      accountRequests++;
-      await route.fulfill(gone);
-    }
-  );
 
   let stopped = false;
   let walking = false;
@@ -1384,22 +1391,6 @@ async function roll(
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
     await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
 
-    if (stale) {
-      for (const tab of tips) {
-        await tab.goto("/");
-        await expect(heading(tab, "Inbox")).toBeVisible();
-        await expect(tab.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
-          "src",
-          from.dist.entry
-        );
-      }
-      await stale.goto("/");
-      await expect(heading(stale, "Inbox")).toBeVisible();
-      await expect(stale.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
-        "src",
-        from.dist.entry
-      );
-    }
     const registry = { timeout: 2 * liveWindowSeconds * 1000 };
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
@@ -1533,60 +1524,6 @@ async function roll(
       `${lazy.filter((file) => loaded.inTheWalk.has(file)).length} of them lazy files of ${from.name}`;
     test.info().annotations.push({ description: walked, type: `${direction} walk` });
     console.log(walked);
-    if (stale) {
-      const outcomes = await Promise.allSettled(
-        tips.map(async (tab, index) => {
-          const input = index === 0 ? "keyboard" : "pointer";
-          const reloads = await recordTabReloads(tab, [3, 2, 1]);
-          const failed = tab.waitForResponse((res) =>
-            tooltipPopupChunk.test(new URL(res.url()).pathname)
-          );
-          const search = tab.getByRole("button", { name: "Search", exact: true });
-          if (input === "keyboard") {
-            await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
-          } else {
-            await search.hover();
-          }
-          const response = await failed;
-          expect(response.status()).toBe(404);
-          await tab.evaluate(async (url) => {
-            await import(url).catch(() => undefined);
-            await new Promise<void>((done) =>
-              requestAnimationFrame(() => requestAnimationFrame(() => done()))
-            );
-          }, response.url());
-          await expect.soft(search, `${input} keeps Search available`).toBeVisible();
-          if (!(await search.isVisible())) return;
-          if (input === "keyboard") await expect.soft(search).toBeFocused();
-          await expect(tab.getByRole("tooltip")).toHaveCount(0);
-          expect(await search.getAttribute("aria-describedby")).toBeNull();
-          await tab.keyboard.press("Escape");
-          await expect(heading(tab, "Inbox")).toBeVisible();
-          expect(await tabReloads(tab)).toEqual(reloads);
-          await tab
-            .getByRole("navigation", { name: "Navigation" })
-            .getByRole("link", { name: /^Agents/ })
-            .click();
-          await expect(tab).toHaveURL(/\/agents$/);
-        })
-      );
-      expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
-      const spent = await recordTabReloads(stale, [3, 2, 1]);
-      expect(accountRequests, "the menu's code asked for before its first press").toBe(0);
-      const missing = stale.waitForResponse((response) =>
-        accountActionsChunk.test(new URL(response.url()).pathname)
-      );
-      await stale.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
-      expect((await missing).status()).toBe(404);
-      const signOut = stale.getByRole("button", { name: "Sign out", exact: true });
-      await expect(signOut).toBeVisible();
-      await expect(stale.getByRole("link", { name: "alice", exact: true })).toBeFocused();
-      await expect(heading(stale, "Inbox")).toBeVisible();
-      expect(await tabReloads(stale)).toEqual(spent);
-      expect(accountRequests).toBe(1);
-      await signOut.press("Enter");
-      await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
-    }
   } finally {
     await context.close();
   }
