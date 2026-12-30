@@ -316,8 +316,7 @@ The run records, at each repair request, the installation's `used` in that reque
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
 Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.
-The repair reads a commit status whose receipt names its version from the first page of its commit's REST status list, one request, so the workload includes commit statuses.
-It sends a GraphQL query only for a status that page does not hold, which is then a second read of that object and fails read once.
+The repair reads a commit status's named context in one GraphQL request, so the workload includes commit statuses.
 Take each GraphQL repair query's cost from that query's own answer, so the release's commit-status query must ask for `rateLimit { cost }`: a release whose query does not ask for it leaves the cost unknown, and the drain is unknown.
 Do not take that cost from `envoy_dispatch_github_graphql_points_total`, which counts changes in the installation's observed total and can charge one caller's points to another.
 A control run whose repair sends a GraphQL query while the GraphQL window's `used` plus the repair's outstanding points is 60% or more of its limit must fail the 60% bar.
