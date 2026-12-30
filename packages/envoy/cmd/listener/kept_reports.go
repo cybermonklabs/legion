@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -367,10 +366,14 @@ func (k *reportKeeper) terminateLocked() []*listenerReport {
 	return k.endAllLocked()
 }
 
-func (k *reportKeeper) leave(code int) {
+func (k *reportKeeper) seal() {
 	k.mu.Lock()
 	k.terminateLocked()
-	os.Exit(code)
+}
+
+func (k *reportKeeper) leave(code int) {
+	k.seal()
+	exitListener(code)
 }
 
 func (k *reportKeeper) await(ctx context.Context, forwards *roleForwarder) bool {

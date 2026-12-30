@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,7 +28,7 @@ type natsStart struct {
 }
 
 func newNATSStart(wait time.Duration) *natsStart {
-	return &natsStart{wait: wait, clock: clock.Real(), exit: os.Exit}
+	return &natsStart{wait: wait, clock: clock.Real(), exit: exitListener}
 }
 
 func (s *natsStart) options() []bus.ConnectOption {

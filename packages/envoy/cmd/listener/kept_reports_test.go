@@ -115,13 +115,14 @@ func (c *pausingClock) pausing() (time.Time, bool) {
 }
 
 type keptRig struct {
-	client *bus.Client
-	clock  *pausingClock
-	keeper *reportKeeper
-	cfg    listenerDeliveryHandlerConfig
-	deps   *listenerDeps
-	logs   *lockedBuffer
-	server *http.Server
+	client  *bus.Client
+	clock   *pausingClock
+	keeper  *reportKeeper
+	cfg     listenerDeliveryHandlerConfig
+	deps    *listenerDeps
+	logs    *lockedBuffer
+	server  *http.Server
+	records *censusRecords
 }
 
 func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
@@ -725,7 +726,7 @@ func (r *keptRig) parts(forwards *roleForwarder, handovers *roleKeepGuards, atTh
 	return listenerParts{
 		server: cmp.Or(r.server, &http.Server{}), client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
 		handovers: handovers, caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
-		clock: r.clock,
+		clock: r.clock, records: r.records,
 	}
 }
 
@@ -972,6 +973,7 @@ func TestTheListenersStopNamesALateReportThatOutlastsItsLastWait(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+			rig.records = newCensusRecords(rig.cfg.logger, "kept-reports", time.Now(), "kept-reports", time.Hour)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"late-refusal", "late-refusal")
 			report, ok := newExceptionReport(rig.cfg, reportKindRefusal, item, string(roles.Unclaimed), "", refusalExceptionBound, nil)
 			if !ok {
@@ -1004,6 +1006,7 @@ func TestTheListenersStopNamesALateReportThatOutlastsItsLastWait(t *testing.T) {
 				}
 			}
 			named("when the stop has ended")
+			requireLineBeforeStoppingRecord(t, rig.logs.String(), exceptionPublishFailedLine)
 			if lines := linesIn(rig.logs.String(), "a delivery, a request or a report of one still running at shutdown", nil); len(lines) != 1 {
 				t.Errorf("%d lines say that the stop left something running, want 1", len(lines))
 			}
@@ -1270,6 +1273,52 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
 		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
 	}
+}
+
+func requireLineBeforeStoppingRecord(t *testing.T, text, message string) {
+	t.Helper()
+	named, record := -1, -1
+	for i, line := range strings.Split(text, "\n") {
+		switch {
+		case strings.Contains(line, fmt.Sprintf(`"msg":%q`, message)):
+			named = i
+		case strings.Contains(line, fmt.Sprintf(`"msg":%q`, censusRecordMessage)) && strings.Contains(line, fmt.Sprintf(`"kind":%q`, censusRecordStopping)):
+			record = i
+		}
+	}
+	if named < 0 || record < named {
+		t.Errorf("the line %q is line %d of the log and the stopping record is line %d, want both and the record behind the line; the log:\n%s", message, named, record, text)
+	}
+}
+
+func TestAListenersStopNamesItsReportsBeforeItsStoppingRecord(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, url)
+	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-stopping-record")
+	listener.waitHealthy(t)
+	role := legionclaim.RoleToken(wakeRowProject, "ACME-4", "reviewer")
+	held := hold.Hold(bus.LegionWakeTopic)
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish", fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
+	if status != http.StatusNotFound {
+		t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+	}
+	testwait.Receive(t, "the answer to the wake's first copy to be withheld", held.Withheld())
+	hold.Cut()
+	testwait.Until(t, "the wake to be kept", func() (string, bool) {
+		text := listener.Output.String()
+		return text, len(linesIn(text, reportKeptLine, map[string]any{"role": role})) == 1
+	})
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM while NATS is away")
+	text := listener.Output.String()
+	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit code = %d, want 1 (-1 is a death by the signal)", code)
+	}
+	if lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped}); len(lines) != 1 {
+		t.Errorf("%d lines name the kept wake at the listener's stop, want 1; its log:\n%s", len(lines), text)
+	}
+	requireLineBeforeStoppingRecord(t, text, wakeReportLostLine)
 }
 
 func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {

@@ -29,7 +29,7 @@ Every pod of a machine id, active or standby:
 
 - reports the Legion wakes the routes it serves raise
   — a role send with no live holder, a send to a session that is gone
-  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it (`wake.go`).
+  — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it, except while its last one still waits for NATS (`wake.go`).
   Every pod reports, because every pod serves those routes and one request reaches one of them;
   the report an agent delivery raises when it gives up is the holder's, off the durable path.
   Each report carries a fresh event id (`wake.go`), so the two pods share none;
@@ -307,9 +307,12 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
-7. the NATS client drains, and the stop waits for a delivery, a request or a report of one that still runs.
-   Both share 13 s.
-   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports").
+7. the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+   All of these share 13 s.
+   At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
+
+8. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
+   No report's line begins once it writes that queue.
 
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.

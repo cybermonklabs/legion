@@ -1333,7 +1333,7 @@ not a Legion role or of a session whose entry is missing or could not be read, g
 not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
-start and every five minutes.
+start and every five minutes, except while its last one still waits for NATS.
 The shared subject carries every wake and `listener_ready`.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
@@ -1942,6 +1942,9 @@ not succeeded for a minute is logged as an error and makes `/healthz` answer `20
 naming the rebuild and how long it has gone without succeeding, whichever role the pod holds.
 Page on that error line, not on the health check: the answer stays `200`, so no readiness probe acts on it.
 A `503` would take a pod out of traffic without replacing it.
+Replacing the pod by hand does not help: a new pod rebuilds into the same failure with caches that warm up empty.
+While its copies fill, the new one holds followed messages and tries them again, within [its limits](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/listener/README.md#the-delivery-lease),
+and while a standby is replaced, one pod less can take the delivery lease over.
 The ECS health check reads `/livez` once its task has been ready, so it acts on neither answer.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
