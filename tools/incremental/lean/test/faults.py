@@ -267,6 +267,10 @@ FAULTS = {
             ("plug.rs", '.filter(|_| !crate::fault("toolchain"))?', '.filter(|_| !crate::fault("toolchain") && !crate::fault("guessed-toolchain-unseen"))?'),
         ],
     ),
+    "late-tools": (
+        "before what a step made is recorded nobody finds once more what its C compiler is",
+        [("native.rs", "let is_another = project.native", 'let is_another = !crate::fault("late-tools") && project.native')],
+    ),
     "guessed-tools": (
         "a run goes on where a file that says what the C compiler is was written while Lake loaded the project",
         [("plug.rs", "if let Some(path) = native::found_another() {", 'if let Some(path) = native::found_another().filter(|_| !crate::fault("guessed-tools")) {')],
@@ -321,7 +325,7 @@ ARMS        other => panic!("there is no kind {other}"),
 OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
 
 # What is compared before anything that stays is done, and the order of the decisions. `gate.py` shows that a test finds each.
-OF_GATE = {name for name in FAULTS if name.startswith("guessed-")} | {"early"}
+OF_GATE = {name for name in FAULTS if name.startswith("guessed-")} | {"early", "late-tools"}
 
 
 def names():

@@ -852,10 +852,10 @@ impl Plugin for Lake {
     }
 
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
-        // A step that ended after a program of its C compiler or linker changed may have run another one than its identity
-        // says. One look for all that ended, and only where a step did.
+        // A step that ended after its C compiler or linker changed may have run another one than its identity says, which was
+        // found before that. It is found once more for all that ended, and only where a step did.
         if ended.iter().any(|unit| self.shared.step_of.contains_key(*unit))
-            && let Some(why) = native::replaced()
+            && let Some(why) = native::replaced(&self.shared.project)
         {
             return Some(why);
         }

@@ -704,7 +704,7 @@ pub fn unbound(project: &Project, step: &Step) -> Option<String> {
 pub fn told(project: &Project, step: &Step) -> Result<Option<String>> {
     ASKED.fetch_add(1, Ordering::Relaxed);
     let (tool, _) = tool_of(project, step)?;
-    Ok(cc::script(&tool.tools, &project.sysroot))
+    Ok(cc::script(&tool.tools, tools(project)?, &project.sysroot))
 }
 
 /// How often [`told`] was asked, for a test that holds it against the number of compiles.
@@ -717,9 +717,15 @@ pub fn steps_asked() -> u64 {
 }
 
 /// How many tools this process read the start of, to tell machine code from a script ([`cc::script`]). It grows with the
-/// number of files that the C compiler and the linker of the project run, never with the number of steps or of compiles.
+/// number of files that the C compiler and the linker of the project run, and with how often they are found once more
+/// ([`tools_found_again`]), never with the number of steps or of compiles.
 pub fn looks_at_tools() -> u64 {
     cc::looks()
+}
+
+/// How often this process found once more what the C compiler and the linker are, before it recorded what steps made.
+pub fn tools_found_again() -> u64 {
+    cc::found_again()
 }
 
 /// A file or directory that is not as it was when this process read it to say what a C compiler or a linker is.
@@ -733,9 +739,17 @@ pub fn forget() {
 }
 
 /// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a
-/// library that it loads, is not the one whose bytes this process read for the identities ([`cc::replaced`]).
-pub fn replaced() -> Option<String> {
-    let file = cc::replaced()?;
+/// library that it loads, is not the one whose bytes this process read for the identities ([`cc::replaced`]), or what they
+/// are is another thing now ([`cc::is_another`]).
+pub fn replaced(project: &Project) -> Option<String> {
+    let Some(file) = cc::replaced() else {
+        let is_another = project.native.as_ref().is_some_and(|tools| cc::is_another(tools, &project.sysroot));
+        return is_another.then(|| {
+            "what the C compiler or the linker is, or where it looks, changed while this build ran: a step that ended after \
+             that may have run another one than its identity says"
+                .to_owned()
+        });
+    };
     Some(format!(
         "{} changed while this build ran, and a C compiler or linker runs or loads it: a step that ended after that may \
          have run another one than its identity says",
@@ -909,7 +923,7 @@ fn listed_asks(
         return Ok(reads::link_asked(root, &is_toolchain, &inputs, &made, own, listed));
     }
     let lib = &project.libs[step.lib].native;
-    let (dirs, gone) = cc::search_list(tools, &compile_args(tools, lib), root)
+    let (dirs, gone) = cc::search_list(tools, &compile_args(tools, lib), &project.sysroot, root)
         .map_err(|why| format!("where the C compiler looks for headers can not be told: {why}"))?;
     let named = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::named_path(root, dir)).collect::<Vec<_>>();
     let (dirs, gone) = (named(dirs), named(gone));

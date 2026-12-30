@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Shows that the tests of what a run decides before Lake has loaded the project can fail.
+"""Shows that the tests of what a run decides before Lake has loaded the project can fail, and those of what a step made while its
+C compiler changed.
 
     gate.py --work DIR [--rounds N] [--jobs N]
 
@@ -17,6 +18,7 @@ import faults
 
 # The crate and the file of each test, its name, and the fault with which it has to fail
 BEFORE, WHILE, BROKEN = "a_project_that_changed_before_the_run::by_", "a_project_that_changes_while_lake_loads_it::by_", "a_run_that_was_broken_off::"
+LATE = "a_c_compiler_that_changes_while_a_build_runs::by_"
 TESTS = {
     "guessed-project": [
         ("lean", "cost", BEFORE + "an_option_of_a_library"),
@@ -47,6 +49,14 @@ TESTS = {
     "guessed-toolchain": [
         ("lean", "cost", WHILE + "the_toolchain_before_it_decides"),
         ("lean", "cost", WHILE + "the_toolchain_after_it_decided"),
+    ],
+    "late-tools": [
+        ("lean", "cost", LATE + "a_header"),
+        ("lean", "cost", LATE + "a_header_that_comes"),
+        ("lean", "cost", LATE + "a_link_to_headers"),
+        ("lean", "cost", LATE + "headers_that_come"),
+        ("lean", "cost", LATE + "an_earlier_c_compiler"),
+        ("lean", "cost", LATE + "an_assembler_that_comes"),
     ],
     "guessed-has": [("lean", "cost", WHILE + "a_source_that_lake_does_not_name")],
     "early": [

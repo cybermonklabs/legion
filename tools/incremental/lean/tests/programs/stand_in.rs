@@ -32,6 +32,20 @@ const MAKES: &str = "-- makes ";
 /// The line of a source whose compile ends with an error.
 const FAILS: &str = "-- fails";
 
+/// The start of a line of a source whose compile makes a link, or lets one lead elsewhere: `-- links PATH to TARGET`.
+const LINKS: &str = "-- links ";
+
+/// The start of a line of a source whose compile goes on only once this file has this text: `-- waits until FILE has TEXT`.
+const WAITS: &str = "-- waits until ";
+
+/// Makes a link in one step, whatever was there.
+fn link(path: &Path, to: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let new = path.with_extension("new");
+    std::os::unix::fs::symlink(to, &new).unwrap();
+    fs::rename(new, path).unwrap();
+}
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -40,8 +54,12 @@ fn imports(source: &str) -> Vec<&str> {
     source.lines().filter_map(|line| line.strip_prefix("import ")).collect()
 }
 
+/// The start of a text for a path that becomes a link. The rest of the text is where it leads.
+const LINK: &str = "a link to ";
+
 /// What Lake does while it loads the project, where `LOADING` says so. It waits until `leanplug` has come to the place `after`
-/// (`src/hold.rs`), then each file of `write` gets its text, and `leanplug` goes on. At the end the load can fail (`fails`).
+/// (`src/hold.rs`), then each file of `write` gets its text, or becomes a link ([`LINK`]), and `leanplug` goes on. At the end
+/// the load can fail (`fails`).
 fn load() {
     let Ok(loading) = std::env::var("LOADING") else { return };
     let loading: Value = serde_json::from_str(&loading).unwrap();
@@ -57,7 +75,13 @@ fn load() {
         dir.join(format!("{place}.hold"))
     });
     for write in loading["write"].as_array().into_iter().flatten() {
-        fs::write(write[0].as_str().unwrap(), write[1].as_str().unwrap()).unwrap();
+        let (file, text) = (Path::new(write[0].as_str().unwrap()), write[1].as_str().unwrap());
+        if let Some(to) = text.strip_prefix(LINK) {
+            link(file, to);
+        } else {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
     }
     if let Some(hold) = hold {
         // What was written right before a look is suspect for that alone, and no test is to pass by that.
@@ -121,6 +145,16 @@ fn lean(args: &[String]) {
         eprintln!("this source has a fault");
         std::process::exit(1);
     }
+    for (file, text) in source.lines().filter_map(|line| line.strip_prefix(WAITS)?.split_once(" has ")) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !fs::read_to_string(file).is_ok_and(|now| now.contains(text)) {
+            assert!(std::time::Instant::now() < until, "nobody writes this to {file}: {text}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    for (path, to) in source.lines().filter_map(|line| line.strip_prefix(LINKS)?.split_once(" to ")) {
+        link(Path::new(path), to);
+    }
     for file in ["-o", "-i", "-c"] {
         fs::write(after(file), &source).unwrap();
     }
@@ -153,10 +187,18 @@ fn lean(args: &[String]) {
     }
 }
 
+/// The directories that this variable names.
+fn named_by(variable: &str) -> Vec<String> {
+    let dirs = std::env::var(variable).unwrap_or_default();
+    dirs.split(':').filter(|dir| !dir.is_empty()).map(str::to_owned).collect()
+}
+
 /// An object is its C file. A shared library is all its objects, and then zeros up to [`LIBRARY`]. It does not say what it is.
 ///
 /// It answers as a driver does to the questions that tell what a C compiler is: `--version`, `-###` for the programs that it
-/// would run, which is this one alone, and `-E` for where it looks for headers and what it defines.
+/// would run, and `-E` for where it looks for headers and what it defines. The programs are this one, with each directory of
+/// `LIBRARY_PATH` that is there for a link, and the assembler that is there in a directory of `-B`. What it looks for and does
+/// not find it does not say, but for a directory of headers.
 fn cc(args: &[String]) {
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("a program that stands in for a C compiler 1.0");
@@ -164,13 +206,36 @@ fn cc(args: &[String]) {
     }
     if args.first().is_some_and(|arg| arg == "-###") {
         let me = std::env::current_exe().unwrap();
-        let last = args.last().map(String::as_str).unwrap_or_default();
-        eprintln!(" \"{}\" \"-c\" \"{last}\"", me.display());
+        let mut line = vec![me.display().to_string()];
+        if args.iter().any(|arg| arg == "-c") {
+            for tool in args.iter().filter_map(|arg| arg.strip_prefix("-B")).map(|dir| Path::new(dir).join("as")) {
+                if tool.exists() {
+                    eprintln!(" \"{}\" \"-o\" \"it.o\"", tool.display());
+                }
+            }
+            line.extend(["-c".to_owned(), args.last().unwrap().clone()]);
+        } else {
+            line.extend(args[1..].iter().cloned());
+            let there = named_by("LIBRARY_PATH").into_iter().filter(|dir| Path::new(dir).exists());
+            line.extend(there.map(|dir| format!("-L{dir}")));
+        }
+        eprintln!(" \"{}\"", line.join("\" \""));
         return;
     }
     if args.iter().any(|arg| arg == "-E") {
-        let dir = args.iter().position(|arg| arg == "-I").map(|at| &args[at + 1]).unwrap();
-        eprintln!("#include <...> search starts here:\n {dir}\nEnd of search list.");
+        let (mut dirs, mut real) = (Vec::new(), Vec::new());
+        let given = args.iter().zip(&args[1..]).filter(|(flag, _)| *flag == "-I").map(|(_, dir)| dir.clone());
+        for dir in given.chain(named_by("CPATH")) {
+            match fs::canonicalize(&dir) {
+                Err(_) => eprintln!("ignoring nonexistent directory \"{dir}\""),
+                Ok(one) if real.contains(&one) => eprintln!("ignoring duplicate directory \"{dir}\""),
+                Ok(one) => {
+                    real.push(one);
+                    dirs.push(dir);
+                }
+            }
+        }
+        eprintln!("#include <...> search starts here:\n {}\nEnd of search list.", dirs.join("\n "));
         println!("#define STANDS_IN 1");
         return;
     }

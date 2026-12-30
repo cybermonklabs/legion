@@ -167,14 +167,37 @@ impl Project {
         })
     }
 
+    /// Makes what the native compiles use another thing, by its name (`lakeside`, `toolsOf`).
+    fn uses(&self, values: &Value) {
+        let file = self.0.join("root/project.json");
+        let mut json: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (name, value) in values.as_object().unwrap() {
+            json["native"][name] = value.clone();
+        }
+        fs::write(file, json.to_string()).unwrap();
+    }
+
+    /// Two directories of headers, `one` and `two`, each with a file `it.h` of its own, and `other`, another program that stands
+    /// in for a C compiler, or for one that it runs.
+    fn with_others(&self) {
+        for name in ["one", "two"] {
+            fs::create_dir(self.0.join(name)).unwrap();
+            fs::write(self.0.join(name).join("it.h"), format!("int {name};\n")).unwrap();
+        }
+        let other = self.0.join("other");
+        fs::copy(env!("CARGO_BIN_EXE_stand-in"), &other).unwrap();
+        fs::write(&other, [&fs::read(&other).unwrap()[..], b"another one"].concat()).unwrap();
+    }
+
     /// Builds it. Gives the identity of each compile that ran, by its module, and what the run cost.
     fn run(&self) -> (BTreeMap<String, String>, Cost) {
         let (ran, cost, _) = self.run_said();
         (ran, cost)
     }
 
-    /// How many tools the run read the start of, and how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
-    fn looks_at_tools(&self) -> (u64, u64) {
+    /// How many tools the run read the start of, how often it found the tools once more before it recorded what steps made, and
+    /// how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
+    fn looks_at_tools(&self) -> [u64; 3] {
         let (_, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1")]);
         let profile: Value = said
             .lines()
@@ -184,7 +207,7 @@ impl Project {
             let count = profile["profile"]["counts"][name].as_u64();
             count.unwrap_or_else(|| panic!("the profile says nothing of {name}: {profile}"))
         };
-        (count("tools_looked_at"), count("steps_asked_for_scripts"))
+        ["tools_looked_at", "tools_found_again", "steps_asked_for_scripts"].map(count)
     }
 
     /// Builds it, and says what it told of the build as well.
@@ -236,6 +259,8 @@ impl Project {
             }
         }
         command.env("LAKESIDE", self.0.join("toolchain/lakeside"));
+        let path = std::env::var("PATH").unwrap_or_default();
+        command.env("PATH", format!("{0}/early:{0}/toolchain:{path}", self.0.display()));
         command.envs(more.iter().copied())
     }
 }
@@ -449,16 +474,21 @@ fn what_a_module_declares_is_read_again_where_another_result_comes_later_in_the_
 
 /// Every compile that loads native code asks whether the steps that made it run a script. That answer is found once for each
 /// step and each tool, never for each compile. With ten times the modules in the native library, and so ten times the steps,
-/// the run reads the start of the same few tools; with four times the compiles, it asks the same steps as often as before.
+/// the run reads the start of the same tool; with four times the compiles, it asks the same steps as often as before.
+///
+/// The tool is read once more each time before what steps made is recorded. How often that is hangs on how long the run takes,
+/// so it is counted, and the rest is exact: this project has one tool.
 #[test]
 fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
-    let (tools, asked) = Project::of("tools-few", "-- one\n", 4, 2).looks_at_tools();
-    let (tools_of_many, asked_of_many) = Project::of("tools-many", "-- one\n", 4, 20).looks_at_tools();
-    let (_, asked_by_many) = Project::of("tools-wide", "-- one\n", 16, 2).looks_at_tools();
-    println!("{tools} and {tools_of_many} tools, {asked}, {asked_of_many} and {asked_by_many} steps");
-    assert!(tools > 0 && asked_of_many > 5 * asked, "there are not many more steps, so this test could not fail");
-    assert_eq!(tools_of_many, tools, "tools read with 20 native modules and with 2");
-    assert_eq!(asked_by_many, asked, "steps asked by 16 compiles and by 4");
+    let [few, many, wide] = [("tools-few", 4, 2), ("tools-many", 4, 20), ("tools-wide", 16, 2)]
+        .map(|(name, count, native)| Project::of(name, "-- one\n", count, native).looks_at_tools());
+    println!("tools read, found once more, steps asked: {few:?}, {many:?} and {wide:?}");
+    for [tools, again, _] in [few, many, wide] {
+        assert_eq!(tools, 1 + again, "the tool is read once each time that it is found");
+    }
+    let [few, many, wide] = [few, many, wide].map(|[_, _, asked]| asked);
+    assert!(many > 5 * few, "there are not many more steps, so this test could not fail");
+    assert_eq!(wide, few, "steps asked by 16 compiles and by 4");
 }
 
 /// What came of a run that can begin with a guess.
@@ -973,5 +1003,85 @@ fn a_kept_project_that_is_damaged_costs_time_alone() {
         settle();
         assert_eq!(project.run().0, BTreeMap::new(), "{damaged}");
         assert_eq!(project.text_of_kept(), good, "it is written anew");
+    }
+}
+
+/// The C compiler, or a place where it looks, becomes another one while a build runs, and then a step runs. What that step made
+/// is not of the compiler that the run had asked about before. So it is in no record: with all as before, it would be kept.
+///
+/// The run has asked before the change, for the steps of another module: the compile that makes the change waits for what they
+/// make. So this is no matter of which is faster.
+mod a_c_compiler_that_changes_while_a_build_runs {
+    use super::*;
+
+    /// `native` says what the native compiles use. `path` is a link to `was`, or not there, and the compile of a module lets it
+    /// lead to `to`. After that build it is as before.
+    fn changes(name: &str, native: &Value, path: &str, was: Option<&str>, to: &str) {
+        let is_kept = ["guess", "plain"].map(|begins| {
+            let project = Project::of(&format!("{name}-{begins}"), "-- one\n", 4, 2);
+            project.with_others();
+            let link = project.0.join(path);
+            let as_before = || {
+                let _ = fs::remove_file(&link);
+                if let Some(was) = was {
+                    symlink(was, &link).unwrap();
+                }
+            };
+            as_before();
+            let native = native.to_string().replace('@', project.0.to_str().unwrap());
+            project.uses(&serde_json::from_str(&native).unwrap());
+            let build = || {
+                let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+                assert!(is_good, "{name}, {begins}: {said}");
+                (ends.lines().any(|line| line.starts_with("ran ") && line.contains("Fast:c.o")), ends)
+            };
+            build();
+            if begins == "plain" {
+                fs::remove_file(project.0.join("store/cache/kept")).unwrap();
+            }
+            let other = project.0.join("root/.lake/build/ir/Fast/A1.c.o.export");
+            assert!(other.exists(), "{}", other.display());
+            project.write("Fast.A1", "-- another text\n");
+            let waits = format!("-- waits until {} has another text", other.display());
+            project.write_fast(&format!("import Fast.A1\n{waits}\n-- links {} to {to}\n", link.display()));
+            let (has_run, ends) = build();
+            assert!(has_run && link.is_symlink(), "{name}, {begins}: the step runs after the change: {ends}");
+            as_before();
+            !build().0
+        });
+        assert_eq!(
+            is_kept, [false; 2],
+            "{name}: what another compiler made is kept after a run with a guess, and after a plain one"
+        );
+    }
+
+    #[test]
+    fn by_a_header() {
+        changes("late-header", &json!({}), "headers/it.h", Some("../one/it.h"), "../two/it.h");
+    }
+
+    #[test]
+    fn by_a_header_that_comes() {
+        changes("late-header-comes", &json!({}), "headers/it.h", None, "../two/it.h");
+    }
+
+    #[test]
+    fn by_a_link_to_headers() {
+        changes("late-link", &json!({"cc_flags": ["-I", "@/now"]}), "now", Some("one"), "two");
+    }
+
+    #[test]
+    fn by_headers_that_come() {
+        changes("late-headers", &json!({"cc_flags": ["-I", "@/gone"]}), "gone", None, "two");
+    }
+
+    #[test]
+    fn by_an_earlier_c_compiler() {
+        changes("late-cc", &json!({"cc": "cc"}), "early/cc", None, "../other");
+    }
+
+    #[test]
+    fn by_an_assembler_that_comes() {
+        changes("late-as", &json!({"cc_flags": ["-B@/tools"]}), "tools/as", None, "../other");
     }
 }
