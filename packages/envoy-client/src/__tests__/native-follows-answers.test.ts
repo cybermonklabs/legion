@@ -100,3 +100,17 @@ test("rule 10: the answer to the agent's own follow says its refusal, though the
     state.news.filter(({ news }) => news.answered.includes("t")).map(({ news }) => news.refused)
   ).toEqual([refused]);
 });
+
+test("rule 10: a whole list that is refused a topic again says so where a newer list had it, though the first refusal waits for its save", () => {
+  const refused = [{ topic: "T", reason: "private_project" }];
+  const isRefused = (state: Follows, seq: number): Follows =>
+    answer(state, { status: "stored", list: list(seq), added: [], refused });
+  let state = isRefused(forgotten(remembered(hostList(["T"]))), 11);
+  state = answer(change(state, [follow("x", "X")]), changed(list(12, ["T"])));
+  state = isRefused(answer(state, { status: "no_list" }), 13);
+  expect(state.news.map(({ news }) => [news.refused, news.takenOn])).toEqual([
+    [refused, []],
+    [[], [elsewhere("T")]],
+    [refused, []],
+  ]);
+});
