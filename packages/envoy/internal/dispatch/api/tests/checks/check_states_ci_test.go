@@ -1668,7 +1668,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 			current bool
 		}{
 			formerH5:   {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: true, RowRepo: parent}), false},
-			eachHeadH3: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent}), true},
+			eachHeadH3: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent, OrdinaryRepo: parent}), true},
 		}
 		seen := map[string]bool{}
 		for _, subject := range subjects {
@@ -4482,7 +4482,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 			current bool
 		}{
 			formerH5:  {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: true, RowRepo: parent}), false},
-			settledH6: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent}), true},
+			settledH6: {*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, IsFormer: false, RowRepo: parent, OrdinaryRepo: parent}), true},
 		}
 		seen := map[string]bool{}
 		for _, subject := range subjects {

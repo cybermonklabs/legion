@@ -198,10 +198,11 @@ const CallerWorkflowWaitSessionForTest = CallerWorkflowWaitSessionForAPI
 type CapabilityStepAnswerForTest = CapabilityStepAnswer
 
 type CheckStatePullRequestFieldsForTest struct {
-	IsFormer  bool
-	Number    int
-	RowRepo   string
-	WholeRead string
+	IsFormer     bool
+	Number       int
+	RowRepo      string
+	WholeRead    string
+	OrdinaryRepo string
 }
 
 type CheckStatePullRequestForTest = checkStatePullRequest
@@ -716,7 +717,7 @@ func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 }
 
 func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
-	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo, WholeRead: f.WholeRead}
+	return &checkStatePullRequest{IsFormer: f.IsFormer, Number: f.Number, RowRepo: f.RowRepo, WholeRead: f.WholeRead, OrdinaryRepo: f.OrdinaryRepo}
 }
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {

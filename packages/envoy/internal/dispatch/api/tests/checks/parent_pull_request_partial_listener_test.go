@@ -91,7 +91,9 @@ func TestAnIncompleteParentListenerRecordAsksAWholeReadOfTheParentsPullRequest(t
 //
 // Control: the parent's record complete too, where the row's request is cleared.
 //
-// Mutant: the merge filters clears against new asks alone (M-ClearOverStandingRequest).
+// Mutant: every group clears or keeps the row's own whole read (no OrdinaryRepo check) and the
+// merge filters clears against new asks alone (M-ClearOverStandingRequest). Either one alone
+// leaves the request standing, so the test catches them only together.
 func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -109,8 +111,10 @@ func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t
 			parentScoped.CIRepo = matrixParent
 			forkScoped := apitest.StateCheckBlock("k4", apitest.CheckStatesJob)
 			forkScoped.CIRepo = matrixFork
+			// OrdinaryRepo is the repository the row's own whole read repairs, as the subject read
+			// fills it (ciOrdinaryRepo): the parent, for a row kept under it with no read_via.
 			pull := core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{
-				Number: 70, RowRepo: matrixParent, WholeRead: apitest.EachHeadH1,
+				Number: 70, RowRepo: matrixParent, WholeRead: apitest.EachHeadH1, OrdinaryRepo: matrixParent,
 			})
 			_, _, whole, err := api.CheckStatesListenerCIAtForTest(t.Context(), records, core.CheckStateHead{
 				Repo: matrixFork, Sha: apitest.EachHeadH1, Checks: []displaymodel.CheckBlock{parentScoped, forkScoped},

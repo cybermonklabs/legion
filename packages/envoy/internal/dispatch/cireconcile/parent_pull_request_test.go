@@ -275,7 +275,10 @@ func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T)
 // the token mints and the repository spellings the requests name, then the spelling a results read
 // asks the listener under and the spellings the fork's record is kept under. GitHub registers no
 // check suites, so neither reconcile learns a spelling from one (learnGitHubName), and a lookup under
-// a second spelling is one main did not send.
+// a second spelling is one main did not send. Before the second pass the branch's CI repair stops
+// naming the fork alone (only_fork false: an independent parent webhook restores the parent), so its
+// row then stands for both of main's rows; main's harness adds the parent's own row before that pass,
+// and each reads the parent once, as neither listener holds the parent's record.
 //
 // Mutant: the pass reads the fork as the row's head_repo spells it, GitHub's Acme/Widgets, so where
 // the read-through asked acme/widgets it looks up the fork's installation under both spellings,
@@ -354,6 +357,9 @@ func TestACIReconcileReadsAMixedCaseForkAsMainDid(t *testing.T) {
 		wholeRead(t, h, asked)
 		h.pass()
 		r.passes[0] = passSince(h, 0)
+		// The parent's own row, which main kept once the parent's webhook came (the branch's
+		// only_fork false before its second pass).
+		h.seedHead(parent, forked.number, forked.sha, "open", h.databaseTime(time.Hour))
 		wholeRead(t, h, webhook)
 		from := h.github.count()
 		h.pass()

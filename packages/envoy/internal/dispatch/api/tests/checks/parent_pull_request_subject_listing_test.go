@@ -125,11 +125,12 @@ func assertCreditedAtH1(t *testing.T, r *parentMatrixRig, want int) {
 // pull request acme/widgets#71 is merged. Main matched the scope by a row's own repository, so it
 // decided the check at #71 and listed the fork's check runs once. This branch also matches #70 by
 // its head's repository, decides the check at the open #70, and reads the listener's record of the
-// fork: where the listener holds it, the read asks GitHub nothing (fewer requests than main, the
-// same answer); where it holds none, the read lists the fork's check runs once and answers as main.
-// Each holds for the issue's results read and for the read at the named commit H1 (results?at=),
-// which takes its heads apart (issueCIHeads). The control is the same read without #70, main's
-// rows: it lists the fork once in every case.
+// fork: where the listener holds it, the issue's results read asks GitHub nothing (fewer requests
+// than main, the same answer); where it holds none, the read lists the fork's check runs once and
+// answers as main. The read at the named commit H1 (results?at=), which takes its heads apart
+// (issueCIHeads), lists every row at H1 as main did (withNamedCommit), the merged #71 among them, so
+// it lists the fork once with or without the record, as main did. The control is the same read
+// without #70, main's rows: it lists the fork once in every case.
 //
 // Mutant: no fallback (mainScopedListings returns nil), so with no record the read lists nothing
 // and answers from the absent record, not from GitHub's runs.
@@ -176,7 +177,7 @@ func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenPar
 				}
 				line, fork, parent := read(t, true, recorded, at)
 				want := 1
-				if recorded {
+				if recorded && at == "" {
 					want = 0
 				}
 				if fork != want || parent != 0 {
