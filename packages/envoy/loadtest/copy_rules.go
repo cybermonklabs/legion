@@ -3247,7 +3247,7 @@ var copyRules = map[string]copyTableRule{
 		Why:         "each failure round's attempt sets and merge target are scoped to its own issue replica",
 	},
 	"workflow_task_github_readiness_owed": {
-		Table:       copyRuleGlobal,
+		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue_key",
 		KeyCols:     []string{"issue_key"},
 		RepoCols:    []string{"repository"},
