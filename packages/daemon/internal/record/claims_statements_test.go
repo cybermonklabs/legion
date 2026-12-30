@@ -114,9 +114,6 @@ var (
 	liveScan = func(rows int64) pgplan.Scan {
 		return pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: rows}
 	}
-	architectScan = func(rows int64) pgplan.Scan {
-		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
-	}
 )
 
 func agentTokens(n int64) pgplan.Bound {
@@ -153,9 +150,8 @@ func recordInventory(t *testing.T) []string {
 }
 
 const (
-	recordToken          = claim.Token("legion-legion-legion-7-implementer")
-	recordTreeClaims     = 20
-	recordTreeArchitects = 4
+	recordToken      = claim.Token("legion-legion-legion-7-implementer")
+	recordTreeClaims = 20
 )
 
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
@@ -192,11 +188,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
-		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
-			func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
-				return err
-			}),
+		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
+			return err
+		}),
 		recordOne("internal/record Postgres.ArchitectLaunches 1", scansOf(issueAloneScan(10)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-1", "LEGION-5"})
 			return err
@@ -678,7 +673,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project", func(t *testing.T) {
+	t.Run("StepAgentClaims answers an issue's own live architect of another claim project, and no architect of its tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
@@ -686,10 +681,12 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			must(t, err)
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
-			must(t, err)
-			if !slices.Equal(tokens, []claim.Token{"legion-acme-legion-700-architect"}) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the live architect the operator spawned under acme alone", tokens)
+			for issue, want := range map[string][]claim.Token{"LEGION-700": {"legion-acme-legion-700-architect"}, "LEGION-701": nil} {
+				tokens, err := s.StepAgentClaims(ctx, tx, issue)
+				must(t, err)
+				if !slices.Equal(tokens, want) {
+					t.Errorf("StepAgentClaims(%s) = %v, want the issue's own live claims alone, %v", issue, tokens, want)
+				}
 			}
 		})
 	})
@@ -753,7 +750,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers the live architect and a spawned one of another claim project, and no retired architect of the tree or live claim of another issue or tree", func(t *testing.T) {
+	t.Run("StepAgentClaims answers an issue's own live architect of another claim project, and no retired claim of the issue or claim of another issue or tree", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
@@ -763,10 +760,12 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "retired", 1, 0)
 			insert(tx, "legion-legion-legion-702-architect", "legion", "LEGION-700", "LEGION-702", "", "retired", 1, 0)
 			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			tokens, err := s.StepAgentClaims(ctx, tx, "LEGION-701")
-			must(t, err)
-			if want := []claim.Token{"legion-acme-legion-700-architect"}; !slices.Equal(tokens, want) {
-				t.Errorf("StepAgentClaims(LEGION-701) = %v, want the live architect the operator spawned under acme alone, %v", tokens, want)
+			for issue, want := range map[string][]claim.Token{"LEGION-700": {"legion-acme-legion-700-architect"}, "LEGION-701": nil, "LEGION-702": nil} {
+				tokens, err := s.StepAgentClaims(ctx, tx, issue)
+				must(t, err)
+				if !slices.Equal(tokens, want) {
+					t.Errorf("StepAgentClaims(%s) = %v, want the issue's own live claims alone, %v", issue, tokens, want)
+				}
 			}
 		})
 	})
