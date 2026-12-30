@@ -74,8 +74,6 @@ func taskFakeRebindStale(row dispatch.WorkflowLaunch, binding report.Binding) st
 func taskFakeCheckoutMismatchRefusal(row dispatch.WorkflowLaunch, result string) string {
 	switch {
 	case result == "":
-	case row.Session != "":
-		return fmt.Sprintf("launch %d has the session %q, so it is no checkout mismatch", row.Number, row.Session)
 	case row.Placement == nil || !commitid.Valid(row.Placement.Revision):
 		return fmt.Sprintf("launch %d is placed at no revision, so it is no checkout mismatch", row.Number)
 	}
