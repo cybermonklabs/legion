@@ -42,6 +42,22 @@ class RoutingTest(unittest.TestCase):
             other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
 
+    def test_web_and_scripts_share_the_tools_worker_load(self):
+        design = '//packages/design:consumer_browser_shard_5'
+        editor = '//packages/proof-editor:editor_test'
+        script = '//scripts:delivery_test'
+        library = '//scripts/e2e/lib:check'
+        model = '//tests/models:order_test'
+        root = '//:root_test'
+        smoke = '//packages/envoy/scripts:smoke_test'
+        self.assert_parts(layout=[design, LAYOUT[0], editor], web=[WEB], scripts=[smoke, library, script],
+                          tools=[root, '//packages/design-old:test', '//scripts-old:test', '//tests/models-old:test'],
+                          other=[model])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], tools=[root, design, editor, library, script, model],
+                          other=['//packages/envoy:test'])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], scripts=[smoke],
+                          tools=[root, design, editor, library, script, '//tests/models-old:test'], other=[])
+
     def test_server_and_infra_without_api_or_root_changes(self):
         self.assert_parts(infra=[WRITER], programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'],
                           other=['//packages/envoy/internal/bus:test'])
@@ -57,6 +73,21 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_dispatch_with_an_api_subpackage(self):
+        delivery = '//packages/envoy/internal/dispatch/api/tests/delivery:test'
+        sibling = '//packages/envoy/internal/dispatch/apiv2:test'
+        self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], api=[delivery],
+                          other=['//packages/envoy/internal/bus:test', sibling])
+        server = 'packages/envoy/cmd/dispatch'
+        self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
+        self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
+
+    def test_api_subpackage_without_dispatch_keeps_the_existing_split(self):
+        self.assert_parts(scripts=['//packages/envoy/scripts:smoke_test'],
+                          other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
+                                 '//packages/envoy:go_vet_linux'])
+
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
         sibling = '//packages/envoy/cmd/listener-tools:test'
@@ -66,6 +97,18 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(programs=[DISPATCH, listener], other=[API])
         self.assert_parts(programs=['//packages/envoy/cmd/dispatch-seed:test', listener],
                           api=[API], tools=['//:check'], scripts=['//packages/envoy/scripts:smoke_test'], other=[])
+
+    def test_listener_with_cipherd_dispatch_and_api(self):
+        cipherd = '//packages/envoy/cmd/cipherd:login_test'
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_kill_delivery_test'
+        delivery = '//packages/envoy/cmd/dispatch:event_store_delivery_test'
+        self.assert_parts(programs=[cipherd, delivery], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=['//packages/envoy/internal/session:test'])
+        for sibling in (cipherd, delivery, listener):
+            labels = [label.replace(':', '-tools:') if label == sibling else label
+                      for label in (cipherd, delivery, listener, API)]
+            parts = ROUTER['plan']({label[2:].partition(':')[0] for label in labels})
+            self.assertNotIn('api', parts)
 
     def test_listener_with_infrastructure_and_client(self):
         listener = 'packages/envoy/cmd/listener'
@@ -105,6 +148,15 @@ class RoutingTest(unittest.TestCase):
         for package in packages:
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_both_commands_and_delivery_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        delivery = '//packages/envoy/internal/dispatch/delivery:delivery_alone_test'
+        self.assert_parts(programs=[DISPATCH], api=[listener], other=[delivery])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, delivery)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
     def test_listener_with_client_and_bus(self):
         listener = 'packages/envoy/cmd/listener'
@@ -168,6 +220,16 @@ class RoutingTest(unittest.TestCase):
                           other=sorted(['//packages/envoy:go_vet_linux',
                                         '//packages/envoy/internal/dispatch/store:store_bm25_ranker_test']))
         self.assertEqual(ROUTER['plan']({'', 'packages/envoy/cmd/dispatch-seed'}), [])
+
+    def test_envoy_scripts_bus_and_dispatch_command(self):
+        scripts = '//packages/envoy/scripts:smoke_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        self.assert_parts(scripts=[scripts], programs=[DISPATCH],
+                          other=[bus, '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_14'])
+        for sibling in (scripts, bus, DISPATCH):
+            packages = {label[2:].partition(':')[0] + ('-old' if label == sibling else '')
+                        for label in (scripts, bus, DISPATCH)}
+            self.assertNotIn('programs', ROUTER['plan'](packages))
 
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],

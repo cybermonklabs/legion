@@ -1,0 +1,13 @@
+# nats-proof-takes-a-function-in-a-list-of-targets: a placeholder in one of several targets is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_function_in_a_list_of_targets
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -178,7 +178,6 @@
+ 		}
+ 		for _, target := range rowsOf(targets) {
+ 			o.keys(where, target, "destination", "weight")
+-			o.text(where, "a target of another form", target["destination"], targetForm)
+ 			if _, whole := target["weight"].(int64); !whole {
+ 				o.add(where + ": weight")
+ 			}

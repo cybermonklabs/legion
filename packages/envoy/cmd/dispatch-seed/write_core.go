@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -133,7 +134,7 @@ func (r *seedRun) drawIssueTitle() string {
 
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
-	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+	return r.inItemBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
 		nodes := make([]graphstore.Node, 0, to-from)
 		for index := from; index < to; index++ {
@@ -147,9 +148,9 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			if issue.OwnRepo {
 				repo = &r.plan.projects[issue.Project].OwnRepo
 			}
-			var closedAt any
+			var closedAt *time.Time
 			if issue.closed() {
-				closedAt = issue.CreatedAt.Add(seedSpan / 10)
+				closedAt = new(issue.CreatedAt.Add(seedSpan / 10))
 			}
 			rows = append(rows, []any{
 				issue.Key, project, issue.Number,

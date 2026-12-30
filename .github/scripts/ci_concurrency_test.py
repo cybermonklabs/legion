@@ -496,8 +496,8 @@ class ReplacedHeadTest(unittest.TestCase):
 
     def current_head_gets_its_required_checks(self, workflows, target_first):
         """ci.yaml's `ci` job starts and posts the required check `ci` for every event that readies a
-        head. Full CI starts, and posts `Larger package tests / ci`, when a pull request opens, reopens
-        or becomes ready for review, and not on a push."""
+        head. Full CI starts, and posts `Larger package tests / ci`, when a pull request opens or becomes
+        ready for review, and not on a reopen or a push."""
         for action, before in (("opened", None), ("synchronize", CLEAN_BEFORE), ("reopened", None),
                                ("ready_for_review", None)):
             with self.subTest(action=action):
@@ -507,7 +507,7 @@ class ReplacedHeadTest(unittest.TestCase):
                 self.assertEqual("running", repo.state(started["ci.yaml"]))
                 self.assertIn("ci", repo.runs[started["ci.yaml"]]["jobs"])
                 self.assertIn("ci", repo.runs[started["ci.yaml"]]["checks"])
-                if action == "synchronize":
+                if action in ("synchronize", "reopened"):
                     self.assertNotIn("ci-full.yaml", started)
                     continue
                 self.assertIn("ci-full.yaml", started)
@@ -714,7 +714,12 @@ class MutationTest(unittest.TestCase):
     def test_workflows_without_ready_for_review_leave_a_readied_head_without_checks(self):
         self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
             "ci.yaml": [("types: [opened, synchronize, reopened, ready_for_review]", "types: [opened, synchronize, reopened]")],
-            "ci-full.yaml": [("types: [opened, reopened, ready_for_review]", "types: [opened, reopened]")],
+            "ci-full.yaml": [("types: [opened, ready_for_review, labeled]", "types: [opened, labeled]")],
+        })
+
+    def test_full_ci_that_starts_on_a_reopen_runs_the_larger_tests_again(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci-full.yaml": [("types: [opened, ready_for_review, labeled]", "types: [opened, reopened, ready_for_review, labeled]")],
         })
 
 
