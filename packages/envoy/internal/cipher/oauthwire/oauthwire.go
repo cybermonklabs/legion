@@ -455,6 +455,9 @@ type Introspection struct {
 	// unavailable (ciphertoken.ErrStandingLapsed). It is 0, and absent, for a held answer, a token
 	// naming no person, and every answer outside IAP.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
+	// IssuedAt is RFC 7662's iat, when the token was made, in seconds since the epoch. A reader
+	// orders two tokens of one session by it. An older broker's answer omits it.
+	IssuedAt int64 `json:"iat,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the
 	// machine login the token was exchanged from, not the token's own iat, which a refresh renews.

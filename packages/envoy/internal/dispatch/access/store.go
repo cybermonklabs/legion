@@ -7,8 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -732,16 +734,20 @@ end
 `
 }
 
-// TieSession records a broker-proved session's canonical login (model.CanonicalLogin). It
-// preserves every past owner for SessionContentClause and appends a tie only when login is not
-// the sole newest owner. The new tie is strictly later than the previous one, even if the
-// database clock did not advance. The person lock orders the tie with project access changes,
-// and the session lock orders proofs of the same session across processes. Both locks wait as
-// every lock of this package does (store.ExecLockWait). A separate statement reads the newest rows
-// after the locks are held, so it sees ties committed while it waited.
+// TieSession records a broker-proved session's canonical login (model.CanonicalLogin), and answers
+// whether login is the session's newest owner. issued is when the broker made the token that proved
+// it, zero where the broker does not say. A tie of a token older than the one that made another
+// person the newest is recorded as a past one, since the broker gave the session to that person
+// after it made the older token. It preserves every past owner for SessionContentClause and appends
+// a tie only when login is not the sole newest owner. A newest tie is strictly later than the
+// previous one, even if the database clock did not advance. The person lock orders the tie with
+// project access changes, and the session lock orders proofs of the same session across processes.
+// Both locks wait as every lock of this package does (store.ExecLockWait). A separate statement
+// reads the newest rows after the locks are held, so it sees ties committed while it waited.
 // A committed change announces itself on events.SessionAccessChannel.
-func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+func TieSession(ctx context.Context, pool *store.Pool, session, login string, issued time.Time) (newest bool, err error) {
+	tokenIssued := pgtype.Timestamptz{Time: issued, Valid: !issued.IsZero()}
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := store.ExecLockWait(ctx, tx, `
 			with person_locked as (
 				select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
@@ -750,30 +756,32 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 		`, session, login, accessrule.SessionOwnerLock); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-			with written as (
-				insert into session_owners (session_id, login, first_at)
-				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+		var announced *string
+		return tx.QueryRow(ctx, `
+			with held as (
+				select coalesce(bool_and(login = $2), false) as tied,
+					coalesce(bool_and(login = $2) or $3 >= max(token_issued_at), true) as newest, max(first_at) as at
 				from (`+newestSessionOwners("$1")+`) newest
-				having not coalesce(bool_and(login = $2), false)
+			), written as (
+				insert into session_owners (session_id, login, first_at, token_issued_at)
+				select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+					else at - interval '1 microsecond' end, $3
+				from held
+				where not tied and (newest or not exists (select 1 from session_owners where session_id = $1 and login = $2))
 				returning 1
 			)
-			select `+events.AnnounceSessionAccess+` from written
-		`, session, login)
-		return err
+			select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
+		`, session, login, tokenIssued).Scan(&newest, &announced)
 	})
 	if err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
+		return false, fmt.Errorf("tie a session to its person: %w", err)
 	}
-	return nil
+	return newest, nil
 }
 
-// newestSessionOwners selects the newest session_owners rows, login and first_at, of the session
-// the SQL expression session names: every row of its latest first_at, so two persons tied at one
-// time are both read.
 func newestSessionOwners(session string) string {
 	return `
-	select login, first_at from public.session_owners
+	select login, first_at, token_issued_at from public.session_owners
 	where session_id = ` + session + ` order by first_at desc fetch first row with ties
 `
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -309,6 +310,38 @@ func TestTheNewestTieOfASessionDecidesItsPerson(t *testing.T) {
 	apitest.WantStatus(t, "alice's token names the session her broker token proved again", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
 }
 
+// TestAnOlderBrokerTokenLeavesTheSessionWithItsNewPerson: a token names the person of the moment it
+// was made and lives on after the broker gives its session to another person. A request with
+// alice's older token leaves the session bob's, and alice's next token, which the broker made after
+// it gave the session back to her, makes it hers.
+func TestAnOlderBrokerTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	bob, alice := p.tokens(t, []string{})
+	made := time.Now().Add(-time.Hour)
+	says := func(token, person, jkt string, issued time.Time) {
+		answer := apitest.PersonScopedTokenAnswer(jkt)
+		answer.Person, answer.IssuedAt = person, issued.Unix()
+		p.rig.Broker.Says(token, answer)
+	}
+	bobsCaller := testserver.NewBrokerCaller(t)
+	const older, bobs, newer = "alices-token-before-the-handover", "bobs-token-after-the-handover", "alices-token-after-she-got-it-back"
+	says(older, apitest.BrokerTestPerson, p.caller.Jkt, made)
+	says(bobs, apitest.SessionPersonOther, bobsCaller.Jkt, made.Add(time.Minute))
+	says(newer, apitest.BrokerTestPerson, p.caller.Jkt, made.Add(2*time.Minute))
+
+	p.proves(t, "bob", bobsCaller, bobs)
+	for range 2 {
+		p.proves(t, "alice, with her token from before the handover,", p.caller, older)
+		apitest.WantStatus(t, "bob's token names the session that is his", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
+		apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session that went to bob", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
+	}
+
+	p.proves(t, "alice, with her token from after she got it back,", p.caller, newer)
+	apitest.WantStatus(t, "alice's token names the session that came back to her", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
+	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session that went back to alice", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
+}
+
 // TestATieAnotherProcessWroteMakesThisOneTieAgain: Dispatch runs more than one process, and each
 // remembers the sessions it tied (recordSessionToken), so that a session's later requests write
 // nothing. Another process ties alice's session to bob, here access.TieSession called directly,
@@ -333,7 +366,7 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 		return remembered()
 	})
 
-	if err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, time.Time{}); err != nil {
 		t.Fatalf("another process ties the session to bob: %v", err)
 	}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session another process tied to bob last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))

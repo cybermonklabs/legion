@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A request with an older broker token no longer gives a session back to the person who had it
+  before. Dispatch stored the person of whichever token it saw last as the session's newest, so once
+  a session went to another person, one more request with the former person's token refused the new
+  person's own writes and direct conversations in it until their next request. The broker's answer
+  for a token now says when it was made (`iat`), and Dispatch keeps that time with the session's
+  person (`session_owners.token_issued_at`, migration `20261230124700`). A token older than the one
+  that made another person the newest is recorded as one of the session's earlier people, as before,
+  and changes nothing else. With a broker that sends no `iat`, Dispatch decides as it did.
+time: 2026-12-30T12:47:00Z
+custom:
+  Issue: INFRA-7307

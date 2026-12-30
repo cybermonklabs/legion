@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,6 +46,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		return token
 	}
+	issued := regexp.MustCompile(`"iat":[1-9][0-9]*`)
 	post := func(path, contentType, body string) (int, string) {
 		t.Helper()
 		request, err := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(body))
@@ -62,10 +64,10 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		return response.StatusCode, string(raw)
+		return response.StatusCode, issued.ReplaceAllString(string(raw), `"iat":0`)
 	}
 	plain := func(session string) string {
-		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
+		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","iat":0,"project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
 	for _, row := range []struct {

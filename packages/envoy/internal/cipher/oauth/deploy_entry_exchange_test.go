@@ -55,7 +55,7 @@ func TestADeployEntryMintsATokenThatRecordsDeploysAlone(t *testing.T) {
 	want := oauthwire.Introspection{
 		Active: true, Session: deployRecordsSession, Service: deployRecordsCaller,
 		ProjectScope: oauthwire.ProjectScopeDeploys, Scope: oauthwire.ScopeDeploys,
-		ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+		ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), IssuedAt: answer.IssuedAt, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
 	if answer.Active != want.Active || answer.Session != want.Session || answer.Service != want.Service || answer.Person != "" ||
 		answer.ProjectScope != want.ProjectScope || answer.Scope != want.Scope || len(answer.Projects) != 0 ||

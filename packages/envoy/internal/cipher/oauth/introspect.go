@@ -189,6 +189,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
+	if issued := request.GetRequestedAt(); !issued.IsZero() {
+		answer.IssuedAt = issued.Unix()
+	}
 	if err != nil {
 		if malformed != nil {
 			return oauthwire.Introspection{}, "", nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
