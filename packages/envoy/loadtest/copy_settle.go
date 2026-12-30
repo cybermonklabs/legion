@@ -107,7 +107,7 @@ func settlePersonAnswers(ctx context.Context, tx pgx.Tx) error {
 var copySettledNewerTables = []struct{ what, table, sql string }{
 	{"order each task's runs", "workflow_step_order", `select workflow_sync_step(id) from workflow_nodes where kind = 'step'`},
 	{"start the version pass's unfinished sweep again", "artifact_version_pass_sweep",
-		`update artifact_version_pass_sweep set after_artifact = null, marked = 0 where finished_at is null`},
+		`update artifact_version_pass_sweep set after_artifact = null, marked = 0`},
 }
 
 func settleNewerTables(ctx context.Context, tx pgx.Tx) error {
