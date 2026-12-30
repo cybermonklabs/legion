@@ -27,6 +27,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  A role that the agent asks for is noted before the request (`askedRoleFile`), and the note goes with the answer: so a process that starts after a kill claims it softly, and tells the agent if another session holds it.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.

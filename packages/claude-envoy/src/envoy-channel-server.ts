@@ -265,6 +265,7 @@ import {
 } from "./replay-state"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 import {
+  askedRoleFile,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
   readForkedFrom,
@@ -1072,6 +1073,7 @@ interface ChannelSessionOf<Event> {
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
   rememberRole(role: string): Promise<void>
+  whileClaiming<Answer>(role: string, claim: () => Promise<Answer>): Promise<Answer>
   role(): "held" | "none" | "not known"
   stopping(): boolean
   onRoleRegained(hook: RoleRegainHook): void
@@ -4035,7 +4037,7 @@ function installRoleRecord(
   scope: ChannelSetupPart & RelayPart,
   vars: ChannelSessionState,
 ) {
-  const { identity, sessionStderr, followedTopics } = scope
+  const { identity, sessionStderr, showNotice, followedTopics } = scope
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
     if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, {
@@ -4050,7 +4052,47 @@ function installRoleRecord(
     await rm(file, { force: true })
   }
 
+  const claimAskedRole = async (askedBy: string): Promise<"settled" | "pending"> => {
+    const file = askedRoleFile(options.stateDirectory, askedBy)
+    const asked = await readPersistedRole(file)
+    if (vars.shuttingDown) return "pending"
+    if (asked === undefined || asked.client_instance_id === options.clientInstanceID) {
+      return "settled"
+    }
+    const { role } = asked
+    const sessionID = identity.id
+    const claim = await options.client.setRole({
+      sessionID,
+      role,
+      soft: true,
+      previousSessionID: asked.session_id,
+      clientInstanceID: options.clientInstanceID,
+    })
+    if (vars.shuttingDown) return "pending"
+    if (claim.claimed) {
+      logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
+      await rememberHeldRole({ options, identity, vars, followedTopics, writeRoleRecord, role })
+    } else {
+      if (claim.holder === sessionID) return "pending"
+      showNotice(
+        `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
+      ).catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: the session could not be told that it does not have the role ${role} — ${messageFor(error)}\n`,
+        )
+      })
+    }
+    await removeRoleRecord(file)
+    return "settled"
+  }
+
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
+    const held = await restoreHeldRole(previousSessionID)
+    const asked = await claimAskedRole(previousSessionID)
+    return held === "pending" ? held : asked
+  }
+
+  const restoreHeldRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
     const previousFile = roleStateFile(options.stateDirectory, previousSessionID)
     const persisted = await readPersistedRole(previousFile)
     if (vars.shuttingDown) return "pending"
@@ -4166,7 +4208,7 @@ function installRoleRecord(
     }
   }
 
-  return { writeRoleRecord, restoreRole, reassertRole, transferRole }
+  return { writeRoleRecord, removeRoleRecord, restoreRole, reassertRole, transferRole }
 }
 
 type RoleRecordPart = ReturnType<typeof installRoleRecord>
@@ -4475,6 +4517,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     inboundOutage,
     registrations,
     writeRoleRecord,
+    removeRoleRecord,
     restoreRole,
     reassertRole,
     transferRole,
@@ -4826,6 +4869,15 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         rememberHeldRole({ options, identity, vars, followedTopics, writeRoleRecord, role }),
       )
     },
+    async whileClaiming(role, claim) {
+      const file = askedRoleFile(options.stateDirectory, identity.id)
+      await writeRoleRecord(file, role)
+      try {
+        return await claim()
+      } finally {
+        await removeRoleRecord(file)
+      }
+    },
     stopping() {
       return vars.shuttingDown
     },
@@ -4979,18 +5031,20 @@ export async function executeEnvoyTool(
       const args = parseArguments(spec, input)
       refuseClaimWhileStopping(runtime.session, args.role)
       const sessionID = identity.id
-      const result = await runtime.client.setRole({
-        sessionID,
-        role: args.role,
-        clientInstanceID: runtime.clientInstanceID,
+      return await runtime.session.whileClaiming(args.role, async () => {
+        const result = await runtime.client.setRole({
+          sessionID,
+          role: args.role,
+          clientInstanceID: runtime.clientInstanceID,
+        })
+        refuseClaimWhileStopping(runtime.session, args.role)
+        if (!result.claimed) throw new Error(`role ${args.role} is held by ${result.holder}`)
+        logRoleClaimWarnings(warnOnStderr, args.role, sessionID, result.warnings)
+        await runtime.session.rememberRole(args.role)
+        return result.warnings.length === 0
+          ? result.interest
+          : { ...result.interest, warnings: result.warnings }
       })
-      refuseClaimWhileStopping(runtime.session, args.role)
-      if (!result.claimed) throw new Error(`role ${args.role} is held by ${result.holder}`)
-      logRoleClaimWarnings(warnOnStderr, args.role, sessionID, result.warnings)
-      await runtime.session.rememberRole(args.role)
-      return result.warnings.length === 0
-        ? result.interest
-        : { ...result.interest, warnings: result.warnings }
     }
     case EnvoyToolOperation.getRole: {
       const args = parseArguments(spec, input)
