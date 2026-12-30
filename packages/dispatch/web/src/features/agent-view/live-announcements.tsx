@@ -115,7 +115,11 @@ function wordsOf(
   if (waitingQuestions(conversation).some((id) => news.asked.has(id))) {
     words.push("The agent is waiting for your answer.");
   }
-  const ended = [...news.ended.values()];
+  const states = new Map(conversation.subagents?.subagents.map(({ id, state }) => [id, state]));
+  const ended = [...news.ended].flatMap(([id, { title }]) => {
+    const state = states.get(id);
+    return state === "completed" || state === "failed" ? [{ state, title }] : [];
+  });
   if (ended.length > 2) {
     const tally = (["completed", "failed"] as const)
       .map((state) => [ended.filter((child) => child.state === state).length, state] as const)
