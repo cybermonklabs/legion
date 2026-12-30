@@ -477,28 +477,42 @@ func TestARenamedDeliveryWithNoHeldIDsWaitsUntilItsRepositoryOrMergeMatches(t *t
 	}
 }
 
-func TestADeliveryWithNoHeadWaitsWhileItsNameAnswersAnotherMerge(t *testing.T) {
+func TestADeliveryWaitsWhileItsNameAnswersAnotherMerge(t *testing.T) {
 	t.Parallel()
 	const number = 2399
 	stored, answered := firstSourceMerge(number), firstSourceMerge(number+1)
-	for _, tc := range []struct{ name, agrees, completed string }{
-		{"until the merge times agree", "merged_at", answered},
-		{"until the merge commits agree", "merge_commit_sha", stored},
-	} {
-		for _, partial := range []bool{true, false} {
-			t.Run(tc.name+", partial "+strconv.FormatBool(partial), func(t *testing.T) {
-				t.Parallel()
-				r := serveRenamedPull(t, number)
-				r.storeDelivery(partial, stored)
-				r.facts["merge_commit_sha"], r.facts["merged_at"] = answered, "2026-11-28T12:57:01Z"
-				r.refusedUntil(partial, stored, func() { delete(r.facts, tc.agrees) })
-				r.stored()
-				mergeCommit := stored
-				if partial {
-					mergeCommit = tc.completed
-				}
-				r.wantSettled(mergeCommit)
-			})
+	for _, head := range append([]unmergedHead{{name: "no head"}}, unmergedHeads...) {
+		for _, tc := range []struct{ name, agrees, completed string }{
+			{"until the merge times agree", "merged_at", answered},
+			{"until the merge commits agree", "merge_commit_sha", stored},
+		} {
+			for _, partial := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s, partial %t", head.name, tc.name, partial), func(t *testing.T) {
+					t.Parallel()
+					r := serveRenamedPull(t, number)
+					if head.state != "" {
+						r.storeUnmergedHead(head.state, head.incomplete)
+						r.setHead("pull_repository_id = null, pull_request_id = null")
+					}
+					r.storeDelivery(partial, stored)
+					r.facts["merge_commit_sha"], r.facts["merged_at"] = answered, "2026-11-28T12:57:01Z"
+					r.refusedUntil(partial, stored, func() {
+						if head.state != "" {
+							r.wantHead("the refused answers", head.state, !head.incomplete)
+						}
+						delete(r.facts, tc.agrees)
+					})
+					r.stored()
+					mergeCommit := stored
+					if partial {
+						mergeCommit = tc.completed
+					}
+					if head.state != "" {
+						r.wantHead("the accepted answer", "merged", true)
+					}
+					r.wantSettled(mergeCommit)
+				})
+			}
 		}
 	}
 }
@@ -531,10 +545,12 @@ func (r *renamedDelivery) wantHead(step, state string, complete bool) {
 	}
 }
 
-var unmergedHeads = []struct {
+type unmergedHead struct {
 	name, state string
 	incomplete  bool
-}{
+}
+
+var unmergedHeads = []unmergedHead{
 	{name: "an open head", state: "open"},
 	{name: "a closed head", state: "closed"},
 	{name: "a closed head whose read was incomplete", state: "closed", incomplete: true},
@@ -814,10 +830,11 @@ func TestADeliveryFollowsAHeadReadThroughAFork(t *testing.T) {
 	}
 }
 
-func TestADeliveryWhoseUnmergedHeadIsAnotherPullRequestWaits(t *testing.T) {
+func TestADeliveryWhoseHeadIsAnotherPullRequestWaits(t *testing.T) {
 	t.Parallel()
 	const number = 2401
-	for _, tc := range unmergedHeads {
+	throughFork := unmergedHead{name: "a merged head read through a fork", state: "merged"}
+	for _, tc := range append([]unmergedHead{throughFork}, unmergedHeads...) {
 		for _, ids := range []struct{ name, set string }{
 			{"every id", "pull_repository_id = 1, pull_request_id = 1"},
 			{"the repository id alone", "pull_repository_id = 1, pull_request_id = null"},
@@ -827,7 +844,12 @@ func TestADeliveryWhoseUnmergedHeadIsAnotherPullRequestWaits(t *testing.T) {
 				t.Run(fmt.Sprintf("%s, %s, partial %t", tc.name, ids.name, partial), func(t *testing.T) {
 					t.Parallel()
 					r := serveRenamedPull(t, number)
-					r.storeUnmergedHead(tc.state, tc.incomplete)
+					if tc == throughFork {
+						r.storeHead()
+						r.setHead("read_via = $3", forkRepo)
+					} else {
+						r.storeUnmergedHead(tc.state, tc.incomplete)
+					}
 					r.setHead(ids.set)
 					r.storeDelivery(partial, "")
 					stored, moves := readHead(t, r.ctx, r.pool, gadgetsRepo, number), r.moves()

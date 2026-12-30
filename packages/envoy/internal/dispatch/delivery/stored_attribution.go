@@ -567,8 +567,7 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, nil
 			}
 		}
-		followsFork := held.readVia != "" && !held.ids.contradicts(read.ids)
-		if !followsFork && (held.state == "merged" || held.readVia != "" || held.ids.heldToHead) {
+		if held.readVia == "" && (held.state == "merged" || held.ids.heldToHead) {
 			_, due := read.legacyRecovery(held, false)
 			moved := held.head != read.at.sha || held.base != read.at.base
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
@@ -584,7 +583,7 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 			}
 		}
 		apply := a.applyHistoryHead
-		if followsFork {
+		if held.readVia != "" {
 			apply = followForkHead
 		}
 		written, credit, inputs, err := apply(ctx, tx, broker, read, held)

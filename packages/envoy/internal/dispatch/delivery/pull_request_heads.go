@@ -387,22 +387,24 @@ func markHeadNotStored(err error) error {
 // existing head and all delivery spellings, and marks proof and immutable ids only on the rows its
 // guarded statements returned. With no head it computes the qualified delivery verdict itself.
 // An existing merged head supplies its entire identity tuple, including missing ids. An existing
-// open or closed head becomes merged in that transaction; an answer that contradicts one of its
-// ids is refused before (identifiedPullRequest). A head read through a fork is judged against the
-// fork: the transaction writes no part of it, gives the delivery the inputs of that judgement and
-// the head's issue (followForkHead), and marks the head due for its own refresh where the answer
-// shows more than it holds, an open one or a merged one whose long history was never read whole.
-// Unknown legacy credit is recovered only from matching current payload metadata and immutable
-// history, not from an older envelope's text. A body-cut event leaves its head incomplete while
-// delivery stores the history's keys. A complete write of a merged head from a list that may be
-// cut (a results write, the read-through of a recorded result: PullRequestHead.cutList) takes,
-// under the lock, the issue the keys a whole read stored at its head and base after its own read
-// name, where there are such keys, so it does not replace the issue a whole read gave the row. It
-// takes them only after the check of its own read against Dispatch (below) finds the issue that
-// read chose unchanged: a link change since the read leaves the row unread, whatever the keys
-// name. A parent's pull request read under the fork's row is not judged so: keys stored under the
-// fork are the fork's own pull request's of the number. Nor is a pull request GitHub answers under
-// another repository name than the row's, as after a rename: its list can replace that issue.
+// open or closed head that is not newer than the answer becomes merged in that transaction. An
+// answer that is another pull request's by the ids of an open or closed head, or of one read
+// through a fork, or by the delivery's merge where that head holds no id, is refused before
+// (identifiedPullRequest). A head read through a fork is judged against the fork: the transaction
+// writes no part of it, gives the delivery the inputs of that judgement and the head's issue
+// (followForkHead), and marks the head due for its own refresh where the answer shows more than it
+// holds, an open one or a merged one whose long history was never read whole. Unknown legacy credit
+// is recovered only from matching current payload metadata and immutable history, not from an older
+// envelope's text. A body-cut event leaves its head incomplete while delivery stores the history's
+// keys. A complete write of a merged head from a list that may be cut (a results write, the
+// read-through of a recorded result: PullRequestHead.cutList) takes, under the lock, the issue the
+// keys a whole read stored at its head and base after its own read name, where there are such keys,
+// so it does not replace the issue a whole read gave the row. It takes them only after the check of
+// its own read against Dispatch (below) finds the issue that read chose unchanged: a link change
+// since the read leaves the row unread, whatever the keys name. A parent's pull request read under
+// the fork's row is not judged so: keys stored under the fork are the fork's own pull request's of
+// the number. Nor is a pull request GitHub answers under another repository name than the row's, as
+// after a rename: its list can replace that issue.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -434,8 +436,13 @@ func markHeadNotStored(err error) error {
 //     credit because an id is unknown, a refresh whose commit list
 //     GitHub failed to return now (readPullRequestHead) but a parent's pull request's, which the
 //     timer reads again an hour on (PullRequestHead.owesRead), a delivery step's write over a row
-//     whose attribution is incomplete (applyVerifiedHistory), and an envelope that does not say the
-//     pull request's state (envelopeHeadState);
+//     that the same event's cut body left incomplete (applyVerifiedHistory), and an envelope that
+//     does not say the pull request's state (envelopeHeadState);
+//   - a delivery step that finds a merged head whose ids are missing or differ from the answer's,
+//     whose head commit or base branch differs, or whose long history was never read whole and
+//     whose credit is of unknown origin (applyVerifiedHistory);
+//   - a delivery step whose head was read through a fork and is open, or merged with a long history
+//     that was never read whole (followForkHead);
 //   - an event's copy no newer than the row that conflicts on state, head, base branch, or an
 //     observed base commit: copies with the same event time cannot be ordered (headLaidRules);
 //   - a read of GitHub in the row's own second whose head or state differs from the row's, unless
@@ -453,15 +460,15 @@ func markHeadNotStored(err error) error {
 // A write that clears checked_at to ask for another read (leaveHeadUnread, LeaveClosedHeadsUnread)
 // marks the row with the next number of the sequence pull_request_unread_marks, on a row that is
 // unread already too. A write that carries no read, such as an incomplete envelope's, leaves the
-// row unread and takes no number, unless it clears or keeps a cut list's credit. A read of GitHub
-// takes the sequence's newest number before it asks (unreadMarksMade), and its write leaves unread
-// a row that holds a higher one (headLaidRules), as its stamp does (MarkPullRequestHeadChecked and
-// applyFailedHistory): GitHub can have answered before the change that the mark tells of.
-// An event's own write is not held back; legacy recovery from GitHub's payload is a read instead.
-// A write that a mark holds back owes the merge window a read of the pull request, since the window
-// judges no unread row and a link's mark often lands during the window's own read of the link. Where
-// a write drops a second row of the pull request, the mark goes to the row that stays
-// (rekeyAndDropHead).
+// row unread and takes no number, unless the same write also asks for another read
+// (leaveHeadUnread). A read of GitHub takes the sequence's newest number before it asks
+// (unreadMarksMade), and its write leaves unread a row that holds a higher one (headLaidRules), as
+// its stamp does (MarkPullRequestHeadChecked and applyFailedHistory): GitHub can have answered
+// before the change that the mark tells of. An event's own write is not held back; legacy recovery
+// from GitHub's payload is a read instead. A write that a mark holds back owes the merge window a
+// read of the pull request, since the window judges no unread row and a link's mark often lands
+// during the window's own read of the link. Where a write drops a second row of the pull request,
+// the mark goes to the row that stays (rekeyAndDropHead).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit list GitHub refused for good included (a status that is no outage, a page past

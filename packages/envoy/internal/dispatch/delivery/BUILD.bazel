@@ -412,7 +412,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 16,  # keep
+    shards = 20,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",

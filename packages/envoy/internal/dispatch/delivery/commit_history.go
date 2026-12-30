@@ -392,8 +392,8 @@ func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, n
 		return headCredit{}, nil, err
 	}
 	switch {
-	case !identified || prior.state == "merged":
-	case prior.found:
+	case !identified || prior.state == "merged" && prior.readVia == "":
+	case prior.ids.repositoryID > 0 || prior.ids.pullID > 0:
 		identified = !prior.ids.contradicts(heldIdentity(repo, repo, payload))
 	default:
 		identified = !slices.ContainsFunc(deliveries, func(row DeliveryPullRequest) bool { return anotherMerge(row, payload) })
