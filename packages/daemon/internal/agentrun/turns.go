@@ -106,10 +106,10 @@ func (r *runner) tryAgain(ctx context.Context) {
 		if !retry.Due.IsZero() {
 			wait := time.Until(retry.Due)
 			if wait <= 0 {
-				kind, message, blocks := r.another(last, failed)
+				message, blocks := r.another(last, failed)
 				r.mu.Lock()
-				if now, debt := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && debt.End.Turn == last.End.Turn {
-					if err := r.begin(kind, message, blocks); err != nil {
+				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
+					if err := r.begin(journal.KindWork, message, blocks); err != nil {
 						r.log.Error("the new try did not start", "error", err)
 					}
 				}
@@ -127,27 +127,21 @@ func (r *runner) tryAgain(ctx context.Context) {
 	}
 }
 
-func (r *runner) pending() (journal.Retry, journal.Debt) {
+func (r *runner) pending() (journal.Retry, journal.End) {
 	debt, _ := r.journal.Owed()
 	if r.session == nil || r.closing || !r.free() || debt.End.Reason != launcherwire.EndReasonFailed {
-		return journal.Retry{}, debt
+		return journal.Retry{}, debt.End
 	}
 	retry, _ := r.journal.Retry()
-	return retry, debt
+	return retry, debt.End
 }
 
-func (r *runner) another(last journal.Debt, failed *turn) (kind journal.Kind, message string, blocks []acp.ContentBlock) {
-	here := failed != nil && failed.id == last.End.Turn
-	switch {
-	case last.Kind == journal.KindCompact && here:
-		return journal.KindCompact, "", failed.blocks
-	case last.Kind == journal.KindCompact:
-		return journal.KindCompact, "", compactPrompt("")
-	case here && failed.message != "" && r.unsent(failed):
-		return journal.KindWork, failed.message, failed.blocks
-	default:
-		return journal.KindWork, "", failedPrompt(last.End.Error, !here && r.hasTask())
+func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
+	here := failed != nil && failed.id == last.Turn
+	if here && failed.message != "" && r.unsent(failed) {
+		return failed.message, failed.blocks
 	}
+	return "", failedPrompt(last.Error, !here && r.hasTask())
 }
 
 func (r *runner) unsent(t *turn) bool {

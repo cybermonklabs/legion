@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 const keep = "Keep the task's word."
@@ -76,24 +75,23 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 	})
 }
 
-func TestCompactionThatDidNothingSaysWhy(t *testing.T) {
+func TestCompactionThatDidNothingSaysWhyAndIsNotTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		play   func(*agentruntest.Turn) agentruntest.Outcome
 		reason string
 		end    launcherwire.EndReason
-		again  bool
 	}{
 		"nothing to compact": {
 			play:   func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Error: No messages to compact") },
 			reason: "Error: No messages to compact", end: launcherwire.EndReasonCompleted,
 		},
 		"the model failed": {
-			play: compacts("in_progress", "failed"), reason: "the summary failed", end: launcherwire.EndReasonFailed, again: true,
+			play: compacts("in_progress", "failed"), reason: "the summary failed", end: launcherwire.EndReasonFailed,
 		},
 		"the prompt failed": {
 			play:   func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() },
-			reason: "529 Overloaded", end: launcherwire.EndReasonFailed, again: true,
+			reason: "529 Overloaded", end: launcherwire.EndReasonFailed,
 		},
 		"the program said nothing": {
 			play: compacts(), reason: "the program did not say that it compacted", end: launcherwire.EndReasonCompleted,
@@ -107,9 +105,11 @@ func TestCompactionThatDidNothingSaysWhy(t *testing.T) {
 				r.launch()
 				r.wantCompaction(r.compact(), false, tc.reason)
 				wantReasons(t, r, tc.end)
-				if again := !r.daemon.ends()[0].NextTry.IsZero(); again != tc.again {
-					t.Fatalf("the end is %+v, want a new try: %v", r.daemon.ends()[0], tc.again)
+				if end := r.daemon.ends()[0]; !end.NextTry.IsZero() {
+					t.Fatalf("the end is %+v, want no new try", end)
 				}
+				pass(time.Hour)
+				wantPrompts(t, r, "/compact "+keep)
 			})
 		})
 	}
@@ -286,57 +286,74 @@ func TestMessageDuringACompactionGetsTheNextTurn(t *testing.T) {
 	})
 }
 
-func TestFailedCompactionIsTriedAgainWithItsInstructions(t *testing.T) {
+func TestFailedCompactionsLeaveLaterWorkItsNewTries(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		tries := 0
+		work := 0
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if tries++; tries == 1 {
+			if strings.HasPrefix(turn.Text(), "/compact") {
 				turn.Compaction("failed")
-			} else {
-				turn.Compaction("completed")
+				return agentruntest.Outcome{}
 			}
-			return agentruntest.Outcome{}
+			work++
+			turn.Show()
+			return agentruntest.Overloaded()
 		}
 		r.launch()
-		done := r.compact()
-		wantReasons(t, r, launcherwire.EndReasonFailed)
-		r.wantCompaction(done, false, "tries again at "+r.daemon.ends()[0].NextTry.UTC().Format(time.RFC3339))
-		pass(time.Minute)
-		wantPrompts(t, r, "/compact "+keep, "/compact "+keep)
-		wantReasons(t, r, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted)
+		for range r.settings.NewTries + 1 {
+			r.wantCompaction(r.compact(), false, "the summary failed")
+			pass(time.Hour)
+		}
+		r.turn("m1", "Do it.").next()
+		pass(2 * time.Hour)
+		if want := 1 + r.settings.NewTries; work != want {
+			t.Fatalf("the work was tried %d times after the failed compactions, want %d", work, want)
+		}
 	})
 }
 
-func TestNewTryOfACompactionIsACompaction(t *testing.T) {
+func TestCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.turn("m1", "Do it.").next()
-		pass(time.Second)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		kept, err := journal.Open(r.settings.Journal, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn, err := kept.BeginTurn(journal.KindCompact, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := kept.Close(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		wantPrompts(t, r, "Do it.")
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", "/compact")
-	})
+	for name, cancelled := range map[string]bool{"a compaction that fails": false, "a compaction that is cancelled": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				failed := false
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact") && cancelled:
+						return turn.Hold()
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						turn.Compaction("failed")
+						return agentruntest.Outcome{}
+					case !failed:
+						failed = true
+						turn.Show()
+						return agentruntest.Overloaded()
+					default:
+						return turn.Reply("OK")
+					}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				due := r.daemon.ends()[0].NextTry
+				done := r.compact()
+				if cancelled {
+					if ok, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, r.running()); !ok || err != nil {
+						t.Fatalf("got %v, %v, want the compaction cancelled", ok, err)
+					}
+				}
+				r.wantCompaction(done, false, "")
+				pass(time.Until(due) - time.Nanosecond)
+				wantPrompts(t, r, "Do it.", "/compact")
+				pass(time.Nanosecond)
+				wantPrompts(t, r, "Do it.", "/compact", "529 Overloaded")
+			})
+		})
+	}
 }
 
 func TestInterruptedCompactionGivesTheAgentNoWork(t *testing.T) {

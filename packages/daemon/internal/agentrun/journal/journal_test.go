@@ -979,16 +979,23 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
 		"failed, and a compaction fails": {
-			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed, NextTry: later}, owed: "first",
-			retry: Retry{Failures: 2, Due: later}, noCalls: true,
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
 		"failed, and a compaction is interrupted": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: interrupted}, owed: "first",
 			retry: Retry{Failures: 1, Due: due}, noCalls: true,
 		},
-		"failed, and a compaction is stopped":        {first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}},
-		"completed, and a compaction fails":          {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
-		"completed, and a compaction is interrupted": {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
+		"failed, and a compaction is stopped": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a report is saved during a compaction": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, keys: []string{"report-1"},
+		},
+		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
+		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
+		"completed, and a compaction is interrupted":  {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1008,56 +1015,8 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			if owed != (tc.owed != "") || debt.End.Turn != turns[tc.owed] {
 				t.Errorf("Owed = %+v, %v, want the %q turn of %v", debt, owed, tc.owed, turns)
 			}
-			if kind := map[string]Kind{"first": KindWork, "second": tc.kind}[tc.owed]; debt.Kind != kind {
-				t.Errorf("Owed is of the kind %q, want %q", debt.Kind, kind)
-			}
 			if named := len(debt.Calls) == 1; named != (owed && !tc.noCalls) {
 				t.Errorf("Owed has the calls %+v", debt.Calls)
-			}
-			if retry, _ := r.Retry(); retry != tc.retry {
-				t.Errorf("Retry = %+v, want %+v", retry, tc.retry)
-			}
-		})
-	}
-}
-
-func TestOnlyACompactionOrWorkSettlesAFailedCompaction(t *testing.T) {
-	t.Parallel()
-	due, later := start.Add(time.Minute), start.Add(time.Hour)
-	failed := Ending{Reason: launcherwire.EndReasonFailed, NextTry: due}
-	for name, tc := range map[string]struct {
-		kind  Kind
-		then  Ending
-		owed  string
-		retry Retry
-	}{
-		"the next compaction completes":      {kind: KindCompact, then: Ending{Reason: launcherwire.EndReasonCompleted}},
-		"the next compaction is stopped":     {kind: KindCompact, then: Ending{Reason: launcherwire.EndReasonStopped}},
-		"the next compaction is interrupted": {kind: KindCompact, then: Ending{Reason: launcherwire.EndReasonInterrupted}, retry: Retry{Failures: 1, Due: due}},
-		"the next compaction fails too": {
-			kind: KindCompact, then: Ending{Reason: launcherwire.EndReasonFailed, NextTry: later}, owed: "second", retry: Retry{Failures: 2, Due: later},
-		},
-		"work completes": {kind: KindWork, then: Ending{Reason: launcherwire.EndReasonCompleted}},
-		"the program completes a turn": {
-			kind: KindProgram, then: Ending{Reason: launcherwire.EndReasonCompleted}, owed: "first", retry: Retry{Failures: 1, Due: due},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t)
-			turns := map[string]string{"": ""}
-			end := func(name string, kind Kind, ending Ending) {
-				turn, err := r.BeginTurn(kind, "")
-				r.must(err)
-				turns[name] = turn.ID
-				_, err = r.EndTurn(turn.ID, ending, nil)
-				r.must(err)
-				r.reopen()
-			}
-			end("first", KindCompact, failed)
-			end("second", tc.kind, tc.then)
-			if debt, owed := r.Owed(); owed != (tc.owed != "") || debt.End.Turn != turns[tc.owed] || owed && debt.Kind != KindCompact {
-				t.Errorf("Owed = %+v, %v, want the %q turn of %v", debt, owed, tc.owed, turns)
 			}
 			if retry, _ := r.Retry(); retry != tc.retry {
 				t.Errorf("Retry = %+v, want %+v", retry, tc.retry)

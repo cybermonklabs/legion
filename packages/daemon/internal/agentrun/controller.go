@@ -138,9 +138,5 @@ func (r *runner) compaction(t *turn) Compaction {
 	default:
 		reason = strings.TrimSpace(t.compacting.said)
 	}
-	reason = cmp.Or(reason, "the program did not say that it compacted the conversation")
-	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
-		reason += "; the launcher tries again at " + debt.End.NextTry.UTC().Format(time.RFC3339)
-	}
-	return Compaction{Reason: reason}
+	return Compaction{Reason: cmp.Or(reason, "the program did not say that it compacted the conversation")}
 }

@@ -54,7 +54,8 @@ While it runs the claim reads `working`, the daemon's one word for a busy agent,
 An agent whose program the launcher of its pod runs itself (`acp_roles`, first Claude Code) is compacted by that program.
 The daemon asks the launcher (`launcher_compact`), and the launcher gives the program its `/compact` command with the daemon's instructions, in a turn of its own.
 The answer says that the conversation was shortened only when the program says that its compaction completed, and otherwise gives the program's reason.
-A compaction that the model failed is tried again by the launcher, and the reason gives the time.
+The launcher does not try a failed compaction again: the caller has the reason, and can ask again.
+Work of the agent that failed and waits for its new try keeps that try, also when a compaction fails or is cancelled in between.
 A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
 The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the turn as a person's stop does: the launcher starts no new try, and the agent stays with its conversation.
 `ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have followed the order.

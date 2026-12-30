@@ -90,7 +90,7 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
-	// KindCompact is a compaction of the conversation, which a new try sends again as a compaction.
+	// KindCompact is a compaction of the conversation. The launcher does not try it again.
 	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
 	KindProgram Kind = "program"
@@ -138,12 +138,11 @@ type Call struct {
 	Title string `json:"title"`
 }
 
-// Debt is the work that the launcher owes. Kind is the kind of the turn that it takes up again, and End
-// the end of that turn: it goes on with a turn that was interrupted, and tries a failed one again when
-// Retry says so. Calls are the tool calls without an answer that EndTurn got with an interrupted end:
-// the last 20 of them, with each title cut at 200 characters.
+// Debt is the work that the launcher owes. End is the end of the turn that it takes up again: it goes
+// on with a turn that was interrupted, and tries a failed one again when Retry says so. Calls are the
+// tool calls without an answer that EndTurn got with an interrupted end: the last 20 of them, with
+// each title cut at 200 characters.
 type Debt struct {
-	Kind  Kind   `json:"kind,omitempty"`
 	End   End    `json:"end"`
 	Calls []Call `json:"calls,omitempty"`
 }
@@ -489,9 +488,11 @@ func (j *Journal) Stop(turn string) error {
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
 // no answer, and so is a failed one with a new try. The debt ends when a turn that the launcher started
 // completes or fails, when any turn is stopped, and with an end that has the key of a report or a wait.
-// A turn that the program started itself settles nothing otherwise, and a compaction settles only a
-// failed compaction: another debt outlasts their end, and when they fail too, only the time of the new
-// try changes. A compaction that was interrupted is not owed: the agent had no work in it.
+// A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
+// when it fails too, only the time of the new try changes.
+//
+// A compaction has no work of the agent in it. It is never owed. One that did not complete leaves the
+// debt, the count and the time of the new try as they were, also when it was stopped.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
@@ -552,7 +553,7 @@ func (j *Journal) Owed() (Debt, bool) {
 	if debt == nil || debt.End.Conversation != j.state.Conversation.ID {
 		return Debt{}, false
 	}
-	return Debt{Kind: debt.Kind, End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls)}, true
+	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls)}, true
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has
