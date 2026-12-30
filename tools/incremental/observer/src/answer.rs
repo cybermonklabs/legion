@@ -93,6 +93,21 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     }
 }
 
+/// The device and the inode of the directory at a path, and when it was made, or nothing where the file system does not say that.
+pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+    let path = cstr(path)?;
+    let mut there: statx = unsafe { std::mem::zeroed() };
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    if unsafe { statx(AT_FDCWD, path.as_ptr(), 0, asks, &raw mut there) } != 0
+        || u32::from(there.stx_mode) & S_IFMT != S_IFDIR
+    {
+        return None;
+    }
+    let born =
+        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
+    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+}
+
 impl Stamp {
     /// Whether another stamp is of the same file, and nobody wrote to it between the two.
     pub(crate) fn is_content_of(&self, other: &Stamp) -> bool {
