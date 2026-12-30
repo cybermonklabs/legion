@@ -1,8 +1,10 @@
 /** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
- *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection:
- *  their own envelopes the fields their readers take, their body copy the whole projection. A
- *  projection that does not fit goes as an omission marker. With the setting off, these
- *  deliveries carry no github_* fields.
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews, pushes, issues, issue comments,
+ *  review comments and sub-issue changes carry a projection. A pull request's, review's or push's
+ *  own envelopes carry the fields their readers take, its body copy the whole projection; each
+ *  envelope of the other four carries what ctx-memory reads of them. A projection that does not
+ *  fit, or a body that lacks a field ctx-memory reads, goes as an omission marker. With the setting
+ *  off, these deliveries carry no github_* fields.
  *
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
@@ -27,6 +29,130 @@ import { githubBodiesRun } from "./harness-github-events";
 import { expect, test } from "./test";
 
 const repositoryCacheSubject = "notifications.github.repository_cache";
+
+/** The events whose envelopes carry a body projection when the run asks for bodies. */
+const projectedEvents = [
+  "pull_request",
+  "pull_request_review",
+  "push",
+  "issues",
+  "issue_comment",
+  "pull_request_review_comment",
+  "sub_issues",
+];
+
+/** What ctx-memory v0.4.32-15 reads of an issue, a comment and a sub-issue change, as CTX listed it
+ *  (Envoy e414ad63, 30 Dec 2026), beside the identity Envoy's githubbody.Of reads (repository name
+ *  and owner's login). A name followed by [] stands for each item of an array; a path ending in {}
+ *  for a field read only for being there. */
+const identityFields = [
+  "action",
+  "repository.id",
+  "repository.full_name",
+  "repository.name",
+  "repository.owner.login",
+  "installation.id",
+];
+
+function issueFields(at: string): string[] {
+  return [
+    "number",
+    "title",
+    "body",
+    "html_url",
+    "state",
+    "updated_at",
+    "user.login",
+    "user.id",
+    "user.type",
+    "assignees[].login",
+    "pull_request{}",
+  ].map((field) => `${at}.${field}`);
+}
+
+const commentFields = [
+  "id",
+  "body",
+  "html_url",
+  "created_at",
+  "updated_at",
+  "user.login",
+  "user.id",
+  "user.type",
+].map((field) => `comment.${field}`);
+
+/** ctxReads is what ctx-memory reads of the delivery, which each of its envelopes carries, or
+ *  undefined for an event whose own envelopes carry a cut. Of a sub-issue change it reads the issue
+ *  of the delivery's repository: the sub-issue for parent_issue_* actions, else the parent. */
+function ctxReads(event: string, raw: Record<string, unknown>): string[] | undefined {
+  switch (event) {
+    case "issues":
+      return [...identityFields, ...issueFields("issue")];
+    case "issue_comment":
+      return [...identityFields, "issue.number", ...commentFields];
+    case "pull_request_review_comment":
+      return [...identityFields, "pull_request.number", ...commentFields];
+    case "sub_issues":
+      return [
+        ...identityFields,
+        ...issueFields(
+          String(raw.action).startsWith("parent_issue_") ? "sub_issue" : "parent_issue"
+        ),
+      ];
+  }
+  return undefined;
+}
+
+/** CTX's two rules for a body copy. ctx takes a body without pull_request.html_url, review.html_url
+ *  or a push's compare for a cut one and builds no record from it; from v0.4.32-17 it reads a pull
+ *  request from GitHub where its body lacks assignees (GitHub's [] for none) or an author's type.
+ *  The ids are those ctx reads beside them. */
+const ctxCopyFields: Record<string, string[]> = {
+  pull_request: [
+    "pull_request.html_url",
+    "pull_request.url",
+    "pull_request.assignees[].login",
+    "pull_request.user.id",
+    "pull_request.user.type",
+    "repository.id",
+    "installation.id",
+  ],
+  pull_request_review: [
+    "review.html_url",
+    "review.user.id",
+    "review.user.type",
+    "repository.id",
+    "installation.id",
+  ],
+  push: ["compare", "repository.id", "installation.id"],
+};
+
+/** kept is what a projection of raw that keeps paths holds: each field as raw sends it, an array's
+ *  items each with the fields kept of it, and {} for a field read for being there where raw sends
+ *  an object. */
+function kept(raw: unknown, paths: readonly string[]): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const below = new Map<string, string[]>();
+  for (const path of paths) {
+    const [name = "", ...rest] = path.split(".");
+    below.set(name, [...(below.get(name) ?? []), rest.join(".")]);
+  }
+  const object = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [name, rests] of below) {
+    const key = name.replace(/(\{\}|\[\])$/, "");
+    if (!(key in object)) continue;
+    const value = object[key];
+    if (name.endsWith("{}")) {
+      out[key] = typeof value === "object" && value !== null && !Array.isArray(value) ? {} : value;
+    } else if (name.endsWith("[]") && Array.isArray(value)) {
+      out[key] = value.map((item) => kept(item, rests));
+    } else {
+      out[key] = rests.includes("") ? value : kept(value, rests);
+    }
+  }
+  return out;
+}
 
 function ownRepository(label: string): string {
   return `ebc-${randomBytes(4).toString("hex")}/${label}`;
@@ -53,7 +179,7 @@ function githubFields(envelope: Record<string, unknown>): string[] {
 
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
-  if (githubBodiesRun && ["pull_request", "pull_request_review", "push"].includes(delivery.event)) {
+  if (githubBodiesRun && projectedEvents.includes(delivery.event)) {
     expect(typeof envelope.github_body, `${subject}'s github_body`).toBe("string");
     const projected = JSON.parse(envelope.github_body as string);
     const raw = JSON.parse(delivery.body.toString("utf8"));
@@ -62,6 +188,17 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
     expect(projected.repository).not.toHaveProperty("url");
+    const reads = ctxReads(delivery.event, raw);
+    if (reads !== undefined) {
+      expect(projected, `${subject}'s github_body, what ctx-memory reads`).toEqual(
+        kept(raw, reads)
+      );
+    } else if (subject.endsWith(".body")) {
+      const copied = ctxCopyFields[delivery.event] ?? [];
+      expect(kept(projected, copied), `${subject}'s github_body, what ctx-memory reads`).toEqual(
+        kept(raw, copied)
+      );
+    }
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {
@@ -130,6 +267,28 @@ function nonCIDeliveries(
     ],
     ["issue_comment", "issue_comment.created.emoji.mutated.json", "issue.1.comment", true],
     ["issues", "recorded/issues-opened.json", "issue.1", true],
+    [
+      "issues",
+      "recorded/issues-opened.json",
+      "issue.1",
+      true,
+      { issue: { assignees: [], body: null } },
+    ],
+    [
+      "pull_request",
+      "recorded/pull_request-opened.json",
+      "pr.2",
+      true,
+      { pull_request: { assignees: [] } },
+    ],
+    ["sub_issues", "sub_issues.sub_issue_added.mutated.json", "issue.1.sub_issue", true],
+    [
+      "sub_issues",
+      "sub_issues.sub_issue_added.mutated.json",
+      "issue.2.sub_issue",
+      true,
+      { action: "parent_issue_added" },
+    ],
     ["push", "recorded/push.json", "push.tag.simple-tag", true],
     ["push", "push.commits.mutated.json", "push.branch.main", true],
     ["push", "recorded/push.json", "push.tag.body", true, { ref: "refs/tags/body" }],
@@ -158,7 +317,7 @@ function nonCIDeliveries(
   }));
 }
 
-test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
+test("EB-C1 only pull requests, reviews, pushes, issues, comments and sub-issue changes store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
   const [owner = "", name = ""] = fullName.split("/");
@@ -169,9 +328,7 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
         const branch = pushedBranch(delivery);
-        const carries =
-          githubBodiesRun &&
-          ["pull_request", "pull_request_review", "push"].includes(delivery.event);
+        const carries = githubBodiesRun && projectedEvents.includes(delivery.event);
         expect(
           stored.map((copy) => copy.subject),
           `the subjects of the ${delivery.event} delivery`
@@ -272,7 +429,7 @@ test("EB-C2 a push past the hub's max payload keeps its cut body and stores its 
   }
 });
 
-test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key without a body", async () => {
+test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key, each with what ctx-memory reads when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("mention");
   const delivery = githubDelivery("issue_comment", "recorded/issue_comment-created.json", {
@@ -285,12 +442,61 @@ test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe ke
     const prefix = `notifications.github.${fullName.replace("/", ".")}`;
     expect(
       copies.map((copy) => copy.subject),
-      "the mention's three copies, most specific first"
-    ).toEqual([`${prefix}.issue.1.mention`, `${prefix}.mention`, `${prefix}.issue.1.comment`]);
+      "the mention's three copies, most specific first, then its body copy"
+    ).toEqual([
+      `${prefix}.issue.1.mention`,
+      `${prefix}.mention`,
+      `${prefix}.issue.1.comment`,
+      ...(githubBodiesRun ? [`${prefix}.body`] : []),
+    ]);
     expect(new Set(copies.map((copy) => copy.envelope.dedupe_key))).toEqual(
       new Set([`github.${delivery.delivery}`])
     );
     for (const copy of copies) expectBodyAsTheRunAsks(copy, delivery);
+  } finally {
+    await nc.close();
+  }
+});
+
+test("EB-C4 a comment without a field ctx-memory reads stores the marker on each envelope when enabled", async () => {
+  await waitForListener();
+  const fullName = ownRepository("incomplete");
+  const delivery = githubDelivery("issue_comment", "recorded/issue_comment-created.json", {
+    ...repositoryOverrides(fullName),
+    comment: { html_url: undefined },
+  });
+  expect(
+    JSON.parse(delivery.body.toString("utf8")).comment,
+    "the comment posted"
+  ).not.toHaveProperty("html_url");
+  const nc = await stackBusConnection();
+  try {
+    const stored = await postAndRead(nc, delivery);
+    const prefix = `notifications.github.${fullName.replace("/", ".")}`;
+    expect(stored.map((copy) => copy.subject)).toEqual([
+      `${prefix}.issue.1.comment`,
+      ...(githubBodiesRun ? [`${prefix}.body`] : []),
+    ]);
+    for (const { envelope, subject } of stored) {
+      if (!githubBodiesRun) {
+        expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);
+        continue;
+      }
+      expect(envelope.github_event, `${subject}'s github_event`).toBe("issue_comment");
+      expect(envelope.github_body, `${subject}'s github_body`).toBeUndefined();
+      expect(envelope.github_body_omitted, `${subject}'s marker`).toMatchObject({
+        body_bytes: delivery.body.length,
+        delivery: delivery.delivery,
+        event: "issue_comment",
+        repository: fullName,
+        object_id: "1000005",
+        number: "1",
+      });
+      expect(
+        (envelope.github_body_omitted as Record<string, unknown>).body_omitted,
+        `${subject}'s marker names the missing field`
+      ).toContain("comment.html_url");
+    }
   } finally {
     await nc.close();
   }

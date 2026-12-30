@@ -69,7 +69,8 @@ That check shows only that each body file is the one its signature was made over
 ## Fixtures for the listener's GitHub body projection tests
 
 The signed rows in `e2e/github-bodies.multiprocess.e2e.ts` check that the listener stores a body
-projection for pull requests, reviews and pushes, and stores no body for the other events.
+projection for pull requests, reviews, pushes, issues, issue comments, review comments and
+sub-issue changes, and stores no body for the other events.
 The rows use these sources:
 
 - octokit's examples at the same pin, `aa80c24a`, as `packages/envoy/scripts/fixtures/github/recorded/` holds them: each put through the scrub command its `SOURCES.md` names, which replaces logins with `scrubbed-login-<n>`. The rows read them there, so one copy serves the Go tests and these rows: `pull_request-opened`, `pull_request-synchronize`, `pull_request-closed`, `pull_request_review-submitted`, `pull_request_review_comment-created`, `issue_comment-created`, `issues-opened`, `push` and `merge_group-checks_requested`.
@@ -85,6 +86,7 @@ The rows use these sources:
 | `issue_comment.created.session-after-lt.mutated.json` | `jq --arg s "$S" '.comment.body = ("Handed to <" + $s + "> for review.")' $R/issue_comment-created.json` |
 | `issue_comment.created.session-past-cut.mutated.json` | `jq --arg s "$S" '.comment.body = (("x" * 2100) + " session " + $s)' $R/issue_comment-created.json`: the id lies past rune 2,048, where the payload's capped body ends |
 | `issue_comment.created.emoji.mutated.json` | `jq --arg s "$S" '.comment.body = ((([128578] \| implode) * 1000) + " session " + $s)' $R/issue_comment-created.json`: a thousand astral characters (U+1F642) before rune 2,048 |
+| `sub_issues.sub_issue_added.mutated.json` | `jq '{action: "sub_issue_added", sub_issue_id: 1000009, sub_issue: (.issue \| .number = 2 \| .id = 1000009 \| .title = "A sub-issue" \| .html_url \|= sub("/1$"; "/2")), sub_issue_repo: .repository, parent_issue_id: .issue.id, parent_issue: .issue, repository, sender}' $R/issues-opened.json`: octokit holds no `sub_issues` example at the pin, so the parent is the opened issue and the sub-issue a copy of it numbered 2, in the same repository. The `parent_issue_added` row writes that action over it |
 
 The large push of row EB-C2, past the hub's 1 MiB max payload, is not a file: `largePush` in `e2e/github-events.ts` makes it from `push.commits.mutated.json`, its commits repeated to 1.2 MiB, so the repository holds no megabyte of repeated JSON.
 
