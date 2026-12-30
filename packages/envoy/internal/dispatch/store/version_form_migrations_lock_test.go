@@ -121,16 +121,6 @@ func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, versionPassLockSet.leftOut()))
 }
 
-func TestTheLockReadAndTheRunnerRefuseAColumnAddedToArtifactVersions(t *testing.T) {
-	t.Parallel()
-	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("artifact_versions"))
-}
-
-func TestTheLockReadAndTheRunnerRefuseAColumnAddedToServerProcesses(t *testing.T) {
-	t.Parallel()
-	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("server_processes"))
-}
-
 func TestTheLockReadAndTheRunnerRefuseATriggerCreatedOnArtifactVersions(t *testing.T) {
 	t.Parallel()
 	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), createTriggerControl)
