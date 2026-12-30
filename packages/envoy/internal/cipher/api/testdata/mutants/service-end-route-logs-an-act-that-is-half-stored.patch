@@ -1,0 +1,14 @@
+# service-end-route-logs-an-act-that-is-half-stored: the log says that an operator's act was stored where one half of it is not.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -255,6 +255,7 @@
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {
++		slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator)
+ 		var meets *natsEndMeets
+ 		if atBroker == nil {
+ 			meets = new(meetsOf(met))
