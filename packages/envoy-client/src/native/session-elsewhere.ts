@@ -53,7 +53,12 @@ export function answeredHere(state: Elsewheres, naming: Naming): Elsewheres {
   return state.filter((one) => !isIt(one));
 }
 
-/** After a new connection each call goes at once, one time, and the pauses go on growing. */
+/**
+ * After a new connection a receipt and a refusal go at once, one time, and their pauses go on growing. The first read
+ * goes at once without a name, so the pause of the reads that name a mailbox runs on.
+ */
 export function reconnect(state: Elsewheres, now: number): Elsewheres {
-  return state.map((one) => ({ ...one, until: Math.min(one.until, now) }));
+  return state.map((one) =>
+    one.kind === "mail" ? one : { ...one, until: Math.min(one.until, now) }
+  );
 }

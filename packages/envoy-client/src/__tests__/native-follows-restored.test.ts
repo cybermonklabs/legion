@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
@@ -59,7 +60,9 @@ test("rule 7: a retired retry cannot queue a later list behind the restoration n
   const first = send(whole());
   const again = send(retryList(first.state));
   let state = takeAnswer(again.state, first.call, other, 0, () => 0);
-  expect(takeAnswer(state, again.call, changed(list(13, ["U", "V"])), 0, () => 0)).toBe(state);
+  expect(
+    besidesId(takeAnswer(state, again.call, changed(list(13, ["U", "V"])), 0, () => 0))
+  ).toEqual(besidesId(state));
   const [notice] = state.news;
   expect(nextList(state, 0)).toBeUndefined();
   state = saveNews(state, notice?.id ?? 0);

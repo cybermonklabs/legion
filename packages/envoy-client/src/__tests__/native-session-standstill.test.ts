@@ -8,11 +8,14 @@ import {
   currentReceipt,
   idle,
   known,
+  list,
   messages,
   page,
   Rig,
+  STORED,
   saveAll,
 } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
 const silentSince = (rig: Rig) =>
@@ -94,4 +97,91 @@ test("rule 12: after its own word to stop the host hears of no standstill", () =
   rig.event({ kind: "close", withinMs: 10 * MINUTE }).advance(5 * MINUTE);
   expect(silentSince(rig)).toEqual([]);
   expect(lines(rig)).toEqual([]);
+});
+
+test("rule 12: a read that the service has called wrong is no standstill once its mail has come live", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  for (const now of [5_000, 15_000, 35_000, 65_000, 90_000]) rig.advance(now);
+  answerTo(rig.advance(110_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+  ack(comes(rig, copy(1)).word("m1", "handled"));
+  rig.advance(10 * MINUTE);
+  expect(silentSince(rig)).toEqual([]);
+});
+
+test("rule 12: the silence of such a read begins with the next mail that it owes", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  answerTo(rig, rig.last("mail"), { refusal: { code: "bad_request" } });
+  ack(comes(rig, copy(1)).word("m1", "handled"));
+  beat(rig.advance(MINUTE), known(2n)).advance(3 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  rig.advance(3 * MINUTE);
+  expect(silentSince(rig)).toEqual([MINUTE]);
+});
+
+test.each([
+  ["with the regular heartbeat", [{ regular: true, newest: 2n }]],
+  [
+    "behind it",
+    [
+      { regular: true, newest: 1n },
+      { regular: false, newest: 2n },
+    ],
+  ],
+  [
+    "before it",
+    [
+      { regular: false, newest: 2n },
+      { regular: true, newest: 2n },
+    ],
+  ],
+] as const)(
+  "rule 11: a wait that the service names for such a read holds the next one, where new mail shows %s",
+  (_, beats) => {
+    const rig = beat(idle(), known(1n));
+    saveAll(rig);
+    const older = rig.last("mail");
+    answerTo(rig.advance(5_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+    ack(comes(rig, copy(1)).word("m1", "handled"));
+    answerTo(rig, older, { refusal: { code: "unavailable", retry_after_ms: MINUTE } });
+    const reads = rig.calls("mail").length;
+    rig.advance(20_000);
+    for (const { regular, newest } of beats) {
+      const fence = heartbeatFence(rig.state);
+      rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
+    }
+    expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
+    expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
+  }
+);
+
+const T = "notifications.dispatch.ACME.issue.ACME-1";
+const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
+  rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();
+const changesSilent = (rig: Rig) =>
+  rig.acts.flatMap((act) =>
+    act.kind === "tell" && act.notice.kind === "changes-silent" ? [act.notice.since] : []
+  );
+
+test("rules 7 and 12: an end counts its two minutes from its own word, once the follow before it is answered", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "c1", "follow");
+  wishes(rig.advance(119_000), "c2", "unfollow");
+  const topics = [T];
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics }, added: topics });
+  saveAll(rig);
+  rig.advance(119_000 + 2 * MINUTE - 1);
+  expect(changesSilent(rig)).toEqual([]);
+  rig.advance(119_000 + 2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([119_000]);
+});
+
+test("rules 7 and 12: while the follow before it has no answer, the topic's two minutes count from that", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "c1", "follow");
+  wishes(rig.advance(MINUTE), "c2", "unfollow").advance(2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([0]);
 });

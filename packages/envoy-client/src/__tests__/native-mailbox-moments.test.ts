@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMailGap } from "@legion/contracts/envoy-native";
-import { copy, gap, MailboxRun } from "../../test/native/mailbox-bench";
+import { copy, gap, MailboxRun, spot } from "../../test/native/mailbox-bench";
+import { isSafe } from "../native/mailbox";
 
 const both = [copy(1, "a"), copy(2, "b")];
 
@@ -171,8 +172,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
     test(`seventh run: one try reads to 5 and says more, the other ends at 3, and the next read goes after 5; the one with 5 comes first: ${isNewerFirst}`, () => {
       const run = new MailboxRun();
       run.reads([], 0);
-      run.beats(5);
-      const [older, newer] = [run.asks(), run.asks()];
+      const [older, newer] = [run.asks({ gaps: true }), run.asks({ gaps: true })];
       const long = isNewerFirst ? newer : older;
       const short = isNewerFirst ? older : newer;
       const five = [1, 2, 3, 4, 5].map((seq) => copy(seq));
@@ -268,8 +268,7 @@ describe("rule 11: a wait that a page names is never shortened", () => {
     test(`the page of the other try comes after it ${ms === undefined ? "without a wait" : "with a shorter one"}`, () => {
       const run = new MailboxRun();
       run.reads([], 1);
-      run.beats(2);
-      const [first, second] = [run.asks(), run.asks()];
+      const [first, second] = [run.asks({ gaps: true }), run.asks({ gaps: true })];
       run.isAnswered(second, [], 1, { retry_after_ms: 20_000 });
       run.isAnswered(first, [], 1, ms === undefined ? {} : { retry_after_ms: ms });
       run.now = 19_999;
@@ -323,6 +322,19 @@ describe("rule 11: a wait that a page names is never shortened", () => {
     run.recovers();
     run.isAnswered(early, [], 0, { retry_after_ms: 20_000 });
     run.names("m1");
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("rule 11: it stands where a live copy makes that mailbox the present one", () => {
+    const run = new MailboxRun();
+    run.names("m1");
+    const early = run.asks();
+    run.recovers();
+    run.isAnswered(early, [], 0, { mailbox_id: "m2", retry_after_ms: 20_000 });
+    expect(run.hears(copy(1, "a"), "m2")).toBe("mailbox");
     run.now = 19_999;
     expect(run.isReadDue()).toBe(false);
     run.now = 20_000;
@@ -415,6 +427,38 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.reads([], 1);
     expect(run.sends()?.place).toBe(1n);
     expect(run.isReadDue()).toBe(false);
+  });
+
+  test("one that was given up before the host got it holds the place no more once a page has gone over it", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [copy(3, "a")], 3);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    run.putsOff("a");
+    run.reads([], 3);
+    expect(run.isReadDue()).toBe(false);
+    expect(run.sends()?.place).toBe(3n);
+  });
+
+  test("the page of a read that was given up lowers no place that a receipt has confirmed", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 3);
+    const receipt = run.sends();
+    run.givesUp(first);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    run.isConfirmed(receipt);
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("the check of a receipt refuses a place above it", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 1);
+    expect(isSafe(run.state, [], new Map(), spot(1))).toBe(true);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    expect(isSafe(run.state, [], new Map(), spot(1))).toBe(false);
   });
 
   test("a page whose read went out before the word does not answer it", () => {
@@ -588,15 +632,36 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(rest).toMatchObject({ after: new Map() });
   });
 
+  test("a page that went over its number without it brings a read from the place for its sake", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.asks()).toMatchObject({ why: "dropped", after: new Map() });
+  });
+
   test("a page that ends below it does not go over it", () => {
     const run = new MailboxRun();
     run.reads([], 0);
     expect(run.hears(copy(2, "b"))).toBe("read");
     run.reads([copy(1, "a")], 1);
-    expect(run.hears({ ...copy(3, "c"), before: 1n })).toBe("give");
-    for (const id of ["a", "c"]) run.handles(id);
+    run.handles("a");
     expect(run.sends()?.place).toBe(1n);
-    expect(run.asks().after).toEqual(new Map());
+    expect(run.asks()).toMatchObject({ after: new Map([["s", 1n]]), reach: 2n });
+  });
+
+  test("a page of the mailbox that stands again does not go over it either, where it ends below it", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.names("m2");
+    run.reads([], 0, { mailbox_id: "m2" });
+    expect(run.hears(copy(2, "b"))).toBe("read");
+    run.reads([copy(1, "a")], 1);
+    expect(run.hears({ ...copy(3, "c"), before: 1n })).toBe("give");
+    run.handles("a");
+    run.handles("c");
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.asks()).toMatchObject({ why: "dropped", after: new Map() });
   });
 
   test("a page that shows it under a higher number answers it, though it came while the read was out", () => {
