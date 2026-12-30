@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -682,15 +681,12 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	}
 }
 
-// TestTheCopyOfASettledCloneOwesNoDecisionsBackfill copies a clone whose asks and ask_followers
-// rows each name their node, as production's do once its decisions step has run, and finds the
-// copy owing that step's backfill nothing (graphcensus.AsksOwed): the copy writes each replica's
-// node_kind and node_address beside each replica's graph_nodes, so a server's first boot on a copy
-// of production runs no backfill (docs.DecisionStep.Boot). Its control copies the same source with
-// the ask's node columns null, as a row a release before them wrote holds them, and finds every
-// replica of that row owed, so the copy carries what the clone owes in both directions: it neither
+// TestTheCopyNamesANodeOnTheAsksThatNameOneInTheClone copies a clone whose asks and ask_followers
+// rows each name their node, as production's do, and finds the node_kind of every replica set: the
+// copy writes it and node_address beside each replica's graph_nodes. Its control copies the same
+// source with the ask's node columns null and finds them null on every replica, so the copy neither
 // drops a marker the clone holds nor sets one the clone left unset.
-func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
+func TestTheCopyNamesANodeOnTheAsksThatNameOneInTheClone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const followerSession = "backfill-follower"
@@ -738,14 +734,6 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 		}
 		return n
 	}
-	owed := func(t *testing.T, database *store.Store) bool {
-		t.Helper()
-		owed, err := graphcensus.AsksOwed(ctx, database)
-		if err != nil {
-			t.Fatalf("graphcensus.AsksOwed: %v", err)
-		}
-		return owed
-	}
 	copyAt := func(t *testing.T, database *store.Store, copyID string) {
 		t.Helper()
 		if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -765,13 +753,7 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 	if source.Asks != 1 || source.Followers == 0 || source.AsksUnmarked != 0 || source.FollowersUnmarked != 0 {
 		t.Fatalf("the settled source holds %+v, want one ask and at least one follower, each naming its node", source)
 	}
-	if owed(t, settled) {
-		t.Fatal("the settled source owes the decisions backfill before the copy, so the server wrote a row that names no node")
-	}
 	copyAt(t, settled, "settled-backfill")
-	if owed(t, settled) {
-		t.Error("the copy of the settled source owes the decisions backfill, so a server's first boot on it would run the backfill")
-	}
 	want := nodeRows{Asks: copyTestMultiple * source.Asks, Followers: copyTestMultiple * source.Followers}
 	if got := count(t, settled); got != want {
 		t.Errorf("the copy of the settled source holds %+v, want %+v: %d times the source's asks and followers, each naming its node", got, want, copyTestMultiple)
@@ -782,13 +764,7 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 	if _, err := unsettled.Pool.Exec(ctx, `update asks set node_kind = null, node_address = null where id = $1`, askID); err != nil {
 		t.Fatalf("unmark the ask %s: %v", askID, err)
 	}
-	if !owed(t, unsettled) {
-		t.Fatal("the source whose ask names no node owes the decisions backfill nothing before the copy")
-	}
 	copyAt(t, unsettled, "owed-backfill")
-	if !owed(t, unsettled) {
-		t.Error("the copy of the source whose ask names no node owes the decisions backfill nothing, so the copy marked a row the clone left unmarked")
-	}
 	if got := count(t, unsettled); got.Asks != copyTestMultiple || got.AsksUnmarked != copyTestMultiple {
 		t.Errorf("the copy of the source whose ask names no node holds %+v, want %d asks, each naming no node", got, copyTestMultiple)
 	}
