@@ -124,8 +124,9 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 
 // TestARefusedRegistrationLeavesANewerOnesAccess: a registration that lost PRIV and is refused begins
 // to narrow the session's access when one whose token names PRIV is stored. The refused one leaves
-// that access whole. It fails where a registration narrows a second time once it is refused, since
-// that second time reads the newer entry.
+// that access whole, and the session's topics with it. It fails where a registration narrows a second
+// time once it is refused, since that second time reads the newer entry, and where the refused one
+// removes the topics its own token may not follow.
 func TestARefusedRegistrationLeavesANewerOnesAccess(t *testing.T) {
 	t.Parallel()
 	both := []string{"INFRA", "PRIV"}
@@ -160,9 +161,29 @@ func TestARefusedRegistrationLeavesANewerOnesAccess(t *testing.T) {
 		return err == nil
 	})
 
+	follows := func() (topics, filter []string) {
+		t.Helper()
+		interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+		if err != nil {
+			t.Fatalf("read the session's interests: %v", err)
+		}
+		info, err := c.rig.deps.consumers.consumers.Info(testwait.Context(t), accessSession)
+		if err != nil {
+			t.Fatalf("read the session's consumer: %v", err)
+		}
+		return interest.Topics, info.Config.FilterSubjects
+	}
+	topics, filter := follows()
+	if priv := contracts.DispatchRecordTopicPrefix + "PRIV.>"; !slices.Contains(topics, priv) || !slices.Contains(filter, priv) {
+		t.Fatalf("precondition: the session follows %v by the filter %v, want %s in both", topics, filter, priv)
+	}
+
 	c.registerElsewhere(t, sessions, http.StatusForbidden, c.token("INFRA"), append(c.topics("INFRA"), contracts.DispatchRecordTopicPrefix+"PRIV.PRIV-9.plan.recorded")...)
 	if entry := leaderEntry(t, private, accessSession); stored != 1 || entry.AdmissionToken != "newer" || !slices.Equal(entry.Projects, both) {
 		t.Fatalf("after %d newer registration and the refusal the entry names %v under admission %q, want %v under the newer one's", stored, entry.Projects, entry.AdmissionToken, both)
+	}
+	if afterTopics, afterFilter := follows(); !slices.Equal(afterTopics, topics) || !slices.Equal(afterFilter, filter) {
+		t.Fatalf("after the refusal the session follows %v by the filter %v, want %v and %v as before", afterTopics, afterFilter, topics, filter)
 	}
 }
 

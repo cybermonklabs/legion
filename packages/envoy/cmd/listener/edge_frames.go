@@ -302,39 +302,83 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 
 type edgeAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]*edgeAdmission
 }
 
+// edgeAdmission is one admission of a session: its pointer tells it from every other. An admission
+// is recorded before the session's entry is stored, and unstored says the entry may still be
+// missing.
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
+	unstored bool
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
+}
+
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
+	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
+	a.put(sessionID, admission)
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		admission.unstored = false
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, admission *edgeAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+		a.admitted = map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = admission
 }
 
-func (a *edgeAdmissions) narrow(sessionID string, named []string) {
+func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.admitted[sessionID]
+}
+
+// stands says whether held, read before a registration was judged, is still the session's
+// admission: another one is newer, and one whose entry is not stored yet belongs to a registration
+// or a role claim that is under way.
+func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.standsLocked(sessionID, held)
+}
+
+func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) bool {
+	admission, admitted := a.admitted[sessionID]
+	return !admitted || admission == held && !admission.unstored
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.standsLocked(sessionID, held) {
+		return false
+	}
 	if admission, admitted := a.admitted[sessionID]; admitted {
 		admission.projects = session.KeptProjects(admission.projects, named)
-		a.admitted[sessionID] = admission
 	}
+	return true
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	if !admitted {
+		return nil, false
+	}
+	return admission.projects, true
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

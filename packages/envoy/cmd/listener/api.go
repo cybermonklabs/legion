@@ -2133,7 +2133,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// none of, so the claim records the admission of its own token first, as a registration
 		// does (subscribeHandler): the relay the refresh starts here has it, and the session's
 		// messages keep reaching it before its next registration.
-		d.consumers.admitHeld(r, body.SessionID)
+		defer d.consumers.admitHeld(r, body.SessionID)()
 		_, before := d.sessions.Lookup(body.SessionID)
 		// The registration is rewritten as self-subscribed through this listener from one read of
 		// the stream leader's record, written at that read's revision
@@ -3327,7 +3327,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			return nil
 		}
-		judged := sync.OnceValue(func() error { return d.known.JudgeRegistration(ctx, body.SessionID, principal, continues) })
+		var held recordedAccess
+		superseded := false
+		judged := sync.OnceValue(func() error {
+			held = readRecorded(ctx, d, body.SessionID)
+			unnamedSince, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues)
+			superseded = !unnamedSince.IsZero() && d.storedUnderWay(held.entry, unnamedSince)
+			return err
+		})
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
@@ -3338,7 +3345,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			w.Header().Set("Retry-After", "1")
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 		}
-		narrowOnce := sync.OnceValues(func() ([]string, error) { return narrowRecorded(ctx, d, body.SessionID, projects) })
+		narrowOnce := sync.OnceValues(func() (kept []string, err error) {
+			if !superseded {
+				kept, superseded, err = narrowRecorded(ctx, d, body.SessionID, held, projects)
+			}
+			return kept, err
+		})
 		narrow := func() (kept []string, ok bool) {
 			kept, err := narrowOnce()
 			if err != nil {
@@ -3364,6 +3376,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		rolesRenewed := false
 		answerOutage := func(err error) {
+			if superseded {
+				hold.answerRepositoryOutage(w, r, refusals, err)
+				return
+			}
 			var renewHeldRoles func(renewedAt int64)
 			if !rolesRenewed {
 				copied, stored := d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
@@ -3384,7 +3400,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					renewRoles(ctx, body, others, rowNaming(beside), renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
 				}
 			}
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, renewHeldRoles, err)
+			hold.renewThroughOutage(ctx, d.sessions, machineID, renewHeldRoles)
+			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
@@ -3410,7 +3427,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if kept != nil {
 					attrs = append(attrs, slog.Any("narrowed_projects", kept))
 				}
-				if hold.private != nil {
+				if superseded {
+					attrs = append(attrs, slog.Bool("superseded", true))
+				} else if hold.private != nil {
 					if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
 						refusal(w, r, refusals)
 						return
@@ -3451,6 +3470,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refuseUnproven(err)
 			return
 		}
+		// Admitted, this registration is the session's newest.
+		superseded = false
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
@@ -3464,7 +3485,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 			return
 		}
-		d.consumers.admitHeld(r, body.SessionID)
+		defer d.consumers.admitHeld(r, body.SessionID)()
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		notice := d.consumers.registrationGap(body.SessionID)
 		defer notice.refused(logger)

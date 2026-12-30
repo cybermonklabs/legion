@@ -337,9 +337,7 @@ func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, privOwner, broad), http.StatusOK, "the authorized record interest")
 	first := rig.noneThroughMarker(t, owner, privOwner)
 	awaitAcked(t, rig.consumers, privOwner, first.seq)
-	if _, narrowed, err := rig.deps.sessions.NarrowCredentialWithin(t.Context(), privOwner, []string{"INFRA"}); err != nil || !narrowed {
-		t.Fatalf("remove the recorded private-project scope: narrowed %t, error %v", narrowed, err)
-	}
+	narrowStoredProjects(t, rig.deps.sessions, privOwner, "INFRA")
 	testwait.Eventually(t, "the session scope to become unknown", func() bool {
 		entry, err := rig.deps.sessions.Get(privOwner)
 		return err == nil && !entryScope(entry).known

@@ -71,6 +71,9 @@ func TestPrivateRecordExpansionEstablishesItsKeeperBeforeTheStream(t *testing.T)
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	if generation := readStream(t, js, Stream).Config.Metadata[streamGenerationKey]; generation != newer.Metadata[streamGenerationKey] {
+		t.Fatalf("an older owner stamped generation %q over the newer %q", generation, newer.Metadata[streamGenerationKey])
+	}
 	if got := readStream(t, js, Stream).Config.Subjects; !slices.Contains(got, privateRecordFilter) || slices.ContainsFunc(got, func(s string) bool {
 		return s == "private.>" || strings.HasPrefix(s, "private.*.notifications.dispatch.issue.")
 	}) {

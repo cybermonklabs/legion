@@ -217,19 +217,29 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	return judged.admission, nil
 }
 
-// JudgeRegistration answers nil where AdmitRegistration would admit a registration of sessionID by
-// principal, by the same read of the leader's record and the same question to beforeClear, and
+// JudgeRegistration answers no error where AdmitRegistration would admit a registration of sessionID
+// by principal, by the same read of the leader's record and the same question to beforeClear, and
 // beforeClear's error where it refuses. It writes nothing: a registration that is refused for
 // another reason is judged by it before anything of the session changes.
-func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) error {
-	_, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
-	return err
+//
+// Where the record names no principal, it answers the time the server stored that record at. A
+// registration of another principal clears it before it writes the session's entry and names its own
+// after, and the cleared record keeps the key of the one before. So this judgement still passes a
+// registration with that key, while an entry stored after that time is of a newer registration or
+// role claim.
+func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (unnamedSince time.Time, err error) {
+	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
+	if err != nil || judged.named {
+		return time.Time{}, err
+	}
+	return judged.admission.head.Created, nil
 }
 
 type judgedRegistration struct {
 	watcher   *kvwatch.Watcher
 	kv        bus.KeyValue
 	admission Admission
+	named     bool
 	clears    bool
 }
 
@@ -257,7 +267,8 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			revision: stored.Revision, streamCreated: streamCreated, head: stored,
 			keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 		}
-		judged.clears = held.PrincipalRecorded && held.Principal != principal
+		judged.named = held.PrincipalRecorded
+		judged.clears = judged.named && held.Principal != principal
 		if judged.clears {
 			break
 		}

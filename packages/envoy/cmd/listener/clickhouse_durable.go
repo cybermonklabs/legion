@@ -26,7 +26,7 @@ func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edg
 		return true, true
 	}
 	if err := client.MigrateClickHousePrivateRecordFilter(ctx); err != nil {
-		logger.Warn("ClickHouse's private record migration failed; the next start tries again", "error", err)
+		logger.Warn("ClickHouse's private record migration failed; the next start adds the filter if it is still missing", "error", err)
 		return true, true
 	}
 	return true, false

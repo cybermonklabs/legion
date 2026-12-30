@@ -86,13 +86,22 @@ func (c *accessCase) requireNone(t *testing.T) relayedFrame {
 
 func (c *accessCase) forgetScope(t *testing.T) {
 	t.Helper()
-	if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, nil); err != nil || !narrowed {
-		t.Fatalf("take the recorded projects away: narrowed %t, %v", narrowed, err)
-	}
+	narrowStoredProjects(t, c.rig.deps.sessions, accessSession)
 	testwait.Eventually(t, "the session's access to be one nothing recorded", func() bool {
 		entry, err := c.rig.deps.sessions.Get(accessSession)
 		return err == nil && !entryScope(entry).known
 	})
+}
+
+func narrowStoredProjects(t *testing.T, sessions *session.SessionRegistry, sessionID string, projects ...string) {
+	t.Helper()
+	held, err := sessions.ReadCredential(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read %s's credential: %v", sessionID, err)
+	}
+	if _, narrowed, err := sessions.NarrowCredentialWithin(testwait.Context(t), sessionID, held, projects); err != nil || !narrowed {
+		t.Fatalf("narrow %s's stored projects to %v: %t, %v", sessionID, projects, narrowed, err)
+	}
 }
 
 func privateRecordMessage(t *testing.T, project string) bus.SessionMessage {
@@ -268,9 +277,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	refusedElsewhere := func(t *testing.T, c *accessCase, projects ...string) (waiting []contracts.Envelope) {
-		if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
-			t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
-		}
+		narrowStoredProjects(t, c.rig.deps.sessions, accessSession, own...)
 		for _, project := range projects {
 			waiting = append(waiting, c.record(t, project, true))
 		}
