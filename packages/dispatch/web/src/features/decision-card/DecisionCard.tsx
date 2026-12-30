@@ -627,23 +627,27 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className="flex flex-wrap gap-2 any-pointer-coarse:gap-y-4">
-        <CardButton
-          look="primary"
-          marks={marks}
-          onClick={armHeldClick}
-          palette={palette}
-          pending={change.pending}
-          refused={
-            !change.pending && body.trim() === "" ? DECISION_ACT_WORDS.change_blank : undefined
-          }
-          type="submit"
-        >
-          {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
-        </CardButton>
-        <CardButton look="secondary" marks={marks} onClick={onDone} palette={palette}>
-          {DECISION_ACT_WORDS.cancel}
-        </CardButton>
+      <div className="flex flex-wrap gap-2 xl:any-pointer-coarse:gap-y-6">
+        <div className="flex max-xl:any-pointer-coarse:min-h-11">
+          <CardButton
+            look="primary"
+            marks={marks}
+            onClick={armHeldClick}
+            palette={palette}
+            pending={change.pending}
+            refused={
+              !change.pending && body.trim() === "" ? DECISION_ACT_WORDS.change_blank : undefined
+            }
+            type="submit"
+          >
+            {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
+          </CardButton>
+        </div>
+        <div className="flex max-xl:any-pointer-coarse:min-h-11">
+          <CardButton look="secondary" marks={marks} onClick={onDone} palette={palette}>
+            {DECISION_ACT_WORDS.cancel}
+          </CardButton>
+        </div>
       </div>
     </form>
   );

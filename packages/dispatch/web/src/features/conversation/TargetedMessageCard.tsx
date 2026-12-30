@@ -198,18 +198,20 @@ function DeliveryModeRetry({
       : { id: reasonId, words: `${agentText.part(targetName)} ${refusal}` };
   return (
     <div>
-      <Button
-        aria-description={description}
-        onClick={(event) => {
-          armHeldClick(event);
-          onRetry();
-        }}
-        pending={retrying}
-        refused={reason}
-        wrap
-      >
-        {children}
-      </Button>
+      <div className="flex items-center max-xl:any-pointer-coarse:min-h-11">
+        <Button
+          aria-description={description}
+          onClick={(event) => {
+            armHeldClick(event);
+            onRetry();
+          }}
+          pending={retrying}
+          refused={reason}
+          wrap
+        >
+          {children}
+        </Button>
+      </div>
       {refusal === undefined ? null : (
         <p
           className={`mt-1 text-xs xl:any-pointer-coarse:mt-2 ${textMutedOnSurface}`}
