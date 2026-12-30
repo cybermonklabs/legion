@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -181,6 +182,7 @@ type hubGeneration struct {
 	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
 	barrier                                         chan chan struct{}
 	feeds                                           chan hubEventFeed
+	freshnessRetry                                  atomic.Bool
 
 	views map[string]*deliveryView
 	conns map[deliveryLiveConn]map[string]*deliverySub

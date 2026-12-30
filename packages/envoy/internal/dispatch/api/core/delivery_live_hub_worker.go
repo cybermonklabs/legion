@@ -214,7 +214,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
 				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
-				lastError: freshnessError(read.settings.LastError), unfetchable: read.unfetchable,
+				lastError: read.settings.LastError, unfetchable: read.unfetchable,
 			}
 			g.sent, g.known = g.verdictLocked(now), true
 			if g.heard != heard {
