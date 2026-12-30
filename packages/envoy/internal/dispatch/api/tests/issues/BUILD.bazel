@@ -333,6 +333,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",

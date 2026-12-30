@@ -103,6 +103,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if event.Key != "GATED" || !slices.Equal(event.GatedSteps, gated) {
 		t.Fatalf("the project event carries %#v, want GATED gating %v", event, gated)
 	}
+	apitest.RequireProjectUpdateRecorded(t, database, "GATED")
 
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	approved := apitest.SessionRequest(t, handler, http.MethodPost,

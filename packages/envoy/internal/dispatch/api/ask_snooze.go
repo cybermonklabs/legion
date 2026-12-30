@@ -161,8 +161,7 @@ func (s *server) commitAskSnooze(ctx context.Context, tx pgx.Tx, event *model.Ev
 }
 
 func askSnoozeEvent(actor model.Actor, project string) model.Event {
-	return core.ProjectOwner(project).Event("user_state.updated", actor, map[string]any{
-		"login":   model.CanonicalLogin(actor.ID),
-		"changed": []string{"snoozed"},
+	return model.UserStateUpdated.New(model.Event{ProjectKey: &project}, actor, model.UserStateEventPayload{
+		Login: model.CanonicalLogin(actor.ID), Changed: []string{"snoozed"},
 	})
 }
