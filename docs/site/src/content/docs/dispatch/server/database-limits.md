@@ -154,7 +154,7 @@ A statement that takes a lock and does more work than that keeps the bound in fo
 A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
-The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
+The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
