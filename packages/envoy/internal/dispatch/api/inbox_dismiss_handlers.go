@@ -236,7 +236,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
 }
 
-func (s *server) refuseNewInboxMute() *core.ApiError {
+func (s *server) refuseNewInboxMute() *apicode.Refused {
 	if s.Deps.InboxMuteEnabled {
 		return nil
 	}

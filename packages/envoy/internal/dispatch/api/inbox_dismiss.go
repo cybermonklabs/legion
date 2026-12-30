@@ -340,7 +340,7 @@ func readInboxDismissThreads(
 		return readInboxReadThreads(ctx, tx, actor, login, plan.replyThreads, plan.agentThreads, plan.through, scope)
 	}
 	read := newInboxReadThreads()
-	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return core.HidesID(ctx, id) }); len(threads) > 0 {
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return access.HidesID(ctx, id) }); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
 			login, threads, scope.replyCredential); err != nil {
 			return read, err

@@ -358,7 +358,7 @@ type preparedKeyedRequest struct {
 	requestURL   *url.URL
 	login, key   string
 	runRefused   bool
-	newRefused   *core.ApiError
+	newRefused   *apicode.Refused
 	inFlight     bool
 	bodiless     bool
 	body         *core.KeyedBody

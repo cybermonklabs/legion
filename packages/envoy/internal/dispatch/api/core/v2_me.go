@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -83,14 +85,15 @@ const (
 		order by r.artifact_id`
 	messageMarksQuery = `select message_id::text, dismissed_at, muted from user_agent_thread_dismissed
 		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
 )
+
+var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+	where s.login = $1 and ($2::text is null or s.ask_id::text = $2) order by s.ask_id`
 
 var VisibleThreadTarget = `
 	with reader as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 	select $1::uuid as id, reader.arg from reader
-	where exists (select 1 from asks a where a.id = $1 and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "reader.arg") + `)
+	where exists (select 1 from ` + askrows.Seen("reader.arg", askrows.ID) + ` a where a.id = $1)
 	   or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
 	        and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "reader.arg") + `)
 	   or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
@@ -181,25 +184,25 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		if err := row.Scan(&mark.ID, &version, &at); err != nil {
 			return MarkV2{}, err
 		}
-		mark.ReadVersion, mark.ReadAt = &version, new(TimestampValue(at))
+		mark.ReadVersion, mark.ReadAt = &version, new(apiform.Timestamp(at))
 	case "thread":
 		var readThrough, dismissedAt *time.Time
 		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &mark.Version, &mark.Muted); err != nil {
 			return MarkV2{}, err
 		}
-		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = TimestampPtr(readThrough), new(dismissedAt != nil), TimestampPtr(dismissedAt)
+		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = apiform.TimestampPtr(readThrough), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt, &mark.Muted); err != nil {
 			return MarkV2{}, err
 		}
-		mark.Dismissed, mark.DismissedAt = new(true), new(TimestampValue(dismissedAt))
+		mark.Dismissed, mark.DismissedAt = new(true), new(apiform.Timestamp(dismissedAt))
 	case "ask":
 		var snoozedUntil time.Time
 		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {
 			return MarkV2{}, err
 		}
-		mark.SnoozedUntil = new(TimestampValue(snoozedUntil))
+		mark.SnoozedUntil = new(apiform.Timestamp(snoozedUntil))
 	}
 	return mark, nil
 }

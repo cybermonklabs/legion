@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -48,7 +49,7 @@ func (s *server) getInboxMuteStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := core.PostgresUUID(r.PathValue("id"))
+	id, ok := access.CanonicalID(r.PathValue("id"))
 	if !ok {
 		core.WriteError(w, r, apicode.ThreadNotFound, "no Inbox thread mark has that id")
 		return

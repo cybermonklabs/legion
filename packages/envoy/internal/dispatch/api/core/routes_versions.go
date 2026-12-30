@@ -141,11 +141,11 @@ var (
 	FileRoundTripBodyLimit     = BodyLimitOf(FileRoundTripLimit, ErrFileRoundTripTooLarge)
 )
 
-func BodyLimitOf(bytes int64, tooLarge *ApiError) BodyLimit {
+func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) BodyLimit {
 	return BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
 }
 
-func BodyLimitRefusal(limit BodyLimit) *ApiError {
+func BodyLimitRefusal(limit BodyLimit) *apicode.Refused {
 	switch {
 	case limit.Code.IsZero():
 		return nil
@@ -258,7 +258,7 @@ type RouteRow struct {
 	NoWriteRecipients      bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
-	RefuseNewKeyedWrite    func() *ApiError
+	RefuseNewKeyedWrite    func() *apicode.Refused
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool

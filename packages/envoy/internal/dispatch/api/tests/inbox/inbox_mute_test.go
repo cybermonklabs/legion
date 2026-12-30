@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -295,7 +296,7 @@ func TestMoveToInboxEndsMuteThroughEitherMarksAPI(t *testing.T) {
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/"+target.path, nil, "alice")
 		mark := apitest.DecodeBody[core.MarkV2](t, response)
-		if response.Code != http.StatusOK || !mark.Muted || mark.DismissedAt == nil || target.at == nil || *mark.DismissedAt != core.TimestampValue(*target.at) {
+		if response.Code != http.StatusOK || !mark.Muted || mark.DismissedAt == nil || target.at == nil || *mark.DismissedAt != apiform.Timestamp(*target.at) {
 			t.Fatalf("mark %s: %d %s, want mute at original dismissal %v", target.path, response.Code, response.Body.String(), target.at)
 		}
 	}
