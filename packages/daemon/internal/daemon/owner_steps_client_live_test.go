@@ -309,6 +309,19 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	}
 	r.boot()
 	r.registerArchitects()
+	// The daemon launches each issue's planner task after it boots. The rig meets each planner
+	// before any plan registers: a registered plan takes the planner's launch back, and the rig
+	// cannot register a claim it first meets after that, since its launch is gone.
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "each issue's planner task to launch", func() bool {
+		r.attach()
+		planners := 0
+		for _, c := range r.claims {
+			if c.role == claim.RolePlanner {
+				planners++
+			}
+		}
+		return planners == len(r.issues)
+	})
 	return l
 }
 
