@@ -138,6 +138,7 @@ type brokerStop struct {
 	Draining        func(bool)
 	Shutdown        func(ctx context.Context) error
 	WaitDetached    func(ctx context.Context) error
+	WaitKept        func(ctx context.Context) error
 	ShutdownAirlock func(ctx context.Context) error
 	ShutdownEdge    func(ctx context.Context) error
 	ShutdownMetrics func(ctx context.Context) error

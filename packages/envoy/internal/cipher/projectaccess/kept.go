@@ -188,6 +188,8 @@ func (c *Client) writePerson(ctx context.Context, person string, answer cachedPe
 	return err
 }
 
+func (c *Client) AwaitKept(ctx context.Context) error { return nil }
+
 func deadline(answer cachedPerson) *time.Time {
 	if answer.held == nil || *answer.held || answer.until.IsZero() {
 		return nil
