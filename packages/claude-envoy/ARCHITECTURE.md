@@ -95,7 +95,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If it cannot save that note, it exits with 1, and Codex drops the output.
   A card that has no row stays with a hook that still runs, however long that takes; later mail passes it.
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
-  After a finished hook it goes back once that Codex process has ended, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
+  After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.

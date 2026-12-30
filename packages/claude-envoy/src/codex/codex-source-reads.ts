@@ -4,6 +4,7 @@ export const SOURCE_MAX_MS = 60_000
 
 export interface CodexSourceReads {
   read<Value>(name: string, read: () => Promise<Value>): Promise<Value | undefined>
+  readSync<Value>(name: string, read: () => Value): Value | undefined
   tellDamaged(rollout: string): void
 }
 
@@ -19,24 +20,39 @@ export function codexSourceReads(
     told.add(name)
     warn(text)
   }
+  const answered = (name: string): void => {
+    since.delete(name)
+    wasRead.add(name)
+  }
+  const refused = (name: string, error: unknown): undefined => {
+    const now = performance.now()
+    const isNew = !since.has(name) && !wasRead.has(name)
+    const first = isNew ? Math.min(now, ...since.values()) : (since.get(name) ?? now)
+    since.set(name, first)
+    if (now - first < maxMs) throw error
+    tellOnce(
+      name,
+      `this Codex fork goes on without ${name}, which could not be read for ${maxMs / 1_000} seconds, so a message in it can show a second time — ${messageFor(error)}`,
+    )
+    return undefined
+  }
   return {
     async read(name, read) {
       try {
         const value = await read()
-        since.delete(name)
-        wasRead.add(name)
+        answered(name)
         return value
       } catch (error) {
-        const now = performance.now()
-        const isNew = !since.has(name) && !wasRead.has(name)
-        const first = isNew ? Math.min(now, ...since.values()) : (since.get(name) ?? now)
-        since.set(name, first)
-        if (now - first < maxMs) throw error
-        tellOnce(
-          name,
-          `this Codex fork goes on without ${name}, which could not be read for ${maxMs / 1_000} seconds, so a message in it can show a second time — ${messageFor(error)}`,
-        )
-        return undefined
+        return refused(name, error)
+      }
+    },
+    readSync(name, read) {
+      try {
+        const value = read()
+        answered(name)
+        return value
+      } catch (error) {
+        return refused(name, error)
       }
     },
     tellDamaged: (rollout) =>

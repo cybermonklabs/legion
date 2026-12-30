@@ -151,7 +151,8 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
     if (!(await hasProcessEnded(hook))) return { state: "runs" }
     const finishedAt = await hookFinishedAt(inbox, id)
     if (finishedAt === undefined) return { state: "ended without its note" }
-    const isCodexOver = await hasProcessEnded(codex)
+    const isCodexOver =
+      (await hasProcessEnded(codex)) || (await codexThreadGone(stateDirectory, thread, codex))
     const canAsk = !isCodexOver && turnId !== null && sessionId !== undefined
     const calls = canAsk
       ? (await ask(sessionId, () => places.records(sessionId).endedTurnCalls(thread, turnId))).value

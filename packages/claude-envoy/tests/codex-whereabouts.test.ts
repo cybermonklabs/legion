@@ -826,6 +826,19 @@ test("a Retry of a message that the session before handled is nowhere", async ()
   expect(await each.whereIs({ ...each.identity, person: { ...first, attempt: 2 } })).toBe("nowhere")
 })
 
+async function codexLeaves({ home, rollout, thread }: World): Promise<void> {
+  await writeCodexSessionRecord(codexSessionRecordFile(home, process.pid), {
+    session_id: thread,
+    transcript_path: rollout.path,
+    codex_home: home,
+    cwd: home,
+    source: "startup",
+    codex_executable: null,
+    codex_started: null,
+  })
+  await markSessionEnded(home, process.pid, thread)
+}
+
 test.each(["an older thread of the pod's session", "the session before, outside a pod"] as const)(
   "a turn that a move left open in %s holds nothing",
   async (scene) => {
@@ -833,19 +846,30 @@ test.each(["an older thread of the pod's session", "the session before, outside 
     await each.saves()
     each.rollout.append(turnStarted)
     expect(await each.whereIs()).toBe("open turn")
-    await writeCodexSessionRecord(codexSessionRecordFile(each.home, process.pid), {
-      session_id: each.thread,
-      transcript_path: each.rollout.path,
-      codex_home: each.home,
-      cwd: each.home,
-      source: "startup",
-      codex_executable: null,
-      codex_started: null,
-    })
-    await markSessionEnded(each.home, process.pid, each.thread)
+    await codexLeaves(each)
     expect(await each.whereIs()).toBe("nowhere")
   },
 )
+
+test.each(["an older thread of the pod's session", "the session before, outside a pod"] as const)(
+  "a hook that ended in a turn that a move left open in %s brings no row any more",
+  async (scene) => {
+    const each = await world(scene, "a card with a key")
+    each.rollout.append(turnStarted, toolCallRow())
+    await each.hookTakes("finished")
+    expect(await each.whereIs()).toBe("hook")
+    await codexLeaves(each)
+    expect(await each.whereIs()).toBe("taken")
+  },
+)
+
+test("a hook that still runs in a turn that a move left open keeps its message", async () => {
+  const each = await world("the session before, outside a pod", "a card with a key")
+  each.rollout.append(turnStarted, toolCallRow())
+  await each.hookTakes("runs")
+  await codexLeaves(each)
+  expect(await each.whereIs()).toBe("hook")
+})
 
 test("a waiting file that goes away while the hooks are read is not nowhere", async () => {
   const each = await world("the running thread", "a card with a key")

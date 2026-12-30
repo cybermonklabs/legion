@@ -341,7 +341,10 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   /** Only for the cards in a context: the identities in another thread's index name that thread. */
   function copiedItems(text: string): readonly CodexInboxItem[] | undefined {
     if (!copiedContexts.has(text)) {
-      copiedContexts.set(text, contextOfAnyThread(options.stateDirectory, text))
+      const items = sourceReads.readSync("the kept hook contexts of other Codex threads", () =>
+        contextOfAnyThread(options.stateDirectory, text),
+      )
+      copiedContexts.set(text, items)
     }
     return copiedContexts.get(text)
   }

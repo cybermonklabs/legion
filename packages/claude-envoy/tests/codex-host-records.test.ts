@@ -667,6 +667,26 @@ test("a stray file beside the inboxes keeps no hook's row from being read", asyn
   expect((await records.findRow(binding, mail(THREAD, words))).kind).toBe("found")
 })
 
+test("the cards of a copied context wait for an inbox that cannot be read, and go without it after the limit", async () => {
+  const { home, state, open } = homes()
+  const words = "the build is green"
+  const card = found(await open(THREAD).prepareCard(mail(THREAD, words), cardOf(words)))
+  const context = inboxContext([
+    { content: card },
+    { content: "Ship it.", dispatchMessageId: "019c0000-0000-7000-8000-000000000001" },
+  ])
+  writeRollout(home, { thread: THREAD, made: 1 }).append(hookContextRow(context))
+  const unreadable = codexInboxDirectory(state, OTHER)
+  mkdirSync(unreadable, { recursive: true })
+  symlinkSync("contexts", join(unreadable, "contexts"))
+  const binding = { sessionId: THREAD, journalId: THREAD }
+  const look = async (limitMs: number) => {
+    const records = open(THREAD, undefined, codexSourceReads(limitMs))
+    return (await records.findRow(binding, mail(THREAD, words))).kind
+  }
+  expect([await look(Infinity), await look(0)]).toEqual(["unavailable", "found"])
+})
+
 test("every rollout of a thread is found, oldest first, with one made after an earlier look", async () => {
   const { home } = homes()
   const first = writeRollout(home, { thread: THREAD, made: 1 })
