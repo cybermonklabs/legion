@@ -100,6 +100,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Unscoped intake reads both through one consumer, in stream order; scoped intake reads each through a consumer of its own, so a private event can arrive before an earlier public one.
   A project's rank order below the committed revision changes nothing, so an order that arrives late on the other subject leaves the newer one.
   A later issue event settles that issue's given-up earlier ones on either subject (`settleGivenUpBefore`), and a private event of another project is refused.
+
 - The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
   It does not look for messages that the stream lost.
   Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
