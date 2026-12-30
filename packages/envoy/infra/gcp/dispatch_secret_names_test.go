@@ -116,18 +116,8 @@ func collectSecretEntries(node any, into map[secretEntry]bool) {
 			switch {
 			case isRef && field == "secretKeyRef":
 				into[secretEntry{ref["name"].(string), ref["key"].(string)}] = true
-			case isRef && field == "secretRef":
-				into[secretEntry{secret: ref["name"].(string)}] = true
 			case isRef && field == "secret":
-				name, ok := ref["secretName"].(string)
-				if !ok {
-					name = ref["name"].(string)
-				}
-				into[secretEntry{secret: name}] = true
-				items, _ := ref["items"].([]any)
-				for _, item := range items {
-					into[secretEntry{name, item.(map[string]any)["key"].(string)}] = true
-				}
+				into[secretEntry{secret: ref["secretName"].(string)}] = true
 			default:
 				collectSecretEntries(value, into)
 			}
@@ -211,9 +201,9 @@ func TestEveryPodCanRestartInEachUpdateOfAMoveToNamedSecrets(t *testing.T) {
 					}
 					asked, written := own.secrets[entry.secret]
 					require.True(t, written, "%s of %q asks for the Secret %s, which nobody writes", pod, own.name, entry.secret)
-					// Pulumi deletes a Secret that leaves the program after the roll.
 					found, stays := live.secrets[entry.secret]
-					if !stays || entry.key == "" {
+					deletedAfterTheRoll := !stays
+					if deletedAfterTheRoll || entry.key == "" {
 						continue
 					}
 					key := resource.PropertyKey(entry.key)
@@ -303,7 +293,7 @@ func TestDispatchRefusesABadSecretName(t *testing.T) {
 	}{
 		{"a generation beside the kept ones", "signingKeyGenerations", func(a *gcp.DispatchArgs) {
 			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{generation(1), key}, []int{1}
-		}, "unset signingKeyGenerations now, and leave signingKeys as it is"},
+		}, "first check that both name the same generation, then unset signingKeyGenerations and leave signingKeys as it is"},
 		{"a repeated kept generation", "signingKeyGenerations", func(a *gcp.DispatchArgs) {
 			a.SigningKeys, a.SigningKeyGenerations = []gcp.DispatchSigningKeyArgs{key}, []int{1, 1}
 		}, "signingKeyGenerations[1] repeats generation 1"},

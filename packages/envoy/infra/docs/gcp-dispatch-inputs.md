@@ -968,9 +968,8 @@ A deployment that runs two generations finishes that rotation first.
 
 4. `signingKeys: [{secretName, secretKey}]`: the generated key is destroyed.
 
-`deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
-So it refuses an update that sets `pushKeySecretName` alone.
-The update with `keepGeneratedPushKey: true` beside it takes the protection off, and the next one, without `keepGeneratedPushKey`, deletes the key.
+A running deployment names its Web Push key in two updates: the first with `keepGeneratedPushKey: true` beside `pushKeySecretName`, so that a pod from before can restart, and the next one without it, which deletes the generated key.
+With `deletionProtection`, the generated key is protected until that first update, and Pulumi refuses to delete it earlier.
 A key other than the generated one ends every existing push subscription.
 
 `listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.

@@ -117,7 +117,7 @@ func newDispatchSigningKeys(args *DispatchArgs, own dispatchSecretKey) ([]int, [
 		return generations, keys, nil
 	}
 	if len(generations) > 0 {
-		return nil, nil, core.InputErrorf("signingKeyGenerations", "signingKeyGenerations is set while signingKeys names a generation: unset signingKeyGenerations now, and leave signingKeys as it is. Set it again only in the later update that takes the generation out of signingKeys, where it keeps that key for one more update")
+		return nil, nil, core.InputErrorf("signingKeyGenerations", "signingKeyGenerations is set while signingKeys names a generation: first check that both name the same generation, then unset signingKeyGenerations and leave signingKeys as it is. Set it again only in the later update that takes the generation out of signingKeys, where it keeps that key for one more update")
 	}
 	kept, err := newDispatchSigningKeyGenerations(args)
 	return kept, keys, err
