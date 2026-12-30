@@ -1543,7 +1543,7 @@ describe("readComparison", () => {
       work_ms_reason: "ROLE-NULL",
     });
     expect(find(answer, "proofs_per_agent_hour").baseline_reason).toBe("WORK-NULL");
-    expect(find(answer, "role_share:reviewer").baseline_reason).toBe("ROLE-NULL WORK-NULL");
+    expect(find(answer, "role_share:reviewer").baseline_reason).toBe("ROLE-NULL; WORK-NULL");
     expect(find(answer, "role_share:implementer").baseline_reason).toBe("WORK-NULL");
   });
 
@@ -3877,7 +3877,7 @@ describe("readComparison", () => {
         return setTool("bash", { starts: Number.NaN, work_ms: Number.NaN })(listed);
       });
       const whole = answer.selections[1];
-      const list = `LIST-UNKNOWN ${notFinite("starts", "bash", "NaN")}`;
+      const list = `LIST-UNKNOWN; ${notFinite("starts", "bash", "NaN")}`;
       expect([whole.tools_unknown, whole.tools_work_unknown, whole.tools_reason]).toEqual([
         list,
         notFinite("work", "bash", "NaN"),
@@ -3932,7 +3932,7 @@ describe("readComparison", () => {
       const both = await readWith((total) =>
         setTool("bash", { work_ms: Number.NaN })(nulled(total))
       );
-      const reason = `WORK-UNKNOWN ${notFinite("work", "bash", "NaN")}`;
+      const reason = `WORK-UNKNOWN; ${notFinite("work", "bash", "NaN")}`;
       expect(both.selections[1].tools_work_unknown).toBe(reason);
       expectToolShares(both, reason);
     });
@@ -5216,6 +5216,40 @@ describe("readComparison", () => {
           "role_share:reviewer": `${short} WORK-NULL`,
         });
       }
+    });
+
+    test("two reasons of the item route stay apart: a reason with no full stop is followed by a semicolon, a sentence by a space", async () => {
+      const work = "the work recovery read failed for 2 sessions";
+      const open =
+        "the store does not yet show whether its records of which sessions belong to the experiment are complete";
+      const unread = "the tool calls of box-1 were not read";
+      const answer = await readComparison((_ref, from, to) => {
+        const one = item(from, to);
+        if (from >= t0 + 4 * hour) return Promise.resolve(one);
+        return Promise.resolve({
+          ...one,
+          total: {
+            ...one.total,
+            open_ms: null,
+            open_ms_unknown: open,
+            parts: { ...one.total.parts, work: null },
+            parts_unknown: [...one.total.parts_unknown, { part: "work", reason: work }],
+            tools: one.total.tools.map((tool) =>
+              tool.class === "bash"
+                ? { ...tool, ms: "y" as unknown as number, starts: "x" as unknown as number }
+                : tool
+            ),
+            tools_unknown: unread,
+          },
+        });
+      }, beforeAfter);
+      expect(find(answer, "part_share:work").baseline_reason).toBe(
+        "the work recovery read failed for 2 sessions; the store does not yet show whether its records of which sessions belong to the experiment are complete"
+      );
+      expect(answer.selections[0]?.tools_unknown).toBe(
+        'the tool calls of box-1 were not read; The item route gives tool ms for the class bash as "y", which is not a finite number. The item route gives tool starts for the class bash as "x", which is not a finite number.'
+      );
+      expect([work, open, unread].every((reason) => !reason.endsWith("."))).toBe(true);
     });
 
     test("a role's work from session records read short of the window's end stays as read, with the source and its time beside it", async () => {

@@ -8,7 +8,7 @@ import {
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
-import type { ComparisonDurationsNs } from "../../compare/method";
+import { type ComparisonDurationsNs, reasonText } from "../../compare/method";
 import { HttpError } from "../../http";
 import {
   type MembershipCoverageRow,
@@ -597,10 +597,13 @@ function summedTools(sessions: readonly SeamSession[], callsReason: string | nul
   );
 }
 
-/** The cut notes of `sessions`, each once, as one reason; undefined when none has one. */
+/**
+ * The cut notes of `sessions`, each once, as one reason (`reasonText`: each note is a whole
+ * sentence, so the next follows it after a space); undefined when none has one.
+ */
 function cutOf(sessions: readonly SeamSession[]): string | undefined {
   const notes = [...new Set(sessions.flatMap(({ cut }) => cut ?? []))];
-  return notes.length === 0 ? undefined : notes.join("; ");
+  return notes.length === 0 ? undefined : reasonText(notes);
 }
 
 type MemberRow = {

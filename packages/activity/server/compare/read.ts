@@ -16,6 +16,7 @@ import {
   quartersOf,
   type RouteNumber,
   reasonOf,
+  reasonText,
   requiredParts,
   rfc3339,
   type Selection,
@@ -266,7 +267,7 @@ const flag = (reason: string | null | undefined, fixed: string) =>
 /** The texts of `reasons` that are not null, each once, in order, as one text; null if none. */
 function joined(reasons: (string | null)[]): string | null {
   const texts = [...new Set(reasons.filter((r): r is string => r !== null))];
-  return texts.length === 0 ? null : texts.join(" ");
+  return texts.length === 0 ? null : reasonText(texts);
 }
 
 /**

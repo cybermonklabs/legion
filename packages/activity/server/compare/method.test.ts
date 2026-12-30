@@ -2563,8 +2563,8 @@ describe("a share whose agent time open is null keeps every reason", () => {
       toolsReason: "TOOLS-NULL",
     });
     expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
-      "PART-NULL OPEN-NULL",
-      "TOOLS-NULL OPEN-NULL",
+      "PART-NULL; OPEN-NULL",
+      "TOOLS-NULL; OPEN-NULL",
     ]);
   });
 
@@ -2584,8 +2584,8 @@ describe("a share whose agent time open is null keeps every reason", () => {
       sessionsShort: "SESSIONS-SHORT",
     });
     expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
-      "SESSIONS-SHORT OPEN-NULL",
-      "SESSIONS-SHORT OPEN-NULL",
+      "SESSIONS-SHORT; OPEN-NULL",
+      "SESSIONS-SHORT; OPEN-NULL",
     ]);
   });
 
@@ -2598,8 +2598,8 @@ describe("a share whose agent time open is null keeps every reason", () => {
       sessionsShort: "SESSIONS-SHORT",
     });
     expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
-      "SESSIONS-SHORT PART-NULL OPEN-NULL",
-      "SESSIONS-SHORT TOOLS-NULL OPEN-NULL",
+      "SESSIONS-SHORT; PART-NULL; OPEN-NULL",
+      "SESSIONS-SHORT; TOOLS-NULL; OPEN-NULL",
     ]);
   });
 
@@ -2610,8 +2610,8 @@ describe("a share whose agent time open is null keeps every reason", () => {
       sessionsShort: "SESSIONS-SHORT",
     });
     expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
-      "SESSIONS-SHORT PART-NULL",
-      "SESSIONS-SHORT TOOLS-NULL",
+      "SESSIONS-SHORT; PART-NULL",
+      "SESSIONS-SHORT; TOOLS-NULL",
     ]);
   });
 
@@ -2622,7 +2622,7 @@ describe("a share whose agent time open is null keeps every reason", () => {
         roleWork: split({}),
         ...short,
       });
-      const work = "sessionsShort" in short ? "SESSIONS-SHORT WORK-NULL" : "WORK-NULL";
+      const work = "sessionsShort" in short ? "SESSIONS-SHORT; WORK-NULL" : "WORK-NULL";
       expect(reasons(result, ["role_share:implementer", "role_share:reviewer"])).toEqual([
         work,
         work,
@@ -2679,13 +2679,13 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
     );
   // The input's reason, the divisor's reason, and the value's reason that names both.
   const texts: [string, string, string][] = [
-    ["INPUT-NULL", "DIVISOR-NULL", "INPUT-NULL DIVISOR-NULL"],
+    ["INPUT-NULL", "DIVISOR-NULL", "INPUT-NULL; DIVISOR-NULL"],
     [
       "Waiting source missing.",
       "Cannot count open time. Waiting source missing.",
       "Waiting source missing. Cannot count open time. Waiting source missing.",
     ],
-    ["unknown", "The agent time is unknown.", "unknown The agent time is unknown."],
+    ["unknown", "The agent time is unknown.", "unknown; The agent time is unknown."],
     [
       "Store refused.",
       "Store refused. Open time unknown.",
@@ -2716,7 +2716,7 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
           proofsShort: "MERGES-SHORT",
           sessionsShort: "SESSIONS-SHORT",
         },
-        "MERGES-SHORT INPUT-NULL SESSIONS-SHORT DIVISOR-NULL",
+        "MERGES-SHORT; INPUT-NULL; SESSIONS-SHORT; DIVISOR-NULL",
       ],
       [
         "proofs_per_dollar",
@@ -2725,22 +2725,22 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
           proofsShort: "MERGES-SHORT",
           usdShort: "CALLS-SHORT",
         },
-        "MERGES-SHORT INPUT-NULL CALLS-SHORT DIVISOR-NULL",
+        "MERGES-SHORT; INPUT-NULL; CALLS-SHORT; DIVISOR-NULL",
       ],
       [
         "part_share:waiting",
         { ...nulls["part_share:waiting"](input, divisor), sessionsShort: "SESSIONS-SHORT" },
-        "SESSIONS-SHORT INPUT-NULL DIVISOR-NULL",
+        "SESSIONS-SHORT; INPUT-NULL; DIVISOR-NULL",
       ],
       [
         "tool_share:bash",
         { ...nulls["tool_share:bash"](input, divisor), sessionsShort: "SESSIONS-SHORT" },
-        "SESSIONS-SHORT INPUT-NULL DIVISOR-NULL",
+        "SESSIONS-SHORT; INPUT-NULL; DIVISOR-NULL",
       ],
       [
         "role_share:implementer",
         { ...nulls["role_share:implementer"](input, divisor), sessionsShort: "SESSIONS-SHORT" },
-        "SESSIONS-SHORT INPUT-NULL DIVISOR-NULL",
+        "SESSIONS-SHORT; INPUT-NULL; DIVISOR-NULL",
       ],
     ];
     expect(rows.map(([name, baseline]) => measure(result(baseline), name).baseline_reason)).toEqual(
@@ -2890,27 +2890,27 @@ describe("a number that is not finite is unknown, with a reason that names it", 
   test("a number that is not finite from a source read short keeps both reasons, the short read first", () => {
     const proofs = run({ proofs: Number.NaN, proofsShort: "MERGES-SHORT" });
     const perDollar = measure(proofs, "proofs_per_dollar");
-    expect(perDollar.baseline_reason).toStartWith("MERGES-SHORT ");
+    expect(perDollar.baseline_reason).toStartWith("MERGES-SHORT; ");
     expect(words(perDollar.baseline_reason)).toContain("NaN");
     expect(perDollar.reason).toStartWith(
-      "The baseline selection's delivered proofs are unknown: MERGES-SHORT "
+      "The baseline selection's delivered proofs are unknown: MERGES-SHORT; "
     );
     expect(words(perDollar.reason)).toContain("NaN");
     const cost = measure(
       run({ usd: Number.POSITIVE_INFINITY, usdShort: "CALLS-SHORT" }),
       "proofs_per_dollar"
     );
-    expect(cost.baseline_reason).toStartWith("CALLS-SHORT ");
+    expect(cost.baseline_reason).toStartWith("CALLS-SHORT; ");
     expect(words(cost.baseline_reason)).toContain("Infinity");
     expect(cost.reason).toBe(cost.baseline_reason);
     const open = measure(
       run({ openMs: Number.NaN, sessionsShort: "SESSIONS-SHORT" }),
       "part_share:work"
     );
-    expect(open.baseline_reason).toStartWith("SESSIONS-SHORT ");
+    expect(open.baseline_reason).toStartWith("SESSIONS-SHORT; ");
     expect(words(open.baseline_reason)).toContain("NaN");
     expect(open.reason).toStartWith(
-      "The baseline selection's agent time is unknown: SESSIONS-SHORT "
+      "The baseline selection's agent time is unknown: SESSIONS-SHORT; "
     );
     expect(words(open.reason)).toContain("NaN");
   });
@@ -3422,7 +3422,7 @@ describe("the reasons kept under each deciding case", () => {
       changeAt,
       design,
       reason: "The baseline selection's delivered proofs are unknown: PROOFS-B",
-      kept: ["PROOFS-B USD-B", "USD-C"],
+      kept: ["PROOFS-B; USD-B", "USD-C"],
     },
     {
       name: "3: the compared selection's delivered proofs are unknown",
@@ -3433,7 +3433,7 @@ describe("the reasons kept under each deciding case", () => {
       changeAt,
       design,
       reason: "The compared selection's delivered proofs are unknown: PROOFS-C",
-      kept: ["USD-B", "PROOFS-C USD-C"],
+      kept: ["USD-B", "PROOFS-C; USD-C"],
     },
     {
       name: "3: the baseline's agent time is unknown",
@@ -3444,7 +3444,7 @@ describe("the reasons kept under each deciding case", () => {
       changeAt,
       design: met,
       reason: "The baseline selection's agent time is unknown: OPEN-B",
-      kept: ["WAIT-B OPEN-B", "WAIT-C"],
+      kept: ["WAIT-B; OPEN-B", "WAIT-C"],
     },
     {
       name: "3: the compared selection's agent time is unknown",
@@ -3455,7 +3455,7 @@ describe("the reasons kept under each deciding case", () => {
       changeAt,
       design: met,
       reason: "The compared selection's agent time is unknown: OPEN-C",
-      kept: ["WAIT-B", "WAIT-C OPEN-C"],
+      kept: ["WAIT-B", "WAIT-C; OPEN-C"],
     },
     {
       name: "4: a number that the measure needs is unknown, the baseline's first",
@@ -3841,7 +3841,7 @@ describe("the reasons kept under each deciding case", () => {
       name: "a null count and a null divisor",
       measure: "proofs_per_dollar",
       baseline: { proofs: null, proofsReason: "PROOFS-NULL", usd: null, usdReason: "USD-NULL" },
-      kept: "PROOFS-NULL USD-NULL",
+      kept: "PROOFS-NULL; USD-NULL",
       reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
     },
     {
@@ -3869,8 +3869,8 @@ describe("the reasons kept under each deciding case", () => {
       name: "a null count read short",
       measure: "proofs_per_dollar",
       baseline: { proofs: null, proofsReason: "PROOFS-NULL", proofsShort: "MERGES-SHORT" },
-      kept: "MERGES-SHORT PROOFS-NULL",
-      reason: "The baseline selection's delivered proofs are unknown: MERGES-SHORT PROOFS-NULL",
+      kept: "MERGES-SHORT; PROOFS-NULL",
+      reason: "The baseline selection's delivered proofs are unknown: MERGES-SHORT; PROOFS-NULL",
     },
     {
       name: "a work of 0",
@@ -3887,7 +3887,7 @@ describe("the reasons kept under each deciding case", () => {
         openReason: "OPEN-NULL",
         parts: waiting("WAIT-NULL"),
       },
-      kept: "WAIT-NULL OPEN-NULL",
+      kept: "WAIT-NULL; OPEN-NULL",
       reason: "The baseline selection's agent time is unknown: OPEN-NULL",
     },
     {
@@ -3906,14 +3906,14 @@ describe("the reasons kept under each deciding case", () => {
         proofsReason: "PROOFS-NULL",
         parts: split({ work: null, waiting: 10 * hour }, { work: "WORK-NULL" }),
       },
-      kept: "PROOFS-NULL WORK-NULL",
+      kept: "PROOFS-NULL; WORK-NULL",
       reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
     },
     {
       name: "a null tool list and a null agent time",
       measure: "tool_share:bash",
       baseline: { openMs: null, openReason: "OPEN-NULL", toolsReason: "TOOLS-NULL" },
-      kept: "TOOLS-NULL OPEN-NULL",
+      kept: "TOOLS-NULL; OPEN-NULL",
       reason: "The baseline selection's agent time is unknown: OPEN-NULL",
     },
     {
@@ -3923,8 +3923,8 @@ describe("the reasons kept under each deciding case", () => {
         parts: split({ work: null, waiting: 10 * hour }, { work: "WORK-NULL" }),
         roleWork: split({ implementer: null, reviewer: 15 * hour }, { implementer: "ROLE-NULL" }),
       },
-      kept: "ROLE-NULL WORK-NULL",
-      reason: "ROLE-NULL WORK-NULL",
+      kept: "ROLE-NULL; WORK-NULL",
+      reason: "ROLE-NULL; WORK-NULL",
     },
     {
       name: "a null part and an agent time of 0",

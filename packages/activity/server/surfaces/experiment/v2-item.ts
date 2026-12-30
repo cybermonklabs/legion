@@ -3,7 +3,7 @@ import { canonicalCost } from "../../../shared/canonical-cost";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { ExactMs, formatExperimentTime, nanosPerMs } from "../../../shared/experiment-window";
 import type { IssueSamples } from "../../compare/issues";
-import type { ComparisonDurationsNs } from "../../compare/method";
+import { type ComparisonDurationsNs, reasonText } from "../../compare/method";
 import { type ExactWindow, hourInWindow } from "../../v2-query";
 
 /*
@@ -235,12 +235,13 @@ const callMembers = (facts: CallFacts) =>
 
 /**
  * The hours of several sessions: the sum of each one's published rows in the window, or null when
- * one of them has none published, with each distinct reason.
+ * one of them has none published, with each distinct reason (`reasonText`: a cut note is a whole
+ * sentence, so the next reason follows it after a space, not after "; ").
  */
 function summedHours(rows: readonly SessionRow[]) {
   const reasons = new Set(rows.flatMap(({ hours_unknown }) => hours_unknown ?? []));
   return reasons.size > 0
-    ? { hours: null, hours_unknown: [...reasons].join("; ") }
+    ? { hours: null, hours_unknown: reasonText([...reasons]) }
     : { hours: rows.reduce((sum, row) => sum + (row.hours ?? 0), 0), hours_unknown: null };
 }
 

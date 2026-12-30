@@ -251,10 +251,22 @@ function reasonsOf(n: SourceNumber, what: string): string[] {
   return once(n.short === null ? [] : [n.short], missing === null ? [] : [missing]);
 }
 
+/**
+ * `texts` as one reason, in their order. A reason of the item route is a clause with no full stop,
+ * so the next reason follows it after "; " and does not run into it; a text that ends its own
+ * sentence is followed by a space.
+ */
+export function reasonText(texts: readonly string[]): string {
+  return texts.reduce(
+    (text, next) => (text === "" ? next : `${text}${/[.!?]$/.test(text) ? " " : "; "}${next}`),
+    ""
+  );
+}
+
 /** The reasons of the number `what` as one text (`reasonsOf`); null when it has none. */
 export function reasonOf(n: SourceNumber, what: string): string | null {
   const reasons = reasonsOf(n, what);
-  return reasons.length === 0 ? null : reasons.join(" ");
+  return reasons.length === 0 ? null : reasonText(reasons);
 }
 
 /**
@@ -312,7 +324,7 @@ const nearest = (a: Ratio) => Number(a.n) / Number(a.d);
 type Value = { value: Ratio; reasons: null } | { value: null; reasons: readonly string[] };
 
 /** The reasons of a value as one text, in their order; null when the value is known. */
-const said = (v: Value) => (v.value === null ? v.reasons.join(" ") : null);
+const said = (v: Value) => (v.value === null ? reasonText(v.reasons) : null);
 
 /**
  * The number `what` as a measure's input: unknown, with each of its reasons (`reasonsOf`), when the route

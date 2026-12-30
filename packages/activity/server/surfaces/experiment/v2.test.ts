@@ -1043,6 +1043,15 @@ test("several cut notes in one role and in the total each keep the model's sente
     ["reviewer", ["uncounted"], [["uncounted"]]],
     ["total", Object.keys(notes), [Object.keys(notes)]],
   ]);
+  // Each note is a whole sentence, so a level with two notes gives them apart after a space, not
+  // after "; ", which would follow a full stop.
+  const prover = roles.find((role: { role: string }) => role.role === "prover");
+  const both = `${notes.measured} ${notes["no-coverage"]}`;
+  expect([
+    prover.hours_unknown,
+    ...new Set(prover.parts_may_include.map(({ reason }: { reason: string }) => reason)),
+  ]).toEqual([both, both]);
+  expect(total.hours_unknown).toBe(`${notes.measured} ${notes["no-coverage"]} ${notes.uncounted}`);
 });
 
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
