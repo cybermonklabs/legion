@@ -546,6 +546,14 @@ type Introspection struct {
 	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
 	// which no exchange decided, and in every answer of a broker built before the member.
 	Authority json.RawMessage `json:"authority,omitempty"`
+	// SessionUse is the use of Session that the token was issued for, in the form of the broker's
+	// numbered record of it: the account principal, person, service, holder, project scope and
+	// projects as the token stores them, each null where the token holds none. A reader matches it
+	// to that record by these facts. It is not the record: Number is 0, and the first-token time and
+	// every member about issuance, coverage or another record are empty. It gives no authority, which
+	// the members above alone do. It is absent for a token that names no session, and in every answer
+	// of a broker built before the member.
+	SessionUse *NumberedUse `json:"session_use,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the

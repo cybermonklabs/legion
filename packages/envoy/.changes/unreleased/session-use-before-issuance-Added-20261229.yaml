@@ -1,0 +1,5 @@
+kind: Added
+body: The broker keeps an immutable numbered session-use record, tells Dispatch before issuing new authority when row rules are on, and retains permanent session seals and original-number recovery evidence. Known-public issuance does not wait for Dispatch. Exact own-row retention, hash-only restore closures, issuance coverage and bounded historical-account mappings use the same exchange, with counters and same-use confirmation latency. Historical mappings remain configuration evidence, not operator authorization. Restores retain Dispatch's and Envoy's broker-number bound, permit rules-off allocation above it while replay finishes, and keep new local rows from ending takeover early. A stored rules-on broker requires its existing Dispatch address before serving.
+time: 2026-12-29T12:20:00Z
+custom:
+  Issue: INFRA-10021

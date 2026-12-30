@@ -258,6 +258,7 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
+	fatal(sessionUsesStartup(ctx, oauthstore.New(st.Pool), cfg.ProjectAccessURL))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
@@ -460,6 +461,14 @@ func main() {
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
 		Paths:            paths.inTokens(),
+		Uses: &oauth.UseSettings{
+			URL:     cfg.ProjectAccessURL,
+			Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", cfg.ProjectAccessTokenFile),
+			HTTP:    projectAccessHTTPClient(),
+			Commit:  buildRelease(),
+			Metrics: registry,
+			Log:     slog.Default(),
+		},
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -666,6 +675,7 @@ func main() {
 	}
 	go sweeper.Run(ctx)
 	go paths.sweep(ctx, sweeper.Interval)
+	go provider.RunSessionUses(serving)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)

@@ -398,6 +398,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	issuedClaims := decided
+	if placeholderTrade && !resultTrade(decided) {
+		issuedClaims.Projects = nil
+	}
+	useNumber, err := p.tellSessionUse(ctx, session.Principal, issuedClaims, request.GetRequestedAt())
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
@@ -509,11 +518,18 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	if err := p.guardSessionUse(txCtx, decided.Session, useNumber); err != nil {
+		_ = p.store.Rollback(txCtx)
+		p.recordFinalUseRefusal(ctx, decided.Session, useNumber, err)
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
 	committed = true
+	p.sessionUseIssued(ctx, useNumber)
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, taken, fixed)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)

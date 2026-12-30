@@ -622,6 +622,7 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 		}
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(readerAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a read entry's token holds the scope read and the project scope none, names its service and the session it fixes, and names no person and no project", answer, want)
 		}
@@ -647,6 +648,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
 	const cut = "2026-11-18T09:30:00.123456Z"
+	accounts := map[string]string{"pod-entry": podAccount, "read-entry": readerAccount}
 	for _, c := range []struct {
 		name               string
 		form               url.Values
@@ -675,6 +677,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 			}
 			want.AsOf = c.cut
 			want.ValidFor = answer.ValidFor
+			want.SessionUse = useOf(kubernetes.Principal(accounts[c.kind]), want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("introspection answered %+v, want %+v", answer, want)
 			}
@@ -722,6 +725,7 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 		}
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: jobSession, Service: jobAccount, ProjectScope: oauthwire.ProjectScopePublic, Projects: []string{"PRIVA"}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(jobAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a job's token names its account as its service, the project scope public and the private projects its entry lists, and no person and no scope", answer, want)
 		}
@@ -768,11 +772,12 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		}
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(personlessAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: an entry naming no person mints a named token that names the account as its service and the session it fixes, and names no person, no project and no scope", answer, want)
 		}
 		caller, err := ciphertoken.SessionCaller(answer)
-		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed}
+		wantCaller := ciphertoken.Caller{Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, SessionUse: want.SessionUse}
 		if err != nil || !reflect.DeepEqual(caller, wantCaller) {
 			t.Errorf("the shared verifier rule read the broker's answer as %+v, %v; want %+v: every resource server must admit the token the broker mints for an entry naming no person", caller, err, wantCaller)
 		}
@@ -790,6 +795,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 			t.Fatal("the narrowed answers hold no answer for pod-entry-no-person")
 		}
 		want.ValidFor = answer.ValidFor
+		want.SessionUse = useOf(kubernetes.Principal(personlessAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want the golden answer %+v: the read trade keeps the account as its service and the session, narrows the project scope to read-named and holds read alone", answer, want)
 		}
@@ -878,6 +884,7 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 	}
 	answer := live.introspected(t, token, apiToken)
 	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want.SessionUse = useOf("workflow:"+exchangeRepository+"/"+releaseWorkflow+"@refs/heads/main", want)
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("introspection answered %+v (run %+v), want %+v: an exact workflow entry's token writes its named project, holds no scope and carries no run", answer, answer.CI, want)
 	}
@@ -1561,6 +1568,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 			answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, step.uid, step.session)), apiToken)
 			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
 				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			want.SessionUse = useOf(kubernetes.Principal(podAccount), want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
 			}
@@ -1572,6 +1580,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
 			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(podAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
 		}
@@ -1582,6 +1591,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		answer := live.introspected(t, live.exchanged(t, trade(t, issuePod, "pod-uid-worker-1", workerSession)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
 			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(podAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("issue pod introspection answered %+v, want %+v: no scope", answer, want)
 		}
@@ -1593,6 +1603,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, uid, session)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: session, Person: person,
 			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		want.SessionUse = useOf(kubernetes.Principal(podAccount), want)
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("unbound controller introspection answered %+v, want %+v: no scope", answer, want)
 		}
@@ -1712,6 +1723,17 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 		t.Errorf("introspection answered exp %d, which is not in the future", answer.ExpiresAt)
 	}
 	return answer
+}
+
+func useOf(principal string, want oauthwire.Introspection) *oauthwire.NumberedUse {
+	return &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: want.Session, Principal: &principal,
+		TokenUse: oauthwire.TokenUse{
+			Person: &want.Person, Service: &want.Service, ProjectScope: &want.ProjectScope,
+			Projects: new(append([]string{}, want.Projects...)),
+		},
+		Principals: []string{}, CoveredBy: []int64{},
+	}
 }
 
 func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, thumbprint, bearer string) (int, map[string]any) {

@@ -1,0 +1,328 @@
+lock table oauth_narrowed_access_tokens, oauth_access_tokens, result_grants, approve_grants, sessions_before_token_facts in share row exclusive mode;
+
+create temporary table oauth_use_backfill on commit drop as
+select 'use'::text as kind, session, null::text as principal, person, service, held_for, project_scope, projects,
+  first_token_at, '{}'::text[] as principals
+from oauth_token_facts;
+
+alter table oauth_token_facts drop constraint oauth_token_facts_pkey;
+truncate oauth_token_facts;
+alter table oauth_token_facts add column number bigint;
+alter table oauth_token_facts add column kind text not null default 'use';
+alter table oauth_token_facts add column principal text;
+alter table oauth_token_facts add column principals text[] not null default '{}';
+alter table oauth_token_facts add column use_number bigint;
+alter table oauth_token_facts add column own jsonb;
+alter table oauth_token_facts add column payload jsonb not null;
+alter table oauth_token_facts add primary key (number);
+-- squawk-ignore require-concurrent-index-creation
+create index oauth_token_facts_identity on oauth_token_facts (facts_sha256, number);
+-- squawk-ignore require-concurrent-index-creation
+create index oauth_token_facts_use_number on oauth_token_facts (use_number) where use_number is not null;
+comment on table oauth_token_facts is 'Immutable broker evidence, numbered under the token-facts lock through commit. Nullable claims preserve unknown versus explicit empty. Only an issued_with_yes row establishes issuance on Dispatch confirmation.';
+comment on column oauth_token_facts.facts_sha256 is 'Identity digest excluding scope and first-token time. An earlier time appends evidence; no evidence is rewritten.';
+
+create table oauth_token_facts_delivery (
+  singleton boolean primary key default true check (singleton),
+  confirmed bigint not null default 0 check (confirmed >= 0),
+  generation bigint not null default 0,
+  effective_on boolean,
+  row_rules_since text,
+  own_newest bigint not null default 0,
+  own_head bigint not null default 0,
+  broker_head bigint not null default 0,
+  replay_pending boolean not null default false,
+  replay_through bigint not null default 0,
+  seal_cursor text not null default '',
+  peer_missing_own bigint[] not null default '{}',
+  own_complete boolean not null default false,
+  broker_complete boolean not null default false
+);
+insert into oauth_token_facts_delivery default values;
+
+create table oauth_dispatch_own_uses (
+  number bigint primary key,
+  payload jsonb not null,
+  broker_number bigint,
+  receipt_pending boolean not null default true
+);
+create index oauth_dispatch_own_uses_session on oauth_dispatch_own_uses using hash ((payload->>'session'));
+create table oauth_historical_principals (
+  number bigint generated always as identity primary key,
+  principal_sha256 bytea not null unique,
+  principal text not null
+);
+create table oauth_confirmed_uses (number bigint primary key);
+create table oauth_pending_seals (
+  session_sha256 bytea primary key,
+  session text not null
+);
+create table oauth_restore_closures (
+  session_sha256 bytea primary key,
+  session text not null,
+  projects text[] not null,
+  restore_id text not null,
+  broker_number bigint
+);
+create index oauth_restore_closures_session on oauth_restore_closures using hash (session);
+create table oauth_use_restore_steps (
+  id text primary key,
+  input jsonb not null,
+  closed text[] not null
+);
+
+create table oauth_use_costs (
+  number bigint primary key,
+  first_at timestamptz not null,
+  issued_at timestamptz,
+  confirmed_at timestamptz,
+  sealed boolean not null,
+  person boolean not null,
+  service boolean not null,
+  project boolean not null,
+  refused boolean not null default false,
+  counted boolean not null default false,
+  measured boolean not null default false
+);
+
+create function oauth_use_projects(extra jsonb) returns text[]
+  language sql stable set search_path = pg_catalog, pg_temp as $$
+  select case when extra -> 'projects' is null or extra -> 'projects' = 'null'::jsonb then null
+    when jsonb_typeof(extra -> 'projects') = 'array' then
+      array(select distinct value collate "C" from jsonb_array_elements_text(extra -> 'projects') value where value <> '' order by 1)
+    else array(select distinct value collate "C" from unnest(string_to_array(extra ->> 'projects', ' ')) value where value <> '' order by 1)
+  end
+$$;
+
+do $define$
+begin
+  execute format($create$
+create function %1$I.append_oauth_use(p jsonb, keep_earlier boolean default true) returns bigint
+  language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+declare
+  digest bytea;
+  next_number bigint;
+  issued timestamptz;
+  named text[];
+  accounts text[];
+  existing record;
+begin
+  if coalesce(p ->> 'session', '') = '' and not (p ->> 'kind' = 'dispatch_own'
+      and p #>> '{own,kind}' = 'restore_closed' and p #>> '{own,session_sha256}' ~ '^[0-9a-f]{64}$') then
+    return 0;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('oauth token facts', 0::bigint));
+  if p -> 'projects' <> 'null'::jsonb then
+    named := array(select distinct value collate "C" from jsonb_array_elements_text(p -> 'projects') value where value <> '' order by 1);
+  end if;
+  accounts := array(select distinct value collate "C" from jsonb_array_elements_text(coalesce(p -> 'principals', '[]')) value where value is not null order by 1);
+  p := p || jsonb_build_object('number',0,'projects',named,'principals',accounts,
+    'covered_by',coalesce(p -> 'covered_by','[]'::jsonb));
+  issued := %1$I.oauth_token_requested_at(p ->> 'first_token_at');
+  digest := sha256(convert_to((p - 'number' - 'project_scope' - 'first_token_at')::text, 'UTF8'));
+  select * into existing from %1$I.oauth_token_facts
+    where facts_sha256 = digest order by first_token_at, number desc limit 1;
+  if found and (existing.first_token_at <= issued or not keep_earlier
+      or (select replay_pending from %1$I.oauth_token_facts_delivery where singleton)) then
+    return existing.number;
+  end if;
+  select greatest(coalesce(max(number),0) + 1, floor(extract(epoch from clock_timestamp()) * 1000000)::bigint,
+      (select broker_head + 1 from %1$I.oauth_token_facts_delivery where singleton))
+    into next_number from %1$I.oauth_token_facts;
+  p := p || jsonb_build_object('number',next_number);
+  insert into %1$I.oauth_token_facts
+    (number,facts_sha256,kind,session,principal,person,service,held_for,project_scope,projects,first_token_at,principals,use_number,own,payload)
+    values (next_number,digest,p ->> 'kind',p ->> 'session',p ->> 'principal',p ->> 'person',p ->> 'service',p ->> 'held_for',
+      p ->> 'project_scope',named,issued,accounts,(p ->> 'use_number')::bigint,nullif(p -> 'own','null'::jsonb),p);
+  return next_number;
+end
+$body$
+$create$, current_schema());
+  execute format($create$
+create function %1$I.record_oauth_use(p_session text,p_principal text,p_person text,p_service text,p_held_for text,
+    p_scope text,p_projects text[],p_issued timestamptz,p_kind text default 'use',p_principals text[] default '{}',keep_earlier boolean default true)
+  returns bigint language sql security definer set search_path = pg_catalog, pg_temp as $body$
+  select %1$I.append_oauth_use(jsonb_build_object('number',0,'kind',p_kind,'session',p_session,'principal',p_principal,
+    'person',p_person,'service',p_service,'held_for',p_held_for,'project_scope',p_scope,'projects',p_projects,
+    'first_token_at',case when isfinite(p_issued) and extract(year from p_issued) between 1 and 9999 then
+      (to_jsonb(p_issued at time zone 'UTC') #>> '{}') || 'Z' end,
+    'principals',coalesce(p_principals,'{}'::text[]),'use_number',null,'own',null,'covered_by','[]'::jsonb),keep_earlier)
+$body$
+$create$, current_schema());
+  execute format($create$
+create function %1$I.retain_oauth_historical_principals() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+declare
+  account text;
+  retained text;
+  digest bytea;
+begin
+  if new.kind <> 'before_records' then return new; end if;
+  for account in select value from unnest(new.principals) value where value <> '' loop
+    digest := sha256(convert_to(account,'UTF8'));
+    insert into %1$I.oauth_historical_principals(principal_sha256,principal)
+      values(digest,account) on conflict(principal_sha256) do nothing;
+    select principal into retained from %1$I.oauth_historical_principals where principal_sha256=digest;
+    if convert_to(retained,'UTF8') is distinct from convert_to(account,'UTF8') then
+      raise exception 'historical principal digest has another identity' using errcode = 'check_violation';
+    end if;
+  end loop;
+  return new;
+end
+$body$
+$create$, current_schema());
+  execute format($create$
+create function %1$I.keep_issued_oauth_use(p_session text,p_principal text,p_person text,p_service text,p_held_for text,
+    p_scope text,p_projects text[],p_issued timestamptz,keep_earlier boolean default true)
+  returns bigint language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+declare
+  recorded_number bigint;
+  evidence jsonb;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('oauth token facts',0::bigint));
+  keep_earlier := keep_earlier or not exists (
+    select 1 from %1$I.oauth_token_facts u
+    where u.kind='use' and u.session=p_session and u.principal is not distinct from p_principal
+      and u.person is not distinct from p_person and u.service is not distinct from p_service
+      and u.held_for is not distinct from p_held_for and u.projects is not distinct from p_projects
+      and exists(select 1 from %1$I.oauth_token_facts i
+        where i.use_number=u.number and i.kind in ('issued_with_yes','issued_with_coverage')));
+  recorded_number := %1$I.record_oauth_use(p_session,p_principal,p_person,p_service,p_held_for,p_scope,p_projects,p_issued,'use','{}',keep_earlier);
+  if recorded_number = 0 then return 0; end if;
+  if not exists (
+    select 1 from %1$I.oauth_token_facts issued join %1$I.oauth_token_facts original on original.number=recorded_number
+    where issued.session=p_session and (
+      issued.kind in ('issued_with_yes','issued_with_coverage') and issued.use_number in (
+        select u.number from %1$I.oauth_token_facts u where u.kind='use' and u.facts_sha256=original.facts_sha256)
+      or issued.kind='issued_without_yes' and
+        (issued.payload-'number'-'kind'-'project_scope'-'first_token_at')=
+        (original.payload-'number'-'kind'-'project_scope'-'first_token_at'))) then
+    select payload into evidence from %1$I.oauth_token_facts where number=recorded_number;
+    perform %1$I.append_oauth_use(evidence || jsonb_build_object('number',0,'kind','issued_without_yes'));
+  end if;
+  return recorded_number;
+end
+$body$
+$create$, current_schema());
+  execute format($create$
+create or replace function %1$I.keep_oauth_token_facts() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+declare
+  stored jsonb;
+  extra jsonb;
+  principal text;
+  session_name text;
+  issued timestamptz;
+begin
+  if tg_op = 'TRUNCATE' then
+    raise exception 'credential uses are never truncated' using errcode = 'check_violation';
+  end if;
+  if tg_table_name in ('result_grants','approve_grants') then
+    stored := to_jsonb(new);
+    extra := stored -> 'extra';
+    principal := stored ->> 'principal';
+    session_name := stored ->> 'session';
+    issued := %1$I.oauth_token_requested_at(stored ->> 'created_at');
+  else
+    if tg_op = 'DELETE' then stored := old.request; else stored := new.request; end if;
+    extra := stored #> '{session,extra}';
+    principal := stored #>> '{session,username}';
+    session_name := extra ->> 'session';
+    issued := %1$I.oauth_token_requested_at(stored ->> 'requestedAt');
+  end if;
+  perform %1$I.keep_issued_oauth_use(session_name,principal,extra ->> 'person',extra ->> 'service',extra ->> 'held_for',
+    extra ->> 'project_scope',%1$I.oauth_use_projects(extra),issued,tg_op <> 'INSERT');
+  if tg_op = 'UPDATE' then
+    stored := old.request;
+    extra := stored #> '{session,extra}';
+    perform %1$I.keep_issued_oauth_use(extra ->> 'session',stored #>> '{session,username}',extra ->> 'person',extra ->> 'service',extra ->> 'held_for',
+      extra ->> 'project_scope',%1$I.oauth_use_projects(extra),%1$I.oauth_token_requested_at(stored ->> 'requestedAt'));
+  end if;
+  return null;
+end
+$body$
+$create$, current_schema());
+end
+$define$;
+revoke execute on function append_oauth_use(jsonb,boolean) from public;
+revoke execute on function record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) from public;
+revoke execute on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) from public;
+revoke execute on function retain_oauth_historical_principals() from public;
+create trigger oauth_token_facts_historical_principals before insert on oauth_token_facts
+  for each row execute function retain_oauth_historical_principals();
+
+insert into oauth_use_backfill
+select 'use',request #>> '{session,extra,session}',request #>> '{session,username}',
+  request #>> '{session,extra,person}',request #>> '{session,extra,service}',request #>> '{session,extra,held_for}',
+  request #>> '{session,extra,project_scope}',oauth_use_projects(request #> '{session,extra}'),oauth_token_requested_at(request ->> 'requestedAt'),'{}'::text[]
+from oauth_access_tokens
+union all
+select 'use',request #>> '{session,extra,session}',request #>> '{session,username}',
+  request #>> '{session,extra,person}',request #>> '{session,extra,service}',request #>> '{session,extra,held_for}',
+  request #>> '{session,extra,project_scope}',oauth_use_projects(request #> '{session,extra}'),oauth_token_requested_at(request ->> 'requestedAt'),'{}'
+from oauth_narrowed_access_tokens
+union all
+select 'use',session,principal,extra ->> 'person',extra ->> 'service',extra ->> 'held_for',extra ->> 'project_scope',
+  oauth_use_projects(extra),created_at,'{}' from result_grants where expires_at > now()
+union all
+select 'use',a.session,a.principal,a.extra ->> 'person',a.extra ->> 'service',a.extra ->> 'held_for',a.extra ->> 'project_scope',
+  oauth_use_projects(a.extra),a.created_at,'{}' from approve_grants a join launcher_credentials c on c.id=a.credential_id
+  where a.expires_at > now() and c.revoked_at is null and c.expires_at > now()
+union all
+select 'before_records',session,null,null,null,null,null,null,'-infinity',
+  coalesce(array_agg(distinct principal order by principal) filter(where principal is not null),'{}')
+from sessions_before_token_facts group by session;
+
+do $backfill$
+declare fact record;
+begin
+  for fact in select * from oauth_use_backfill order by first_token_at,session collate "C" loop
+    if fact.kind = 'use' then
+      perform keep_issued_oauth_use(fact.session,fact.principal,fact.person,fact.service,fact.held_for,
+        fact.project_scope,fact.projects,fact.first_token_at);
+    else
+      perform record_oauth_use(fact.session,fact.principal,fact.person,fact.service,fact.held_for,
+        fact.project_scope,fact.projects,fact.first_token_at,fact.kind,fact.principals);
+    end if;
+  end loop;
+end
+$backfill$;
+
+drop trigger oauth_access_tokens_changed_facts on oauth_access_tokens;
+drop trigger oauth_narrowed_access_tokens_changed_facts on oauth_narrowed_access_tokens;
+create constraint trigger oauth_access_tokens_changed_facts after update on oauth_access_tokens
+  deferrable initially deferred for each row
+  when (((old.request #>> '{session,extra,session}') <> '' or (new.request #>> '{session,extra,session}') <> '')
+    and (old.request ->> 'requestedAt',old.request #>> '{session,username}',old.request #>> '{session,extra,session}',
+      old.request #>> '{session,extra,person}',old.request #>> '{session,extra,service}',old.request #>> '{session,extra,held_for}',
+      old.request #>> '{session,extra,project_scope}',old.request #>> '{session,extra,projects}') is distinct from
+    (new.request ->> 'requestedAt',new.request #>> '{session,username}',new.request #>> '{session,extra,session}',
+      new.request #>> '{session,extra,person}',new.request #>> '{session,extra,service}',new.request #>> '{session,extra,held_for}',
+      new.request #>> '{session,extra,project_scope}',new.request #>> '{session,extra,projects}'))
+  execute function keep_oauth_token_facts();
+create constraint trigger oauth_narrowed_access_tokens_changed_facts after update on oauth_narrowed_access_tokens
+  deferrable initially deferred for each row
+  when (((old.request #>> '{session,extra,session}') <> '' or (new.request #>> '{session,extra,session}') <> '')
+    and (old.request ->> 'requestedAt',old.request #>> '{session,username}',old.request #>> '{session,extra,session}',
+      old.request #>> '{session,extra,person}',old.request #>> '{session,extra,service}',old.request #>> '{session,extra,held_for}',
+      old.request #>> '{session,extra,project_scope}',old.request #>> '{session,extra,projects}') is distinct from
+    (new.request ->> 'requestedAt',new.request #>> '{session,username}',new.request #>> '{session,extra,session}',
+      new.request #>> '{session,extra,person}',new.request #>> '{session,extra,service}',new.request #>> '{session,extra,held_for}',
+      new.request #>> '{session,extra,project_scope}',new.request #>> '{session,extra,projects}'))
+  execute function keep_oauth_token_facts();
+create constraint trigger oauth_access_tokens_insert_facts after insert on oauth_access_tokens
+  deferrable initially deferred for each row when ((new.request #>> '{session,extra,session}') <> '') execute function keep_oauth_token_facts();
+create constraint trigger oauth_narrowed_access_tokens_insert_facts after insert on oauth_narrowed_access_tokens
+  deferrable initially deferred for each row when ((new.request #>> '{session,extra,session}') <> '') execute function keep_oauth_token_facts();
+create constraint trigger result_grants_insert_facts after insert on result_grants
+  deferrable initially deferred for each row execute function keep_oauth_token_facts();
+create constraint trigger approve_grants_insert_facts after insert on approve_grants
+  deferrable initially deferred for each row execute function keep_oauth_token_facts();
+
+create function refuse_oauth_use_change() returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
+begin
+  raise exception 'numbered credential use records are immutable' using errcode = 'check_violation';
+end
+$$;
+create trigger oauth_token_facts_append_only before update or delete or truncate on oauth_token_facts
+  for each statement execute function refuse_oauth_use_change();

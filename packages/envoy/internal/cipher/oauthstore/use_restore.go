@@ -1,0 +1,144 @@
+package oauthstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+// SessionUseRestoreState is the restored database's last answer and a bounded known-name page.
+type SessionUseRestoreState struct {
+	EffectiveOn   *bool
+	RowRulesSince *string
+	Sessions      []string
+	Next          string
+	Complete      bool
+}
+
+func (s *Store) SessionUsesEffectiveOn(ctx context.Context) (bool, error) {
+	var on bool
+	err := s.db(ctx).QueryRow(ctx, `select coalesce(effective_on,false) from oauth_token_facts_delivery where singleton`).Scan(&on)
+	return on, err
+}
+
+// ReadSessionUseRestoreState reads no network and changes no evidence. The operator joins its
+// pages with Dispatch and Envoy names; a name absent from every source is never inferred by age.
+func (s *Store) ReadSessionUseRestoreState(ctx context.Context, after string) (SessionUseRestoreState, error) {
+	state := SessionUseRestoreState{Sessions: []string{}}
+	if err := s.db(ctx).QueryRow(ctx, `select effective_on,row_rules_since from oauth_token_facts_delivery where singleton`).Scan(&state.EffectiveOn, &state.RowRulesSince); err != nil {
+		return state, err
+	}
+	rows, err := s.db(ctx).Query(ctx, `select session from (
+ select session from oauth_token_facts where session<>'' union select session from sessions_before_token_facts
+ union select session from oauth_restore_closures where session<>'') names
+ where session collate "C">$1 collate "C" order by session collate "C" limit 501`, after)
+	if err != nil {
+		return state, err
+	}
+	state.Sessions, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return state, err
+	}
+	state.Complete = len(state.Sessions) <= oauthwire.MaxNumberedUses
+	if !state.Complete {
+		state.Sessions = state.Sessions[:oauthwire.MaxNumberedUses]
+	}
+	if len(state.Sessions) != 0 {
+		state.Next = state.Sessions[len(state.Sessions)-1]
+	}
+	return state, nil
+}
+
+func restoreNames(names []string) ([]string, error) {
+	names = slices.Clone(names)
+	for _, name := range names {
+		if name == "" || !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
+			return nil, errors.New("oauthstore: restore name must be nonempty UTF-8 without NUL")
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// PrepareSessionUseRestore applies one operator page while every serving broker is stopped.
+// Dispatch's retained seals survive a broker restore. All adds the broker-known names supplied
+// by the caller's bounded census; each page has its own immutable ID and at most 500 names.
+func (s *Store) PrepareSessionUseRestore(ctx context.Context, input oauthwire.SessionUseRestore, dispatchSealed []string) ([]string, error) {
+	if input.ID == "" || input.RowRulesSince == "" || input.BrokerNewest < 0 || len(input.Sessions) > oauthwire.MaxNumberedUses || len(dispatchSealed) > oauthwire.MaxNumberedUses {
+		return nil, errors.New("oauthstore: restore page needs an ID, on-state activation, nonnegative broker bound and at most 500 names")
+	}
+	var err error
+	input.Sessions, err = restoreNames(input.Sessions)
+	if err != nil {
+		return nil, err
+	}
+	dispatchSealed, err = restoreNames(dispatchSealed)
+	if err != nil {
+		return nil, err
+	}
+	input.Projects, err = restoreNames(input.Projects)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(struct {
+		Input  oauthwire.SessionUseRestore `json:"input"`
+		Sealed []string                    `json:"dispatch_sealed"`
+	}{input, dispatchSealed})
+	if err != nil {
+		return nil, err
+	}
+	closed := []string{}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, useLockSQL); err != nil {
+			return err
+		}
+		var previous []byte
+		err := tx.QueryRow(ctx, `select input,closed from oauth_use_restore_steps where id=$1`, input.ID).Scan(&previous, &closed)
+		if err == nil {
+			var same bool
+			if err := tx.QueryRow(ctx, `select $1::jsonb=$2::jsonb`, previous, payload).Scan(&same); err != nil {
+				return err
+			}
+			if !same {
+				return errors.New("oauthstore: restore page ID has different input")
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		rows, err := tx.Query(ctx, `select names.session from unnest($1::text[]) as names(session) where
+ $2 or $3 or not coalesce((select effective_on from oauth_token_facts_delivery where singleton),false)
+ or (not names.session=any($4::text[]) and not exists(select 1 from oauth_token_facts f where f.session=names.session and f.kind='sealed'))
+ order by names.session collate "C"`, input.Sessions, input.All, input.RulesWereOff, dispatchSealed)
+		if err != nil {
+			return err
+		}
+		closed, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, session := range closed {
+			if _, err := tx.Exec(ctx, `insert into oauth_restore_closures(session_sha256,session,projects,restore_id)
+ values(sha256(convert_to($1,'UTF8')),$1,$2,$3) on conflict(session_sha256) do update
+ set projects=array(select distinct p from unnest(oauth_restore_closures.projects||excluded.projects)p order by p)`, session, input.Projects, input.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into oauth_use_restore_steps(id,input,closed) values($1,$2,$3)`, input.ID, payload, closed); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update oauth_token_facts_delivery set effective_on=true,row_rules_since=$1,
+ broker_head=greatest(broker_head,$2),replay_through=case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
+ replay_pending=true,broker_complete=false,own_complete=false,generation=generation+1,seal_cursor='' where singleton`, input.RowRulesSince, input.BrokerNewest)
+		return err
+	})
+	return closed, err
+}

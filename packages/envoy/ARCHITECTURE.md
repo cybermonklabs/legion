@@ -754,11 +754,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Token facts
 
-- The secrets broker keeps for good what each session's access tokens were issued for: the session, the person, the service, the person a machine's token is held for, the project scope and the projects.
-  While a token has a row, that row says it, ended or not; `oauth_token_facts` says it once the row is deleted.
-  So a reader reads both token tables and `oauth_token_facts`, in one statement.
-  Triggers of the database keep the facts, not the broker's code, because a cascade and a broker of the release before delete rows too.
-  They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
+- The secrets broker keeps one immutable numbered record of session credential authority, old-session marks, seals, issuance attestations and exact original Dispatch-own rows.
+  Numbers are the greater of the previous number plus one and the database clock in microseconds, allocated under the token-facts advisory lock held through commit.
+  Nullable claims preserve unknown versus explicit empty identity; project scope is evidence, not a distinct authority.
+  Deferred database triggers capture inserts, changed facts and deletions from both token tables and grant creation, including writes of an older broker during a roll.
+  They run as their owner, so a role allowed only to delete tokens still retains their evidence.
 
 - A deletion whose facts cannot be kept fails, and its caller gets the error from the commit.
   So the sweep stands still and writes its failure line, and a login that a newer one replaces stays.
@@ -767,10 +767,38 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token of no session leaves nothing, and a claim that its row does not hold is kept as null, which is not the empty text or list of a token that named none.
   Each fact is stored whole under a digest of its set, and each index on a session's name is a hash index: a btree entry holds about 2,700 bytes, and nothing bounds a token's person or service.
 
-- The triggers on a deletion run as its transaction commits, and each first takes the one advisory lock they share.
-  It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
-  A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
-  No statement of the broker changes a token's stored request, which holds these facts; one that did would keep the facts it replaces at once, not at the commit.
+- Credential paths tell Dispatch before opening their storage transaction.
+  With the last known effective rules off, issuance waits for no HTTP answer; with them on, a sealed session needs a same-use yes for new authority within two seconds.
+  An unsealed session keeps fallback issuance, except that a process starting with last-known rules on treats every session as sealed until both original streams and the seal enumeration are complete.
+  A missing Dispatch address is not an off answer: startup refuses a stored on state without `BROKER_PROJECT_ACCESS_URL`, and a running process still applies its stored on state and seals.
+  The final credential guard follows binding, issuer, credential and session-name locks, then takes the facts lock through credential commit.
+  Deferred fact triggers reenter that lock and take no further ordinary row lock.
+  No network call runs under it.
+  A same-use yes and a reference to already-issued covering authority are immutable attestations; fallback keeps the original identity and never gains a temporal line from a later acknowledgement.
+
+- Every process sends pages of at most 500 rows every five seconds and immediately after useful answers or issuance.
+  An answer acknowledges only the last row actually carried.
+  Both databases replay original broker and own numbers and reject a changed immutable payload.
+  The operator supplies the greatest broker number retained by Dispatch or Envoy; a restored broker allocates above that bound even while original replay is incomplete.
+  During replay, the broker freezes its exported prefix below new local rows and sends null switch knowledge, so Dispatch cannot end a takeover without those uses.
+  A current answer completing both surviving streams releases the prefix without waiting for hub-only lost rows; the next request exposes all local rows and current switch knowledge.
+  Rules-off issuance remains immediate; rules-on startup needs complete streams and seals, and new authority still needs its own confirmation.
+  Exact own-row receipts and exact missing-row proofs travel in the same periodic exchange; no scalar head proves that an outstanding row is retained or absent.
+  A hash-only restore closure retains its hash and projects without inventing a session name, and a later matching credential is treated as sealed.
+  Dispatch uses only its own database at output and storage time; it never asks the broker there.
+
+- An active introspection answer for a token that names a session also carries the optional `session_use`: the account principal and the nullable facts that the token itself stores, built from its stored claims without a read of the record.
+  A reader can match it to the broker's numbered row by exact facts, which the answer's other members do not allow: they leave out `held_for` and do not tell a missing project list from an empty one.
+  It is neither that row nor a receipt for it, since it has no number, first-token time, issuance attestation or coverage, and it gives no authority.
+  `internal/ciphertoken` gives each caller its own copy.
+  It drops evidence that does not match the rest of the answer, and does not refuse the token for it.
+
+- Historical account mappings travel separately from immutable numbered rows.
+  A digest-keyed principal directory is retained atomically with each old-session mark, including original-row replay.
+  A numeric primary-key cursor bounds each page without indexing unbounded principal text.
+  Each process resolves current policy for at most 500 accounts, advances after a validated committed receipt, and repeats completed passes.
+  Dispatch retains every known project mapping; an absent entry never erases known evidence.
+  Only Dispatch's deployment-wide operator fact authorizes historical account-only coverage, and an empty principal list remains unknown.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.

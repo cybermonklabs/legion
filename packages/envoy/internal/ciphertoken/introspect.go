@@ -97,6 +97,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		StoredPath:   answer.StoredPath,
 		PathProblem:  answer.PathProblem,
 		PathInstall:  answer.PathInstall,
+		SessionUse:   sessionUseOf(answer),
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
@@ -127,6 +128,34 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		}
 	}
 	return caller
+}
+
+func sessionUseOf(answer Introspection) *oauthwire.NumberedUse {
+	use := answer.SessionUse
+	if use == nil || use.Kind != oauthwire.UseRecord || use.Session != answer.Session || use.Principal == nil ||
+		use.Number != 0 || use.FirstTokenAt != nil || use.UseNumber != nil || use.Own != nil ||
+		len(use.Principals) != 0 || len(use.CoveredBy) != 0 ||
+		fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
+		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), answer.Projects) {
+		return nil
+	}
+	own := *use
+	for _, fact := range []**string{&own.Principal, &own.Person, &own.Service, &own.HeldFor, &own.ProjectScope} {
+		if *fact != nil {
+			*fact = new(**fact)
+		}
+	}
+	if own.Projects != nil {
+		own.Projects = new(slices.Clone(*own.Projects))
+	}
+	return &own
+}
+
+func deref[T any](p *T) T {
+	if p == nil {
+		return *new(T)
+	}
+	return *p
 }
 
 // ValidFor is how long answer, a live answer of the broker, holds from the moment its
@@ -231,6 +260,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	var answer struct {
 		Introspection
 		LegacyProject json.RawMessage `json:"project"`
+		SessionUse    json.RawMessage `json:"session_use"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
@@ -239,6 +269,10 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, ErrNotASession
 	}
 	answer.Person = fold.Login(answer.Person)
+	var use *oauthwire.NumberedUse
+	if json.Unmarshal(answer.SessionUse, &use) == nil {
+		answer.Introspection.SessionUse = use
+	}
 	return answer.Introspection, sent, nil
 }
 

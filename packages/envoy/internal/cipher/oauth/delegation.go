@@ -315,6 +315,11 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
+	useNumber, err := p.tellSessionUse(ctx, session.Principal, session.Decided, request.GetRequestedAt())
+	if err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
@@ -360,11 +365,18 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
+	if err := p.guardSessionUse(txCtx, session.Decided.Session, useNumber); err != nil {
+		_ = p.store.Rollback(txCtx)
+		p.recordFinalUseRefusal(ctx, session.Decided.Session, useNumber, err)
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
 	committed = true
+	p.sessionUseIssued(ctx, useNumber)
 	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, take, fixed)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
