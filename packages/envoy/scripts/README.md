@@ -1378,8 +1378,9 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `infra/core`, `infra/gcp`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `cmd/listener`, `cmd/dispatch`, `infra/core`, `infra/gcp`,
 `infra/barrierread` and `infra/census`.
+A mutant of `cmd/dispatch` needs the Postgres `DISPATCH_TEST_DATABASE_URL` names: without it the named tests skip on the unpatched copy, and the mutant is `UNKNOWN:`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
