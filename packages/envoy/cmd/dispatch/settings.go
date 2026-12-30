@@ -264,6 +264,14 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD",
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY",
+	"DISPATCH_TEST_LARGE_TABLE_BYTES",
+	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET",
+	"DISPATCH_TEST_MIGRATIONS",
+	"DISPATCH_TEST_INDEX_BUILD_JOB_OFF",
+	"DISPATCH_TEST_INDEX_BUILD_RETRY",
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE",
+	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY",
+	"DISPATCH_TEST_RETIRED_INDEXES",
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
@@ -470,6 +478,20 @@ func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	return nil
 }
 
+func mergeWindowRunningHolderLimits(env settingValues, repos []string) (mergewindow.RunningHolderLimits, error) {
+	limits, err := mergewindow.ParseRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return limits, nil
+}
+
+func mergeWindowRunningHolderLimitsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return nil
+}
 func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
 	if err != nil {
@@ -493,7 +515,7 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	return nil
 }
 func mergeBotModesWithoutRepos(env settingValues) error {
-	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+	if _, err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
 	}
 	return nil

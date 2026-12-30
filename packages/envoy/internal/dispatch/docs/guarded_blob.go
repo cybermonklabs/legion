@@ -7,8 +7,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
+func hasGuardedMarkers(markers []byte) bool {
+	return len(markers) != 0 && string(markers) != "null"
+}
+
 func splitGuardedBlob(update, markers []byte) (kept, guarded []byte, err error) {
-	if len(markers) == 0 || string(markers) == "null" {
+	if !hasGuardedMarkers(markers) {
 		return update, nil, nil
 	}
 	var triples [][3]int64
