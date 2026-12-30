@@ -21,8 +21,12 @@ pub const ENTRY: u8 = 4;
 pub const BELOW: u8 = 8;
 /// It is a link, and a change went through it to somewhere else.
 pub const WAY: u8 = 16;
+/// A call was to change what is there, whether it found something to do or not.
+pub const TRIED: u8 = 32;
+/// These change nothing themselves.
+const NOTHING: u8 = WAY | TRIED;
 
-/// What one span did at one place.
+/// What one span did at one place, or what it was to do there. The two are apart, since each has its own times.
 #[derive(Clone, Copy, Debug)]
 pub struct Change {
     pub by: usize,
@@ -30,16 +34,6 @@ pub struct Change {
     pub first: usize,
     pub last: usize,
     how: u8,
-    /// How many calls were to change something there, and how many did, by what was there when the recorder looked.
-    meant: usize,
-    done: usize,
-}
-
-impl Change {
-    /// Whether a call was to change something there, and the recorder saw nothing that it could change.
-    fn is_open(&self) -> bool {
-        self.meant > self.done
-    }
 }
 
 /// Who made a change, for the unit that is asked about.
@@ -59,7 +53,7 @@ pub struct Who<'a> {
     pub is_over: &'a dyn Fn(&Change, usize) -> bool,
 }
 
-/// What a unit looked at.
+/// What a unit looked at. Each link on the way there is a look of its own.
 pub struct Look<'a> {
     pub place: &'a Place,
     pub kind: u8,
@@ -84,15 +78,14 @@ impl Races {
             self.inside.entry(split(key).0.to_vec()).or_default().insert(key.to_vec());
         }
         let all = self.changes.entry(key.to_vec()).or_default();
-        let at = all.iter().position(|one| one.by == by).unwrap_or_else(|| {
-            all.push(Change { by, first: now, last: now, how: 0, meant: 0, done: 0 });
+        let is_same = |one: &Change| one.by == by && (one.how & NOTHING != 0) == (how & NOTHING != 0);
+        let at = all.iter().position(is_same).unwrap_or_else(|| {
+            all.push(Change { by, first: now, last: now, how });
             all.len() - 1
         });
         let one = &mut all[at];
         one.last = now;
         one.how |= how;
-        one.meant += usize::from(how == 0);
-        one.done += usize::from(how & (ENTRY | CONTENT | RIGHTS) != 0);
     }
 
     /// A call is to change what is at a name. What the recorder finds there can be another thing when the kernel makes the call,
@@ -100,7 +93,7 @@ impl Races {
     /// where somebody else changes the name too, and was not done with that before. Where a link leads there, the call goes
     /// elsewhere if somebody takes that away.
     pub fn means(&mut self, to: &Place, by: usize) {
-        self.note(&to.name, by, 0);
+        self.note(&to.name, by, TRIED);
         to.by.iter().for_each(|way| self.note(way, by, WAY));
     }
 
@@ -129,7 +122,7 @@ impl Races {
             let counts = |one: &&Change| {
                 one.how & of != 0
                     || of & ENTRY != 0
-                        && (one.is_open() && can_meet(one) || one.how & WAY != 0 && changes.iter().any(is_mine))
+                        && (one.how & TRIED != 0 && can_meet(one) || one.how & WAY != 0 && changes.iter().any(is_mine))
             };
             for change in changes.iter().filter(counts) {
                 if let Beside::Units(units) = (who.beside)(change) {
@@ -144,10 +137,7 @@ impl Races {
             _ => ENTRY,
         };
         at(&place.name, of_it);
-        place.by.iter().for_each(|way| at(way, ENTRY));
-        for path in place.by.iter().chain([&place.name]) {
-            ups(path).for_each(|up| at(up, BELOW));
-        }
+        ups(&place.name).for_each(|up| at(up, BELOW));
         if let Some(number) = number {
             at(number, CONTENT | RIGHTS);
         }

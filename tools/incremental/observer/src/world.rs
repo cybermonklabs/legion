@@ -482,15 +482,12 @@ impl World {
             }
         }
         state.spans.note(target, Item::Path(place, kind), who.program);
-        // Once the work has changed something, another way of the links could lead to that. So they are asked too.
-        let pins_way = !to.by.is_empty() && state.owned.has_changes();
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
         drop(state);
-        if pins_way {
-            self.by_way_of(tid, &to);
-        }
+        // Elsewhere there can be the same, and yet the unit makes something there itself, before this look or after it.
+        self.by_way_of(tid, &to);
         true
     }
 

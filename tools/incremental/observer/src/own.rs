@@ -211,11 +211,6 @@ impl Owned {
         Some(number(&there))
     }
 
-    /// Whether the work changed anything yet.
-    pub fn has_changes(&self) -> bool {
-        !self.changed.is_empty()
-    }
-
     pub fn tick(&mut self) -> usize {
         self.clock += 1;
         self.clock

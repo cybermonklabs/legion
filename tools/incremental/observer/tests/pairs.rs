@@ -537,11 +537,26 @@ fn units_that_find_what_was_made_before_them_did_not_race() {
         "early mkdir r/t; a mkdir r/t; b mkdir r/t; a stat r/t; b stat r/t",
         "early mkdir r/t; a mkdir r/t; b mkdir r/t; a new r/t/a; b new r/t/b; a stat r/t; b stat r/t; a remove r/t/a; b remove r/t/b",
         "early remove r/d1/x; a remove r/d1/x; b remove r/d1/x; a stat r/d1/x; b stat r/d1/x",
+        // Whoever made it makes sure of it again and again, for no unit.
+        "early mkdir r/t; b end; b mkdir r/t; a stat r/t; b mkdir r/t",
+        "early mkdir r/t; b end; b mkdir r/t; a mkdir r/t; a new r/t/a; b mkdir r/t; a remove r/t/a; a stat r/t",
     ] {
         for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
             assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one: {orders:?}");
             assert_eq!(end.gaps, Vec::<String>::new(), "{unit}: {orders:?}");
         }
+    }
+}
+
+/// What the kernel refuses changes nothing for anybody.
+#[test]
+fn units_beside_one_whose_removals_were_refused_did_not_race() {
+    let mut cases = Cases::new("pairs-refused");
+    let orders =
+        "a stat r/d1; b rmdir r/d1; b remove r/d1/s; b rmdir r/d1/f; a stat r/d1; a stat r/d1/s; a read r/d1/f";
+    for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
+        assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one");
+        assert!(end.is_kept(0), "{unit}: {:?} {:?}", end.gaps, end.broken[0]);
     }
 }
 
@@ -646,6 +661,8 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
         ("a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
         ("a mkdir r/d2/s; a same r/d1/s r/d2/s; a rmdir r/d2/s", "rmdir r/d2; symlink l r/d2; rename r/d1/s r/d1/t"),
         ("a stat r/d1; a lstat r/d2; a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
+        // No name that the unit used is another thing now, but the one to which its link leads.
+        ("a same r/l r/d2", "rename r/d1 r/old; symlink d2 r/d1"),
     ] {
         let (is_kept, saw, now) = cases.after(orders, change);
         assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
@@ -653,6 +670,18 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
     }
     let (is_kept, saw, now) = cases.after("a same r/d1 r/l; a same r/d1 r/d2", "write r/d2/z new");
     assert_eq!((is_kept, &saw), (true, &now));
+}
+
+/// Where a link leads counts for a unit that looks through it, also for a look before anybody changed anything: each of these is
+/// the first thing that its recorder hears.
+#[test]
+fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
+    for orders in ["a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m"] {
+        let mut cases = Cases::new("pairs-first");
+        let (is_kept, saw, now) = cases.after(orders, "remove r/l; symlink d2 r/l");
+        assert_ne!(saw, now, "it shows nothing: {orders}");
+        assert!(!is_kept, "kept wrongly: {orders}: {saw:?}");
+    }
 }
 
 /// What one unit alone does, where a path says less than it seems to.
@@ -667,6 +696,11 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         // From a directory that is gone, the kernel still gets to the one above.
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f", "write r/d1/f 1"),
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read /proc/self/cwd/../../d1/f", "write r/d1/f 1"),
+        // Where it had a file of its own, a link leads now to a file of somebody else.
+        (
+            "a mkdir r/d2/m; a write r/d2/m/f 1; a remove r/d2/m/f; a rmdir r/d2/m; a symlink ../d1 r/d2/m; a read r/d2/m/f",
+            "write r/d1/f 1",
+        ),
         // Nothing was there, neither where the link led nor where it leads now, but there the unit makes something itself.
         ("a mkdir r/d2/m; a stat r/l/m", "remove r/l; symlink d2 r/l"),
         ("a write r/d2/m 1; a read r/ll/m", "remove r/l; symlink d2 r/l"),
@@ -710,13 +744,13 @@ fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
     let mut all = vec![
         look("stat r/d1/z", libc::SYS_newfstatat, "nothing", "write r/d1/z new", "remove r/d1/z"),
         look("read r/d1/y", libc::SYS_openat, "\"0\"", "write r/d1/y 1", "write r/d1/y 0"),
-        look("list r/d1/s", libc::SYS_getdents64, "n", "new r/d1/s/z", "remove r/d1/s/z"),
+        look("names r/d1/s", libc::SYS_getdents64, "n", "new r/d1/s/z", "remove r/d1/s/z"),
         look("read r/l/x", libc::SYS_openat, "\"0\"", "remove r/l; symlink d2 r/l", "remove r/l; symlink d1 r/l"),
         look("read r/d1/s/n", libc::SYS_openat, "\"n\"", "rename r/d1/s r/d1/t", "rename r/d1/t r/d1/s"),
     ];
     // Who may do what binds nobody who is root.
     if unsafe { libc::geteuid() } != 0 {
-        all.push(look("may r/d1/x", libc::SYS_access, "ok", "chmod 444 r/d1/x", "chmod 644 r/d1/x"));
+        all.push(look("may r/d1/f", libc::SYS_access, "ok", "chmod 444 r/d1/f", "chmod 644 r/d1/f"));
     }
     let is_over = std::sync::atomic::AtomicBool::new(false);
     let mut wrong = Vec::new();
