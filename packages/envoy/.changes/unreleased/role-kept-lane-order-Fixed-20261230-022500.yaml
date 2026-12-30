@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   Dispatch no longer gives a role's holder a later event of an issue before an earlier one that
   still waits on the role's kept lane. It now gives the holder the waiting events first, in order,
-  and counts an event as sent only once the role's live holder has it, or once it is kept for a role
-  that no live session holds. A message on that lane that did not come from Dispatch holds no event
+  except that an event too large to send on can come after a later one when the listener ends its
+  copy first. It counts an event as sent only once the role's live holder has it, or once it is kept
+  for a role that no live session holds. A message on that lane that did not come from Dispatch holds no event
   back. An event on that lane that is too large to send on goes to the holder with its payload left
   out. An event that still waits for the lane stays pending, and
   `envoy_dispatch_outbox_oldest_unsent_seconds` counts it. A comment whose first send went through

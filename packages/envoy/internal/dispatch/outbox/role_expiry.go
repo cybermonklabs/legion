@@ -258,8 +258,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		resolution, resolveErr := resolveRole(ctx, deps, held.role)
+		resolved := roleResolution{resolution: resolution, err: resolveErr, at: time.Now()}
 		holder := ""
-		if deps.RoleSender != nil {
+		if deps.RoleSender != nil || resolved.live() {
 			holder = resolution.Holder
 		}
 		event, taken, err := eventKeptAgain(ctx, deps, held, holder)
@@ -280,7 +281,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 			continue
 		}
-		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
+		forward := eventRoleForward(deps, event.event, held.role, event.item, resolved)
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":
@@ -310,7 +311,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			keep := sentKeep{held: held, item: event.item, forward: forward}
 			var refusal error
 			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
-				judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
+				if handed.order.firstRefusal(held.role, keep.item.EventID) {
+					judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
+				}
 				// Sent before the next event, so that the role reads its events in order.
 				sendStandIn(&keep)
 			}

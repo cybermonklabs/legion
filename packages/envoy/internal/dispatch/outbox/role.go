@@ -621,11 +621,11 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 }
 
 // keptHandovers is one batch's handovers behind its keeps. order is the outbox's own record of what
-// those delivered, which outlives the batch, and spent is how long at least one of this batch's
-// handovers of each role ran: all of a role's handovers in one batch share keptHandoverBound, however
-// many of them run side by side, and each goes on where the one before stopped. A keep past that
-// bound is left to the event's next try in silence, since the keep that used the time up has already
-// warned.
+// those delivered and of the copies the bus refused, which outlives the batch, and spent is how long
+// at least one of this batch's handovers of each role ran: all of a role's handovers in one batch
+// share keptHandoverBound, however many of them run side by side, and each goes on where the one
+// before stopped. A keep past that bound is left to the event's next try in silence, since the keep
+// that used the time up has already warned.
 //
 // Keeps of one role sit on one chain for each owner and are sent in turn, but the handover behind
 // each keep runs on a goroutine of its own (roleForward.keep) and the handovers of different owners

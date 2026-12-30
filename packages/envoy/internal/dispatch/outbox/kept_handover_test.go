@@ -419,12 +419,19 @@ func TestAnEventWhoseCopyIsTooLargeToForwardIsGivenWithItsPayloadLeftOut(t *test
 	recv := rig.receiver(t, holder)
 	const omitted = `"payload_omitted":true`
 	var large model.Event
-	outbox := holding(t, rig.publisherOn(&refusedForwards{Publisher: rig.client, refusal: func(_ string, item contracts.Envelope) error {
-		if item.EventID == dispatchIDs(large)[0] && !strings.Contains(item.Payload, omitted) {
+	var storing atomic.Bool
+	deps, registry := countingRefusals(rig.publisherOn(&refusedForwards{Publisher: rig.client, refusal: func(_ string, item contracts.Envelope) error {
+		switch {
+		case item.EventID != dispatchIDs(large)[0]:
+			return nil
+		case !strings.Contains(item.Payload, omitted):
 			return fmt.Errorf("%w: past the max payload", envoybustest.ErrTooLarge)
+		case !storing.Swap(true):
+			return fmt.Errorf("the stream refused the copy: %w", bus.ErrDuplicateInProcess)
 		}
 		return nil
 	}}))
+	outbox := holding(t, deps)
 	older := rig.routedEvent(t, key, role, alice)
 	outbox.scan(context.Background(), unfenced{})
 	rig.requirePublished(t, "the event kept while no session held the role", older.ID)
@@ -461,6 +468,9 @@ func TestAnEventWhoseCopyIsTooLargeToForwardIsGivenWithItsPayloadLeftOut(t *test
 	if again := storedMsgIDs(t, rig.conn, subject); !slices.Equal(again, stored) {
 		t.Fatalf("the stream holds %v on %s once a walk had ended the copy too, want the same %v", again, subject, stored)
 	}
+	if refused := metricValue(t, registry, `envoy_dispatch_outbox_publish_failures_total{reason="refused"}`); refused != 1 {
+		t.Fatalf("the outbox counted %v refusals of a copy that its handover sent twice and its expiry pass once more, want 1", refused)
+	}
 }
 
 func TestAPendingEventWhoseCopyAWalkEndedReachesItsHolderOnce(t *testing.T) {
@@ -490,6 +500,37 @@ func TestAPendingEventWhoseCopyAWalkEndedReachesItsHolderOnce(t *testing.T) {
 	want := []string{envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+dispatchIDs(event)[0], subject)}
 	if stored := storedMsgIDs(t, rig.conn, subject); !slices.Equal(stored, want) {
 		t.Fatalf("the stream holds %v on %s, want %v: the walk ended the event's copy and gave the holder nothing", stored, subject, want)
+	}
+}
+
+func TestACommentWhoseCopyAWalkEndedWaitsForNoMentionOfAnotherSession(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role, holder, other = "kept-ended-others-mention", "ses_kept_ended_holder", "ses_kept_ended_other"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	subject := contracts.LegacyAgentSubject(holder)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	keepAs(t, rig, role, takeoversItem(role), "a-takeovers-copy", envoybustest.Keep{})
+	outbox := holding(t, rig.deps())
+	comment, commentID := mentioningComment(t, rig, role, "session:"+other, other)
+	outbox.scan(context.Background(), unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if stored := storedMsgIDs(t, rig.conn, subject); len(stored) != 0 || len(lane) != 2 || publishedAt(t, rig.database, comment.ID) != nil {
+		t.Fatalf("setup: the stream holds %v on %s, the lane holds %d copies and the comment is published %t, want the comment kept behind the takeover's copy and pending",
+			stored, subject, len(lane), publishedAt(t, rig.database, comment.ID) != nil)
+	}
+	seedDelivery(t, rig.database, commentID, "session:"+other, other, "pending")
+	expire(t, rig.client, role, lane[1])
+	walkedThrough(t, rig, role, lane[1])
+
+	outbox.passKeptExpiries(context.Background(), unfenced{})
+
+	want := []string{envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+dispatchIDs(comment)[0], subject)}
+	if stored := storedMsgIDs(t, rig.conn, subject); !slices.Equal(stored, want) {
+		t.Fatalf("the stream holds %v on %s, want %v: the mention that is pending can only name another session", stored, subject, want)
+	}
+	if rows := expiryRows(t, rig.database, comment.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded {
+		t.Fatalf("the outbox recorded %+v, want the comment's expiry settled %s", rows, expiryForwarded)
 	}
 }
 

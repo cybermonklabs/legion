@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +39,7 @@ type keptRole struct {
 	searched bus.KeptSearch
 	cleared  clearedLane
 	unread   bool
+	refused  []string
 }
 
 type clearedLane struct {
@@ -93,6 +95,15 @@ func (o *keptOrder) handed(role, holder string, seq uint64) {
 			record.holder, record.sequence = holder, seq
 		}
 	})
+}
+
+func (o *keptOrder) firstRefusal(role, eventID string) (first bool) {
+	o.update(role, func(record *keptRole) {
+		if first = !slices.Contains(record.refused, eventID); first {
+			record.refused = append(record.refused, eventID)
+		}
+	})
+	return first
 }
 
 func (o *keptOrder) leaveUnread(role string, cause error) {
@@ -231,7 +242,7 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 	case none:
 		return true, nil
 	case errors.Is(err, bus.ErrUnreadableSubject):
-		err := handover.giveKept(deps, sender, role, item, keptAt)
+		err := handover.giveKept(deps, sender, role, item, keptAt, order)
 		return err == nil, err
 	case err != nil && searched.Through != known.searched.Through && reads.Err() == nil:
 		return false, nil
@@ -257,7 +268,7 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 		handover = forwardOf(role, kept, resolution, nil, resolvedAt)
 	}
 	if handover.skip == "" {
-		if err := handover.giveKept(deps, sender, role, kept, since); err != nil {
+		if err := handover.giveKept(deps, sender, role, kept, since, order); err != nil {
 			return false, err
 		}
 	}
@@ -265,16 +276,16 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 	return reached, nil
 }
 
-func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept contracts.Envelope, since time.Time) error {
+func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept contracts.Envelope, since time.Time, order *keptOrder) error {
 	kept.KeptAt = new(since.UnixMilli())
 	err := <-f.forward(deps, sender, kept)
 	if errors.Is(err, bus.ErrRefused) {
-		deps.countPublishFailure("refused")
-		slog.Error("dispatch outbox: kept copy refused", "event_id", kept.EventID, "role", role, "holder", f.holder, "error", err)
-		if err = <-f.forward(deps, sender, standInEnvelope(kept)); err == nil {
-			slog.Warn("dispatch outbox: the stand-in of a kept copy went out with the payload left out",
-				"event_id", kept.EventID, "role", role, "holder", f.holder)
+		if order.firstRefusal(role, kept.EventID) {
+			deps.countPublishFailure("refused")
+			slog.Error("dispatch outbox: kept copy refused, so it is sent with its payload left out",
+				"event_id", kept.EventID, "role", role, "holder", f.holder, "error", err)
 		}
+		err = <-f.forward(deps, sender, standInEnvelope(kept))
 	}
 	switch {
 	case errors.Is(err, bus.ErrDuplicateInProcess):

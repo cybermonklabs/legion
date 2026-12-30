@@ -441,7 +441,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's outbox writes a role's kept lane and hands its own copies to a live holder, but it writes no cursor and no walk claim there: those stay the listener's, because two owners of them would drift apart.
   The outbox forwards a role's event straight to the live holder only when that lane holds no copy the holder was not given.
-  Otherwise it keeps the event on the lane behind that copy and then gives the holder each copy up to that one in the lane's order, so a later event does not reach the holder first.
+  Otherwise it keeps the event on the lane behind that copy and then gives the holder each copy up to that one in the lane's order, so a later event does not reach the holder first, with one exception for an event that is too large to forward.
   It gives only copies that an outbox kept, each under the message ID the listener's own forward of it carries, so the stream stores one of the two.
   It passes over an expired copy, but it gives the event's own copy even when that copy has expired.
   It also passes over a copy whose source is not Dispatch, because no event of Dispatch is ordered behind it, and the listener still gives that copy.
@@ -450,6 +450,7 @@ The three share one module, which pins their dependency versions, and one image;
   Where the lane's newest copy cannot be read, it gives the holder the event itself under the same message ID, so the event is not counted as sent without being given.
   A copy that fits the lane can be too large to forward, because a forward adds data to it: the holder then gets that copy with its payload left out, under the same message ID, so it holds back no copy behind it.
   Where a walk ended the copy of an event that still waited, the walk's expiry notice makes the outbox give the event to the holder, although the event is not yet recorded as sent to the role.
+  If the listener's walk reaches an event that is too large to forward before Dispatch gives it, the holder still gets the event, but a later event can arrive first.
   A comment that the outbox itself gives a live holder from the lane waits only for a pending mention that can name that holder, because another session's mention can stay pending for a day.
   While a live holder does not have the event's copy, the event stays pending with no attempt counted, and the owner's later copies for that holder wait behind it.
   A copy counts as given once the drain's cursor has passed it, or once one of the outbox's own handovers gave it to that same holder: a session that claims the role later has not had it.

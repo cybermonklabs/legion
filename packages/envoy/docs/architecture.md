@@ -3647,7 +3647,9 @@ role bucket here either. A role with no claim, and one whose holder is `gone`, i
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
 are, and the `gone` holder's claim is left where it is for the role claim reaper. An event for a live
 holder is kept there too while an earlier copy waits on that lane, and the outbox then hands both to the
-holder in the lane's order (`ARCHITECTURE.md`). When an outbox
+holder in the lane's order (`ARCHITECTURE.md`). If the listener's walk reaches an event that is too large
+to forward before Dispatch gives it, the holder still gets the event, but a later event can arrive
+first. When an outbox
 copy's hour ends with no session taking it, or inside that hour the role's live holder does not take
 its delivery mode or its forward is too large for the bus, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the
@@ -3721,7 +3723,8 @@ mention of the role itself was taken meanwhile, nothing is kept and the row is s
 While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
 the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
 see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
+waits in the same way. A copy that the outbox itself gives to a live holder waits only for a mention
+that can name that holder. None waits for an attempt that is sent only after this copy, nor for one that
 a later release sends (`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
