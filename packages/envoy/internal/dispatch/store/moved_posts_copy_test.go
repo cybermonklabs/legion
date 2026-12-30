@@ -471,10 +471,12 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	}
 }
 
-// TestTheReleasePassLeavesNoRowOfAMessageInSearchItems writes, as the base's worker does, the
-// search_items rows of messages before this release's migrations, and one again and a new one after
-// them. The writes after the migrations store nothing. The copy is not done while a row stands, and
-// the pass's delete takes every row over several batches, with its words out of the project's counts.
+// TestTheReleasePassLeavesNoRowOfAMessageInSearchItems writes the search_items rows of messages as
+// the base's worker does. Before the copy it takes an edited and a deleted message, whose comments
+// the bridge has made, and neither keeps a row, so no old word is found; a message the copy has not
+// reached keeps its row. After the copy it writes no row, the copy is not done while one stands, and
+// the pass gives the rest to their comments over several batches, so the project's counts hold the
+// words of each post once.
 func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -485,40 +487,117 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	const baseUpsert = `
-		insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
-		select 'message', 'm' || n, 'MOVED', now(), 'message', 'm' || n, $1, to_tsvector('english', $1) from generate_series($2::int, $3::int) n
-		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`
-	words := func() string {
-		return queryOne[string](t, ctx, database, "MOVED's word counts", `
-			select coalesce((select items from search_word_projects where project_key = 'MOVED'), 0) || ' rows' ||
-				coalesce((select string_agg(' ' || word || '=' || items, '' order by word) from search_word_counts where project_key = 'MOVED'), '')`)
+	const id = `('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))`
+	worker := func(what, text string, from, to int) {
+		t.Helper()
+		exec(what, `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			select 'message', `+id+`, 'MOVED', now(), 'message', `+id+`, $1, to_tsvector('english', $1) from generate_series($2::int, $3::int) n
+			on conflict (kind, id) do update set text = excluded.text, search = excluded.search`, text, from, to)
 	}
-	const rows = `select count(*) from search_items where kind = 'message'`
-	const held = 9
+	counted := func(when, want string) {
+		t.Helper()
+		if got := queryOne[string](t, ctx, database, "MOVED's word counts", `
+			select (select count(*) from search_items where kind = 'message') || ' rows, ' ||
+				coalesce((select items from search_word_projects where project_key = 'MOVED'), 0) || ' counted' ||
+				coalesce((select string_agg(' ' || word || '=' || items, '' order by word) from search_word_counts where project_key = 'MOVED'), '')`); got != want {
+			t.Errorf("%s the messages have %q, want %q", when, got, want)
+		}
+	}
+	const edited, deleted, waiting, late, held = 1, 2, 3, 4, 9
 	exec("list the project", `insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
-	exec("the base's rows of messages", baseUpsert, "fathom", 1, held)
+	exec("list the issue", `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('MOVED-1', 'MOVED', 1, 'A survey', '{"kind":"user","id":"alice"}', 'U0001')`)
+	exec("the base's messages", `insert into messages (id, issue_key, author, body)
+		select `+id+`::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', 'fathom' from generate_series(1, $1::int) n`, held)
+	worker("the base's rows of them", "fathom", 1, held)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
-	exec("the base's row of an edited message and of a new one", baseUpsert, "gannet", held, held+1)
-	if got, counted := queryOne[int](t, ctx, database, "the messages' rows", rows), words(); got != held || counted != "9 rows fathom=9" {
-		t.Fatalf("after the base's writes %d rows of messages stand and MOVED counts %q, want the %d of before the migrations", got, counted, held)
-	}
+
+	exec("the base's edit", `update messages set body = 'gannet', edited_at = now() where id::text = (select `+id+` from (values ($1::int)) v(n))`, edited)
+	worker("the base's row of the edited message", "gannet", edited, edited)
+	exec("the base's delete", `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
+		where id::text = (select `+id+` from (values ($1::int)) v(n))`, deleted)
+	worker("the base's row of the deleted message", "", deleted, deleted)
+	worker("the base's row of a message the copy has not reached", "heron", waiting, waiting)
+	counted("before the copy", "7 rows, 7 counted fathom=6 heron=1")
+
 	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
 		t.Fatalf("copy the moved posts: %v", err)
 	}
+	worker("the base's row of a message the copy has reached", "petrel", late, late)
+	counted("after the copy", "6 rows, 6 counted fathom=5 heron=1")
 	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil {
 		t.Error("the copy is marked done while rows of messages stand in search_items")
 	}
-	if deleted, err := database.DeleteMessageSearchItems(ctx); err != nil || deleted != held {
-		t.Fatalf("the delete answers %d rows, %v; want %d", deleted, err, held)
+	if filed, err := database.FileMovedPosts(ctx); err != nil || filed != 6 {
+		t.Fatalf("the pass gives %d rows to their comments, %v; want 6", filed, err)
 	}
-	if got, counted := queryOne[int](t, ctx, database, "the messages' rows", rows), words(); got != 0 || counted != "0 rows" {
-		t.Errorf("after the delete %d rows of messages stand and MOVED counts %q, want none and no word", got, counted)
-	}
+	worker("the base's rows again", "petrel", 1, held)
+	counted("after the pass", "0 rows, 6 counted fathom=6")
 	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
-		t.Errorf("mark the copy done after the delete: %v", err)
+		t.Errorf("mark the copy done after the pass: %v", err)
+	}
+}
+
+// TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass runs the pass where one row, which a trigger
+// only the test installs ends as the statement_timeout does, is an issue's that waits first in the
+// queue, or the third of five moved posts'. In both a search finds every post by one row afterwards.
+func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, title, body, rows string
+		fails                   bool
+	}{
+		{"an issue", "A slow survey", "The third reading.", "comment 5", false},
+		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
+			exec(`insert into issues (key, project_key, number, title, created_by, rank)
+				values ('MOVED-1', 'MOVED', 1, $1, '{"kind":"user","id":"alice"}', 'U0001')`, row.title)
+			exec(`insert into messages (id, issue_key, author, body)
+				select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
+				from unnest(array['One.', 'Two.', $1, 'Four.', 'Five.']) with ordinality posts(body, n)`, row.body)
+			exec(`insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+				select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
+			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
+				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
+			}
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatalf("apply this release's migrations: %v", err)
+			}
+			exec(`
+				create function limit_ends_a_batch() returns trigger language plpgsql as $$
+				begin
+					if exists (select from written where text like '%slow%') then
+						raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+					end if;
+					return null;
+				end $$`)
+			exec(`create trigger limit_ends_a_batch after insert on search_items
+				referencing new table as written for each statement execute function limit_ends_a_batch()`)
+			if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
+				t.Fatalf("copy the moved posts: %v", err)
+			}
+
+			if _, err := database.FileMovedPosts(ctx); (err != nil) != row.fails {
+				t.Errorf("the pass answers %v, want an error: %t", err, row.fails)
+			}
+			if rows := queryOne[string](t, ctx, database, "the rows of search_items", `
+				select string_agg(kind || ' ' || n, ', ' order by kind) from (select kind, count(*) n from search_items group by kind) k`); rows != row.rows {
+				t.Errorf("after the pass the rows are %q, want %q", rows, row.rows)
+			}
+		})
 	}
 }
 

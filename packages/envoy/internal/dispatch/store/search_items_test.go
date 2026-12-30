@@ -512,9 +512,6 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		}
 		drainSearchItems(t, store)
 		stored := storedSearchItems(t, store)
-		if _, held := stored[searchItemKey{"message", row.id}]; held {
-			t.Errorf("after %s search_items holds a row of kind message for the message, which no source reads", row.name)
-		}
 		comment := absent
 		if held, ok := stored[searchItemKey{"comment", row.id}]; ok {
 			comment = strings.TrimSpace(held[searchItemText])

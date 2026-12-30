@@ -590,6 +590,45 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 	})
 }
 
+// TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages runs the pass over posts
+// the base's worker had filed, with no worker running, so the queue holds each copied comment. A
+// trigger only the test installs fails the delete of a message's row whose comment has none.
+func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := copiedPostsBase(t)
+	const posts = 40
+	migrateSQL(t, db, `
+		insert into messages (issue_key, author, body)
+		select 'REL-1', '{"kind":"user","id":"alice"}', 'Fathom ' || n from generate_series(1, $1::int) n`, posts)
+	migrateSQL(t, db, `
+		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
+	migrateSQL(t, db, `delete from search_items_queue`)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
+	}
+	migrateSQL(t, db, `
+		create function found_by_its_words() returns trigger language plpgsql as $$
+		begin
+		  if not exists (select from search_items s where s.kind = 'comment' and s.id = old.id) then
+		    raise exception 'post % has no row of either kind', old.id;
+		  end if;
+		  return old;
+		end $$`)
+	migrateSQL(t, db, `
+		create trigger found_by_its_words before delete on search_items
+		for each row when (old.kind = 'message') execute function found_by_its_words()`)
+	if err := copyMovedPosts(ctx, db); err != nil {
+		t.Fatalf("the copy's release pass: %v", err)
+	}
+	if got, want := migrateRead[string](t, db, `
+		select string_agg(kind || ' ' || n, ', ' order by kind) from (
+			select kind, count(*) n from search_items where text like 'Fathom %' group by kind) k`), fmt.Sprintf("comment %d", posts); got != want {
+		t.Errorf("after the pass the posts' rows are %q, want %q", got, want)
+	}
+}
+
 const stepOffCopyPauseKey = 7074
 
 // TestAStepOffBootRunsTheCopyPassBeforeItListens starts a step-off process over a database the base

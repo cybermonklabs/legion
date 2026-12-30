@@ -123,9 +123,9 @@ const movedPostsCopyEnded = "ended"
 // in batches that commit on their own, from where moved_posts_copy records the copy stands. It
 // answers whether that record says the copy is done, which costs its one read and no other
 // statement; otherwise it returns once every step has ended, or where options.StopAt says, and
-// leaves the copy not done: the release pass then drains the block texts the copy queued, deletes
-// the messages' rows of search_items (DeleteMessageSearchItems) and marks the copy done
-// (MarkMovedPostsCopyDone), so readiness covers both.
+// leaves the copy not done: the release pass then drains the block texts the copy queued, gives the
+// messages' rows of search_items to their comments (FileMovedPosts) and marks the copy done
+// (MarkMovedPostsCopyDone), so readiness covers all of them.
 func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (done bool, err error) {
 	var current string
 	if err := pool.QueryRow(ctx, `select step, done from moved_posts_copy`).Scan(&current, &done); err != nil {
@@ -213,7 +213,7 @@ type movedPostsCopyStepRun struct {
 // MarkMovedPostsCopyDone records the copy of the moved posts done, which readiness reads before a
 // process of this build serves. It refuses a copy with a step that has not ended (CopyMovedPosts),
 // one that left a message with no comment, and one that left a message's row in search_items
-// (DeleteMessageSearchItems).
+// (FileMovedPosts).
 func MarkMovedPostsCopyDone(ctx context.Context, pool *Pool) error {
 	var done bool
 	if err := pool.QueryRow(ctx, `select done from moved_posts_copy`).Scan(&done); err != nil {
@@ -239,57 +239,73 @@ func MarkMovedPostsCopyDone(ctx context.Context, pool *Pool) error {
 
 const messageSearchItemsBatch = 500
 
-const deleteMessageSearchItemsQuery = `
-	with batch as (
-	  select s.id from search_items s
-	  where s.kind = 'message' and s.id > $1
-	  order by s.id limit $2
-	),
-	gone as (
-	  delete from search_items s using batch b where s.kind = 'message' and s.id = b.id
-	)
-	select count(*)::int, coalesce(max(b.id), '') from batch b`
+const (
+	messageSearchItemsQuery = `
+	select s.id from search_items s where s.kind = 'message' and s.id > $1 order by s.id limit $2`
+	deleteMessageSearchItemsQuery = `delete from search_items s where s.kind = 'message' and s.id = any($1::text[])`
+)
 
-// DeleteMessageSearchItems deletes every row of kind message from search_items, and answers how many.
-// A message on an issue is a comment too, whose row stands for the post, so its own row counts the
-// post's words twice wherever a reader weighs a word by its count (search_word_counts, the bm25
-// indexes' statistics). No build writes such a row again: the trigger search_items_no_message drops
-// the write. Each batch commits alone under the search items lock, which every writer of search_items
-// takes, and the time it holds the lock sizes the next one (NextTimedBatch,
-// SearchItemsQueueBatchTarget).
-func (s *Store) DeleteMessageSearchItems(ctx context.Context) (int, error) {
-	deleted, size, after := 0, 1, ""
+// FileMovedPosts gives each message's row of search_items to its comment, and answers how many: it
+// writes the comment's row and deletes the message's in one transaction, so a search finds the post
+// by its words at each moment, with no worker and whatever waits in the queue. A message on an issue
+// is a comment too, so its own row beside the comment's would count the post's words twice wherever a
+// reader weighs a word by its count (search_word_counts, the bm25 indexes' statistics). No build
+// writes such a row again once the comment stands: the trigger search_items_no_message drops the
+// write. Each batch commits alone under the search items lock, which the worker waits for, and the
+// time it holds the lock sizes the next one (NextTimedBatch, BM25CountsFillBatchTarget). A batch that
+// ran into the statement's time limit runs again with half its rows, and one row alone that does
+// fails the call.
+func (s *Store) FileMovedPosts(ctx context.Context) (int, error) {
+	filed, size, after := 0, 1, ""
 	for {
-		taken, last, held, err := s.deleteMessageSearchItemsBatch(ctx, after, size)
+		ids, held, err := s.fileMovedPostsBatch(ctx, after, size)
+		if err != nil && len(ids) > 1 && ReadCancellation(ctx, err) == TimedOut {
+			size = len(ids) / 2
+			continue
+		}
 		if err != nil {
-			return deleted, err
+			return filed, fmt.Errorf("give %d search items of messages to their comments: %w", len(ids), err)
 		}
-		deleted += taken
-		if taken < size {
-			return deleted, nil
+		filed += len(ids)
+		if len(ids) < size {
+			return filed, nil
 		}
-		after, size = last, NextTimedBatch(size, messageSearchItemsBatch, held, SearchItemsQueueBatchTarget, false)
+		after, size = ids[len(ids)-1], NextTimedBatch(size, messageSearchItemsBatch, held, BM25CountsFillBatchTarget, false)
 	}
 }
 
-func (s *Store) deleteMessageSearchItemsBatch(ctx context.Context, after string, size int) (taken int, last string, held time.Duration, err error) {
+func (s *Store) fileMovedPostsBatch(ctx context.Context, after string, size int) (ids []string, held time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, "", 0, fmt.Errorf("begin a batch of the delete of the messages' search items: %w", err)
+		return nil, 0, err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockSearchItems(ctx, tx); err != nil {
-		return 0, "", 0, err
+		return nil, 0, err
 	}
 	locked := s.clk().Now()
-	if err := tx.QueryRow(ctx, deleteMessageSearchItemsQuery, after, size).Scan(&taken, &last); err != nil {
-		return 0, "", 0, fmt.Errorf("delete %d of the messages' search items: %w", size, err)
+	rows, err := tx.Query(ctx, messageSearchItemsQuery, after, size)
+	if err != nil {
+		return nil, 0, err
+	}
+	if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(ids) == 0 {
+		return nil, 0, err
+	}
+	comments, err := readSearchItems(ctx, tx, commentSearchItemSource, ids)
+	if err != nil {
+		return ids, 0, err
+	}
+	if _, err := upsertSearchItems(ctx, tx, comments); err != nil {
+		return ids, 0, err
+	}
+	if _, err := tx.Exec(ctx, deleteMessageSearchItemsQuery, ids); err != nil {
+		return ids, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, "", 0, fmt.Errorf("commit a batch of the delete of the messages' search items: %w", err)
+		return ids, 0, err
 	}
-	return taken, last, s.clk().Now().Sub(locked), nil
+	return ids, s.clk().Now().Sub(locked), nil
 }
 
 func movedPostsCopyIndex(name string) int {
