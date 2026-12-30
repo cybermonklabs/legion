@@ -637,6 +637,8 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
         "b end; b write r/d1/z n; a stat r/d1/z; b remove r/d1/z",
         "b end; b link r/k r/d1/t; a write r/l/../d1/t 0",
         "a cd r/l; b end; b link r/l/../d1/x r/d2/../d1/z; a readlink ..//d1/./z",
+        "b end; b remove r/ll; a stat r/ll/x",
+        "b cd r/d2; b end; b write ../d1/t f; a lstat r/d1/t/n",
     ];
     let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
     assert!(wrong.is_empty(), "{wrong:#?}");

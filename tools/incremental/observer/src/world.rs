@@ -457,9 +457,11 @@ impl World {
                 self.by_way_of(tid, &to);
                 return false;
             }
-            // A dead end of the span's own making.
+            // A dead end of the span's own making, or of nobody's: what is on the way says which.
             Owner::Via if to.name == path => {
                 state.spans.note_own(target, to.clone(), kind);
+                drop(state);
+                self.by_way_of(tid, &to);
                 return false;
             }
             Owner::Via => {
