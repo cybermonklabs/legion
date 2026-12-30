@@ -312,8 +312,7 @@ export const AskCard = memo(function AskCard({
             ? "relative"
             : inBlock
               ? "relative mt-3"
-              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
+              : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
         }
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
@@ -334,11 +333,12 @@ export const AskCard = memo(function AskCard({
     </>
   );
   const content = completed === null ? openCard : completedCard;
+  if (!inBlock) return content;
   const questionSlot =
     completed === null && displayedAsk.state === "open" ? (blockQuestionSlot?.slot ?? null) : null;
-  return inBlock ? (
+  return (
     <DecisionQuestionPlace key={displayedAsk.id} slot={questionSlot}>
       {content}
     </DecisionQuestionPlace>
-  ) : content;
+  );
 });

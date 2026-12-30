@@ -2080,8 +2080,7 @@ function observeMountedRewrite(
       const frames: MountedRewriteFrame[] = [];
       const observation = { stage: "before Rewrite", frames };
       window.__mountedRewrite = observation;
-      const topOf = (node: Element | null | undefined) =>
-        node?.getBoundingClientRect().top ?? null;
+      const topOf = (node: Element | null | undefined) => node?.getBoundingClientRect().top ?? null;
       const sample = (t: number) => {
         const mounted =
           address() === originalAddress &&
@@ -2091,8 +2090,8 @@ function observeMountedRewrite(
         const portal = frame?.querySelector<HTMLElement>(questionSelector) ?? null;
         const editor =
           frame?.querySelector<HTMLElement>(":scope > [data-proof-block-content]") ?? null;
-        const shown = [portal, editor].find(
-          (node) => node?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        const shown = [portal, editor].find((node) =>
+          node?.checkVisibility({ opacityProperty: true, visibilityProperty: true })
         );
         const box = shown?.getBoundingClientRect();
         const port = paneSelector ? scroller.getBoundingClientRect() : null;
@@ -2206,8 +2205,8 @@ async function wheelMountedDecision(
   await page.mouse.wheel(0, delta);
 }
 
-const PANE_DECISION = "audit-count";
-const INTERRUPTION_LEAD = Array.from({ length: 16 }, () => PARAGRAPHS[1]).join("\n\n") + "\n\n";
+const OTHER_DECISION = "audit-count";
+const INTERRUPTION_LEAD = `${Array.from({ length: 16 }, () => PARAGRAPHS[1]).join("\n\n")}\n\n`;
 const HELD_DRAFT_END = "The ledger mirror still needs a final comparison.";
 
 for (const { action, place } of [
@@ -2217,14 +2216,11 @@ for (const { action, place } of [
   // SLOW(>=2s): scroll to the bottom of a grown draft held by the real model and interrupt it.
   test(`${action} gives a running decision Rewrite back to the editor`, async ({ browser }) => {
     await seedProject();
-    const paneDecision =
-      place === "reading pane"
-        ? `:::ask{#${PANE_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n")}\n:::\n\n`
-        : "";
-    const seeded = await seedBlock(questionOf(PARAGRAPHS), paneDecision + INTERRUPTION_LEAD);
+    const otherDecision = `:::ask{#${OTHER_DECISION} urgency="high" multiple="false"}\nWhich mirror count should the ledger team compare?\n\n${OPTIONS.map((option) => `- ${option.label}: ${option.description}`).join("\n")}\n:::\n\n`;
+    const seeded = await seedBlock(questionOf(PARAGRAPHS), otherDecision + INTERRUPTION_LEAD);
     const paneItem =
       place === "reading pane"
-        ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, PANE_DECISION)).id }
+        ? { ...seeded, askId: (await indexedBlockAsk(seeded.issueKey, OTHER_DECISION)).id }
         : seeded;
     const reply = await longerDescription(
       seeded.askId,
@@ -2245,6 +2241,8 @@ for (const { action, place } of [
       const portal = frame.locator(BLOCK_QUESTION);
       const option = opened.card.locator("[data-ask-option]").first();
       const submit = opened.card.locator("[data-ask-action]");
+      const openDecisions = page.getByRole("navigation", { name: "Open decisions" });
+      if (place === "document page") await expect(openDecisions).toContainText("2 open decisions");
       await expect(content).toHaveCount(1);
       await expect(content).toBeVisible();
       await option.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
@@ -2363,6 +2361,7 @@ for (const { action, place } of [
         .toBe(action === "Answer" ? "answered" : "resolved");
       if (action === "Answer") {
         expect((await askNow(seeded.askId)).answer?.text).toBe(words);
+        await expect(openDecisions).toContainText("1 open decision");
       } else {
         await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
       }
