@@ -339,7 +339,9 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 	r.t.Helper()
 	ended = r.latest()
 	r.observe(runtime.Gone, displaced)
+	r.t.Logf("after the end of launch %d the outbox holds: %s", ended.Launch, r.outboxText())
 	r.reconcile("retire the ended launch and start the next")
+	r.t.Logf("after the reconcile the outbox holds: %s", r.outboxText())
 	next = r.latest()
 	if next.Launch != ended.Launch+1 || next.Claim != r.token || next.ProcessGeneration <= ended.ProcessGeneration ||
 		!slices.Contains(r.client.retired, ended.TaskLaunch) {
@@ -347,9 +349,31 @@ func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, ne
 			next, r.client.retired, ended.Launch+1, ended.Launch)
 	}
 	r.bootSession(session)
+	r.t.Logf("after the boot the outbox holds: %s", r.outboxText())
 	r.retireNotice()
 	r.given(next.Launch)
 	return ended, r.latest()
+}
+
+func (r *readyWorkerRig) outboxText() string {
+	r.t.Helper()
+	rows, err := r.pool.Query(context.Background(), "select kind, payload::text from outbox where "+notStateRows+" order by id")
+	if err != nil {
+		r.t.Fatalf("read the outbox: %v", err)
+	}
+	defer rows.Close()
+	var text []string
+	for rows.Next() {
+		var kind, payload string
+		if err := rows.Scan(&kind, &payload); err != nil {
+			r.t.Fatalf("read an outbox row: %v", err)
+		}
+		text = append(text, kind+" "+payload)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the outbox: %v", err)
+	}
+	return fmt.Sprint(text)
 }
 
 var taskComeBacks = map[string]bool{
@@ -544,8 +568,8 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 			first, second := rig.taskComeBack(displaced, "ses-tester")
 
 			if rows, relaunched := outboxRows(t, rig.pool), rig.relaunched(); rows != 0 || relaunched != 1 {
-				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows, want one relaunch and no row",
-					relaunched, rows)
+				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows, want one relaunch and no row: %s",
+					relaunched, rows, rig.outboxText())
 			}
 			var given []string
 			for _, prompt := range rig.conn.Prompts() {
