@@ -312,68 +312,84 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 // itself: proof holds no result at F, so the gate carries the acceptance across the merge and fails
 // proof. The gate still records the carry of the delivery's receipt to F, which the merger's
 // readiness needs, so the merger can launch again (after a handoff or a restart the daemon
-// relaunches a task whose launch is ready) while the protected write waits. The merger's session
-// records the carry of proof's pass from H to F through the result-carries route, and the gate then
-// passes at F on that stored result. The merge bot reads the gate at each head it judges; the test
-// reads it in the bot's place.
+// relaunches a task whose launch is ready) while the protected write waits. The merger records the
+// carry of proof's pass from H to F through the result-carries route, from the launch that merged
+// main or, after the daemon retired that launch, from its launch 2 at F, and the gate then passes
+// at F on that stored result. The merge bot reads the gate at each head it judges; the test reads it
+// in the bot's place.
 //
 // Red control: main's gate reused proof's pass at H for F by itself (carryManualChecks), so it
 // passed at F before any carry, and main's merger hold needed a joined approval at F, so the merger
 // could not launch there.
 func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *testing.T) {
 	t.Parallel()
-	r := newApprovalCommitRig(t)
-	f := r.f
-	slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
-	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
-	if at < 0 || !slots[at].Ready {
-		t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
-	}
-	merger := slots[at]
-	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
-	worker := f.Worker(t, "session-approval-merger")
-	r.launch(t, attempt, worker, r.reported, true)
-	launchReady := func() bool {
-		t.Helper()
-		return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
-	}
+	for _, recorder := range []string{"the launch that merged main", "launch 2 at the merge of main"} {
+		t.Run(recorder, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRig(t)
+			f := r.f
+			slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
+			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+			if at < 0 || !slots[at].Ready {
+				t.Fatalf("the delivery that passed at %s has no ready merger: %+v", r.reported, slots)
+			}
+			merger := slots[at]
+			attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+			worker := f.Worker(t, "session-approval-merger")
+			r.launch(t, attempt, worker, r.reported, true)
+			launchReady := func() bool {
+				t.Helper()
+				return apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady
+			}
 
-	r.readHead(t, r.forward, "main")
-	r.Settle(t)
-	if launchReady() {
-		t.Fatalf("the merger can launch at the merge of main %s before the gate proved that the delivery carries to it", r.forward)
-	}
-	before, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
-	if err != nil || !before.Read || !before.AcceptancePassed || !slices.Equal(before.Failing, []string{"proof"}) {
-		t.Fatalf("the gate at the merge of main %s before any carry = %+v, %v; want the acceptance carried and proof failing, as proof holds no result there",
-			r.forward, before, err)
-	}
-	r.Settle(t)
-	if !launchReady() {
-		t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
-	}
-	r.requireStanding(t, r.forward, false)
-	if held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil ||
-		!held.Read || !held.AcceptancePassed || !slices.Equal(held.Failing, []string{"proof"}) {
-		t.Fatalf("the gate at %s while the merger can launch = %+v, %v; want proof still failing, as no result or carry exists there", r.forward, held, err)
-	}
-	if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, r.forward); stored != 0 {
-		t.Fatalf("Dispatch stored %d check results at %s before the merger recorded any", stored, r.forward)
-	}
+			r.readHead(t, r.forward, "main")
+			r.Settle(t)
+			if launchReady() {
+				t.Fatalf("the merger can launch at the merge of main %s before the gate proved that the delivery carries to it", r.forward)
+			}
+			before, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+			if err != nil || !before.Read || !before.AcceptancePassed || !slices.Equal(before.Failing, []string{"proof"}) {
+				t.Fatalf("the gate at the merge of main %s before any carry = %+v, %v; want the acceptance carried and proof failing, as proof holds no result there",
+					r.forward, before, err)
+			}
+			r.Settle(t)
+			if !launchReady() {
+				t.Fatalf("the merger cannot launch again at the merge of main %s to record proof's decision", r.forward)
+			}
+			r.requireStanding(t, r.forward, false)
+			if held, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil ||
+				!held.Read || !held.AcceptancePassed || !slices.Equal(held.Failing, []string{"proof"}) {
+				t.Fatalf("the gate at %s while the merger can launch = %+v, %v; want proof still failing, as no result or carry exists there", r.forward, held, err)
+			}
+			if stored := apitest.CountRows(t, f.Database, `select count(*) from check_results where commit_sha = $1`, r.forward); stored != 0 {
+				t.Fatalf("Dispatch stored %d check results at %s before the merger recorded any", stored, r.forward)
+			}
+			if recorder == "launch 2 at the merge of main" {
+				apitest.WantStatus(t, "the daemon retires the merger's launch 1 at a handoff", f.Call(t, http.MethodDelete,
+					"/runs/"+attempt+"/launches/1", f.Daemon, nil), http.StatusOK)
+				r.Settle(t)
+				if !launchReady() {
+					t.Fatalf("the merger cannot launch at the merge of main %s after its launch 1 retired", r.forward)
+				}
+				worker = f.Worker(t, "session-approval-merger-next")
+				r.launchNumber(t, attempt, 2, worker, r.forward, true)
+			}
 
-	carried := apitest.WantStatus(t, "the merger records proof's carry", f.Call(t, http.MethodPost, "/result-carries", worker, map[string]any{
-		"check": "proof", "commit": r.forward, "carried_from": r.reported,
-		"reason": "The merge of main changed no file that proof exercises.",
-	}), http.StatusCreated)
-	recorded := apitest.DecodeBody[apitest.RecordedResult](t, carried).Result
-	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != worker.Token ||
-		!strings.Contains(carried.Body.String(), `"carried_from":"`+r.reported+`"`) {
-		t.Fatalf("the merger's carry is %+v (%s); want a pass at %s carried from %s by %s", recorded, carried.Body, r.forward, r.reported, worker.Token)
-	}
-	r.Settle(t)
-	r.requireGate(t, "after the merger's carry", r.forward, true)
-	if !launchReady() {
-		t.Fatalf("the merger cannot launch at %s after proof's carry", r.forward)
+			carried := apitest.WantStatus(t, "the merger records proof's carry", f.Call(t, http.MethodPost, "/result-carries", worker, map[string]any{
+				"check": "proof", "commit": r.forward, "carried_from": r.reported,
+				"reason": "The merge of main changed no file that proof exercises.",
+			}), http.StatusCreated)
+			recorded := apitest.DecodeBody[apitest.RecordedResult](t, carried).Result
+			if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != worker.Token ||
+				!strings.Contains(carried.Body.String(), `"carried_from":"`+r.reported+`"`) {
+				t.Fatalf("the merger's carry is %+v (%s); want a pass at %s carried from %s by %s", recorded, carried.Body, r.forward, r.reported, worker.Token)
+			}
+			r.Settle(t)
+			r.requireGate(t, "after the merger's carry", r.forward, true)
+			if !launchReady() {
+				t.Fatalf("the merger cannot launch at %s after proof's carry", r.forward)
+			}
+		})
 	}
 }
 
@@ -572,6 +588,11 @@ func (r *approvalCommitRig) Run(t *testing.T, attempt string, worker testserver.
 // launch confirms attempt's first launch at head, on the pull request when onPull, and returns its binding.
 func (r *approvalCommitRig) launch(t *testing.T, attempt string, worker testserver.TourCaller, head string, onPull bool) string {
 	t.Helper()
+	return r.launchNumber(t, attempt, 1, worker, head, onPull)
+}
+
+func (r *approvalCommitRig) launchNumber(t *testing.T, attempt string, number int, worker testserver.TourCaller, head string, onPull bool) string {
+	t.Helper()
 	binding := uuid.NewString()
 	launch := map[string]any{
 		"team_run": r.f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
@@ -580,8 +601,8 @@ func (r *approvalCommitRig) launch(t *testing.T, attempt string, worker testserv
 	if onPull {
 		launch["pull_request"] = apitest.SettlementPull
 	}
-	apitest.WantStatus(t, "confirm launch 1 at "+head, r.f.Call(t, http.MethodPut,
-		"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.f.Daemon, launch), http.StatusOK)
+	apitest.WantStatus(t, fmt.Sprintf("confirm launch %d at %s", number, head), r.f.Call(t, http.MethodPut,
+		fmt.Sprintf("/runs/%s/launches/%d", attempt, number)+apitest.DurableReportBind, r.f.Daemon, launch), http.StatusOK)
 	return binding
 }
 

@@ -4,7 +4,7 @@ title: Carry a check result to a new commit
 
 Carry a pass only when the earlier check result still applies to the new commit.
 Dispatch does not compare the commits or carry a pass automatically.
-This holds after a merge of `main` too: a check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
+This holds after a merge of `main` too: an applicable `before_merge` check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
 In a Legion issue, the merger decides when it made the merge; otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither.
 Until then, the merge gate lists the check as failing.
 
