@@ -283,7 +283,6 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ledgerFrom(ctx).dropMembersAhead(room)
 	return nil
