@@ -108,6 +108,15 @@ describe("rule 10: the save that tells of a removal ends what waits for the topi
     expect(goes(saved(older))).toEqual(["+T", "saved T"]);
   });
 
+  test("a follow that is a new wish once the waiting notice of its topic's return is saved stays too", () => {
+    for (const settles of [saved, (state: Follows) => state]) {
+      const asked = answer(beat(following(), 9), changed(list(9)));
+      const state = tell(settles(wholeListAfterMark(asked, [marked()])), 9);
+      expect(state.news.at(-1)?.news).toMatchObject({ answered: [], takenOff: [{ topic: "T" }] });
+      expect(goes(saved(state))).toEqual(["+T", "saved T"]);
+    }
+  });
+
   test("another program's end of the topic ends no follow and holds none back", () => {
     let state = answer(change(following(), [follow("x", "X")]), changed(list(12)));
     expect(words(state)).toEqual([GONE]);
@@ -276,6 +285,24 @@ describe("rule 10: a removal is told once", () => {
       expect(words(takeAnswer(wished, call, changed(list(13, ["T"])), 0, () => 0))).toEqual([
         ...told,
       ]);
+    }
+  });
+
+  test("a follow that a waiting notice makes a new wish explains a newer list, though the topic was taken off since", () => {
+    for (const settles of [saved, (state: Follows) => state]) {
+      const { state: out, call } = send(change(following([]), [follow("x", "X")]));
+      const moved = { status: "stored", list: list(11, ["T", "X"]), refused: [], added: ["T"] };
+      const back = takeAnswer(
+        change(out, [marked()]),
+        call,
+        { ...moved, status: "stored" },
+        0,
+        () => 0
+      );
+      expect(words(back)).toEqual(["T on: move"]);
+      const waiting = change(tell(settles(back)), [follow("y", "Y")]);
+      const state = answer(waiting, changed(list(12, ["T", "X"])));
+      expect(words(state).slice(words(waiting).length)).toEqual([]);
     }
   });
 

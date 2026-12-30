@@ -151,10 +151,13 @@ export class RemovalJudge {
     const isSure = isCounted && removal === undefined && !this.#heard.has(topic);
     due.named.set(topic, place);
     (isSure ? due.removed : due.mayRemove).add(topic);
-    const open = new Set(this.#wishes.open);
-    for (const wish of this.#wishes.waiting)
-      if (wish.topic === topic && isMarkedFollow(wish))
-        (isSure && open.has(wish) ? due.ended : due.mayAnswer).add(wish.id);
+    const open = new Map(this.#wishes.open.map((wish) => [wish.id, wish]));
+    for (const wish of this.#wishes.waiting) {
+      if (wish.topic !== topic || !isMarkedFollow(wish)) continue;
+      const left = open.get(wish.id);
+      if (left === undefined) due.mayAnswer.add(wish.id);
+      else if (isMarkedFollow(left)) (isSure ? due.ended : due.mayAnswer).add(wish.id);
+    }
   }
 
   tells(topic: string, notice: number): boolean {

@@ -119,6 +119,26 @@ export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
 
+type TopicWord = Omit<TopicChange, "topic">;
+
+export const isOfKnownTopic = ({ kind, wasFollowed }: TopicWord): boolean =>
+  kind === "follow" && wasFollowed === true;
+
+/** What the host keeps of its words on a topic after it has written this: where it hears that the topic is back, a follow is a new wish. */
+export function wordsAfter(
+  words: readonly TopicWord[],
+  topic: string,
+  news: SessionNews
+): readonly TopicWord[] {
+  const isRemoved = removedBy(news).has(topic);
+  const left = words.filter(
+    (word) => !news.answered.includes(word.id) && !(isRemoved && isOfKnownTopic(word))
+  );
+  return news.takenOn.some((word) => word.topic === topic)
+    ? left.map(({ id, kind }) => ({ id, kind }))
+    : left;
+}
+
 /** What the host knows of its topics after it has written this. */
 export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
   const saved = news.list ?? before;
