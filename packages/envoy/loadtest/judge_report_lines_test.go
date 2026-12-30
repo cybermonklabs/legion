@@ -655,6 +655,68 @@ func TestTheRunnersPeakWorkingSetIsReportedBesideItsLimit(t *testing.T) {
 	}
 }
 
+func TestEachNATSServersMemoryIsReportedOverTheWindow(t *testing.T) {
+	t.Parallel()
+	const mebi = int64(1) << 20
+	good := func(at time.Time, role, container string, current, inactive int64) string {
+		return fmt.Sprintf(`{"at":"%s","role":"%s","deployment":"","pod":"%s","container":"%s","usage_usec":5000000,"throttled_usec":0,"cpu_max":"max 100000","memory_current":%d,"inactive_file":%d,"memory_max":"max","diskstats":[],"error":""}`,
+			at.Format(time.RFC3339Nano), role, role, container, current, inactive)
+	}
+	failed := func(at time.Time, role string) string {
+		return fmt.Sprintf(`{"at":"%s","role":"%s","deployment":"","pod":"%s","container":"nats","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"memory_max":"","error":"the kubectl exec stream ended or went silent for 30 s: "}`,
+			at.Format(time.RFC3339Nano), role, role)
+	}
+	judged := func(t *testing.T, lines ...string) judgedStep {
+		dir := judgeInputFixture(t)
+		if len(lines) > 0 {
+			if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readAssembledInput(t, dir)
+		rep, _, _ := judgeStep(t, dir)
+		return rep
+	}
+
+	rep := judged(t,
+		good(winStart.Add(-time.Minute), "nats-0", "nats", 9000*mebi, 0),
+		good(winStart.Add(10*time.Minute), "nats-0", "nats", 300*mebi, 100*mebi),
+		good(winStart.Add(15*time.Minute), "nats-0", "nats", 900*mebi, 150*mebi),
+		good(winStart.Add(20*time.Minute), "nats-0", "reloader", 8000*mebi, 0),
+		good(winStart.Add(25*time.Minute), "nats-0", "nats", 500*mebi, 0),
+		failed(winStart.Add(26*time.Minute), "nats-0"),
+		good(winStart.Add(10*time.Minute), "nats-1", "nats", 64*mebi, 0))
+	for id, want := range map[string]struct {
+		peak   float64
+		reason []string
+	}{
+		"nats.memory.nats-0.peak": {750, []string{"first 200 MiB at 2026-12-01T12:10:00Z", "last 500 MiB at 2026-12-01T12:25:00Z", "largest 750 MiB at 2026-12-01T12:15:00Z", "growth +1200 MiB an hour"}},
+		"nats.memory.nats-1.peak": {64, []string{"first 64 MiB", "one good sample gives no growth"}},
+	} {
+		m := measureByID(t, rep.Measures, id)
+		if m.Gated || m.Value == nil || *m.Value != want.peak || m.Unit != unitMiB {
+			t.Errorf("%s is %+v (value %v), want reported, %g MiB", id, m, shown(m.Value), want.peak)
+		}
+		for _, w := range want.reason {
+			if !strings.Contains(m.Reason, w) {
+				t.Errorf("%s's reason lacks %q:\n%s", id, w, m.Reason)
+			}
+		}
+	}
+
+	for name, lines := range map[string][]string{
+		"no cgroup.jsonl":                     nil,
+		"no sample of a server in the window": {good(winStart.Add(-time.Minute), "nats-0", "nats", 64*mebi, 0), good(winStart.Add(time.Minute), "runner", "runner", 64*mebi, 0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := measureByID(t, judged(t, lines...).Measures, "nats.memory.peak")
+			if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "cgroup.jsonl") {
+				t.Errorf("nats.memory.peak is %+v, want reported, unmeasured, naming cgroup.jsonl", m)
+			}
+		})
+	}
+}
+
 // TestTheTextTreeFillIsReportedAtTheWindowsStart: text_tree_fill.rows_left_at_start reads the
 // display tree fill's lines in the Dispatch pods' logs: 0 when the fill's finished line comes before
 // the window's start, else the rows left its last line before the start gives; its reason gives the
