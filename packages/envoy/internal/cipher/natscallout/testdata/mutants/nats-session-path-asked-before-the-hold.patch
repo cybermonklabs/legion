@@ -3,20 +3,19 @@
 # must fail: TestAPathIsAskedOnlyForASessionThatNothingElseRefuses/a_session_that_the_writer_hold_refuses
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -507,15 +507,18 @@
+@@ -606,15 +606,18 @@
  	if longest := req.Received.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}
  	decision.Expires = expires
 -	decision, err = outsideTheHold(ctx, deps, decision)
--	if err != nil {
 +	decision, err = onStoredPath(ctx, deps, valid, decision)
-+	if err != nil {
-+		return Decision{}, err
-+	}
-+	if decision, err = outsideTheHold(ctx, deps, decision); err != nil {
+ 	if err != nil {
  		return Decision{}, err
  	}
++	if decision, err = outsideTheHold(ctx, deps, decision); err != nil {
++		return Decision{}, err
++	}
  	if refused := valid.refusal(deps.clock().Now()); refused != nil {
  		return Decision{}, refused
  	}
@@ -24,4 +23,4 @@
 +	return decision, nil
  }
  
- // answerDeadline is a session's live answer and the moment, on the decision's own clock
+ // sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's or Exhausted's.
