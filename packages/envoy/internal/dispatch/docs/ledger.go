@@ -1104,7 +1104,7 @@ func (l *Ledger) logUploads() {
 	uploads := l.uploads
 	l.uploads = nil
 	for _, upload := range uploads {
-		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
 			"artifact", upload.artifactID, "orphans", upload.orphans)
 	}
 }
