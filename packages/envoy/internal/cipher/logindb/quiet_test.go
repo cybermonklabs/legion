@@ -2,6 +2,8 @@ package logindb_test
 
 import (
 	"context"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -74,6 +76,59 @@ func TestAChangeOfAnOldTableNeverWaitsForItsClient(t *testing.T) {
 		require.Empty(t, ended, "the other copy waited until the silent one went on")
 		require.NoError(t, testwait.Receive(t, "the silent copy to go on over a new connection", ended))
 	})
+}
+
+func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
+	t.Parallel()
+	all := logindb.Migrations()
+	names, err := fs.Glob(all.Files, "migrations/*.up.sql")
+	require.NoError(t, err)
+	tables := func(t *testing.T, in *logindb.Database) (tables []string) {
+		t.Helper()
+		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(format('%I', tablename) order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
+		return tables
+	}
+	for _, released := range []int{2, 3} {
+		t.Run(filepath.Base(names[released-1]), func(t *testing.T) {
+			t.Parallel()
+			databaseURL := storetest.DatabaseURL(t)
+			older, err := store.New(t.Context(), setting, databaseURL)
+			require.NoError(t, err)
+			t.Cleanup(older.Close)
+			files := fstest.MapFS{}
+			for _, name := range names[:released] {
+				text, err := fs.ReadFile(all.Files, name)
+				require.NoError(t, err)
+				files[name] = &fstest.MapFile{Data: text}
+			}
+			require.NoError(t, older.MigrateSet(t.Context(), store.MigrationSet{Files: files, Table: all.Table}))
+
+			login := open(t, databaseURL)
+			requireDue(t, login, true, "over the tables of an older release")
+			_, err = login.AnotherServes(t.Context(), "a-new-copy")
+			require.Error(t, err, "a new copy may take itself for the only one, though an older one cannot say that it serves")
+			var standing []string
+			for _, table := range tables(t, login) {
+				if table != all.Table {
+					standing = append(standing, table)
+				}
+			}
+			holder, err := older.Pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+			_, err = holder.Exec(t.Context(), `lock table `+strings.Join(standing, ", ")+` in access exclusive mode`)
+			require.NoError(t, err)
+
+			require.NoError(t, login.Migrate(testwait.Context(t)), "a migration that reads or changes one of %q, which a sign-in reads", standing)
+			requireDue(t, login, false, "once the older release's tables are made up")
+			fresh := open(t, storetest.DatabaseURL(t))
+			require.NoError(t, fresh.Migrate(t.Context()))
+			require.Equal(t, tables(t, fresh), tables(t, login))
+			serves, err := login.AnotherServes(t.Context(), "a-new-copy")
+			require.NoError(t, err)
+			require.False(t, serves)
+		})
+	}
 }
 
 func TestAMigrationsLostConnectionGivesItsPlaceUpAtOnce(t *testing.T) {

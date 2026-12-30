@@ -72,12 +72,15 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		"SITE internal/bus/bus.go:28 KeyValue.sentAgain nats.JetStreamManager.StreamInfo",
 		"SITE internal/bus/bus.go:53 Client.ensureDurable bus.refusalReads.ConsumerInfo",
 		"SITE internal/bus/raw.go:31 subjectsPage nats.Conn.RequestWithContext",
+		"SITE internal/bus/served.go:14 keepStream bus.readServedStream",
+		"SITE internal/bus/served.go:20 gate bus.readServedStream",
 		"SITE internal/store/store.go:22 read store.getter.Get",
 		"SITE internal/store/store.go:39 readDirect bus.KeyValue.Get",
 		"SITE internal/store/store.go:45 stop bus.KeyWatcher.Stop",
 		`INNER internal/bus/bus.go:63 KeyValue.Status eventline.APIError "KeyValue.Status"`,
 		`INNER internal/bus/bus.go:73 refusalReads.AddConsumer eventline.APIError "refusalReads.AddConsumer"`,
 		`UNTRACED internal/bus/raw.go:55 subjectListed eventline.APIError "subjectListed"`,
+		"MISSING internal/bus/served.go:20 gate bus.readServedStream",
 		"MISSING internal/store/store.go:39 readDirect bus.KeyValue.Get",
 		`STRAY internal/bus/bus.go:80 refusalReads.DeleteConsumer eventline.APIError "refusalReads.AddConsumer"`,
 		`STRAY internal/bus/raw.go:62 putRecord eventline.APIError "putRecord"`,
@@ -195,6 +198,7 @@ func TestTheProgramsModePrintsTheLinesThatFailEachModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	envoy := []string{
+		"envoy: MISSING internal/bus/served.go:20 gate bus.readServedStream",
 		"envoy: MISSING internal/store/store.go:39 readDirect bus.KeyValue.Get",
 		`envoy: STRAY internal/bus/bus.go:80 refusalReads.DeleteConsumer eventline.APIError "refusalReads.AddConsumer"`,
 		`envoy: STRAY internal/bus/raw.go:62 putRecord eventline.APIError "putRecord"`,
