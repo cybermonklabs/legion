@@ -752,7 +752,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
+			// MUTANT: the post is held to the channels the call started with.
+			if why := slackChannelRefused(secret.Channels, channel); again.Limited && why != "" {
 				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
