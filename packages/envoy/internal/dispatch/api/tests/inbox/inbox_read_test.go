@@ -298,6 +298,79 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 	}
 }
 
+func pressBehindAnotherWrite(
+	t *testing.T, seed apitest.InboxReadSeed, meanwhile func(held pgx.Tx), press func() *httptest.ResponseRecorder,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	pool := seed.Database.Pool
+	held := apitest.BeginGateHold(t, seed.Database, "the issue while the press waits")
+	if err := store.LockOwner(context.Background(), held.Tx, store.IssueOwner(seed.FirstIssue)); err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	meanwhile(held.Tx)
+	ahead := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return apitest.SessionRequest(t, seed.Handler, http.MethodPost, "/api/v1/issues/"+seed.FirstIssue+"/comments", map[string]any{
+			"body": "A write ahead of the press.", "actor": apitest.SessionActor(),
+		})
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+	waiting := pool.WritersInMemoryForTest()
+	pressed := apitest.StartRequest(press)
+	testwait.Until(t, "the press to wait behind the write ahead of it", func() (string, bool) {
+		now := pool.WritersInMemoryForTest()
+		return fmt.Sprintf("%d writers wait in memory, and %d before the press", now, waiting), now > waiting
+	})
+	held.Commit(t)
+	testwait.Receive(t, "the write ahead to answer", ahead.Done)
+	testwait.Receive(t, "the press to answer", pressed.Done)
+	if ahead.Response.Code != http.StatusCreated || pressed.Response.Code != http.StatusOK {
+		t.Fatalf("the write ahead: %s\nthe press: %s\nwant 201 and 200", ahead, pressed)
+	}
+	return pressed.Response
+}
+
+func TestAPressThatWaitsBehindAnotherWriteKeepsTheThreadsItFound(t *testing.T) {
+	t.Parallel()
+	for name, press := range map[string]struct {
+		post     func(t *testing.T, handler http.Handler, login string, body map[string]any) *httptest.ResponseRecorder
+		through  string
+		replied  time.Duration
+		changed  func(t *testing.T, response *httptest.ResponseRecorder) int
+		want     int
+		readUpTo bool
+	}{
+		"mark all as read": {
+			post: apitest.PostInboxRead, through: "read_through", replied: time.Second,
+			changed: apitest.MarkedBy, want: 1, readUpTo: true,
+		},
+		"dismiss": {
+			post: apitest.PostInboxDismiss, through: "dismiss_through", replied: -time.Millisecond,
+			changed: apitest.DismissedBy, want: 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed := testserver.SeedHeldInboxRead(t)
+			handler, database := seed.Handler, seed.Database
+			through := testserver.DatabaseNow(t, database.Pool)
+			response := pressBehindAnotherWrite(t, seed, func(held pgx.Tx) {
+				writeThreadReply(t, held, seed.FirstIssue, seed.First, "session", "s1", through.Add(press.replied))
+			}, func() *httptest.ResponseRecorder {
+				return press.post(t, handler, "alice", map[string]any{
+					press.through: through.UTC().Format(time.RFC3339Nano), "issue": seed.FirstIssue,
+				})
+			})
+			if changed := press.changed(t, response); changed != press.want {
+				t.Errorf("the press changed %d threads, want %d", changed, press.want)
+			}
+			if read, _ := apitest.ReadThrough(t, database, seed.First); read.Equal(through) != press.readUpTo {
+				t.Errorf("the thread is read up to %s and the press was made at %s, want them equal: %t", read, through, press.readUpTo)
+			}
+			threadLeftUnreadInTheInbox(t, handler, seed.First, apitest.ThreadDismissal(t, database, "alice", seed.First))
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
@@ -390,14 +463,14 @@ func heapOrder(t *testing.T, database *store.Store, threads []string) []string {
 
 const raceGateAttempts = 10
 
-func raceGate(t *testing.T, database *store.Store, threads []string) (string, []string) {
+func raceGate(t *testing.T, database *store.Store, threads []string) []string {
 	t.Helper()
 	for attempt := range raceGateAttempts {
 		if attempt > 0 {
 			unreadAgain(t, database, threads)
 		}
 		heap := heapOrder(t, database, threads)
-		gate, marked := "", []string(nil)
+		var marked []string
 		for position, candidate := range heap {
 			above, behind := []string{candidate}, 0
 			for other, thread := range heap {
@@ -409,19 +482,19 @@ func raceGate(t *testing.T, database *store.Store, threads []string) (string, []
 				}
 			}
 			if behind > 0 && len(above) > len(marked) {
-				gate, marked = candidate, above
+				marked = above
 			}
 		}
-		if gate != "" {
+		if marked != nil {
 			slices.Sort(marked)
-			return gate, marked
+			return marked
 		}
 	}
 	t.Fatalf(
 		"after %d re-lays the heap still holds the threads in thread id order, so the two presses would agree",
 		raceGateAttempts,
 	)
-	return "", nil
+	return nil
 }
 
 func markThreadsRead(t *testing.T, database *store.Store, threads []string) {
@@ -487,13 +560,13 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
 	for round := range apitest.RaceRounds {
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
+		marks := raceGate(t, database, threads)
 		markThreadsRead(t, database, slices.DeleteFunc(slices.Clone(threads), func(thread string) bool {
 			return slices.Contains(marks, thread)
 		}))
 		mark := testserver.DatabaseNow(t, database.Pool)
 		later := mark.Add(time.Millisecond)
-		held := apitest.HoldGateThread(t, database, gate)
+		held := apitest.HoldGateThread(t, database)
 		first, second, queued := raceBehindGate(t, round, held,
 			[2]string{"the press in thread_id order", "the press in heap order"},
 			func() *httptest.ResponseRecorder {
@@ -601,14 +674,6 @@ func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, 
 
 func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
-// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
-// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
-// it marks nothing. The test holds the row until the press has answered, so only the bound can end
-// the wait, and its server runs on production's bound, so the bound it proves is the one production
-// runs. It reads how that statement ended from a tracer of the batch its lock pass sends
-// (batchStatementTrace) once the press has answered, rather than watching the press queue, so none
-// of its own reads has to land inside that bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.StatementTrace{}
@@ -619,7 +684,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	if before := apitest.UnreadThreads(t, seed.Handler, "alice"); !slices.Equal(before, unread) {
 		t.Fatalf("still unread before the press = %#v, want the seed's five threads %#v", before, unread)
 	}
-	held := apitest.HoldGateThread(t, seed.Database, seed.First)
+	held := apitest.HoldGateThread(t, seed.Database)
 	through := seed.Cutoff.UTC().Format(time.RFC3339Nano)
 	press := apitest.StartRequest(func() *httptest.ResponseRecorder {
 		return apitest.PostInboxRead(t, seed.Handler, "alice", map[string]any{"read_through": through})
@@ -627,7 +692,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.Done)
 	var ends []apitest.StatementTraceEvent
 	for _, event := range trace.Recorded() {
-		if event.Ended && event.Sql == api.InboxReadLockThreadsForTest {
+		if event.Ended && event.Sql == api.InboxReadLockThreadsForTest+" nowait" {
 			ends = append(ends, event)
 		}
 	}
