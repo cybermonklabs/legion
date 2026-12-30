@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -91,6 +92,16 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+	if err := s.deps.OpenAnswers.Check(r.Context(), accountOrigin(account)); err != nil {
+		if tokenLoginEnded(w, r) {
+			return
+		}
+		refuseJudged(w, err)
+		if errors.Is(err, serviceends.ErrUnjudged) {
+			giveBackAddress()
+		}
+		return
+	}
 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
 		return
@@ -162,12 +173,15 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 // label names no person 403 POD_UNOWNED; a token the cluster no longer accepts for a live pod 403
 // POD_GONE (the token login answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping
 // it); an account the rosters do not hold 403 POD_IDENTITY_MISMATCH; and a cluster that did not
-// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the
+// answer 503 CLUSTER_UNAVAILABLE, which the pod sends again; and a caller that has ended, or of
+// which nobody could read whether it has, as refuseJudged answers it. Each names the pod and never the
 // token.
 func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
 	switch {
 	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
 		return false, false
+	case refuseJudged(w, err):
+		return true, errors.Is(err, serviceends.ErrUnjudged)
 	case rosterUnavailable(w, "decide a person's pod", err):
 		return true, true
 	case errors.Is(err, podperson.ErrClusterUnavailable):

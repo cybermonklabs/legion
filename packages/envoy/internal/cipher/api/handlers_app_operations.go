@@ -79,6 +79,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the caller ended the request before the App operation was answered")
+	case refuseJudged(w, err):
 	case errors.Is(err, appops.ErrUnbound):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND", fmt.Sprintf("BROKER_GITHUB_APP_OPERATIONS binds the caller %q to no App", callerName))
