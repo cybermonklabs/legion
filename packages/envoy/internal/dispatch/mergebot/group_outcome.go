@@ -17,6 +17,7 @@ type GroupResult struct {
 	At            time.Time
 	Passed        bool
 	NoResult      bool
+	OutsideCancel bool
 	Cause         Cause
 	NotReady      []StagingLeft
 	RunAgain      []string
@@ -33,6 +34,7 @@ type GroupOutcome struct {
 	Left                    []StagingLeft
 	Halves                  [][]int
 	RunAgain                []string
+	OutsideCancel           bool
 	RunAgainNamed           []int
 	Unknown                 string
 	UnknownNamesOnlyMembers bool

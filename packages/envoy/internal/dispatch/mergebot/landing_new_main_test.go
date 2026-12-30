@@ -68,11 +68,22 @@ func requireDeparture(t *testing.T, r *stagingRig, number int, reason, test stri
 	}
 }
 
+const shiftCallEnd = `failure_plan=case when failure_plan->>'call_ended_at' is null then failure_plan
+	else jsonb_set(failure_plan,'{call_ended_at}',to_jsonb((failure_plan->>'call_ended_at')::timestamptz-$3::int*interval '1 second')) end`
+
 func moveMergeCallsBack(t *testing.T, r *stagingRig, seconds int) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second',
-		failure_posted_at=failure_posted_at-$3::int*interval '1 second' where repo=$1 and staging=$2`,
+		failure_posted_at=failure_posted_at-$3::int*interval '1 second',`+shiftCallEnd+` where repo=$1 and staging=$2`,
 		stagingRepo, r.first(t).ID, seconds); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func moveMergeCallEndsBack(t *testing.T, r *stagingRig, seconds int) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second',`+shiftCallEnd+`
+		where repo=$1 and staging=$2`, stagingRepo, r.first(t).ID, seconds); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -219,6 +230,32 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		moveMergeCallsBack(t, r, 16)
 		r.step(t)
 		requireLanded(t, r, g, all[0], all[1], all[1], all[1], all[2], all[3])
+	})
+	t.Run("wait_counts_from_the_call_end", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		withLandingGit(r, g, nil)
+		g.fail[2] = true
+		r.step(t)
+		moveMergeCallEndsBack(t, r, 16)
+		r.step(t)
+		requireLanded(t, r, g, all[0], all[1], all[1], all[2], all[3])
+	})
+	t.Run("stack_call_github_did_not_act_on_called_again", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		withLandingGit(r, g, nil)
+		g.notApplied = map[int]bool{3: true}
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge-async #3 head-3"}
+		if got, failure := g.merges(), landingFailure(t, r); !slices.Equal(got, want) || failure != "" {
+			t.Fatalf("merges = %v, landing failure %q; want the stack's call GitHub did not act on, nothing after it, and no failed landing", got, failure)
+		}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, want) {
+			t.Fatalf("merges = %v; want no new call before the wait", got)
+		}
+		moveMergeCallsBack(t, r, 16)
+		r.step(t)
+		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #3 head-3", "merge #4 head-4")
 	})
 	t.Run("unknown_answer_settled_before_next_merge", func(t *testing.T) {
 		r, g := newLandingRig(t)

@@ -87,6 +87,13 @@ func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 		!slices.Equal(o.RunAgain, []string{BuildServiceWork}) || len(o.Left) != 0 || len(o.Halves) != 0 {
 		t.Fatalf("run with no result: outcome %+v; want the same commit to run again", o)
 	}
+	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, RunAgain: []string{BuildServiceWork}}); o.OutsideCancel {
+		t.Fatalf("run with no result: outcome %+v; want it not counted as cancelled outside the bot", o)
+	}
+	if o := DecideGroupOutcome(group, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: []string{"start"}, RunAgainNamed: []int{}}); o.Verdict != "" ||
+		!o.OutsideCancel || !slices.Equal(o.RunAgain, []string{"start"}) || o.RunAgainNamed == nil || len(o.Left) != 0 {
+		t.Fatalf("run cancelled outside the bot: outcome %+v; want the same commit to run again as an outside cancel that names no pull request", o)
+	}
 	if o := DecideGroupOutcome(group, GroupResult{Push: push, Passed: true}); o.Verdict != StagingPassed || len(o.Left) != 0 {
 		t.Fatalf("passed run: outcome %+v; want the group to merge", o)
 	}

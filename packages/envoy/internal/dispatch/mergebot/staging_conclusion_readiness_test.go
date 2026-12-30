@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,6 +187,38 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	r.step(t)
 	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
 		t.Fatalf("the saved conclusion did not resume after its judgement arrived: %+v", st)
+	}
+}
+
+type windowInputFails struct {
+	landingStore
+	fail *atomic.Bool
+}
+
+func (s windowInputFails) StagingWindowInput(ctx context.Context, repo string) (string, error) {
+	if s.fail.Load() {
+		return "", errors.New("the window input read failed")
+	}
+	return s.landingStore.StagingWindowInput(ctx, repo)
+}
+
+func TestStagingConclusionWithAnUnreadWindowInputWaitsAndResumes(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	fail := &atomic.Bool{}
+	r.b.Stagings = windowInputFails{landingStore: r.s, fail: fail}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	fail.Store(true)
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(departures(t, r, st.ID)) != 0 {
+		t.Fatalf("an unread window input ended the concluded run: %+v, departures %v", st, departures(t, r, st.ID))
+	}
+	fail.Store(false)
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+		t.Fatalf("the saved conclusion did not resume after the window input was read: %+v", st)
 	}
 }
 

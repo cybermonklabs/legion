@@ -264,24 +264,36 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 }
 
 func TestLandWritesTakeBadCredentialsAsAFaultNotARefusal(t *testing.T) {
-	status := http.StatusUnauthorized
+	status, message := http.StatusUnauthorized, "Bad credentials"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
-		_, _ = fmt.Fprint(w, `{"message":"Bad credentials"}`)
+		_, _ = fmt.Fprintf(w, `{"message":%q}`, message)
 	})
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
 	for name, merge := range map[string]func() error{
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
 	} {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		status = http.StatusUnauthorized
-		if err := merge(); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
-			t.Fatalf("%s answered 401 = %v; want an error of unknown outcome that the bot reads and retries", name, err)
+		for _, answer := range []struct {
+			status  int
+			message string
+		}{
+			{http.StatusUnauthorized, "Bad credentials"},
+			{http.StatusTooManyRequests, "Too many requests"},
+			{http.StatusForbidden, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."},
+		} {
+			var refusal *mergebot.MergeRefusal
+			var notSent *mergebot.MergeNotSent
+			var notApplied *mergebot.MergeNotApplied
+			status, message = answer.status, answer.message
+			if err := merge(); !errors.As(err, &notApplied) || errors.As(err, &refusal) || errors.As(err, &notSent) {
+				t.Fatalf("%s answered %d %q = %v; want a call GitHub did not act on, which the bot calls again after its wait", name, status, message, err)
+			}
 		}
-		status = http.StatusForbidden
-		if err := merge(); !errors.As(err, &refusal) {
+		var refusal *mergebot.MergeRefusal
+		var notApplied *mergebot.MergeNotApplied
+		status, message = http.StatusForbidden, "Resource not accessible by integration"
+		if err := merge(); !errors.As(err, &refusal) || errors.As(err, &notApplied) {
 			t.Fatalf("%s answered 403 = %v; want a refusal", name, err)
 		}
 	}

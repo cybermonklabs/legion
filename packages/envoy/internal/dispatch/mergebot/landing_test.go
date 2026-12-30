@@ -42,6 +42,7 @@ type landingGitHub struct {
 	refuse        map[int]string
 	baseOf        map[int]string
 	fail, lose    map[int]bool
+	notApplied    map[int]bool
 	failPostFor   map[string]bool
 	failPostAt    map[string]bool
 	onMerge       func()
@@ -301,6 +302,9 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	case g.fail[number]:
 		delete(g.fail, number)
 		return "", errors.New("merge outcome unknown: HTTP 502")
+	case g.notApplied[number]:
+		delete(g.notApplied, number)
+		return "", &mergebot.MergeNotApplied{Reason: "Bad credentials"}
 	}
 	sha := g.apply(number)
 	if message != "" {
@@ -333,6 +337,10 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 	}
 	if g.refuse[top] != "" {
 		return "", &mergebot.MergeRefusal{Reason: g.refuse[top]}
+	}
+	if g.notApplied[top] {
+		delete(g.notApplied, top)
+		return "", &mergebot.MergeNotApplied{Reason: "Bad credentials"}
 	}
 	if g.loseStack {
 		g.loseStack = false
