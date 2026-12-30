@@ -39,6 +39,8 @@ type AdviceDeclinedAskForTest = adviceDeclinedAsk
 
 const AgentTokenUseForTest = agentTokenUse
 
+const SessionUseBeginForTest = sessionUseBegin
+
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 var AnchorNamesNoBlockForTest = anchorNamesNoBlock
