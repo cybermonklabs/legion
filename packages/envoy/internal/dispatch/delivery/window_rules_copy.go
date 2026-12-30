@@ -108,14 +108,15 @@ func (c windowRulesCopy) rules(branch string, isDefault bool) (windowRulesRead, 
 }
 
 // incomplete reports whether the copy cannot say what any branch requires: no read at a server
-// start recorded it, or it holds a ruleset that an event named alone and no read gave, whose
-// conditions and rules are unknown. One read of the rulesets gives those rulesets (readRulesOnce).
+// start recorded it, or it holds a ruleset that an event gave without what it requires and no read
+// gave since: its id alone (no enforcement), or an active ruleset without its rules. One read of
+// the rulesets gives those rulesets (readRulesOnce).
 func (c windowRulesCopy) incomplete() bool {
 	if !c.read {
 		return true
 	}
 	for _, p := range c.rulesets {
-		if p.Action != "deleted" && p.Enforcement == "" {
+		if p.Action != "deleted" && (p.Enforcement == "" || p.Enforcement == "active" && p.Rules == nil) {
 			return true
 		}
 	}

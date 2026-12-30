@@ -30,7 +30,9 @@ type windowReadinessPolicy struct {
 
 // recordReadinessPolicy writes the ruleset of a repository_ruleset event (rulesetWitness) into the
 // repository's copy of its rulesets, over an earlier revision. A deletion always replaces it. A
-// witness of the same revision replaces it only where it carries the ruleset, not its id alone.
+// witness of the same revision replaces it only where it carries the ruleset, not its id alone, and
+// never replaces a deletion: GitHub gives a deleted ruleset's id to no other ruleset, so an edit
+// delivered after the deletion is older than it.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := rulesetWitness(source)
 	if witness.ID <= 0 {
@@ -45,7 +47,8 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		where excluded.witness->>'action' = 'deleted'
 			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
 			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
-				and coalesce(excluded.witness->>'enforcement', '') <> ''`, source.repo, witness.ID, witness)
+				and coalesce(excluded.witness->>'enforcement', '') <> ''
+				and merge_window_readiness_policy_fences.witness->>'action' is distinct from 'deleted'`, source.repo, witness.ID, witness)
 	return err
 }
 
