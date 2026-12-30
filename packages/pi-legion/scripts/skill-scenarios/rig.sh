@@ -1626,7 +1626,6 @@ start_listening() {
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
-  local RIG_DISPATCH_NATS_URL
   : >"$log"
   rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
     fail "Dispatch's build failed; see $log"
@@ -1643,13 +1642,13 @@ start_dispatch() {
     {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
-      printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
+      printf '%s\n' 'export ENVOY_TOKEN'
+      printf 'export NATS_URLS=%q\n' "$nats"
       printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
       printf 'exec %q "$@"\n' "$binary"
-    } >"$driver"
+    } | owner_only "$driver"
     chmod u+x "$driver"
     server=$driver
-    export RIG_DISPATCH_NATS_URL="$nats"
   fi
   start_broker
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \

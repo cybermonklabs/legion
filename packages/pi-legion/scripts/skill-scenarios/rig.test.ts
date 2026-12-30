@@ -1523,9 +1523,10 @@ test.skipIf(withoutPython)(
     const result = bash(
       [
         "set -euo pipefail",
+        "umask 022",
         "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook= tag=t",
         '. "$root/scripts/e2e/lib/rig.sh"',
-        ...["fail", "service_value", "announced", "start_listening", "start_dispatch"].map(fn),
+        ...["fail", "service_value", "announced", "start_listening", "owner_only", "start_dispatch"].map(fn),
         'rig_program() { printf -v "$1" %s "$evidence/server"; }',
         "start_broker() { broker_port=1; }",
         "await_start() { :; }",
@@ -1544,6 +1545,7 @@ test.skipIf(withoutPython)(
       "ENVOY_URL=http://127.0.0.1:7",
       `NATS_URLS=${nats}`,
     ]);
+    expect((statSync(path.join(dir, "dispatch-server")).mode & 0o777).toString(8)).toBe("700");
   }
 );
 
