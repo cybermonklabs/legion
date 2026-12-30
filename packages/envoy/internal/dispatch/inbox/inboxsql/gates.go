@@ -20,7 +20,7 @@ const RetiredDecisionsStep = "decisions"
 // DocumentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
 // document of one role: the role itself, or, for an issue's row a rolling deploy left with no
 // role, the slug a document of that name carries, unless the document is retired, whose slug
-// plays no role (documentPlays). A project document never plays a role, whatever its slug.
+// plays no role (core.DocumentPlays). A project document never plays a role, whatever its slug.
 // `alias` is empty where the query names no alias.
 func DocumentRolePredicate(alias, role string) string {
 	table := "artifacts"
