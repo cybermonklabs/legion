@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -34,7 +35,6 @@ const processDirPrefix = "cmdtest-"
 func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
 func Run(run func() int) int {
-	envAtStart = buildEnv(os.Environ())
 	removeBuildsOfEndedProcesses()
 	dir, release, err := makeProcessDir()
 	if err != nil {
@@ -205,16 +205,12 @@ func StartBuild(c Command) func() {
 	if _, configured, _ := prebuiltCommand(c); configured {
 		return func() {}
 	}
-	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %v\n", c.Name, err)
 		return func() {}
 	}
 	c.Flags = slices.Clone(c.Flags)
-	if copyEnv {
-		c.Env = slices.Clone(c.Env)
-	}
 	do := func() {
 		binary.once.Do(func() {
 			started := time.Now()
@@ -247,9 +243,10 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
+	c.Env = buildEnv(c.Env)
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
-	key := strings.Join(append(parts, buildEnv(c.Env)...), "\x00")
+	key := strings.Join(append(parts, c.Env...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
 }
@@ -262,43 +259,45 @@ func buildEnv(env []string) []string {
 
 const sharedBinariesEnv = "ENVOY_TEST_SHARED_BINARIES"
 
-var envAtStart []string
-
 type sharedBinary struct {
-	Name   string   `json:"name"`
-	Dir    string   `json:"dir"`
-	Target string   `json:"target"`
-	Flags  []string `json:"flags"`
-	GoEnv  []string `json:"go_env"`
-	Path   string   `json:"path"`
+	Name   string            `json:"name"`
+	Dir    string            `json:"dir"`
+	Target string            `json:"target"`
+	Flags  []string          `json:"flags"`
+	Env    map[string]string `json:"env"`
+	Unread []string          `json:"unread"`
+	Path   string            `json:"path"`
 }
 
-func goSettings(env []string) []string {
-	settings := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return !strings.HasPrefix(name, "CGO_") && (!strings.HasPrefix(name, "GO") || strings.Contains(name, "_")) &&
-			!slices.Contains([]string{"AR", "CC", "CXX", "FC", "PKG_CONFIG"}, name)
-	})
-	slices.Sort(settings)
-	return settings
+func (b sharedBinary) builtWith(env []string) bool {
+	theirs, ours := maps.Clone(b.Env), make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		ours[name] = value
+	}
+	for _, name := range b.Unread {
+		delete(theirs, name)
+		delete(ours, name)
+	}
+	return maps.Equal(theirs, ours)
 }
 
 func sharedPath(c Command, overlay string) (string, error) {
 	raw, set := os.LookupEnv(sharedBinariesEnv)
-	if !set || overlay != "" || !slices.Equal(buildEnv(c.Env), envAtStart) {
+	if !set || overlay != "" {
 		return "", nil
 	}
 	var binaries []sharedBinary
 	if err := json.Unmarshal([]byte(raw), &binaries); err != nil {
 		return "", fmt.Errorf("parse %s: %w", sharedBinariesEnv, err)
 	}
-	settings, path := goSettings(c.Env), ""
+	path := ""
 	for _, binary := range binaries {
-		if binary.Flags == nil || binary.GoEnv == nil {
-			return "", fmt.Errorf("%s names %q without its flags or its go settings", sharedBinariesEnv, binary.Name)
+		if binary.Flags == nil || binary.Env == nil {
+			return "", fmt.Errorf("%s names %q without its flags or its environment", sharedBinariesEnv, binary.Name)
 		}
 		if binary.Name != c.Name || binary.Dir != c.Dir || cmp.Or(binary.Target, ".") != cmp.Or(c.Target, ".") ||
-			!slices.Equal(binary.Flags, c.Flags) || !slices.Equal(slices.Sorted(slices.Values(binary.GoEnv)), settings) {
+			!slices.Equal(binary.Flags, c.Flags) || !binary.builtWith(c.Env) {
 			continue
 		}
 		if path != "" {
