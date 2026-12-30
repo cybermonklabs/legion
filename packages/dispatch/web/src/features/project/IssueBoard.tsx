@@ -17,6 +17,7 @@ import type { ReactNode, RefObject } from "react";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -61,7 +62,8 @@ import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { keyText, listed } from "../shell/key-text";
-import { useActionKeys, useKeymap, useKeymapScope } from "../shell/keymap";
+import { KeymapPersonContext, useActionKeys, useKeymap, useKeymapScope } from "../shell/keymap";
+import { catalogueEntry, KEYMAP_ACTIONS, keysOfAction } from "../shell/keymap-catalogue";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
@@ -736,7 +738,16 @@ export function IssueBoard({
     ...useActionKeys("board.move-previous"),
     ...useActionKeys("board.move-next"),
   ].map((key) => keyText(key));
-  const helpKeys = useActionKeys("global.help").map((key) => keyText(key));
+  // A Help key that a Board action has taken runs that action on the Board: the card leaves it out.
+  const { personKeys } = useContext(KeymapPersonContext);
+  const boardKeys = new Set(
+    KEYMAP_ACTIONS.filter((action) => catalogueEntry(action).scope === "board").flatMap((action) =>
+      keysOfAction(action, personKeys).map((key) => keyText(key))
+    )
+  );
+  const helpKeys = useActionKeys("global.help")
+    .map((key) => keyText(key))
+    .filter((key) => !boardKeys.has(key));
   const dragInstructions = [
     moveKeys.length === 0 ? "" : `Focus a card and press ${listed(moveKeys, "or")} to move it.`,
     helpKeys.length === 0 ? "" : `Press ${listed(helpKeys, "or")} for keyboard shortcuts.`,

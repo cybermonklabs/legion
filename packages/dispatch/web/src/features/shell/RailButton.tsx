@@ -39,7 +39,10 @@ export function RailButton({
       {keys.length === 0 ? null : (
         <span className="flex items-center gap-1">
           {keys.map((key) => (
-            <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`} key={key}>
+            <kbd
+              className={`inline-flex min-h-5 items-center rounded-md px-1 text-xs font-medium ${kbdHint}`}
+              key={key}
+            >
               {railText(key)}
             </kbd>
           ))}

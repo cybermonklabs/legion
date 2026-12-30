@@ -162,6 +162,35 @@ test("an item whose key is a shifted letter draws ⇧ and runs on that key, not 
   }
 });
 
+test("Home and End without a modifier walk the menu, and Ctrl+Home runs the item it is the key of", async () => {
+  const user = userEvent.setup();
+  const decline = mock(() => {});
+  const view = render(
+    <SplitButton
+      groups={[
+        [item("ask-back", "Ask back", "b"), item("decline", "Decline", "Ctrl+Home", decline)],
+        [item("define", "Define selected words", "d")],
+      ]}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    const first = screen.getByRole("menuitem", { name: "Ask back" });
+    expect(first).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(first).toHaveFocus();
+    expect(decline).not.toHaveBeenCalled();
+
+    await user.keyboard("{Control>}{Home}{/Control}");
+    expect(decline).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("inside NoTooltips a refused item is described by its reason and has no title", async () => {
   const user = userEvent.setup();
   const reason = "Select words in the question first";
