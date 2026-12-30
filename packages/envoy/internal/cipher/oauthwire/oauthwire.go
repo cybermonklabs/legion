@@ -479,6 +479,14 @@ type Introspection struct {
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
 	Projects []string `json:"projects,omitempty"`
+	// OmittedProjects are the projects that the token's trade listed and that Projects leaves out,
+	// since its person or service may no longer reach them. Nothing writes it yet. A writer may put
+	// here only project keys, sorted, each once and none of them in Projects, on a token whose
+	// ProjectScope reads as ProjectScopeNamed or ProjectScopePerson under BaseProjectScope, and only
+	// so that both lists together are a list that the token could have had. It leaves the member out
+	// where it omitted nothing. A reader refuses every other answer that has the member
+	// (ciphertoken), and one built before it reads Projects alone.
+	OmittedProjects []string `json:"omitted_projects,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
