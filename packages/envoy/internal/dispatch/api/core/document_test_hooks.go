@@ -1,0 +1,65 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+)
+
+type DocumentTestHooks interface {
+	ResidentRooms() []string
+	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
+	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)
+	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
+	HoldRoomPersistence(artifactID string, duration time.Duration) error
+	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
+	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
+	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
+	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	ArmSocketPause(artifactID string, point docs.SocketPausePoint) error
+	AwaitSocketParked(ctx context.Context, artifactID string, point docs.SocketPausePoint) error
+	ReleaseSocketPause(artifactID string, point docs.SocketPausePoint) (bool, error)
+	ArmWritePause(artifactID string, point docs.WritePausePoint) error
+	AwaitWriteParked(ctx context.Context, artifactID string, point docs.WritePausePoint) error
+	ReleaseWritePause(artifactID string, point docs.WritePausePoint) (bool, error)
+	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
+	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
+	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	SchemaRechecks() (docs.SchemaRecheckCounts, error)
+}
+
+func (s *Server) RequireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (DocumentTestHooks, bool) {
+	hooks, ok := s.Deps.Docs.(DocumentTestHooks)
+	if !ok {
+		WriteDocumentTestHookError(w, r, docs.ErrTestHooksOff)
+		return nil, false
+	}
+	return hooks, true
+}
+
+func WriteDocumentTestHookError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, docs.ErrTestHooksOff):
+		WriteError(w, r, apicode.TestHooksOff, err.Error())
+	case errors.Is(err, docs.ErrLiveWritePausePoint):
+		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "before-lock", "after-first-append" or "after-commit"`)
+	case errors.Is(err, docs.ErrSocketPausePoint):
+		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
+	case errors.Is(err, docs.ErrWritePausePoint):
+		WriteError(w, r, apicode.PausePointInput, err.Error()+`; want "after-read"`)
+	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrWritePauseArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseArmed):
+		WriteError(w, r, apicode.PauseArmed, err.Error())
+	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrWritePauseNotArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
+		WriteError(w, r, apicode.PauseNotArmed, err.Error())
+	default:
+		WriteError(w, r, apicode.TestHookFailed, err.Error())
+	}
+}
