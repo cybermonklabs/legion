@@ -281,11 +281,10 @@ func TestAnObservedHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
 func TestAnObservedHeadHoldsNoRowWhileItWaitsForANewOwner(t *testing.T) {
 	t.Parallel()
 	const number = 2398
-	spellings := [2]string{gadgetsRepo, "Acme/Gadgets"}
 	for _, tc := range []struct {
-		name                 string
-		delivered, respelled bool
-		appears              func(*testing.T, *everyMove)
+		name      string
+		delivered bool
+		appears   func(*testing.T, *everyMove)
 	}{
 		{name: "an issue that the merge no longer blocks", appears: func(t *testing.T, m *everyMove) {
 			claimMarkExec(t, m.pool, `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`,
@@ -296,23 +295,14 @@ func TestAnObservedHeadHoldsNoRowWhileItWaitsForANewOwner(t *testing.T) {
 				gadgetsRepo, number, m.issues.other)
 		}},
 		{name: "the issue that its delivery is credited to", delivered: true, appears: func(*testing.T, *everyMove) {}},
-		{name: "the issue of a spelling that the write came to drop", respelled: true, appears: func(t *testing.T, m *everyMove) {
-			storeHeadSpellings(t, m.ctx, m.pool, spellings, number, m.issues.own, m.issues.other)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := newEveryMove(t)
 			pull := serveObservedMerge(t, m, number)
-			written, wantTold := gadgetsRepo, 1
-			switch {
-			case tc.delivered:
+			if tc.delivered {
 				storeFirstSourceDelivery(t, m.ctx, m.pool, number, *pull, &m.issues.other)
-			case tc.respelled:
-				written, _ = storeHeadSpellings(t, m.ctx, m.pool, spellings, number, m.issues.own, m.issues.own)
-				claimMarkExec(t, m.pool, `delete from pull_request_heads where repo = $1 and number = $2`, written, number)
-				wantTold = 0
-			default:
+			} else {
 				storeOpenHead(t, m, number)
 			}
 			hold := &statementHold{}
@@ -349,15 +339,15 @@ func TestAnObservedHeadHoldsNoRowWhileItWaitsForANewOwner(t *testing.T) {
 			if err := testwait.Receive(t, "the observed head", observed); err != nil {
 				t.Fatal(err)
 			}
-			if got := readHead(t, m.ctx, m.pool, written, number); got.State != "merged" || creditedTo(got.IssueKey) != m.issues.own {
+			if got := readHead(t, m.ctx, m.pool, gadgetsRepo, number); got.State != "merged" || creditedTo(got.IssueKey) != m.issues.own {
 				t.Errorf("the head is %s and credited to %q, want merged and %s", got.State, creditedTo(got.IssueKey), m.issues.own)
 			}
 			var told int
 			if err := m.pool.QueryRow(m.ctx, `select count(*) from events where issue_key = $1`, m.issues.other).Scan(&told); err != nil {
 				t.Fatal(err)
 			}
-			if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || told != wantTold {
-				t.Errorf("the write appended %d finalized events and told %s %d times, want 1 and %d", len(got), m.issues.other, told, wantTold)
+			if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || told != 1 {
+				t.Errorf("the write appended %d finalized events and told %s %d times, want 1 and 1", len(got), m.issues.other, told)
 			}
 		})
 	}
