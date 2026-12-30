@@ -77,6 +77,7 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 export interface ShownAttempt {
   readonly body: string;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
+  readonly accepted: readonly number[];
 }
 
 async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
@@ -97,12 +98,16 @@ export async function readAttempt(
     const client = await dispatch(READ_TIMEOUT_MS);
     if (client === undefined) return undefined;
     const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
-    const delivery = stored?.deliveries?.find(
-      (sent) => sent.attempt === post.attempt && sent.session_id === sessionId
-    );
-    return stored === undefined || delivery === undefined
-      ? undefined
-      : { body: stored.body, delivery: ShownDeliverySchema.parse(delivery) };
+    const sent = (stored?.deliveries ?? []).filter(({ session_id }) => session_id === sessionId);
+    const delivery = sent.find(({ attempt }) => attempt === post.attempt);
+    if (stored === undefined || delivery === undefined) return undefined;
+    return {
+      body: stored.body,
+      delivery: ShownDeliverySchema.parse(delivery),
+      accepted: sent.flatMap((each) =>
+        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+      ),
+    };
   } catch (error) {
     throw new StopUnreadError(error);
   }
@@ -156,14 +161,6 @@ const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_SUPERSEDED: true,
 };
 
-function mayHideAStop(refusal: UserTurnRefusal, isUntold: () => boolean): boolean {
-  if (refusal.reason !== "failed") return false;
-  const { error } = refusal;
-  return refusedForGood(error)
-    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : !isUntold();
-}
-
 export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
@@ -178,17 +175,25 @@ export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | und
   return madeAt === undefined || madeAt <= stoppedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
 }
 
+function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
+  if (refusal.reason === "handled")
+    return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : options.frame?.late !== false ||
+        isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+}
+
 export async function acceptUnlessStopped(
   options: StopAwareAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
-  const isUntold = () =>
-    options.frame?.late === false &&
-    !isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
   let refused: UserTurnRefusal | undefined;
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal, isUntold)) refused = refusal;
+      if (mayHideAStop(refusal, options)) refused = refusal;
       else options.warn(refusal);
     },
   });
@@ -245,9 +250,9 @@ export function untoldWithdrawals(
     const shown = await readAttempt(host.dispatch, sessionId, person);
     if (shown === undefined) return;
     const { body, delivery } = shown;
-    let outcome = stopOutcome(shown, sessionId, person);
-    if (outcome?.kind === "withdrawn") return;
-    if (outcome === undefined) {
+    const told = stopOutcome(shown, sessionId, person);
+    if (told?.kind === "withdrawn") return;
+    if (told === undefined) {
       if (delivery.state === "failed" || delivery.reply_id != null) return;
       const { resource, id, attempt, mode, target } = person;
       const direct = resource === "comment";
@@ -263,9 +268,8 @@ export function untoldWithdrawals(
         },
         host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );
-      outcome = notKnown(sessionId, person);
     }
-    await host.save(identity, outcome);
+    await host.save(identity, told ?? notKnown(sessionId, person));
   };
 
   let running: Promise<void> | undefined;

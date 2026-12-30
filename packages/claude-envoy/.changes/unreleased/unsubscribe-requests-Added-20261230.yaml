@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  When a person asks an agent to unsubscribe, the Codex plugin ends the subscription, takes it out of
+  Envoy's record, and tells Dispatch when it has. A request that waited while the session was away
+  is carried out at its next start, and a subscription that the agent makes later stays.
+time: 2026-12-30T20:00:00Z
+custom:
+  Issue: INFRA-8612

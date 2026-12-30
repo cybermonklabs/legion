@@ -679,3 +679,87 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_b10_name",
+    size = "small",
+    srcs = ["src/__tests__/relay-too-large-notice.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/relay-too-large-notice.test.ts", "-t", "'a notice that the listener makes again'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "b10-name"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_r6_once",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'leaves a follow made since'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "r6-once"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_r6_confirmed",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'is reported once the listener confirmed'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "r6-confirmed"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_r6_pages",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'reads every page'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "r6-pages"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_r6_saved",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'takes the topic out of the saved follows'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "r6-saved"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_r6_report",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'is itself the report'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "r6-report"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

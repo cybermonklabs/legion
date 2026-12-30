@@ -79,5 +79,6 @@ export function subscriptionRemovedTopics(
   if (!parsedEvent.success || parsedEvent.data.type !== "subscription.removed") return undefined;
   const parsedPayload = SubscriptionRemovedEventPayloadSchema.safeParse(parsedEvent.data.payload);
   if (!parsedPayload.success || parsedPayload.data.session_id !== sessionID) return undefined;
+  if (!(process.env["LEGION_CONTROL"] === "r6-report") && parsedPayload.data.reported === true) return undefined;
   return parsedPayload.data.topics ?? [];
 }
