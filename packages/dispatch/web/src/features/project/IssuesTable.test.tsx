@@ -679,9 +679,7 @@ test("a partially refused batch keeps selection and identifies the writes alread
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" }).getAttribute("data-moved")).toBe(
     "true"
   );
@@ -1157,18 +1155,28 @@ test("x selects the focused issue and the bar is told, in the order the table li
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.keyboard("j");
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   await user.keyboard("j");
   await user.keyboard("x");
   expect(readSelectedIssues()).toEqual(["CORE-1", "CORE-2"]);
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
-    false
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
+});
+
+test("a click that moves no focus, as Safari makes it, on the one marked row's checkbox takes the focus from the bar it closes", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2")]);
+  const box = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  await user.click(box);
+  const clear = screen.getByRole("button", { name: "Clear selection" });
+  act(() => clear.focus());
+  expect(document.activeElement).toBe(clear);
+  act(() => box.click());
+  expect(box).not.toBeChecked();
+  expect(clear.isConnected).toBe(false);
+  expect(document.activeElement).toBe(box);
 });
 
 test("an issue the table stops listing drops out of the selection and out of what the bar acts on", async () => {
@@ -1181,8 +1189,8 @@ test("an issue the table stops listing drops out of the selection and out of wha
   await waitFor(() => expect(readSelectedIssues()).toEqual(["CORE-1"]));
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
   await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
-  const second = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" });
-  expect(second.checked).toBe(false);
+  const second = await screen.findByRole("checkbox", { name: "Select CORE-2" });
+  expect(second).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
@@ -2752,6 +2760,46 @@ test("Start next from the selection bar waits for the whole read before placing 
   }
 });
 
+test("Start next and Next say the issues could not be loaded once the whole read fails, and are busy again on Retry", async () => {
+  const user = userEvent.setup();
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
+  const again = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = table(
+    rows,
+    "?size=25&page=8",
+    { whole: Promise.reject(new Error("offline")) },
+    { listing: { advances: "ship-it" } }
+  );
+  try {
+    await screen.findByRole("button", { name: "Retry loading issues" });
+    const mark = document.querySelector<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}] input`);
+    if (mark === null) throw new Error("No issue row is drawn");
+    await user.click(mark);
+    const held = [
+      screen.getByRole("button", { name: /^Start next/ }),
+      screen.getByRole("button", { name: "Next ›" }),
+    ];
+    for (const button of held) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).not.toHaveAttribute("aria-busy");
+      expect(button).toHaveAccessibleDescription("Could not load issues.");
+    }
+    listing.mockImplementation(() => again.promise);
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    for (const button of held) {
+      await waitFor(() => expect(button).toHaveAttribute("aria-busy", "true"));
+      expect(button).not.toHaveAccessibleDescription();
+    }
+    await act(async () => again.resolve(rows));
+    for (const button of held) {
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    }
+  } finally {
+    await act(async () => again.resolve(rows));
+  }
+});
+
 test("a row's Start next stays held until the list read again takes it away, and its row keeps the focus", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-2") as never);
@@ -2794,8 +2842,13 @@ test("a row's Start next stays held until the list read again takes it away, and
 
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table(
     [
@@ -2849,8 +2902,13 @@ test("a row's Start next refused after an unanswered attempt, whose list read ag
 test("a row's Start next refused after an unanswered attempt stays held while the list read again is out, and is free once it answers", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table([
     issue("CORE-1", { labels: ["legion"], rank: "B" }),
@@ -4403,7 +4461,7 @@ const REGISTRY_OPENS = [
 ];
 
 const ticked = (name: string) =>
-  (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+  screen.getByRole("checkbox", { name }).getAttribute("aria-checked") === "true";
 
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();

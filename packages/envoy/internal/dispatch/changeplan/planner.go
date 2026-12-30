@@ -137,6 +137,12 @@ func (e askError) Error() string { return e.question }
 
 func ask(format string, args ...any) error { return askError{fmt.Sprintf(format, args...)} }
 
+// Unfound is the question about a typed key of which the person can read no issue. It says the same of
+// an issue that is hidden from them as of one that does not exist.
+func Unfound(key string) string {
+	return "I cannot find " + key + ". Which issue do you mean?"
+}
+
 func Plan(ctx context.Context, source Source, request Request) (Outcome, error) {
 	latest, typed := issueKeys(request.Words), request.Words
 	words, said, done := request.whole()

@@ -360,6 +360,17 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	}
 }
 
+// readerOf is a person who may read the project's rows: its owner where the project is private,
+// else the first person of the seed.
+func readerOf(seed *Seed, key string) string {
+	for _, project := range seed.Projects {
+		if project.Key == key && project.Private() {
+			return project.Owner
+		}
+	}
+	return seed.People[0].Login
+}
+
 func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	ctx := context.Background()
 	seed, err := LoadSeed(Files)
@@ -383,7 +394,7 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 			t.Fatalf("session %s, which claims %s, has no title on the seed's roster", issue.Claim.Session, issue.Key)
 		}
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/issues/"+issue.Key, nil)
-		request.Header.Set("X-Dispatch-User", seed.People[0].Login)
+		request.Header.Set("X-Dispatch-User", readerOf(seed, projectOf(issue.Key)))
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
@@ -428,7 +439,7 @@ func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing
 			path = "/api/v1/projects/" + artifact.Owner + "/artifacts/" + artifact.Slug + "/versions/1"
 		}
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
-		request.Header.Set("X-Dispatch-User", seed.People[0].Login)
+		request.Header.Set("X-Dispatch-User", readerOf(seed, projectOf(artifact.Owner)))
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {

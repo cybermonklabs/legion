@@ -41,7 +41,7 @@ func (t dispatchRoleConnectionTerm) budgetKey(hostname string) string {
 
 func (t dispatchRoleConnectionTerm) held() *big.Int {
 	held := new(big.Int).Mul(new(big.Int).SetUint64(t.PodsAtOneTime), big.NewInt(int64(t.ConnectionsPerPod)))
-	return held.Add(held, big.NewInt(int64(t.MigrateJobConnections)))
+	return held.Add(held, big.NewInt(int64(dispatchMigrateJobs*t.MigrateJobConnections)))
 }
 
 func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSettings) (map[string]dispatchConnectionBudget, error) {
@@ -51,6 +51,17 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 	legacy := len(s.roles) == 0
 	if err := refuseDispatchConnectionBudget(b, legacy); err != nil {
 		return nil, err
+	}
+	workloads := slices.Collect(dispatchWorkloads(s, b.PreviousReplicas))
+	keys := make(map[string]bool, len(workloads))
+	for _, w := range workloads {
+		keys[w.term.budgetKey(s.hostname)] = true
+	}
+	for _, key := range dispatchConnectionRoles(b.PreviousReplicas) {
+		if !keys[key] {
+			return nil, core.InputErrorf("connectionBudget.previousReplicas",
+				"connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, and the name of each other role entry", key)
+		}
 	}
 	var instanceHeld, value big.Int
 	for _, budget := range b.Roles {
@@ -63,11 +74,12 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 	instanceBudget := new(big.Int).Sub(big.NewInt(int64(b.MaxConnections)), big.NewInt(int64(b.OtherDatabases)))
 	instanceBudget.Sub(instanceBudget, big.NewInt(postgresReservedConnections))
 	account := func() string {
-		return dispatchConnectionBudgetAccount(b, s, &instanceHeld, instanceBudget)
+		return dispatchConnectionBudgetAccount(b, s, workloads, &instanceHeld, instanceBudget)
 	}
 
 	budgets := make(map[string]dispatchConnectionBudget, max(1, len(s.roles)))
-	for term := range dispatchRoleConnectionTerms(s) {
+	for _, w := range workloads {
+		term := w.term
 		key := term.budgetKey(s.hostname)
 		if key == dispatchServerRole && term.Name != s.hostname {
 			return nil, core.InputErrorf("connectionBudget.roles", "role entry %q cannot use connectionBudget.roles.server: that key is reserved for the api entry %q",
@@ -85,17 +97,13 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 			}
 			processes := fmt.Sprintf("%d pods", term.PodsAtOneTime)
 			if term.MigrateJobConnections > 0 {
-				processes += " and the migrate Job"
+				processes += fmt.Sprintf(" and %d migrate Jobs", dispatchMigrateJobs)
 			}
 			return nil, core.InputErrorf("connectionBudget.roles",
 				"connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %s at one time: %s; raise roles.%s to at least %d",
 				key, budget, held, term.Name, processes, account(), key, held)
 		}
-		processes := int(term.PodsAtOneTime)
-		if term.MigrateJobConnections > 0 {
-			processes++
-		}
-		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: processes}
+		budgets[term.Name] = dispatchConnectionBudget{budget: budget, processes: w.processes()}
 	}
 	if instanceHeld.Cmp(instanceBudget) > 0 {
 		return nil, core.InputErrorf("connectionBudget",
@@ -105,33 +113,26 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 	return budgets, nil
 }
 
-func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatchSettings, instanceHeld, instanceBudget *big.Int) string {
-	var workloads []string
-	for term := range dispatchRoleConnectionTerms(s) {
-		key := term.budgetKey(s.hostname)
-		var migrateJob string
-		if term.MigrateJobConnections > 0 {
-			migrateJob = " + " + connectionTerm{"migrate Job", 1, term.MigrateJobConnections}.String()
+func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatchSettings, workloads []dispatchWorkload, instanceHeld, instanceBudget *big.Int) string {
+	accounts := make([]string, 0, len(workloads))
+	for _, w := range workloads {
+		key := w.term.budgetKey(s.hostname)
+		terms := w.terms()
+		parts := make([]string, len(terms))
+		for i, term := range terms {
+			parts[i] = term.String()
 		}
+		workload := fmt.Sprintf("role entry %q: ", w.term.Name)
 		if len(s.roles) == 0 {
-			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
-			var terms string
-			if pods.rolling == nil {
-				terms = connectionTerm{"pods", pods.replicas, term.ConnectionsPerPod}.String()
-			} else {
-				terms = fmt.Sprintf("new pods %[1]d × %[3]d + surge pods %[2]d × %[3]d + terminating pods %[1]d × %[3]d",
-					pods.replicas, pods.rolling.maxSurge, term.ConnectionsPerPod)
-			}
-			workloads = append(workloads, fmt.Sprintf("the server's %s%s = %d against roles.server %d", terms, migrateJob, term.held(), b.Roles[key]))
-			continue
+			workload = "the server's "
 		}
-		workload := fmt.Sprintf("role entry %q: %d pods × %d connections%s = %d", term.Name, term.PodsAtOneTime, term.ConnectionsPerPod, migrateJob, term.held())
+		workload += fmt.Sprintf("%s = %d", strings.Join(parts, " + "), w.term.held())
 		if budget, ok := b.Roles[key]; ok {
 			workload += fmt.Sprintf(" against roles.%s %d", key, budget)
 		} else {
 			workload += fmt.Sprintf(" with no roles.%s budget", key)
 		}
-		workloads = append(workloads, workload)
+		accounts = append(accounts, workload)
 	}
 	instanceTerms := make([]string, 0, len(b.Roles)+len(b.OtherProcesses))
 	for _, role := range dispatchConnectionRoles(b.Roles) {
@@ -142,7 +143,7 @@ func dispatchConnectionBudgetAccount(b *DispatchConnectionBudgetArgs, s dispatch
 		instanceTerms = append(instanceTerms, term.String())
 	}
 	return fmt.Sprintf("%s; on the instance, %s = %d against maxConnections %d − otherDatabases %d − %d reserved by PostgreSQL = %d",
-		strings.Join(workloads, "; "), strings.Join(instanceTerms, " + "), instanceHeld,
+		strings.Join(accounts, "; "), strings.Join(instanceTerms, " + "), instanceHeld,
 		b.MaxConnections, b.OtherDatabases, postgresReservedConnections, instanceBudget)
 }
 
@@ -152,6 +153,13 @@ func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, legacy bool
 	}
 	if b.OtherDatabases < 0 {
 		return core.InputErrorf("connectionBudget.otherDatabases", "connectionBudget.otherDatabases %d is negative: it is the connections the instance keeps for its other databases, 0 for none", b.OtherDatabases)
+	}
+	for _, key := range dispatchConnectionRoles(b.PreviousReplicas) {
+		if b.PreviousReplicas[key] < 1 {
+			return core.InputErrorf("connectionBudget.previousReplicas",
+				"connectionBudget.previousReplicas.%s %d is below 1: it is the replicas that an apply lowering that workload's replicas lowers from, or an autoscaled entry's maximum; leave the key out when the apply does not lower them",
+				key, b.PreviousReplicas[key])
+		}
 	}
 	if _, ok := b.Roles[dispatchServerRole]; legacy && !ok {
 		return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles has no server: the server role's budget, which the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders, is required")

@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -59,6 +61,45 @@ func miscTourSteps() []tourStep {
 				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
 				return tourRequest{
 					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-get-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session},
+					As:   tourCaller{Token: token, Broker: caller},
+				}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Status: http.StatusNoContent,
+			Missing: []tourMissing{{Param: "event_id", Value: "dispatch-999999999", Code: apicode.UnsubscribeRequestNotFound}},
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				caller := newBrokerCaller(t)
+				token := "unsub-tour-put-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
+				tour.brokerSays(token, answer)
+				user := model.Actor{Kind: "user", ID: "alice"}
+				req := seedUnsubscribeEvent(t, tour.database, issueOwner(issue.Key), "subscription.removed", user, map[string]any{
+					"session_id": answer.Session, "by": user, "topics": []string{issueSubscriberBase(issue.Key) + ".>"},
+				}, time.Time{})
+				return tourRequest{
+					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
+					As:   tourCaller{Token: token, Broker: caller},
 				}
 			},
 		},
@@ -173,6 +214,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
 		},
 		{
+			Method: http.MethodPost, Pattern: "/going-lines", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
@@ -191,6 +238,20 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"reason": "stopped"}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.goingRun(t)
+				return tourRequest{As: tourBearer(tour.personToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,

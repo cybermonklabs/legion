@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/going-lines", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/going-lines", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight:    sightOwn,
 		Resource: "going-lines", Kind: kindComputation, NoRequestKey: true,
 		Description: "Name the first line of the command bar for the words a person typed: search when they name a thing " +

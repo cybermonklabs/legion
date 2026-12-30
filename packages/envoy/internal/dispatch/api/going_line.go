@@ -62,8 +62,6 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	}
 	decider := s.deps.Decider
 	if decider == nil {
-		// The setting that turns the planning off (R15): the bar only searches, so the first hit
-		// stays on top and no line offers to answer, to change or to file.
 		return goingLine{Line: question.LineSearch, Decided: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, goingLineTime)
@@ -82,6 +80,10 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 	if chip != nil {
 		request.Issue, request.Project = chip.Issue, chip.Project
 	}
-	line, decided := question.FirstLine(ReadLine(ctx, decide, request))
+	return s.readFirstLine(ctx, decide, request)
+}
+
+func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
+	line, decided := question.FirstLine(s.readLine(ctx, decide, request))
 	return goingLine{Line: line, Decided: decided}
 }

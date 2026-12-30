@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -74,9 +75,9 @@ func (r *handOverCorrectionRig) seed() {
 	}
 }
 
-func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
+func (r *handOverCorrectionRig) complete(shown dispatch.Issue, events []json.RawMessage) *outboxDispatch {
 	r.t.Helper()
-	client := &outboxDispatch{issue: shown}
+	client := &outboxDispatch{issue: shown, events: events}
 	row := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, handOverCorrectionChild,
 		record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1), handOverCorrectionMoment))
 	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -90,6 +91,22 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
 		r.t.Fatalf("complete the hand-over: %v", err)
 	}
 	return client
+}
+
+func handOverCorrectionLog() []json.RawMessage {
+	return append(createdAtTodoLog(handOverCorrectionChild, handOverCorrectionRoot, 1),
+		issueEvent(handOverCorrectionChild, 4, "issue.updated", dispatch.Actor{Kind: "user", ID: "a-person"},
+			map[string]any{"key": handOverCorrectionChild, "status": "todo", "labels": []string{"legion"}, "changed": []string{"labels"}}))
+}
+
+func (r *handOverCorrectionRig) written(seq int64, resolved string) {
+	r.t.Helper()
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", "handover-event", intake.DispatchIssue{
+		Key: handOverCorrectionChild, ResolvedRepo: resolved, Seq: seq, Type: "issue.updated", Status: "todo", Title: handOverCorrectionChild,
+		Parent: handOverCorrectionRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true, StatusMoveSeq: seq,
+	}, r.engine, r.admission); err != nil {
+		r.t.Fatalf("apply the hand-over's event: %v", err)
+	}
 }
 
 func (r *handOverCorrectionRig) child() record.Issue {
@@ -118,21 +135,25 @@ func TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		shown     dispatch.Issue
+		events    []json.RawMessage
 		handOvers int
 	}{
-		{name: "Dispatch already shows the todo and the label", handOvers: 0,
+		{name: "Dispatch already shows the todo and the label", handOvers: 0, events: handOverCorrectionLog(),
 			shown: dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"},
-				ResolvedRepo: "acme/tools"}},
-		{name: "the hand-over's own PATCH", handOvers: 1,
+				ResolvedRepo: "acme/tools", LastSeq: 4}},
+		{name: "the hand-over's own PATCH", handOvers: 1, events: createdAtTodoLog(handOverCorrectionChild, handOverCorrectionRoot, 1),
 			shown: dispatch.Issue{Key: handOverCorrectionChild, Status: "in_progress", ResolvedRepo: "acme/tools"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newHandOverCorrectionRig(t)
 
-			client := r.complete(tc.shown)
+			client := r.complete(tc.shown, tc.events)
 
 			if len(client.handOvers) != tc.handOvers {
 				t.Fatalf("hand-over PATCHes %v, want %d", client.handOvers, tc.handOvers)
+			}
+			if tc.handOvers > 0 {
+				r.written(5, "acme/tools")
 			}
 			got := r.child()
 			r.readmitted(got)
@@ -154,7 +175,8 @@ func TestRepositoryCorrectionIsNotWrittenWhenAHandOversDispatchReadAnswersNoRepo
 	t.Parallel()
 	r := newHandOverCorrectionRig(t)
 
-	r.complete(dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"}})
+	r.complete(dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"}, LastSeq: 4},
+		handOverCorrectionLog())
 
 	got := r.child()
 	r.readmitted(got)

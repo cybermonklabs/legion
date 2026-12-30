@@ -134,7 +134,7 @@ func firstCardRequest(t *testing.T, deployment string) map[string]any {
 	hit := going.Hit{Kind: "issue", ID: "DEMO-1", Title: "The pager handover", Href: "/issues/DEMO-1"}
 	request := going.Request{
 		Words:  "Who has the pager?",
-		Search: func(context.Context, string) ([]going.Hit, error) { return []going.Hit{hit}, nil },
+		Search: func(context.Context, string) (going.Found, error) { return going.Found{Hits: []going.Hit{hit}}, nil },
 		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
 			return map[string]going.Body{hit.Key(): {Passage: "Ada has the pager this week."}}, nil
 		},

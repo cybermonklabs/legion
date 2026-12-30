@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -63,6 +65,27 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	return true
 }
 
+func toldGoingReversal(held json.RawMessage, receipts []goingplan.UndoLine) ([]goingplan.UndoLine, bool) {
+	var told []goingplan.UndoLine
+	if json.Unmarshal(held, &told) != nil || len(told) != len(receipts) {
+		return nil, false
+	}
+	expected := make([]goingplan.UndoLine, len(receipts))
+	for i, receipt := range receipts {
+		if len(told[i].Fields) != len(receipt.Fields) {
+			return nil, false
+		}
+		expected[i] = receipt
+		expected[i].Fields = slices.Clone(receipt.Fields)
+		for j, field := range told[i].Fields {
+			if field.Message == goingKeptRefusedWords && strings.HasPrefix(receipt.Fields[j].Message, goingKeptRefusedWords+": ") {
+				expected[i].Fields[j].Message = field.Message
+			}
+		}
+	}
+	return told, goingplan.SameValue(held, goingValue(expected))
+}
+
 func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
 	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
 		from going_plan_landings where run_id = $1::uuid and (plan, row) in
@@ -89,8 +112,13 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 		}
 		receipts = append(receipts, *l.Reversal)
 	}
-	if !goingplan.SameValue(held, goingValue(receipts)) {
+	told, matches := toldGoingReversal(held, receipts)
+	if !matches {
 		return false, nil
+	}
+	readable, err := reader.readableUndo(ctx, told)
+	if err != nil || !goingplan.SameValue(held, goingValue(readable)) {
+		return false, err
 	}
 	visible, err := reader.visibleIssues(ctx, keys)
 	if err != nil {
@@ -253,7 +281,9 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 			}
 			start = end
 		}
-		out.Lines = lines
+		if out.Lines, err = reader.readableUndo(ctx, lines); err != nil {
+			return out, err
+		}
 	}
 	return out, nil
 }
@@ -311,7 +341,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			if err := goingplan.KeepReversal(ctx, tx, id, l, line, keptGoingReason(line)); err != nil {
 				return err
 			}
 			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -342,6 +372,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return nil
 		}
 		var refused error
+		lasting, reason := "", ""
 		if call.Method == "" {
 			err := s.keepUnchangedGoingUndo(ctx, mutation)
 			if err == nil {
@@ -353,8 +384,19 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 		} else {
 			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+			code := goingAnswerCode(answer)
+			switch {
+			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
+				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
+			case code == apicode.KeyInFlight.Name():
+				refused = errRequestKeyTakenOver
+			case code == apicode.IssueChanged.Name():
+			case goingPassingCodes[code]:
+				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
+			case goingUndoRefusalPasses(answer.Status, code):
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+			default:
+				lasting, reason = goingKeptUndoWords(code, goingAnswerMessage(answer))
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
@@ -364,7 +406,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		if refused != nil {
+		if refused != nil || lasting != "" {
 			current, err := s.goingPlanReader(ctx, pool, person)
 			if err != nil {
 				return line, false, err
@@ -374,6 +416,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 					return line, false, nil
 				}
 				return line, false, err
+			}
+			if lasting != "" {
+				kept := keptGoingLine(line, lasting)
+				if err := s.keepRefusedGoingUndo(ctx, id, login, l, kept, reason); err != nil {
+					return line, false, err
+				}
+				return kept, true, nil
 			}
 			return line, false, refused
 		}
@@ -401,6 +450,51 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 		return err
 	}
 	if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func goingUndoRefusalPasses(status int, code string) bool {
+	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
+}
+
+func goingKeptUndoWords(code, told string) (lasting, reason string) {
+	if code == apicode.DependencyCycle.Name() {
+		return goingKeptLoopWords, goingKeptLoopWords
+	}
+	return goingKeptRefusedWords + ": " + told, goingKeptRefusedWords
+}
+
+func keptGoingReason(line goingplan.UndoLine) string {
+	for _, field := range line.Fields {
+		if !field.OK {
+			return field.Message
+		}
+	}
+	return ""
+}
+
+func keptGoingLine(line goingplan.UndoLine, reason string) goingplan.UndoLine {
+	kept := goingplan.UndoLine{Plan: line.Plan, Row: line.Row, Fields: slices.Clone(line.Fields)}
+	for i := range kept.Fields {
+		if kept.Fields[i].OK {
+			kept.Fields[i] = goingplan.UndoField{Field: kept.Fields[i].Field, Message: reason}
+		}
+	}
+	return kept
+}
+
+func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, l goingplan.Landing, kept goingplan.UndoLine, reason string) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
+		return err
+	}
+	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

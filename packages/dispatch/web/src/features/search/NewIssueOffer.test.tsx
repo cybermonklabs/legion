@@ -15,7 +15,6 @@ import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -62,8 +61,6 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-const ANSWER_CARD_KEY = userPreferenceStorageKey("alice", "search.answer-card");
-
 interface Stubs {
   readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
   readonly createIssue: Mock<typeof api.createIssue>;
@@ -75,7 +72,7 @@ interface Stubs {
   readonly uploadArtifact: Mock<typeof api.uploadArtifact>;
 }
 
-function openBar(settings: { label: string; session: string }, answerCard?: "off" | "on"): Stubs {
+function openBar(settings: { label: string; session: string }): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
   const createIssue = spyOn(api, "createIssue").mockResolvedValue(issue("CORE-7"));
@@ -92,15 +89,12 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (answerCard !== undefined) {
-    window.localStorage.setItem(ANSWER_CARD_KEY, answerCard);
-    queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
-    queryClient.setQueryData(whoAmIQuery().queryKey, {
-      event_head: "0",
-      kind: "user",
-      login: "alice",
-    });
-  }
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
   const view = render(
     <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
       <QueryClientProvider client={queryClient}>
@@ -132,7 +126,6 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
       }
       view.unmount();
       queryClient.clear();
-      if (answerCard !== undefined) window.localStorage.removeItem(ANSWER_CARD_KEY);
     },
     search,
     uploadArtifact,
@@ -142,8 +135,25 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
 async function offerFor(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.paste(words);
-  return await waitFor(() => screen.getByText(`Make a new issue from “${words}”`));
+  return await waitFor(() =>
+    screen.getByRole("option", { name: `File as a new issue in CORE: ${words}` })
+  );
 }
+
+test("a question that matched nothing is left to the hits, and Enter files nothing", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste("which evals are in this project");
+    await waitFor(() => expect(screen.getByText(/^No results for/u)).toBeTruthy());
+    expect(screen.queryByRole("option", { name: /^File as a new issue/u })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(bar.createIssue).not.toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
 
 test("offers words that matched nothing as a new issue and writes nothing until it is pressed", async () => {
   const user = userEvent.setup();
@@ -156,7 +166,7 @@ test("offers words that matched nothing as a new issue and writes nothing until 
   }
 });
 
-test(`Make a new issue from “${words}” hands the focus on at its press`, async () => {
+test(`File as a new issue in CORE: ${words} hands the focus on at its press`, async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
   const answer = Promise.withResolvers<Issue>();
@@ -165,10 +175,12 @@ test(`Make a new issue from “${words}” hands the focus on at its press`, asy
   try {
     await user.click(await offerFor(user));
     await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: `File as a new issue in CORE: ${words}` })
+    ).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => answer.resolve(issue("CORE-7")));
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bar.patchIssue).toHaveBeenCalledTimes(1));
   } finally {
     stopFixup();
     bar.restore();
@@ -181,7 +193,7 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
   try {
     await user.click(await offerFor(user));
 
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalled());
+    await waitFor(() => expect(bar.patchIssue).toHaveBeenCalled());
     expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
       labels: ["from-the-bar"],
       project: "CORE",
@@ -193,14 +205,36 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
       name: "verification.md",
     });
     expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ route: "session:sess-1" });
-    expect(bar.createMessage.mock.calls[0]?.[1]).toEqual({
-      body: words,
-      delivery: "aside",
-      target: "session:sess-1",
-    });
+    expect(
+      bar.createMessage,
+      "the first message a new issue no longer writes"
+    ).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words of several lines file their first line as the title and the other lines as the spec", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "", session: "" });
+  const lines = "  Fix the export\nIt drops the header row.\n\nSee CORE-3.  ";
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste(lines);
+    await user.click(
+      await waitFor(() =>
+        screen.getByRole("option", { name: /^File as a new issue in CORE: Fix the export/ })
+      )
+    );
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
+      project: "CORE",
+      spec: "It drops the header row.\n\nSee CORE-3.",
+      title: "Fix the export",
+    });
   } finally {
     bar.restore();
   }
@@ -269,7 +303,9 @@ test("a write refused after the create reports the issue as made and offers to c
     expect(bar.createMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
 
-    expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: `File as a new issue in CORE: ${words}` })
+    ).toBeNull();
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
@@ -293,7 +329,7 @@ test("a create the person stopped says it may have been made, not that it could 
     await stopTheLateWrite(bar.queryClient);
     expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
-        anew: "Pressing Make a new issue again sends it as a new create.",
+        anew: "Pressing File as a new issue again sends it as a new create.",
       })
     );
   } finally {
@@ -325,9 +361,9 @@ test("a write onto the issue the person stopped says it may have landed, not tha
   }
 });
 
-async function fileUnderThePreview(answerCard: "off" | "on") {
+async function fileFromTheBar() {
   const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" }, answerCard);
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
   try {
     await user.click(await offerFor(user));
     await waitFor(() =>
@@ -355,16 +391,8 @@ const filedAlike = {
   routes: [["CORE-7", { route: "session:sess-1" }]],
 };
 
-test("with the answer card preview off, a new issue from the bar gets its route and the words as its first message, as on main", async () => {
-  expect(await fileUnderThePreview("off")).toEqual({
-    ...filedAlike,
-    messages: [["CORE-7", { body: words, delivery: "aside", target: "session:sess-1" }]],
-    said: "CORE-7 is made, and its first message went to the session sess-1.",
-  });
-});
-
-test("with the answer card preview on, a new issue from the bar gets its route and no first message", async () => {
-  expect(await fileUnderThePreview("on")).toEqual({
+test("a new issue from the bar gets its route and no first message", async () => {
+  expect(await fileFromTheBar()).toEqual({
     ...filedAlike,
     messages: [],
     said: "CORE-7 is made and routed to the session sess-1.",

@@ -1148,7 +1148,7 @@
         "on the reading pane the card's one split button holds every action, and its keys act": 7.14,
         "on the reply thread the card's one split button holds every action, and its keys act": 7.12,
         "on the thread record the card's one split button holds every action, and its keys act": 6.86,
-        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off": 3.23,
+        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
         "the shortcut help lists the card's keys under one heading, and the command bar lists them for the card in hand": 4.63,
         "with a definition open, Escape closes the definition, then goes back to the row": 2.58,
         "with the card in hand on the conversation, Enter puts the cursor in the answer box": 2.95,
@@ -1622,7 +1622,7 @@
       },
       "followers.e2e.ts": {
         "the ask card lists every session that wrote to the ask and a human can unfollow one": 2.79,
-        "the ask card lists the issue's subscribers and removing one cuts the issue subscription": 2.24
+        "the ask card lists the issue's subscribers and marks one whose unsubscribe is requested": 2.24
       },
       "foot-sweep.e2e.ts": {
         "a float over a sticky column leaves body without end room and the Navigation on the screen, and a box that scrolls only sideways keeps its height under a float @foot": 6.76,
@@ -1678,9 +1678,9 @@
         "Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone": 2.31,
         "an empty input lists the person's recent items and the actions of that page @phone": 4.04,
         "slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone": 2.57,
-        "the bar acts on the issues the table has selected, and leaving the table clears them @phone": 2.7,
         "the bar opened on a project page that has not settled survives that page's own redirect": 2.5,
-        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 5.33
+        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 5.33,
+        "with issues ticked the bar names their project, and leaving the table clears the ticks @phone": 2.7
       },
       "going-handoff.e2e.ts": {
         "on an issue no live session holds the action is absent @phone": 2.18,
@@ -2149,7 +2149,7 @@
         "t v at 390 px with the history's log read leaves its heading at the top of Details' view when a row above it shrinks as the key lands": 3.18,
         "t v from a load with Details shut opens Details with the history's heading at the top of its view": 4.72,
         "the Legion block and the history follow a change with no reload": 24.82,
-        "the People section counts the subscribed agents and unsubscribes one after Confirm": 2.38,
+        "the People section counts the subscribed agents and requests the unsubscribe of one after Confirm": 2.38,
         "the address of a long agents' turn lands on its head": 2.42,
         "the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole": 6.17,
         "the conversation is the outline and the history is in the panel": 13.81,
@@ -2286,7 +2286,7 @@
       "issue.e2e.ts": {
         "Details stays as the reader left it, open or closed, from one issue to the next": 4.54,
         "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 2.79,
-        "a human can unsubscribe an agent from an issue and the session is told": 3.08,
+        "a human can request an agent's unsubscribe from an issue and the session is told": 3.08,
         "a quote-anchored ask identifies its document in the margin and Conversation": 2.72,
         "a subscriber no longer live shows its last heartbeat, not its subscription's last write": 2.31,
         "an answered ask remains in the issue conversation": 2.91,
@@ -3868,8 +3868,8 @@
         "Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone": 2.41,
         "an empty input lists the person's recent items and the actions of that page @phone": 4.21,
         "slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone": 2.69,
-        "the bar acts on the issues the table has selected, and leaving the table clears them @phone": 3.27,
-        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 4.94
+        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 4.94,
+        "with issues ticked the bar names their project, and leaving the table clears the ticks @phone": 3.27
       },
       "going-handoff.e2e.ts": {
         "on an issue no live session holds the action is absent @phone": 2.65,

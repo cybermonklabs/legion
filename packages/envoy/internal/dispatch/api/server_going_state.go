@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 type serverGoingState struct {
@@ -10,10 +11,12 @@ type serverGoingState struct {
 	goingV2            GoingCatalogue
 	goingRunEvents     *GoingRunEventSignal
 	agentReads         http.Handler
+	agentReadRoutes    *http.ServeMux
 	goingWrites        *http.ServeMux
 	goingReaders       goingRunReaders
 	shortCardSlotsOnce sync.Once
 	shortCardSlots     chan struct{}
+	agentSockets       atomic.Int64
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {
@@ -42,7 +45,7 @@ func registerGoingState(s *server, routes []apiRoute) {
 
 func registerGoingAgentReads(s *server) *http.ServeMux {
 	agentReads := http.NewServeMux()
-	s.agentReads = agentReads
+	s.agentReads, s.agentReadRoutes = agentReads, agentReads
 	return agentReads
 }
 

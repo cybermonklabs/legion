@@ -1,0 +1,5 @@
+kind: Fixed
+body: "On the last try of an approved command-bar run, each change after the first that used up its try now gets one call and its final call with no wait, so a few failing changes no longer use the run's time before the later changes are tried. A run that still ends with approved changes unmade says which, such as \"approved changes 2 and 3 were not made\", not that the changes could not be written on three tries. A change whose last try meets a server fault keeps its last named refusal, or says \"Dispatch failed while it wrote this change, and did not make it.\" A change whose write committed after its last answer was lost is kept as done."
+time: 2026-12-29T05:36:31Z
+custom:
+  Issue: INFRA-1588

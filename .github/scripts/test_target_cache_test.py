@@ -8,8 +8,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
-import traceback
 import unittest
 from unittest.mock import patch
 
@@ -83,14 +83,13 @@ class TestTargetSharedCache(unittest.TestCase):
                 returncode = TEST_TARGET.main()
             except SystemExit as error:
                 returncode = error.code if isinstance(error.code, int) else 0 if error.code is None else 1
-            except Exception:
-                traceback.print_exc()
-                returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True, bazel_step_outcome="success"):
+    def command_line(self, *args, succeeds=True, bazel_step_outcome="success", in_process=False):
         if args[0] == "collect" and bazel_step_outcome is not None:
             args = (*args, f"--bazel-step-outcome={bazel_step_outcome}")
+        if in_process:
+            return self.command(*args, succeeds=succeeds)
         result = subprocess.run(
             [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
         )
@@ -111,18 +110,19 @@ class TestTargetSharedCache(unittest.TestCase):
         executable.chmod(0o755)
         return str(tools) + os.pathsep + os.environ["PATH"]
 
-    def prepare(self, tested_sha=None, succeeds=True, evidence=None):
+    def prepare(self, tested_sha=None, succeeds=True, evidence=None, base_sha=None):
         evidence_args = [] if evidence is None else [f"--evidence={evidence}"]
+        base_args = [] if base_sha is None else [f"--base-sha={base_sha}"]
         self.command(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
             f"--labels={LABEL}", "--request-id=fixture-request",
-            *evidence_args,
+            *evidence_args, *base_args,
             "--output", self.output, succeeds=succeeds,
         )
 
-    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+    def test_repository_and_fork_commits_use_local_execution(self):
         self.prepare()
         path = self.fake_tool(
             "gh",
@@ -170,13 +170,16 @@ class TestTargetSharedCache(unittest.TestCase):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    self.command_line("cache", "--output", self.output, succeeds=given is not None)
+                    self.command_line("cache", "--output", self.output, succeeds=given is not None,
+                                      in_process=given is None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
                 else:
-                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
-                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
+                    self.assertEqual(answer.read_text(), "use=false\n")
+                    self.assertEqual(json.loads(decision.read_text()), {
+                        "tested_sha": self.tested_sha, "shared_cache": False, "repository_commit": given,
+                    })
 
     def test_moving_and_malformed_commit_inputs_are_refused(self):
         for sha in ("main", "HEAD", "a" * 39, "A" * 40):
@@ -195,6 +198,79 @@ class TestTargetSharedCache(unittest.TestCase):
         self.prepare()
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+
+    def test_exact_migration_label_reads_the_requested_ancestor_snapshot(self):
+        self.tested = self.root / "tested"
+        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
+        base = self.tested_sha
+        (self.tested / "MODULE.bazel").write_text(
+            'change_base(name = "dispatch_migrations_base", paths = ["input"])\n'
+        )
+        (self.tested / "input").write_text("changed source")
+        self.git(self.tested, "add", "MODULE.bazel", "input")
+        self.git(self.tested, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "migration change")
+        head = self.git(self.tested, "rev-parse", "HEAD").strip()
+        label = "//packages/envoy:edited_migrations"
+        self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={head}", f"--base-sha={base}", f"--labels={label}", "--output", self.output,
+        )
+        self.assertEqual(json.loads((self.output / "request.json").read_text())["base_sha"], base)
+        checkout_args = ["--tested-checkout", self.tested, "--output", self.output]
+        snapshots = self.output.with_name("test-target-change-base")
+        compact = self.root / "spawns.proto"
+        compact.write_bytes(compact_xml_fixture('<testsuite tests="1"><testcase name="comparison"/></testsuite>', INVOCATION))
+        self.fake_tool("zstd", "exec cat\n")
+        path = self.fake_tool("bazel", """
+base=
+snapshots=
+for option do
+  case "$option" in
+    "--repo_env=LEGION_BASE_SHA=$BASE") base=1 ;;
+    "--repo_env=LEGION_BASE_SNAPSHOTS=$SNAPSHOTS") snapshots=1 ;;
+  esac
+done
+[ "$base:$snapshots" = 1:1 ] && [ -f "$SNAPSHOTS/dispatch_migrations_base.tar" ] || exit 2
+case "$1" in
+  query) printf 'sh_test rule //packages/envoy:edited_migrations\\n' ;;
+  info) printf 'bazel-testlogs: %s/testlogs\\nexecution_root: %s\\n' "$PWD" "$PWD" ;;
+  test)
+    for option do
+      case "$option" in
+        --build_event_json_file=*)
+          printf '{"id":{"started":{}},"started":{"uuid":"%s"}}\\n' "$INVOCATION" > "${option#*=}" || exit 99 ;;
+        --execution_log_compact_file=*) cp "$COMPACT_LOG" "${option#*=}" || exit 99 ;;
+      esac
+    done ;;
+  *) exit 2 ;;
+esac
+""")
+        with patch.dict(os.environ, PATH=path, BASE=base, SNAPSHOTS=str(snapshots),
+                        COMPACT_LOG=str(compact), INVOCATION=INVOCATION):
+            self.command_line("run", *checkout_args, succeeds=False)
+            self.command_line("stage-base", *checkout_args)
+            with tarfile.open(snapshots / "dispatch_migrations_base.tar") as snapshot:
+                self.assertEqual(json.load(snapshot.extractfile("snapshot.json"))["commit"], base)
+                self.assertEqual(snapshot.extractfile("files/input").read(), b"source")
+            self.command_line("run", *checkout_args)
+        command = json.loads((self.output / "command.json").read_text())
+        self.assertEqual(command[-1], label)
+        self.assertIn(f"--repo_env=LEGION_BASE_SHA={base}", command)
+
+    def test_moving_or_self_comparison_base_is_refused(self):
+        outcome = self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={self.tested_sha}", "--base-sha=main", f"--labels={LABEL}",
+            "--output", self.output, succeeds=False,
+        )
+        self.assertIn("base_sha must be a full 40-character lowercase commit SHA", outcome.stderr)
+        self.prepare(base_sha=self.tested_sha)
+        outcome = self.command_line(
+            "stage-base", "--tested-checkout", self.tested, "--output", self.output, succeeds=False,
+        )
+        self.assertIn("strict ancestor", outcome.stderr)
+        self.assertFalse(self.output.with_name("test-target-change-base").exists())
 
     def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True, legacy=False):
         logs = self.root / "testlogs"
@@ -283,7 +359,8 @@ class TestTargetSharedCache(unittest.TestCase):
                 self.prepare()
                 self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success")
+                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success",
+                                           in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof.get("execution_status"), execution)
                 self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
@@ -302,6 +379,34 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_collect_marks_failed_command_skips_without_an_event_digest_unverified(self):
+        self.prepare()
+        original = '<testsuite failures="1"><testcase name="TestFailure"><failure/></testcase></testsuite>'
+        self.write_test_result(xml=original, exit_code=3)
+        receipt_path = self.output / "bazel-result.json"
+        receipt = json.loads(receipt_path.read_text())
+        receipt["reports"] = {}
+        receipt_path.write_text(json.dumps(receipt))
+
+        report = self.root / "testlogs/example/proof_test/test.xml"
+        substituted = original.replace(
+            "</testsuite>", '<testcase name="TestAddedSkip"><skipped/></testcase></testsuite>',
+        )
+        report.write_text(substituted)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   bazel_step_outcome="failure", succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["exit_code"], 3)
+        self.assertEqual(proof["execution_status"], "failed")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        self.assertIn("status=FAILED", result.stdout)
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestAddedSkip", "classname": None}])
+        self.assertEqual(row.get("evidence"), "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), substituted)
+        self.assertEqual(proof["report_evidence"], {})
 
     def test_collect_reports_unverified_skips_when_exit_receipt_is_missing(self):
         self.prepare()
@@ -333,6 +438,58 @@ class TestTargetSharedCache(unittest.TestCase):
         self.assertEqual(new_row["cases"], [{"name": "TestNewOptIn", "classname": None}])
         self.assertEqual((self.output / new_row["report"]).read_text(), next_xml)
         self.assertEqual((self.output / row["report"]).read_text(), xml)
+
+    def test_collect_binds_the_requested_parent_to_the_canonical_bazel_base(self):
+        first = "26ccbd71ab7dcd9561b4e84205216ea0c239cdf9"
+        second = "2cdef6009c01963882dde7aae03546057c106c3f"
+        xml = '<testsuite tests="1"><testcase name="TestMigration"/></testsuite>'
+        fixtures = self.root
+        for name, requested, used, accepted in (
+            ("substituted first parent", second, [first], False),
+            ("explicit second parent", second, [second], True),
+            ("explicit first parent", first, [first], True),
+            ("repeated matching base", second, [second, second], True),
+            ("missing base", second, [], False),
+            ("ambiguous base", second, [first, second], False),
+        ):
+            with self.subTest(name):
+                self.root = fixtures / name
+                self.output = self.root / "evidence"
+                self.prepare(base_sha=requested)
+                self.write_test_result(xml=xml)
+                bep = self.output / "bep.json"
+                events = bep.read_text().splitlines()
+                for kind, bases in (("original", [requested]), ("canonical", used)):
+                    events.insert(-1, json.dumps({
+                        "id": {"structuredCommandLine": {"commandLineLabel": kind}},
+                        "structuredCommandLine": {
+                            "commandLineLabel": kind,
+                            "sections": [{"optionList": {"option": [
+                                {"optionName": "repo_env", "optionValue": f"LEGION_BASE_SHA={base}"}
+                                for base in bases
+                            ]}}],
+                        },
+                    }))
+                bep.write_text("\n".join(events) + "\n")
+                command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+                result = self.command_line(*command, succeeds=accepted, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["base_sha"], requested)
+                self.assertEqual(proof["cases"], {LABEL: 1} if accepted else {})
+                if not accepted:
+                    self.assertIn("BEP LEGION_BASE_SHA does not match the request", result.stderr)
+                    self.assertEqual(proof["certification_status"], "refused")
+                    self.assertNotIn("status=PASSED", result.stdout)
+                    continue
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
+                proof_path = self.output / "proof.json"
+                del proof["base_sha"]
+                proof_path.write_text(json.dumps(proof))
+                self.command_line(*command, "--replay", bazel_step_outcome=None, in_process=True)
+                proof["base_sha"] = second if requested == first else first
+                proof_path.write_text(json.dumps(proof))
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
+                self.assertIn("archived proof belongs to a different request", result.stderr)
 
     def test_collect_refuses_bad_start_identity_and_incomplete_console(self):
         fixtures = self.root
@@ -370,7 +527,7 @@ class TestTargetSharedCache(unittest.TestCase):
                     else:
                         error = "console log size differs"
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=problem != "log pipe")
                 self.assertIn(error, result.stderr)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["execution_status"], "unverified")
@@ -404,7 +561,7 @@ class TestTargetSharedCache(unittest.TestCase):
         replay_path = self.output / "replay-proof.json"
         for outcome in ("failure", "cancelled", "skipped", "", "Success", None):
             with self.subTest(outcome=outcome):
-                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
+                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False, in_process=True)
                 original = proof_path.read_bytes()
                 proof = json.loads(original)
                 self.assertEqual(proof["exit_code"], 0)
@@ -415,7 +572,7 @@ class TestTargetSharedCache(unittest.TestCase):
                 self.assertNotIn("status=PASSED", result.stdout)
                 row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
                 self.assertEqual((self.output / row["report"]).read_text(), xml)
-                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False, in_process=True)
                 self.assertNotIn("status=PASSED", result.stdout)
                 saved = json.loads(replay_path.read_text())
                 self.assertEqual(saved["certification_status"], "refused")
@@ -553,7 +710,7 @@ class TestTargetSharedCache(unittest.TestCase):
                         attempt["executionInfo"]["strategy"] = "unknown-runner"
                 bep.write_text("".join(json.dumps(event) + "\n" for event in events))
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=False)
+                                           succeeds=False, in_process=True)
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertIn(error, result.stderr)
                 self.assertEqual(proof["execution_status"], "unverified")

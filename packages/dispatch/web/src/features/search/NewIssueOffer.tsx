@@ -29,14 +29,12 @@ export type FileNewIssue = (
 
 export function useNewIssueOffer({
   file = fileNewIssue,
-  firstMessage,
   offered,
   onOpen,
   project,
   words,
 }: {
   readonly file?: FileNewIssue;
-  readonly firstMessage: boolean;
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
   readonly project: string | undefined;
@@ -56,7 +54,7 @@ export function useNewIssueOffer({
   const accept = () => {
     const settled = settings.data;
     setState({ kind: "making", words });
-    file(writes, { firstMessage, project, settings: settled, words }).then(
+    file(writes, { project, settings: settled, words }).then(
       (made) => {
         void queryClient.invalidateQueries({ queryKey: ["issues"] });
         setState({ filed: made, kind: "made", words });
@@ -84,8 +82,9 @@ export function useNewIssueOffer({
         ? {
             id: NEW_ISSUE_OPTION_ID,
             kind: "offer",
-            label: `Make a new issue from “${words}”`,
+            label: `File as a new issue in ${project}: ${words}`,
             select: accept,
+            step: { verb: `File as a new issue in ${project}`, words },
           }
         : openRow,
     said: <NewIssueSaid state={here} />,
@@ -114,7 +113,7 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
     return (
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {stoppedWriteNote("the new issue", "made", {
-          anew: "Pressing Make a new issue again sends it as a new create.",
+          anew: "Pressing File as a new issue again sends it as a new create.",
         })}
       </p>
     );
@@ -143,9 +142,7 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
     <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
       {filed.session === ""
         ? `${filed.issue.key} is made. No conversation was started: this Dispatch names no session for a new issue.`
-        : filed.firstMessage
-          ? `${filed.issue.key} is made, and its first message went to the session ${filed.session}.`
-          : `${filed.issue.key} is made and routed to the session ${filed.session}.`}
+        : `${filed.issue.key} is made and routed to the session ${filed.session}.`}
     </p>
   );
 }

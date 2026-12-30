@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,6 +100,18 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	}
 	if !strings.Contains(input, "what is "+vault+" about") {
 		t.Fatalf("the follow-up lost bob's own earlier words:\n%s", input)
+	}
+}
+
+func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	writer := &recordedWriter{answer: "Dispatch holds no answer to this."}
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	askAndWait(t, w.bob, goingRunInput{Words: "what is assigned to me", Line: "ask"})
+	if input := writer.since(0); !strings.Contains(input, "The person asking is "+commandWitnessBob) {
+		t.Fatalf("the writer was not told who asks:\n%s", input)
 	}
 }
 
@@ -309,5 +324,36 @@ func TestTheCapabilitySaysTheServerAnswersOnlyWithBothModelsAndItsAnswerCode(t *
 	w.server.agentReads = nil
 	if got := read(w); got.CanAnswer || !got.CanChange {
 		t.Fatalf("a server with both models and no answer code says %+v, want can_change alone", got)
+	}
+}
+
+func TestTheFirstLineTakesWordsUpToTheirLimit(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	for _, tc := range []struct{ length, status int }{{contracts.GoingWordsMax, http.StatusOK}, {contracts.GoingWordsMax + 1, http.StatusBadRequest}} {
+		res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: strings.Repeat("w", tc.length)}, "")
+		if res.Code != tc.status || (tc.status != http.StatusOK) != strings.Contains(res.Body.String(), `"CAP_EXCEEDED"`) {
+			t.Errorf("%d characters answer %d %s, want %d", tc.length, res.Code, res.Body, tc.status)
+		}
+	}
+}
+
+func TestTheFirstLineIsAskWhenAReadingOfTheWordsPanics(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(questions map[string]agentloop.Question) bool{
+		"what the words change":  func(questions map[string]agentloop.Question) bool { _, asks := questions["asks"]; return !asks },
+		"whether the words ask":  func(questions map[string]agentloop.Question) bool { _, asks := questions["asks"]; return asks },
+		"both readings together": func(map[string]agentloop.Question) bool { return true },
+	} {
+		decide := func(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+			if breaks(questions) {
+				panic("the reading of " + name + " broke")
+			}
+			return map[string]agentloop.Decision{}, nil
+		}
+		got := (&server{}).readFirstLine(t.Context(), decide, changeplan.Request{Words: "is the gate shut"})
+		if want := (goingLine{Line: question.LineAsk}); got != want {
+			t.Errorf("when the reading of %s panics the first line is %+v, want %+v", name, got, want)
+		}
 	}
 }

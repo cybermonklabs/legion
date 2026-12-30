@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
+import { timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
+import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   checkoutBinaries,
@@ -73,7 +74,8 @@ export const PROBE_CHECK = "probe-passes";
 const OTHER_JOBS_CHECK = "second-probe-passes";
 
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-const ACCESS_MESSAGE = "dispatch: request";
+const ACCESS_LINE = "dispatch: request";
+const LOG_READ_AGENT = "ci-results-stack-log-read/";
 
 const PROBE_SPEC = `---
 type: requirement
@@ -185,7 +187,8 @@ export interface CIResultsStack {
   jobCommand(argv: readonly string[]): string[];
   setFiles(sha: string, dir: string): void;
   results(commit: string): Promise<StoredResult[]>;
-  logMark(): LogMark;
+  accessWritten(): Promise<void>;
+  logMark(): Promise<LogMark>;
   linesSince(mark: LogMark): LogLines;
   endResultGrants(checkRunId: number): Promise<number>;
   resultTokenBindings(checkRunId: number): Promise<string[]>;
@@ -277,6 +280,15 @@ function linesAfter(file: string, from: number): string[] {
   const end = text.lastIndexOf(0x0a) + 1;
   if (end <= from) return [];
   return text.subarray(from, end).toString("utf8").split("\n").slice(0, -1);
+}
+
+function accessLinesAfter(file: string, from: number): Record<string, unknown>[] {
+  return linesAfter(file, from).flatMap((line) => {
+    const read = dispatchJsonLogLine(line);
+    return read?.message === ACCESS_LINE
+      ? [{ ...read.fields, message: read.message, severity: read.severity }]
+      : [];
+  });
 }
 
 interface Front {
@@ -502,10 +514,15 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const store = brokerDatabase;
 
     const server = dispatch;
-    const asPerson = async (method: string, route: string, body?: unknown): Promise<unknown> => {
+    const asPerson = async (
+      method: string,
+      route: string,
+      body?: unknown,
+      headers: Readonly<Record<string, string>> = {}
+    ): Promise<unknown> => {
       const response = await fetch(`${server.url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON, ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();
@@ -514,6 +531,20 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     };
     await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
     await asPerson("PUT", `/api/v1/projects/${PROJECT}/default-repository`, { repo: REPOSITORY });
+
+    const accessWritten = async (): Promise<void> => {
+      const agent = `${LOG_READ_AGENT}${crypto.randomUUID()}`;
+      await asPerson(
+        "GET",
+        `/api/v1/projects/${PROJECT}/results?commit=${"0".repeat(40)}`,
+        undefined,
+        { "User-Agent": agent }
+      );
+      await until(
+        "Dispatch's log to hold the line of the stack's own read, which it writes after each line of a request answered before",
+        () => accessLinesAfter(dispatchLog, 0).find((line) => line.user_agent === agent)
+      );
+    };
 
     const runIds = new Map<string, number>();
     return {
@@ -573,7 +604,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         )) as { results: StoredResult[] };
         return read.results;
       },
-      logMark(): LogMark {
+      accessWritten,
+      async logMark(): Promise<LogMark> {
+        await accessWritten();
         return { brokers: brokerLogs.map(wholeLinesEnd), dispatch: wholeLinesEnd(dispatchLog) };
       },
       linesSince(mark: LogMark): LogLines {
@@ -581,8 +614,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: records(linesAfter(dispatchLog, mark.dispatch).join("\n")).filter(
-            (record) => record.message === ACCESS_MESSAGE
+          access: accessLinesAfter(dispatchLog, mark.dispatch).filter(
+            (line) => !String(line.user_agent).startsWith(LOG_READ_AGENT)
           ),
         };
       },

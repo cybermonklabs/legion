@@ -374,6 +374,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 	if selected == nil {
 		identities := w.deps.Identity.(*callerIdentity)
 		deps := w.served.deps
+		deps.Decider, deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		deps.Identity = identities.cookie
 		if name == "iap" {
 			deps.Identity = identities.iap
@@ -636,5 +637,3 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
 }
-
-var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}

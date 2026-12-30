@@ -14,3 +14,9 @@ DISPATCH_E2E_MODELS=fake "${browser[@]}" e2e/going-agent-answer.e2e.ts e2e/going
 
 env -u DISPATCH_E2E_MODELS "${browser[@]}" e2e/going-answer.e2e.ts \
   --grep "$no_model" --output "$output/unconfigured"
+
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" --project=iphone \
+  e2e/going-page-parts.e2e.ts --output "$output/page-parts"
+
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" --project=iphone \
+  e2e/going-history.e2e.ts --output "$output/history"

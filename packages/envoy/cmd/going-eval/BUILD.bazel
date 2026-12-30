@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "answers.go",
         "main.go",
+        "outside.go",
+        "said.go",
     ],
     embedsrcs = ["checks.json"],
     importpath = "github.com/sjawhar/envoy/cmd/going-eval",
@@ -24,7 +26,12 @@ go_binary(
 go_test(
     name = "going-eval_test",
     size = "small",
-    srcs = ["answers_test.go"],
+    srcs = [
+        "answers_test.go",
+        "control_test.go",
+        "outside_test.go",
+        "said_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":going-eval_lib"],
     deps = ["//packages/envoy/going/eval"],

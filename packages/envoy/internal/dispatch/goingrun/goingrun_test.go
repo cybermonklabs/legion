@@ -397,4 +397,44 @@ func TestARunWhoseChangesCannotBeWrittenIsTriedThreeTimes(t *testing.T) {
 	}
 }
 
+func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rows []int
+		want string
+	}{
+		{nil, "the work on this run stopped three times"},
+		{[]int{1}, "approved change 2 was not made"},
+		{[]int{0, 2, 3}, "approved changes 1, 3 and 4 were not made"},
+	} {
+		if got := unmadeChanges(tc.rows); got != tc.want {
+			t.Errorf("unmadeChanges(%v) = %q, want %q", tc.rows, got, tc.want)
+		}
+	}
+}
+
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+func TestAnEarlierTurnHoldsEveryReplyOfItsRun(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	login := "every-reply"
+	run := createTestRun(t, pool, login)
+	execTest(t, pool, `insert into going_run_events (run_id, sequence, name, data) values
+		($1, 1, 'reply', jsonb_build_object('text', 'The first answer.')),
+		($1, 2, 'reply', jsonb_build_object('text', 'The question back.'))`, run.ID)
+	if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := createRun(t.Context(), pool, login, &run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("earlier turns = %+v, %v; want one", turns, err)
+	}
+	if !strings.Contains(turns[0].Reply, "The first answer.") || !strings.Contains(turns[0].Reply, "The question back.") {
+		t.Errorf("the earlier turn holds %q, want both replies of its run", turns[0].Reply)
+	}
+}

@@ -24,6 +24,7 @@ import {
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
   isCommentTargetedDelivery,
+  isLegionDaemonSession,
   legacyAgentSubject,
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
@@ -44,7 +45,12 @@ import { deletedMark, editedMark } from "./actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "./ask-answer";
 import { commandLine } from "./dispatch-command";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { type AsOfRead, DISPATCH_IN_PROCESS_DEADLINE_MS, DispatchClient } from "./dispatch-http";
+import {
+  type AsOfRead,
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  type DispatchClientOptions,
+} from "./dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "./dispatch-owner";
 import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
@@ -146,12 +152,14 @@ export async function postDeliveryReply(
   sessionId: string,
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
-  userAgent?: string
+  userAgent?: string,
+  options: DispatchClientOptions = {}
 ): Promise<void> {
   const { followUp, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
+    ...options,
   });
   await client.deliveryReply(
     delivery.resource,
@@ -485,6 +493,7 @@ export type ReplyHint =
 
 export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   if (envelope.source !== "agent" || envelope.source_session === undefined) return undefined;
+  if (isLegionDaemonSession(envelope.source_session)) return undefined;
   return {
     tool: "envoy_send",
     args: {
@@ -1596,7 +1605,9 @@ export function inboundCardRecord(
     event?.payloadSessions ?? [],
     message?.message
   );
-  const role = envelope.sender?.roles?.[0];
+  const role = isLegionDaemonSession(envelope.source_session ?? "")
+    ? undefined
+    : envelope.sender?.roles?.[0];
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =

@@ -580,8 +580,8 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptFailures: 2})
 	h.wantState(StateReady)
-	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
-		t.Errorf("logged %v, want the failed suspension named", lines)
+	if lines := h.logs.lines("stop"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
+		t.Errorf("logged %v, want the failed stop named", lines)
 	}
 	h.observe(runtime.Alive)
 	h.wantPrompts(4)

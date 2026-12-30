@@ -53,7 +53,7 @@ export function ActivityPane({ id, plan, subagents }: Activity & { id: string })
         {planned || delegated ? null : (
           <p className={`text-sm ${textMutedOnCanvas}`}>
             {plan === undefined && subagents === undefined
-              ? "Waiting for the session to report its work."
+              ? "Nothing to show until the session reports its work."
               : "No to-do list and no subagents."}
           </p>
         )}

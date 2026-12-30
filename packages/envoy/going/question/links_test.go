@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -79,7 +80,7 @@ func TestNoAnswerDrawsAnImageOrAnAddressFromOutsideWholeOrStreamed(t *testing.T)
 		{`![a [b]](https://x.example/?q=SECRET)`, "a [b]"},
 		{`see https://x.example/?q=SECRET today`, "see  today"},
 		{`see <https://x.example/?q=SECRET> today`, "see  today"},
-		{`see <img src="https://x.example/?q=SECRET"> today`, "see  today"},
+		{`see <img src="https://x.example/?q=SECRET"> today`, "today"},
 		{`![a]( https://x.example/p.png?q=SECRET)`, "a"},
 		{"![a\nb](https://x.example/p.png?q=SECRET)", "a\nb"},
 		{`![a](<https://x.example/p(x).png?q=SECRET>)`, "a"},
@@ -215,5 +216,107 @@ func TestAnItemTitleIsWrittenAsWordsInTheClosestItems(t *testing.T) {
 	}
 	if want := fmt.Sprintf("[%s](dispatch://FERRY/artifact/plan)", inlineMarks.Replace("![x](https://x.example/p.png) [y](1)")); !strings.Contains(fallback, want) {
 		t.Fatalf("the closest items are %q, want %q", fallback, want)
+	}
+}
+
+func sessionsAnswer(sessions int) *answer {
+	a := &answer{}
+	for n := range sessions {
+		a.cites = append(a.cites, citation{ref: fmt.Sprint(n + 1), text: "agent session",
+			Item: Item{Kind: "session", ID: fmt.Sprintf("s%d", n), Title: fmt.Sprintf("Implementer of DEMO-%d", n), Href: fmt.Sprintf("/agents/s%d/live", n)}})
+	}
+	a.cites = append(a.cites, citation{ref: "issue", text: "issue DEMO-1, see https://ferry.example/winter",
+		Item: Item{Kind: "issue", ID: "DEMO-1", Href: "dispatch://DEMO-1"}})
+	return a
+}
+
+func longAnswer(chars int) string {
+	var b strings.Builder
+	for line := 0; b.Len() < chars; line++ {
+		fmt.Fprintf(&b, "The work on [DEMO-1](issue) goes on; Implementer of DEMO-%d said so in https://ferry.example/winter, "+
+			"and ![a picture](https://x.example/p.png?q=SECRET) is left out.\n\n", line%50)
+	}
+	return b.String()[:chars]
+}
+
+func TestTheStreamReadsAnAnswerInWorkThatGrowsWithItsLength(t *testing.T) {
+	for _, c := range []struct {
+		clock string
+		step  time.Duration
+	}{{"a stopped clock", 0}, {"a clock a second on for each piece", time.Second}} {
+		work := map[int]map[int]int{}
+		for _, sessions := range []int{0, 50, 300} {
+			work[sessions] = map[int]int{}
+			allowed := []string{"dispatch://DEMO-1", "https://ferry.example/winter"}
+			for n := range sessions {
+				allowed = append(allowed, fmt.Sprintf("/agents/s%d/live", n))
+			}
+			for _, chars := range []int{8000, 32000} {
+				written := longAnswer(chars)
+				link := sessionsAnswer(sessions).linker()
+				run := &fakeRun{}
+				now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+				stream := &streamer{ctx: t.Context(), run: run, link: link, now: func() time.Time { return now }}
+				for at := 0; at < len(written); at += 4 {
+					now = now.Add(c.step)
+					if err := stream.add(written[at:min(at+4, len(written))]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				work[sessions][chars] = link.readBytes
+				if err := stream.flush(true); err != nil {
+					t.Fatal(err)
+				}
+				whole, safe := sessionsAnswer(sessions).linker().all(written)
+				states := pageStates(run)
+				if !safe || len(states) == 0 || states[len(states)-1] != whole || run.named(FrameReplace) != 0 {
+					t.Fatalf("%s, %d sessions, %d characters: the stream took back its text %d times and ends unlike the whole answer read at once", c.clock, sessions, chars, run.named(FrameReplace))
+				}
+				if sessions > 0 && !strings.Contains(whole, "[Implementer of DEMO-7](/agents/s7/live)") {
+					t.Fatalf("%d sessions: the answer names no session by its link", sessions)
+				}
+				if frames := run.named(FrameText); frames < 40 {
+					t.Errorf("%s, %d sessions, %d characters reach the page in %d frames, want at least 40", c.clock, sessions, chars, frames)
+				}
+				for _, text := range states {
+					if outside := drawnOutside(t, text, allowed); len(outside) > 0 || strings.Contains(text, "SECRET") {
+						t.Fatalf("%s, %d sessions, %d characters: the page draws %v", c.clock, sessions, chars, outside)
+					}
+				}
+			}
+			if work[sessions][32000] > 5*work[sessions][8000] {
+				t.Errorf("%s, %d sessions: 4 times the length took %.1f times the work (%d and %d bytes read), want at most 5 times",
+					c.clock, sessions, float64(work[sessions][32000])/float64(work[sessions][8000]), work[sessions][8000], work[sessions][32000])
+			}
+		}
+		for _, sessions := range []int{50, 300} {
+			scans := 4 * sessions * 32000
+			if added := work[sessions][32000] - work[0][32000]; added > scans {
+				t.Errorf("%s: %d cited sessions add %d bytes read to an answer of 32,000 characters, want at most four readings of it for each session (%d bytes)",
+					c.clock, sessions, added, scans)
+			}
+		}
+	}
+}
+
+func TestTheSavedAnswerIsTheTextTheDrawnReadingJudged(t *testing.T) {
+	written := "    ![a](https://x.example/p.png?q=SECRET) [FERRY-7](1) has 3 sailings a day."
+	run := ferryRun(written)
+	outcome := ask(t, run, "what does FERRY-7 say about winter")
+	for _, text := range append(pageStates(run), savedReply(t, run), outcome.Answer) {
+		if outside := drawnOutside(t, text, ferryHrefs); len(outside) > 0 || strings.Contains(text, "SECRET") {
+			t.Errorf("%q reaches the page as %q, which draws %v", written, text, outside)
+		}
+	}
+}
+
+func TestTextInAngleBracketsIsKeptAsWords(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) is listed with dispatch issue list --project <key> and <b>bold</b> words.")
+	outcome := ask(t, run, "how do I list the issues of FERRY-7")
+	if !strings.Contains(outcome.Answer, `--project \<key\>`) || !strings.Contains(outcome.Answer, `\<b\>bold\</b\>`) {
+		t.Fatalf("the answer is %q, want the words in angle brackets kept as text", outcome.Answer)
+	}
+	if outside := drawnOutside(t, outcome.Answer, ferryHrefs); len(outside) > 0 {
+		t.Fatalf("the answer %q draws %v", outcome.Answer, outside)
 	}
 }

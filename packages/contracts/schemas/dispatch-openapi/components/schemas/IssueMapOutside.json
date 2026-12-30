@@ -3,6 +3,12 @@
     "key": {
       "type": "string"
     },
+    "plan_needed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "status": {
       "type": "string"
     },

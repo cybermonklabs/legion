@@ -116,28 +116,6 @@ tool_harness_test(
     ],
 )
 
-# keep
-daemon_proof_test(
-    size = "small",
-    data = [
-        "//packages/pi-legion:forward_count_proof_bundle",
-        "//packages/pi-legion:scripts/forward-count/control-readings.jsonl",
-    ],
-    deadline = 60,
-    env = {"FORWARD_COUNT_RUNFILE": "$(rlocationpath //packages/pi-legion:forward_count_proof_bundle)/forward-count.js"},
-    envoy = [
-        "LEGION_TEST_BUILD_DISPATCH",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS",
-        "LEGION_TEST_BUILD_LISTENER",
-    ],
-    script = "forward-count-control.sh",
-    tools = [
-        "bun",
-        "git",
-        "tmux",
-    ],
-)
-
 tool_harness_test(
     name = "dispatch_credential_preflight_test",
     size = "small",
@@ -394,7 +372,7 @@ _BROKER_PROOFS = {
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         },
         services = [
-            "postgres",
+            "postgres_dispatch",
             "nats_jetstream",
         ],
         test = ":e2e/dispatch-broker.sh",
@@ -623,6 +601,37 @@ architecture_guide_files(
 )
 
 bun_test(
+    name = "bun_test_single_node_tree_stop",
+    size = "small",
+    srcs = ["e2e/single-node-tree-stop.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e/single-node-tree-stop.test.ts",
+    ],
+    data = [
+        "e2e/single-node-acceptance.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_several_merges_judge",
+    size = "small",
+    srcs = ["e2e/several-merges-judge.test.ts"],
+    bun_args = ["scripts/e2e/several-merges-judge.test.ts"],
+    data = [
+        "e2e/daemon-writes.ts",
+        "e2e/several-merges-judge.ts",
+        "//scripts/e2e/lib:dispatch-time.ts",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
     srcs = ["semantic-line-breaks.guides.test.ts"],
@@ -668,6 +677,7 @@ bun_test(
     bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
     data = [
         ":e2e_files",
+        "//packages/dispatch:fake_github_ids",
         "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
@@ -815,6 +825,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/dispatch/workflowstore:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
 )
@@ -825,6 +836,11 @@ exports_files(
         "e2e/issue-create-receiver.ts",
     ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["e2e/session-path-host.ts"],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 agentsession_controls()  # keep

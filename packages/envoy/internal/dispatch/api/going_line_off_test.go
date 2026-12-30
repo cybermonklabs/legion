@@ -7,12 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// countedAnswerer says whether the card called the chat model.
 type countedAnswerer struct{ calls atomic.Int64 }
 
 func (c *countedAnswerer) Run(context.Context, going.Request, func(going.Event) error) error {
@@ -41,7 +41,8 @@ func TestWithTheDecisionModelOffTheBarOnlySearches(t *testing.T) {
 func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.T) {
 	t.Parallel()
 	answerer := &countedAnswerer{}
-	rig := newGoingRoutesRig(t, answerer)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, planningOff: true, clock: clocktest.Held()})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	if rig.server.deps.Decider != nil {
 		t.Fatal("this test needs a server with no decision model")
 	}

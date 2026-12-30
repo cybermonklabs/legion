@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,7 +29,7 @@ type meInboxQuery struct {
 	Shape     string   `query:"shape" enum:"list,counts" default:"list"`
 	State     string   `query:"state" enum:"inbox,unread" default:"inbox"`
 	WaitingOn string   `query:"waiting_on"`
-	Type      []string `query:"type" enum:"question,decision,approval,thread"`
+	Type      []string `query:"type" enum:"question,decision,approval,thread,plan"`
 	Issue     string   `query:"issue"`
 	Artifact  string   `query:"artifact"`
 }
@@ -42,12 +43,26 @@ type meInbox struct {
 }
 
 type meInboxEntry struct {
-	Kind         string                   `json:"kind" enum:"ask,thread"`
-	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
+	Kind         string                   `json:"kind" enum:"ask,thread,plan"`
+	Type         string                   `json:"type" enum:"question,decision,approval,thread,plan"`
 	At           string                   `json:"at"`
 	Ask          *meInboxAsk              `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
+	Plan         *meInboxPlan             `json:"plan,omitempty"`
 	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
+}
+
+type meInboxPlan struct {
+	Run          string            `json:"run"`
+	Conversation string            `json:"conversation"`
+	Title        string            `json:"title"`
+	Words        string            `json:"words"`
+	Context      *goingrun.Context `json:"context"`
+	Plan         int               `json:"plan"`
+	Version      string            `json:"version"`
+	Changes      int               `json:"changes"`
+	Waiting      int               `json:"waiting"`
+	Issues       int               `json:"issues"`
 }
 
 type meInboxAsk struct {
@@ -64,6 +79,7 @@ type meInboxPriorityRank struct {
 type meInboxCounts struct {
 	AsksWaiting   int            `json:"asks_waiting"`
 	ThreadsUnread int            `json:"threads_unread"`
+	PlansWaiting  int            `json:"plans_waiting"`
 	NeedsYou      int            `json:"needs_you"`
 	ByType        map[string]int `json:"by_type"`
 }
@@ -202,7 +218,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		Items: []meInboxEntry{},
 		Counts: meInboxCounts{
 			AsksWaiting: page.Counts.AsksWaiting, ThreadsUnread: page.Counts.ThreadsUnread,
-			NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
+			PlansWaiting: page.Counts.PlansWaiting, NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
 		},
 	}
 	if request.CountsOnly {
@@ -256,7 +272,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
-		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
@@ -273,7 +289,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	for start := 0; start < len(page.Threads); start += meInboxDecodeRows {
 		end := min(start+meInboxDecodeRows, len(page.Threads))
 		group.Go(func() error {
-			decoded, ranks, err := s.decodeInboxThreads(inbox.ThreadRowsApart(page.Threads[start:end]))
+			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]))
 			if err != nil {
 				return err
 			}
@@ -284,6 +300,10 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		})
 	}
 	if err := group.Wait(); err != nil {
+		return meInbox{}, err
+	}
+	plans, err := s.decodeInboxPlans(page.Plans)
+	if err != nil {
 		return meInbox{}, err
 	}
 	_, atCut := asof.CutFrom(ctx)
@@ -301,10 +321,31 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			item.Thread, item.PriorityRank = &threads[entry.Index], threadRanks[entry.Index]
 		case inbox.KindAgent:
 			item.Thread = &agents[entry.Index]
+		case inbox.KindPlan:
+			item.Kind, item.Plan = inbox.KindPlan, &plans[entry.Index]
 		}
 		body.Items = append(body.Items, item)
 	}
 	return body, nil
+}
+
+func (s *server) decodeInboxPlans(rows []inbox.PlanRow) ([]meInboxPlan, error) {
+	plans := make([]meInboxPlan, len(rows))
+	for index, row := range rows {
+		plan := &plans[index]
+		var context []byte
+		var at time.Time
+		if err := row.Row.Scan(&plan.Run, &plan.Conversation, &plan.Words, &context, &plan.Plan, &plan.Version,
+			&plan.Changes, &plan.Waiting, &plan.Issues, &at); err != nil {
+			return nil, fmt.Errorf("read the waiting plan of run %s: %w", row.RunID, err)
+		}
+		var err error
+		if plan.Context, err = goingrun.DecodeContext(context); err != nil {
+			return nil, err
+		}
+		plan.Title, _ = refs.FirstLine(plan.Words, s.deps.Origins)
+	}
+	return plans, nil
 }
 
 func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
@@ -394,6 +435,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		if err != nil {
 			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
+		comment.Body = shownCommentBody(ctx, comment.Author, comment.Body)
 		comment.Scope = model.ScopeNamed(bodyScope)
 		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.replies = append(parts.replies, comment)
@@ -466,11 +508,11 @@ const (
 	commentSideFields     = 13
 )
 
-func (s *server) decodeInboxThreads(rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
+func (s *server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
-		thread, answerWrite, err := scanMyReplyRow(row.Row, s.deps.Origins)
+		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}

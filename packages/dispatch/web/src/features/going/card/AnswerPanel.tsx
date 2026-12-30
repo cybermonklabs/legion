@@ -17,6 +17,7 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  surfaceBg,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
@@ -129,13 +130,13 @@ export function ShortAnswerPanel({
     <section
       aria-busy={answering}
       aria-label="Answer"
-      className={`shrink-0 border-b ${borderDefault}`}
+      className={`shrink-0 rounded-lg border ${borderDefault} ${surfaceBg}`}
       data-run={answer.runId}
       data-state={stale ? "stale" : answer.state}
       data-testid="going-answer"
     >
       <div
-        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${actions ? "pb-1" : "pb-3"}`}
+        className={`max-h-[28vh] overflow-y-auto px-3 pt-2 text-sm ${actions ? "pb-1" : "pb-2"}`}
         data-testid="going-answer-body"
       >
         {presentation?.namesWords === true ? (
@@ -158,7 +159,7 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+        <div className="flex justify-end gap-2 px-3 pt-1 pb-2">
           {onStop === undefined ? null : (
             <Button
               data-testid="going-answer-stop"
@@ -223,28 +224,19 @@ function AnswerBody({
           ? note("status", "Answering…", "status")
           : null}
         {answer.text === "" ? null : (
-          <div className="flex gap-2">
-            <span
-              aria-hidden="true"
-              className={`shrink-0 text-sm ${textMutedOnSurface}`}
-              data-testid="going-answer-mark"
-            >
-              ✦
-            </span>
-            <div
-              className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
-              data-testid="going-answer-text"
-            >
-              <MarkdownBody
-                chips
-                knownIssueKeys={inText}
-                markdown={answer.text}
-                referenceText={inText.join(" ")}
-                softBreaks="line"
-                surface="agent-turn-text"
-                taskComments={WHOLE_TEXT}
-              />
-            </div>
+          <div
+            className={`line-clamp-3 min-w-0 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}
+            data-testid="going-answer-text"
+          >
+            <MarkdownBody
+              chips
+              knownIssueKeys={inText}
+              markdown={answer.text}
+              referenceText={inText.join(" ")}
+              softBreaks="line"
+              surface="agent-turn-text"
+              taskComments={WHOLE_TEXT}
+            />
           </div>
         )}
         {children}

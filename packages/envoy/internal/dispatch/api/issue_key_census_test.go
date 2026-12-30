@@ -40,7 +40,7 @@ var issueKeyPathAnswers = map[string]struct {
 }{
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report":                        {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 }
@@ -225,6 +225,7 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 	cases := []issueKeyCase{{name: reviewRow.name(), rows: []string{reviewRow.name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
 		w := newCookieCommandWitness(t, tour.database, false)
+		w.server.deps.Decider, w.server.deps.ChangeWriter = &Decider{}, scriptedTitles("")
 		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
 		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
 			Tool: "dispatch_issue_blocker_add",
@@ -725,6 +726,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		})),
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
+		answered("POST /api/v2/going-lines", "context.issue", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)
@@ -870,6 +872,8 @@ func issueKeyPathRows() []issueKeyRow {
 			tour.listener.mu.Unlock()
 			return tourRequest{Path: keyAnd("session_id", "watcher")(unborn), As: person}
 		}),
+		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
+			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),

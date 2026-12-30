@@ -42,7 +42,8 @@ type Read struct {
 
 // Request is the question, the page it was asked on, and the earlier turns of its conversation
 // that the person may still read, the oldest first. ThenPlan says a plan of the changes the same
-// words ask for comes after the answer.
+// words ask for comes after the answer. Shown says this run has already shown words or blocks for
+// the same question, as a run that starts again has, so the answer takes them back first.
 type Request struct {
 	Words    string
 	Issue    string
@@ -51,6 +52,7 @@ type Request struct {
 	Earlier  []Turn
 	Now      time.Time
 	ThenPlan bool
+	Shown    bool
 }
 
 // Turn is an earlier question of the conversation and the answer it got. Withheld says the answer
@@ -86,6 +88,12 @@ type StepData struct {
 // TextData is a piece of the answer as the model writes it.
 type TextData struct {
 	Text string `json:"text"`
+}
+
+// ReplaceData is a replace frame: it takes back the words shown for this answer. Blocks is true
+// when it takes back the blocks shown for it as well, which a run that starts again does.
+type ReplaceData struct {
+	Blocks bool `json:"blocks,omitempty"`
 }
 
 // ReplyData is the whole answer, with each link resolved, and the items it links. Then is "plan"

@@ -1,6 +1,7 @@
 package question
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -160,6 +161,7 @@ type edit struct {
 // It answers false when the text cannot be made so.
 func (l *linker) clean(text string) (string, bool) {
 	for range cleanPasses {
+		l.readBytes += len(text)
 		doc, source, found := readAnswer(text)
 		edits, whole := l.edits(source, doc, found)
 		if !whole {
@@ -217,12 +219,13 @@ func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) 
 			return ast.WalkSkipChildren, nil
 		case *ast.RawHTML:
 			if node.Segments.Len() > 0 {
-				edits = append(edits, edit{node.Segments.At(0).Start, node.Segments.At(node.Segments.Len() - 1).Stop, ""})
+				from, to := node.Segments.At(0).Start, node.Segments.At(node.Segments.Len()-1).Stop
+				edits = append(edits, edit{from, to, l.htmlAsText(string(source[from:to]))})
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.HTMLBlock:
 			if from, to, held := linesSpan(node, node.HasClosure(), node.ClosureLine); held {
-				edits = append(edits, edit{from, to, ""})
+				edits = append(edits, edit{from, to, l.htmlAsText(string(source[from:to]))})
 			}
 			return ast.WalkSkipChildren, nil
 		case *ast.LinkReferenceDefinition:
@@ -303,7 +306,25 @@ func applyEdits(text string, edits []edit) string {
 	return b.String()
 }
 
+var (
+	markAngles = strings.NewReplacer("<", `\<`, ">", `\>`)
+	webInText  = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>\\]+`)
+)
+
+// htmlAsText keeps text that a reader wrote as angle brackets, such as --project <key>, and takes
+// away both its meaning as HTML and any address in it that no item and none of the words give.
+func (l *linker) htmlAsText(text string) string {
+	kept := webInText.ReplaceAllStringFunc(text, func(address string) string {
+		if l.seen.written[address] || l.hrefs[address] {
+			return address
+		}
+		return ""
+	})
+	return markAngles.Replace(kept)
+}
+
 func (l *linker) drawsSafely(text string) bool {
+	l.readBytes += len(text)
 	safe := true
 	walkDrawn(pmdoc.ReadForDisplay(text, pmdoc.DisplayLatest), func(node *pmdoc.Node) {
 		if !drawnNodes[node.Type] {

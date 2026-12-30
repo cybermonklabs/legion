@@ -27,8 +27,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const maxRequestsInFlight = 25000
@@ -435,8 +435,8 @@ func runLoad(args []string) error {
 	}
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
-		if *tokensPath == "" {
-			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
+			return err
 		}
 		if tokens, err = readTokens(*tokensPath); err != nil {
 			return err
@@ -495,6 +495,35 @@ func runLoad(args []string) error {
 		copyMeta:     copyMeta,
 		replay:       rs,
 	}, sf)
+}
+
+func personalTokenPath(ep endpoints, foreign bool, path, flagName string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	if !foreign {
+		root, err := filepath.EvalSymlinks(loadtestRoot())
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the default stack root: %w", flagName, err)
+		}
+		stack, err := filepath.EvalSymlinks(ep.stack)
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the selected stack: %w", flagName, err)
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return "", err
+		}
+		stack, err = filepath.Abs(stack)
+		if err != nil {
+			return "", err
+		}
+		foreign = stack != filepath.Join(root, "stack.json")
+	}
+	if foreign {
+		return "", fmt.Errorf("%s is required for another stack: personal tokens must be selected explicitly", flagName)
+	}
+	return filepath.Join(loadtestRoot(), tokensFileName), nil
 }
 
 func scheduleWindow(s schedule, duration time.Duration, durationSet bool) (time.Duration, error) {
@@ -566,6 +595,7 @@ type reqRec struct {
 	at          int64
 	latency     time.Duration
 	connWait    time.Duration
+	whole       *wholeRead
 }
 
 type routeSummary struct {
@@ -582,6 +612,7 @@ type routeSummary struct {
 	EarlyEnds          int                     `json:"early_ends,omitempty"`
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
+	Whole              *wholeSummary           `json:"whole,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -1391,6 +1422,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		agentPrefix := "loadgen/1 " + st.cfg.name + " "
+		st.startSlowReaders(ctx, a, p, load, agentPrefix, &wg)
 		picker := st.newRequestPicker(p)
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.requestPlan(p), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, _ bool) {
 			load.pace.record(at, time.Now())
@@ -1425,10 +1457,34 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 	return load, closed
 }
 
+func (st *step) startSlowReaders(ctx context.Context, a *api, p *population, load *requestLoad, agentPrefix string, wg *sync.WaitGroup) {
+	from := st.winEnd.Add(-lastSpan)
+	if from.Before(st.winStart) {
+		from = st.winStart
+	}
+	for i := range p.routes.Routes {
+		rt := &p.routes.Routes[i]
+		for n := range rt.Readers {
+			id := st.cfg.requestIdentity(rt, rand.New(rand.NewPCG(st.cfg.rngSeed, uint64(n))))
+			wg.Go(func() {
+				path := rt.render(seedIssue{}, "", nil, st.cfg.eventHead)
+				for more := sleepUntil(ctx, from); more && time.Now().Before(st.winEnd); {
+					seq := st.requestSeq.Add(1)
+					res, _ := rt.send(ctx, a, path, id, agentPrefix+strconv.FormatUint(seq, 10))
+					rec := requestRecord(rt, res, "")
+					rec.seq = seq
+					load.recs.add(rec)
+					more = res.ok() || sleepUntil(ctx, time.Now().Add(time.Second))
+				}
+			})
+		}
+	}
+}
+
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
 	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
 		tolerated: rt.Conditional && res.err == nil && !res.cut && res.status == http.StatusNotModified,
-		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
+		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait, whole: res.whole}
 }
 
 func (st *step) takeRequestSlot() bool {
@@ -1512,7 +1568,12 @@ func (rp *requestPicker) pick(r *rand.Rand, at time.Time) (*route, string, bool)
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, string) {
-	rt := p.routes.pickIn(r.Float64(), group).nextRequest()
+	var rt *route
+	if p.routes.inTurn {
+		rt = p.routes.nextInTurn().nextRequest()
+	} else {
+		rt = p.routes.pickIn(r.Float64(), group).nextRequest()
+	}
 	if p.loop != nil {
 		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
@@ -1863,7 +1924,7 @@ func errStreamConsumers(s sessionsSummary) error {
 		return nil
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
-		bus.Stream, gained, *start, *end, bound, s.Registered)
+		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
@@ -1922,6 +1983,12 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 				rs.Cursor = &cursorSummary{}
 			}
 			rs.Cursor.add(r.cursor)
+		}
+		if r.whole != nil {
+			if rs.Whole == nil {
+				rs.Whole = &wholeSummary{}
+			}
+			rs.Whole.add(*r.whole)
 		}
 		out.Routes[r.route] = rs
 	}

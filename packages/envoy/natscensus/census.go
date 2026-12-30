@@ -10,6 +10,7 @@ package natscensus
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -50,8 +52,8 @@ const restartLimit = 3
 //
 // Wait is how long each request gathers answers, bus.RequestTimeout where it is 0. A PING is
 // answered by every server it reaches and no answer says it is the last, so every request waits all
-// of it: one for the account list, then, for each server, one per CONNZ page and one per account it
-// lists.
+// of it: one for the account list, then, for each server, one per CONNZ page and one for all the
+// accounts it lists, which are asked at the same time.
 type Options struct {
 	Servers, Accounts []string
 	PageSize, Overlap int
@@ -138,11 +140,11 @@ var errRestarted = errors.New("the pass starts again")
 // nats-server matches the name as a substring of another's, and with auth, without which it reports
 // neither the account nor the authorized user, in pages of rising connection id that each begin
 // Overlap entries before the page before them ended, until a page ends at the total; then the graph
-// of each account the server listed. An answer whose server_id is not the one the pass began with,
-// from a server that restarted, a page without the last connection of the page before it, or a
-// connection in an account the server's account list did not name, starts the server's pass again,
-// from its account list, judged as the first was, so an account it gained on a restart or a reload
-// is judged too.
+// of each account the server listed, all asked at the same time and judged by account name. An
+// answer whose server_id is not the one the pass began with, from a server that restarted, a page
+// without the last connection of the page before it, or a connection in an account the server's
+// account list did not name, starts the server's pass again, from its account list, judged as the
+// first was, so an account it gained on a restart or a reload is judged too.
 func Read(ctx context.Context, nc *nats.Conn, o Options) (Census, error) {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -345,9 +347,23 @@ func (r reader) undeclared(server string, accounts []string) error {
 
 func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 	r.o.seam.beforeAccounts(server)
-	graphs := make([]AccountGraph, 0, len(p.accounts))
-	for _, account := range slices.Sorted(slices.Values(p.accounts)) {
-		a, err := r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Account: account, Server: server, ExactMatch: true})
+	accounts := slices.Sorted(slices.Values(p.accounts))
+	answers, errs := make([]answer, len(accounts)), make([]error, len(accounts))
+	var asks sync.WaitGroup
+	for i, account := range accounts {
+		asks.Go(func() {
+			answers[i], errs[i] = r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Account: account, Server: server, ExactMatch: true})
+		})
+	}
+	asks.Wait()
+	graphs := make([]AccountGraph, 0, len(accounts))
+	var quiet error
+	for i, account := range accounts {
+		a, err := answers[i], errs[i]
+		if errors.Is(err, ErrServerSilent) {
+			quiet = cmp.Or(quiet, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -362,6 +378,9 @@ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountG
 			return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)
 		}
 		graphs = append(graphs, graph)
+	}
+	if quiet != nil {
+		return nil, quiet
 	}
 	return graphs, nil
 }

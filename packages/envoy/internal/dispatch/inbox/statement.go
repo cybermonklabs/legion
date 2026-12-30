@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -29,8 +30,9 @@ type statement struct {
 	counting, atCut bool
 }
 
-// half names one of the read's two statements: the asks that wait, or the reader's threads and
-// agent conversations, each with its counts and every record its items draw. A list shares one
+// half names one of the read's two statements: the asks that wait, or the reader's threads, agent
+// conversations and waiting command-bar plans, each with its counts and every record its items
+// draw. A list shares one
 // snapshot between the halves; a counts-only read gives each statement its own snapshot. A read
 // at a cut writes the ask half alone.
 type half int
@@ -75,7 +77,8 @@ type shape struct {
 	// mine is a request whose ask entries wait on the reader (waitingOf), which reads no other
 	// person's ask.
 	mine bool
-	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
+	// narrowed is a request that names an issue or an artifact, which reads no agent conversation
+	// and no plan.
 	narrowed bool
 }
 
@@ -191,8 +194,9 @@ func (b *binder) lazy(value argument) func() string {
 // Every fragment is bound to the statement's own placeholders (bindFragment).
 //
 // The half's entries are read first, without what they draw: each open ask the Inbox lists that
-// the request keeps, or each of the reader's thread rows in the request's state and each of their
-// agent conversations in it, with the moment it is ordered by. What the entries draw is read for
+// the request keeps, or each of the reader's thread rows in the request's state, each of their
+// agent conversations in it and each of their command-bar plans that waits for them, with the
+// moment it is ordered by. What the entries draw is read for
 // them alone, each part by the statement the older read sends for it, over the ids of the half's
 // rows of its kind. A statement that counts reads no entry and no part. Both halves answer the
 // same columns, in the same order (columns, read.go), a column the other half reads as null.
@@ -238,6 +242,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	request_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 	const viewer = `(select arg from request_visibility)`
 	var entries, needing, asksWaiting, threadsUnread string
+	plansWaiting := `0`
 	if asks && st.counting && !atCut {
 		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
 		// expired or is absent.
@@ -328,6 +333,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
 		select r.root_id from roots r
+	),
+	waiting_plans as materialized (` + bindFragment(goingrun.WaitingPlansOf, login, b.bind(fixed(goingrun.KeptSeconds()))) + `
 	)`
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox
@@ -357,12 +364,20 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select 'agent'::text as kind, a.root_id as id, 'thread'::text as type, a.replied_at as at
 		from agent_rows a
 	)`
+				ctes += `,
+	plan_entries as (
+		select 'plan'::text as kind, w.run_id as id, 'plan'::text as type, w.at
+		from waiting_plans w
+	)`
 				entries += `
-		union all select * from agent_entries`
+		union all select * from agent_entries
+		union all select * from plan_entries`
 			}
 		}
-		needing = `select u.type from unread_threads u union all select 'thread' from unread_agents`
+		needing = `select u.type from unread_threads u union all select 'thread' from unread_agents
+		union all select 'plan' from waiting_plans`
 		asksWaiting, threadsUnread = `0`, `((select count(*) from unread_threads) + (select count(*) from unread_agents))`
+		plansWaiting = `(select count(*) from waiting_plans)`
 	}
 	if !st.counting {
 		ctes += `,
@@ -382,7 +397,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	}
 	head := `
 	select now(), pg_current_snapshot()::text, ` + total + `,
-	       ` + asksWaiting + `::int, ` + threadsUnread + `::int,
+	       ` + asksWaiting + `::int, ` + threadsUnread + `::int, ` + plansWaiting + `::int,
 	       coalesce((select jsonb_object_agg(n.type, n.count) from (
 	           select type, count(*) as count from needing group by type) n), '{}')`
 	if st.counting {
@@ -414,6 +429,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	),
 	page_roots(ids) as materialized (
 		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'agent'
+	),
+	page_plans(ids) as materialized (
+		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'plan'
 	)`
 		columns = append(columns, nulls(askPartColumns)...)
 		gateKeys = `
@@ -474,13 +492,14 @@ const (
 	pageThreads = `(select ids from page_threads)::uuid[]`
 	pageReplies = `(select ids from reply_ids)::uuid[]`
 	pageRoots   = `(select ids from page_roots)::text[]`
+	pagePlans   = `(select ids from page_plans)::text[]`
 )
 
 // askPartColumns and threadPartColumns are how many columns each half's own parts take (columns,
 // read.go), which the other half answers as null.
 const (
 	askPartColumns    = 11
-	threadPartColumns = 5
+	threadPartColumns = 6
 )
 
 // nulls is n columns that read no record.
@@ -543,7 +562,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 				where a.id = any(` + pageAsks + `)
 			), ` + refs.IssuePriorityTerms + `
 			select ` + inboxsql.AskReadColumns + `,
-			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+			       i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
 			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
@@ -582,14 +601,17 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 
 // buildThreadParts writes the thread half's threadPartColumns columns, in read.go's order: the
 // page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
-// somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
-// names, which an owner's narrowing leaves out.
+// somebody else is that answer, each row's priority rank, the agent rows with their sessions'
+// names, and the waiting plans' rows, which an owner's narrowing leaves out.
 func buildThreadParts(sh shape, login, visibility string) []string {
 	answered := `array(select u.thread_id from user_threads u
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
 				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
-	agents, titles := `null::record[]`, `null::record[]`
+	agents, titles, plans := `null::record[]`, `null::record[]`, `null::record[]`
 	if !sh.narrowed {
+		plans = `array(select row(w.*) from waiting_plans w
+				where w.run_id = any(` + pagePlans + `)
+				order by array_position(` + pagePlans + `, w.run_id))`
 		agents = `array(select row(a.*) from agent_rows a
 				where a.root_id = any(` + pageRoots + `)
 				order by array_position(` + pageRoots + `, a.root_id))`
@@ -611,6 +633,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `))`,
 		agents,
 		titles,
+		plans,
 	}
 }
 

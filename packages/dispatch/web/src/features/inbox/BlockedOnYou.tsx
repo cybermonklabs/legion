@@ -5,6 +5,7 @@ import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
+import type { WaitingPlan } from "./waiting-plans";
 
 export function waitingOnHuman<
   T extends Pick<InboxRow, "waiting_on"> & Partial<Pick<InboxRow, "snoozed_until">>,
@@ -32,11 +33,13 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
 export function needsYou(
   asks: readonly InboxRow[],
   credentialRequests: readonly CredentialPendingRow[],
-  viewer: string | undefined
+  viewer: string | undefined,
+  plans: readonly Pick<WaitingPlan, "at">[]
 ): NeedsYou {
   const since = [
     ...waitingOnYou(asks, viewer).map((ask) => ask.created_at),
     ...credentialRequests.filter(awaitsDecision).map((request) => request.requested_at),
+    ...plans.map((plan) => plan.at),
   ];
   const oldest = since
     .filter(isTimestamp)

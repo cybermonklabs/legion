@@ -28,7 +28,13 @@ var (
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
 	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
+	GoingPlanSourceLost      = v2Only("GOING_PLAN_SOURCE_LOST", http.StatusForbidden)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+	// GoingChangesOff refuses the approval of a plan where nothing in the process carries out a
+	// command-bar run: no change planner, since the decision model or the command-bar model is
+	// not set, and no worker on the agent socket. The run would stay queued for ever, so the plan
+	// waits instead, and its person may still reject it.
+	GoingChangesOff = v2Only("GOING_CHANGES_OFF", http.StatusServiceUnavailable)
 )

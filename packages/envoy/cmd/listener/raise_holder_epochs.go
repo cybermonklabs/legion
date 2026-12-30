@@ -54,20 +54,15 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s takes no arguments, and was given %q\n", raiseHolderEpochsCommand, flags.Args())
 		return 2
 	}
-	dialOptions := listenerDialOptions()
 	cfg, err := config.Load(9020)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	options := append([]bus.ConnectOption{bus.WithName("envoy-" + raiseHolderEpochsCommand)}, dialOptions...)
-	if len(cfg.EdgeProjects) > 0 {
-		edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
-			return 1
-		}
-		options = append(edge.connectOptions(), options...)
+	options, err := raiseHolderEpochsDialOptions(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -83,6 +78,18 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return raiseHolderEpochs(ctx, registry, stdout, stderr)
+}
+
+func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, error) {
+	options := append(listenerBuildDialOptions(), bus.WithName("envoy-"+raiseHolderEpochsCommand))
+	if len(cfg.EdgeProjects) == 0 {
+		return options, nil
+	}
+	edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
+	if err != nil {
+		return nil, err
+	}
+	return append(options, edge.connectOptions()...), nil
 }
 
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {

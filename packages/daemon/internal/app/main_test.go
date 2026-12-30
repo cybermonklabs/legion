@@ -8,8 +8,8 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if grace, ok := os.LookupEnv(testHeldLinesEnv); ok {
-		os.Exit(startWithItsLinesHeld(grace))
+	if graceAndStop, ok := os.LookupEnv(testHeldLinesEnv); ok {
+		os.Exit(startWithItsLinesHeld(graceAndStop))
 	}
 	if _, ok := os.LookupEnv(testOneLineEnv); ok {
 		os.Exit(startWritingOneLine())

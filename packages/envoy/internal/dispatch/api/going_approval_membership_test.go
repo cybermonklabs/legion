@@ -1,23 +1,29 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -244,12 +250,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 					t.Fatal("claim released approved rows during an issuer outage")
 				}
 				issuer.FailToken(0, "")
+				seedExec(t, w.db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 			}
 			if tc.signsInAgain == "claim" {
 				signInAgainDuringTheRefresh()
 				if tc.againLapsed {
 					_, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "newer-sign-in"})
 					requireUnavailable("claim whose newer sign-in is due for a refresh too", err)
+					seedExec(t, w.db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 				}
 			}
 			run, step := claimCommandRows(t, client, started, []int{0})
@@ -311,6 +319,243 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	}
 }
 
+// proposeByToken proposes a rename in a run that a personal token started, so the run's credential is
+// that token and only the check of the reviewer's own sign-in reads a session.
+func (w commandWitness) proposeByToken(t *testing.T) (string, goingplan.Plan, agentwire.Client) {
+	t.Helper()
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
+	token := mintPersonalToken(t, w.alice, "", "command starter", nil)
+	input := goingRunInput{Words: "Rename the ferry timetable"}
+	created := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, input, token.Token)
+	requireCommandStatus(t, "start a run with the personal token", created, http.StatusCreated)
+	id := decodeBody[struct{ ID string }](t, created).ID
+	client, proposal := e4Lease(t, w.server, id)
+	proposal.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: []agentwire.PlanChange{e4Rename(t, issue, "Approved ferry timetable")}}
+	if answer, err := client.Call(t.Context(), proposal); err != nil || answer.Status != http.StatusOK || answer.Cut {
+		t.Fatalf("propose the rename: HTTP %d %s, %v", answer.Status, answer.Body, err)
+	}
+	path := commandBarRuns + "/" + id
+	return path, w.readPlan(t, path), client
+}
+
+func (w commandWitness) approveUnderKey(t *testing.T, path string, plan goingplan.Plan, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := newDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{
+		"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+	}, "")
+	req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	res := httptest.NewRecorder()
+	w.alice.ServeHTTP(res, req)
+	return res
+}
+
+// restingFault fails nothing until it is armed. A server whose agent listener runs must hold it from
+// before the listener starts, since the listener reads the server's store on goroutines of its own.
+type restingFault struct {
+	failingStatement
+	armed atomic.Bool
+	once  bool
+}
+
+func (f *restingFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() || f.once && f.failed.Load() > 0 {
+		return ctx
+	}
+	return f.failingStatement.TraceQueryStart(ctx, conn, data)
+}
+
+func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testing.T) {
+	t.Parallel()
+	const runCredential, session = "from going_run_grants", "select generation from user_sessions"
+	for _, tc := range []struct {
+		name, marker string
+		passes       int32
+	}{
+		{"the_runs_credential_before_the_review", runCredential, 0},
+		{"the_runs_credential_after_the_review", runCredential, 1},
+		{"the_reviewers_sign_in", session, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			fault := &restingFault{failingStatement: failingStatement{marker: tc.marker, passes: tc.passes}}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
+			path, plan, client := w.proposeByToken(t)
+			records := func() (reviews, frames int64) {
+				t.Helper()
+				return countRows(t, w.db, `select count(*) from going_run_steps where run_id = $1::uuid and kind = 'person'`, plan.Run),
+					countRows(t, w.db, `select count(*) from going_run_events where run_id = $1::uuid`, plan.Run)
+			}
+			reviews, frames := records()
+
+			fault.armed.Store(true)
+			broken := w.approveUnderKey(t, path, plan, "approve-after-a-failed-read")
+			fault.armed.Store(false)
+			if got := fault.failed.Load(); got != 1 {
+				t.Fatalf("the review met %d failed reads, want 1: HTTP %d %s", got, broken.Code, broken.Body)
+			}
+			if broken.Code != http.StatusInternalServerError {
+				t.Errorf("the review whose read failed: HTTP %d %s, want 500", broken.Code, broken.Body)
+			}
+			if left := w.readPlan(t, path); left.State != "waiting" || left.Version != plan.Version {
+				t.Fatalf("the failed review left the plan %s at %s, want it waiting at %s", left.State, left.Version, plan.Version)
+			}
+			again := w.approveUnderKey(t, path, plan, "approve-after-a-failed-read")
+			if again.Code != http.StatusOK || replayed(again) {
+				t.Fatalf("the same review sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, replayed(again))
+			}
+			if approved := decodeBody[goingplan.Plan](t, again); approved.State != "approved" || len(approved.Rows) != 1 || approved.Rows[0].State != "approved" {
+				t.Fatalf("the retry did not approve the row: %s", again.Body)
+			}
+			if gotReviews, gotFrames := records(); gotReviews != reviews+1 || gotFrames != frames+1 {
+				t.Errorf("both tries left %d records of a review and %d frames, want one more than %d and %d", gotReviews, gotFrames, reviews, frames)
+			}
+			claimCommandRows(t, client, plan.Run, []int{0})
+		})
+	}
+}
+
+func TestAKeyedPlanReviewOfARunWhoseCredentialEndedIsKept(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, end, state string
+		status           int
+	}{
+		{"its_token_is_revoked", `update agent_tokens set revoked_at = now()
+			where id = (select token_id from going_run_grants where run_id = $1::uuid)`, "approved", http.StatusOK},
+		{"the_run_holds_none", `delete from going_run_grants where run_id = $1::uuid`, "waiting", http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			path, plan, _ := w.proposeByToken(t)
+			seedExec(t, w.db, "end the run's credential", tc.end, plan.Run)
+			first := w.approveUnderKey(t, path, plan, "approve-with-an-ended-credential")
+			requireCommandStatus(t, "review a run whose credential ended", first, tc.status)
+			if code, _ := refusalOf(t, first); tc.status == http.StatusConflict && code != apicode.GoingPlanChanged.Name() {
+				t.Fatalf("a review of a run that holds no credential answered %s, want %s", first.Body, apicode.GoingPlanChanged.Name())
+			}
+			again := w.approveUnderKey(t, path, plan, "approve-with-an-ended-credential")
+			if again.Code != tc.status || !replayed(again) || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("the review sent again under its key: HTTP %d %s (replayed=%t), want its first answer replayed", again.Code, again.Body, replayed(again))
+			}
+			if left := w.readPlan(t, path); left.State != tc.state {
+				t.Fatalf("the review left the plan %s, want it %s", left.State, tc.state)
+			}
+		})
+	}
+}
+
+func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		passes int32
+		writes int
+	}{{"before_the_write", 2, 0}, {"in_the_write", 6, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			fault := &restingFault{failingStatement: failingStatement{marker: "select generation from user_sessions", passes: tc.passes}, once: true}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
+			path, plan, client := w.proposeByToken(t)
+			requireCommandStatus(t, "approve the row", w.approveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			before := w.issues(t)
+			answers := w.recordWrites()
+			fault.armed.Store(true)
+			answer, err := client.Call(t.Context(), call)
+			fault.armed.Store(false)
+			if got := fault.failed.Load(); got != 1 {
+				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
+			}
+			if told := answers(); len(told) != tc.writes {
+				t.Fatalf("the call whose read failed reached the write route with %q, want %d writes", told, tc.writes)
+			}
+			w.unchanged(t, before)
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallFailed {
+				t.Errorf("the call whose read failed: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeCallFailed)
+			}
+			again, err := client.Call(t.Context(), call)
+			if err != nil || again.Status != http.StatusOK {
+				t.Errorf("the same call again: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+		})
+	}
+}
+
+// lapsingStatement runs lapse before the at-th statement holding marker once it is armed.
+type lapsingStatement struct {
+	marker string
+	at     int32
+	seen   atomic.Int32
+	armed  atomic.Bool
+	lapse  func()
+}
+
+func (l *lapsingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if l.armed.Load() && strings.Contains(data.SQL, l.marker) && l.seen.Add(1) == l.at {
+		l.lapse()
+	}
+	return ctx
+}
+
+func (*lapsingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnApprovedCallWhoseApproverLapsesAfterItsRenewWaitsForTheSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		outage bool
+	}{{"the_issuer_confirms_at_the_end", false}, {"the_issuer_is_down_after_the_renew", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, issuer := newRenewableCommandWitness(t)
+			lapse := &lapsingStatement{marker: "select p.approver_kind", at: 2}
+			lapse.lapse = func() {
+				if _, err := w.db.Pool.Exec(context.WithoutCancel(t.Context()), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, commandWitnessAlice); err != nil {
+					t.Errorf("lapse the approver's membership: %v", err)
+				}
+				if tc.outage {
+					issuer.FailToken(http.StatusServiceUnavailable, "")
+				}
+			}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, lapse)
+			path, plan, client := w.proposeByToken(t)
+			requireCommandStatus(t, "approve the row", w.approveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			refreshes := issuer.Refreshes()
+			lapse.armed.Store(true)
+			answer, err := client.Call(t.Context(), call)
+			lapse.armed.Store(false)
+			issuer.FailToken(0, "")
+			if got := lapse.seen.Load(); got < 2 {
+				t.Fatalf("the call read the approval %d times, want the renewal and the check in the write", got)
+			}
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
+				t.Fatalf("the call whose approver lapsed after its renewal: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeSignInUnavailable)
+			}
+			if got := issuer.Refreshes(); got != refreshes+1 && !tc.outage {
+				t.Fatalf("the issuer was asked %d times after the lapse, want once, by the check of the run's grant after the call", got-refreshes)
+			}
+			e4IssueTitle(t, w.alice, plan.Rows[0].Item, "", "Original ferry timetable")
+			again, err := client.Call(t.Context(), call)
+			if err != nil || again.Status != http.StatusOK {
+				t.Fatalf("the same call once the issuer confirms the approver: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+			e4IssueTitle(t, w.alice, plan.Rows[0].Item, "", "Approved ferry timetable")
+		})
+	}
+}
+
 func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"claim", "call"} {
@@ -349,11 +594,11 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 					from going_runs r join going_run_grants g on g.run_id = r.id where r.id = $1`, id).
 					Scan(&state, &lease, &kind, &login, &tokenID)
 				if err != nil {
-					t.Fatalf("read run and its original grant: %v", err)
+					t.Fatalf("read run and its grant: %v", err)
 				}
-				if state != wantState || lease != wantLease || kind != "token" || login != commandWitnessAlice || tokenID != token.ID {
-					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, original token matches=%t",
-						state, wantState, lease == wantLease, kind, login, tokenID == token.ID)
+				if state != wantState || lease != wantLease || kind != goingGrantSignIn || login != commandWitnessAlice || tokenID != "" {
+					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, token=%q; want the approver's sign-in",
+						state, wantState, lease == wantLease, kind, login, tokenID)
 				}
 			}
 			claimRow := func() agentwire.CallRequest {
