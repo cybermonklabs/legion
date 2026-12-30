@@ -56,6 +56,11 @@ LEAVES_TESTS_ALONE = re.compile(
 SETTINGS_LEAVE_TESTS_ALONE = re.compile(
     r"^--(@@?(rules_itest\+?//:allow_configuring_tmpdir|rules_go\+?//go/config:gc_linkopts)|"
     r"(@@?)?//bazel/go:record)(=|$)")
+GO_TAG_ACTION_REUSE_OPTIONS = {
+    "--define=share_go_tag_actions=1",
+    "--experimental_output_paths=strip",
+    "--modify_execution_info=^(?!(GoCompilePkg(External)?|RunNogo)$).+=-supports-path-mapping",
+}
 # An option that sets a variable is judged by the variable. `--action_env` reaches a test action
 # as `--test_env` does; `--repo_env` reaches repository rules alone, so any variable of it is known.
 ENV_OPTIONS = ("--test_env", "--action_env", "--repo_env")
@@ -253,7 +258,8 @@ def _judge_option(word):
     flag, _, value = word.partition("=")
     if HOW_OFTEN.match(word) or flag == "--test_filter":
         return word, None
-    if LEAVES_TESTS_ALONE.match(word) or SETTINGS_LEAVE_TESTS_ALONE.match(word):
+    if (word in GO_TAG_ACTION_REUSE_OPTIONS or LEAVES_TESTS_ALONE.match(word) or
+            SETTINGS_LEAVE_TESTS_ALONE.match(word)):
         return None, None
     if flag in ENV_OPTIONS:
         variable = value.partition("=")[0]
