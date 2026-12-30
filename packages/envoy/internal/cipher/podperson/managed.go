@@ -181,6 +181,10 @@ func (p *Persons) RequireOrdinaryPod(ctx context.Context, token string, claims i
 
 // ManagedRecipientForLogin checks a token-bound named login for a protected Pod.
 func (p *Persons) ManagedRecipientForLogin(ctx context.Context, token string, claims identity.PodClaims) (*Recipient, error) {
+	return p.managedRecipientForLogin(ctx, token, claims, nil)
+}
+
+func (p *Persons) managedRecipientForLogin(ctx context.Context, token string, claims identity.PodClaims, assignment *identity.SandboxAssignment) (*Recipient, error) {
 	worker, pod, name, err := p.markedPod(ctx, token, claims)
 	if err != nil || name == "" {
 		return nil, err
@@ -191,7 +195,7 @@ func (p *Persons) ManagedRecipientForLogin(ctx context.Context, token string, cl
 	if engineeringMarked(pod.Annotations) {
 		return worker.verifyEngineering(ctx, claims, pod)
 	}
-	return p.managedRecipient(ctx, worker, claims, name, pod, nil)
+	return p.managedRecipient(ctx, worker, claims, name, pod, assignment)
 }
 
 func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, claims identity.PodClaims, name string, pod Pod, assignment *identity.SandboxAssignment) (*Recipient, error) {
@@ -230,14 +234,22 @@ func (p *Persons) PersonOfPodForLogin(ctx context.Context, token string, claims 
 
 // ManagedRecipient verifies the projected token again and returns the current launch binding.
 func (p *Persons) ManagedRecipient(ctx context.Context, token string, claims identity.PodClaims) (*Recipient, error) {
-	if token == "" {
-		return nil, ErrManagedPodUnverified
-	}
-	recipient, err := p.ManagedRecipientForLogin(ctx, token, claims)
-	if err == nil && recipient == nil {
-		return nil, ErrManagedPodUnverified
-	}
+	recipient, _, err := p.ManagedRecipientAssignment(ctx, token, claims)
 	return recipient, err
+}
+
+// ManagedRecipientAssignment also returns the session the watch recorded for a personal recipient's
+// Sandbox. The launcher writes the recipient's session label; only this assignment is trusted.
+func (p *Persons) ManagedRecipientAssignment(ctx context.Context, token string, claims identity.PodClaims) (*Recipient, identity.SandboxAssignment, error) {
+	var assignment identity.SandboxAssignment
+	if token == "" {
+		return nil, assignment, ErrManagedPodUnverified
+	}
+	recipient, err := p.managedRecipientForLogin(ctx, token, claims, &assignment)
+	if err == nil && recipient == nil {
+		return nil, identity.SandboxAssignment{}, ErrManagedPodUnverified
+	}
+	return recipient, assignment, err
 }
 
 func (m ManagedWorker) complete() bool {
