@@ -2,14 +2,51 @@ package atefake
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// stop ends a cgroup through cgroup.kill, which Linux added in 5.14. A start
+// must not put the actor's process in a cgroup that has no cgroup.kill: a
+// configured cgroup root is refused, and a found one is left for the process
+// group. A plain directory stands for such a cgroup.
+func TestStartInCgroupNeedsCgroupKill(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		required bool
+	}{
+		{"configured root", true},
+		{"found root", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			root := t.TempDir()
+			cmd := exec.Command("true")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			group, err := startInCgroupAt(cmd, root, "x", row.required)
+			started := cmd.Process != nil
+			if started {
+				_ = cmd.Wait()
+			}
+			if row.required && (err == nil || !strings.Contains(err.Error(), "cgroup.kill") || started) {
+				t.Fatalf("group %q, started %t, error %v; want a refusal that names cgroup.kill, before the start", group, started, err)
+			}
+			if !row.required && (err != nil || group != "" || !started) {
+				t.Fatalf("group %q, started %t, error %v; want the process started outside a cgroup", group, started, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "atefake-x")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the start left its cgroup directory: %v", err)
+			}
+		})
+	}
+}
 
 // A process that exits after the scan lists it makes its /proc reads fail with ESRCH, not
 // ENOENT. The scan skips that process and keeps every other error.
