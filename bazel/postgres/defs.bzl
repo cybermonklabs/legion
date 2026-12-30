@@ -49,8 +49,9 @@ def postgres_server(
       medium_shm_mib: the positive whole number of MiB that a medium test's server reserves in
         /dev/shm. Choose it from a measured peak. None leaves the server in the test's directory.
     """
-    if medium_shm_mib != None and (type(medium_shm_mib) != "int" or medium_shm_mib <= 0):
-        fail("%s: medium_shm_mib must be a positive integer in MiB or None, got %r" % (name, medium_shm_mib))
+    max_shm_mib = 0x3fffffffffffffff
+    if medium_shm_mib != None and (type(medium_shm_mib) != "int" or medium_shm_mib <= 0 or medium_shm_mib > max_shm_mib):
+        fail("%s: medium_shm_mib must be None or an integer from 1 through %d MiB, got %r" % (name, max_shm_mib, medium_shm_mib))
 
     data = [
         "//bazel/postgres:bin_pg_isready",
