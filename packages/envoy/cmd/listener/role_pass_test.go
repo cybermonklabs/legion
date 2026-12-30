@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -604,30 +605,85 @@ func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 
 func TestAStopTakesNoNewHandOverAndAnswersEachThatRuns(t *testing.T) {
 	t.Parallel()
-	rig := newPassRig(t)
-	rig.claimed(t, passHolder, passRole, "INFRA")
-	held, release := rig.holdForwards(t, func(item contracts.Envelope) bool { return item.PayloadSummary == "runs at the stop" })
-	caller := passSession(passSender, "INFRA")
-	running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), "runs at the stop")))
-	testwait.Receive(t, "the send to run", held)
+	const runs = "runs at the stop"
+	for _, row := range []struct {
+		name   string
+		hold   func(t *testing.T, rig *passRig) (held <-chan struct{}, release func())
+		status int
+		kept   int
+	}{
+		{"to the role's holder", func(t *testing.T, rig *passRig) (<-chan struct{}, func()) {
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			return rig.holdForwards(t, func(item contracts.Envelope) bool { return item.PayloadSummary == runs })
+		}, http.StatusOK, 0},
+		{"kept for the next holder, with a wake to report", func(t *testing.T, rig *passRig) (<-chan struct{}, func()) {
+			stored, gate := make(chan struct{}), make(chan struct{})
+			delivery := *rig.deps.delivery
+			keep := delivery.keepPublish
+			delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+				ack, err := keep(ctx, subject, item, msgID, kept)
+				close(stored)
+				<-gate
+				return ack, err
+			}
+			rig.deps.delivery = &delivery
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
+			return stored, release
+		}, http.StatusAccepted, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			reports := rig.deps.delivery.reports
+			rig.deps.wakes = newWakeReporter(reports, rig.harness.client)
+			held, release := row.hold(t, rig)
+			caller := passSession(passSender, "INFRA")
+			running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), runs)))
+			testwait.Receive(t, "the send to run", held)
 
-	parts := listenerParts{server: &http.Server{}, client: rig.harness.client, rolePass: rig.pass,
-		lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
-	past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
-	go func() {
-		stopListener(rig.harness.config.logger, parts, listenerLoops{receiver: &durableReceiver{}, beforeKVLoopsWait: func() { past <- struct{}{} }})
-		stopped <- struct{}{}
-	}()
-	testwait.Eventually(t, "a new send to find no listener", func() bool {
-		late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
-		_, err := rig.ask(testwait.Context(t), late)
-		return errors.Is(err, natsgo.ErrNoResponders)
-	})
-	testwait.Quiet(t, "the stop to go past its hand-overs", past, 200*time.Millisecond, "a send still runs")
-	release()
-	receivePassed(t, "the send that ran at the stop", running).require(t, "the send that ran at the stop", http.StatusOK)
-	testwait.Receive(t, "the stop to go past its hand-overs", past)
-	testwait.Receive(t, "the stop to end", stopped)
+			parts := listenerParts{server: &http.Server{}, client: rig.harness.client, rolePass: rig.pass, reports: reports,
+				lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
+			past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+			go func() {
+				stopListener(rig.harness.config.logger, parts, listenerLoops{receiver: &durableReceiver{}, beforeKVLoopsWait: func() { past <- struct{}{} }})
+				stopped <- struct{}{}
+			}()
+			waits := testwait.Until(t, "the stop to wait for its hand-overs, or to go past them", func() (bool, bool) {
+				admits := rig.pass.running.TryAdd()
+				if admits {
+					rig.pass.running.Done()
+				}
+				return !admits, !admits || len(past) > 0
+			})
+			if !waits {
+				t.Fatal("the stop went past its hand-overs while a send still ran")
+			}
+			late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
+			if answer, err := rig.ask(testwait.Context(t), late); !errors.Is(err, natsgo.ErrNoResponders) {
+				t.Fatalf("a send after the stop was answered %+v (%v), want no listener to take it", answer, err)
+			}
+			if len(past)+len(stopped) > 0 {
+				t.Fatal("the stop did not wait for the send that still runs")
+			}
+			release()
+			receivePassed(t, "the send that ran at the stop", running).require(t, "the send that ran at the stop", row.status)
+			testwait.Receive(t, "the stop to go past its hand-overs", past)
+			testwait.Receive(t, "the stop to end", stopped)
+
+			reader := rigWakeClient(t, rig.url)
+			kept, err := readStored(testwait.Context(t), reader, bus.KeptRoleSubject(passRole))
+			if err != nil || len(kept) != row.kept {
+				t.Fatalf("the stream holds %d kept copies (%v), want %d", len(kept), err, row.kept)
+			}
+			wakes := storedWakeCopies(t, reader, wakeKindRole, passRole)
+			for _, subject := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("infra")} {
+				if len(wakes[subject]) != row.kept {
+					t.Errorf("the stream holds %v on %s, want %d wakes of %s", wakes[subject], subject, row.kept, passRole)
+				}
+			}
+		})
+	}
 }
 
 func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing.T) {
