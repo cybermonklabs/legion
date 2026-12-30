@@ -96,7 +96,7 @@
   A 403 whose body gives a documented permission refusal starts no wait, regardless of its rate-limit headers, unless the body also reports a rate limit.
   Permission refusals include `Resource not accessible by integration` and `Must have admin rights`.
   A rate-limit phrase quoted in a permission error's resource name does not count as a report of a rate limit.
-  Any other HTTP 403 starts a wait.
+  Any other HTTP 403 with a `Retry-After` header starts a wait.
   An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait except when a documented top-level REST or git error message only quotes them.
   A GraphQL answer starts a wait if any entry of its top-level `errors` array has the type `RATE_LIMITED`, also beside other errors.
   Except for the permission refusals above, an answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeds.
