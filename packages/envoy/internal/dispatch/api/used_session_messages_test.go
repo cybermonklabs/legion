@@ -355,7 +355,7 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 			for _, when := range []string{"at once", "after the work over old entries ran again"} {
 				rig.requireReaders(t, "the message of a person outside the project, "+when, path(byOutsider), whoIsFull)
 				rig.requireReaders(t, "the message of a person who sees the project, "+when, path(byMember), whoSeesPrivate)
-				rig.requireReaders(t, "the message under a token held to the public project, "+when, path(byHeldToken), whoSeesOpen)
+				rig.requireReaders(t, "the message under a token held to the public project, "+when, path(byHeldToken), whoIsFull)
 				walkOldEntries(t, rig.database, privateTestProject, false)
 			}
 		})
@@ -643,9 +643,9 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 	}{
 		{name: "an agent of no project", session: "answers-of-none", person: "dave", projects: []string{brokerTestProject}},
 		{name: "an agent whose credential names no project", session: "answers-of-a-person", person: "dave"},
-		{name: "an agent of the public project held to the private one", session: "answers-of-the-public", project: brokerTestProject, person: brokerTestPerson, projects: []string{privateTestProject}},
+		{name: "an agent of the public project held to the private one", session: "answers-of-the-public", project: brokerTestProject, person: brokerTestPerson, projects: []string{privateTestProject}, unnamed: true},
 		{name: "an agent of no project held to the private one", session: "answers-of-the-private", person: brokerTestPerson, projects: []string{privateTestProject}, unnamed: true},
-		{name: "the daemon that answers for an agent", session: "answers-of-the-daemon", byDaemon: true},
+		{name: "the daemon that answers for an agent of the public project", session: "answers-of-the-daemon", project: brokerTestProject, byDaemon: true},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
 			rig.agent(t, agent.session, agent.project)
@@ -683,13 +683,20 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 					t.Error("the sender does not read that their message was accepted")
 				}
 			}
-			messages := []string{ofOutsider, ofMember, ofAgent, copied}
+			messages := []string{ofOutsider, ofAgent, copied}
+			if agent.byDaemon {
+				requireTaken(t, "answer a message that the daemon's token does not reach", send(ofMember, usedErrorCall), http.StatusNotFound)
+			} else {
+				messages = append(messages, ofMember)
+			}
 			for _, message := range messages {
 				requireTaken(t, "report an error", send(message, usedErrorCall), http.StatusOK)
 			}
 			rig.requireAttempt(t, "dave", ofOutsider, model.DeliveryStateFailed, store.WithheldReason, "")
 			rig.requireAttempt(t, "carol", ofOutsider, model.DeliveryStateFailed, usedError, "")
-			rig.requireAttempt(t, "carol", ofMember, model.DeliveryStateFailed, usedError, "")
+			if !agent.byDaemon {
+				rig.requireAttempt(t, "carol", ofMember, model.DeliveryStateFailed, usedError, "")
+			}
 
 			answers := map[string]string{}
 			for _, message := range messages {
@@ -707,7 +714,9 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 				rig.requireAttempt(t, "dave", message, model.DeliveryStateSent, "", "")
 				rig.requireAttempt(t, "carol", message, model.DeliveryStateSent, "", answers[message])
 			}
-			rig.requireAttempt(t, "carol", ofMember, model.DeliveryStateSent, "", answers[ofMember])
+			if !agent.byDaemon {
+				rig.requireAttempt(t, "carol", ofMember, model.DeliveryStateSent, "", answers[ofMember])
+			}
 			readers := whoIsFull
 			if agent.project != "" {
 				readers = whoSeesOpen
@@ -904,10 +913,11 @@ func TestAnErrorThatAnAgentReportsOnAMentionStaysWithWhoMayReadIt(t *testing.T) 
 	file, _ := uploadToConversation(t, rig.privateProjectRig, "v1", listeningSession, "dave", "run.txt", "The run.")
 	byFile := insertedID(t, rig.database, `insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"dave"}', 'Look at the run.')`, file)
 	rig.mentionIn(t, byFile, user)
-	report(t, outside, byFile)
+	ofNone := rig.proven(t, user, "dave")
+	report(t, ofNone, byFile)
 	rig.requireMentionOnFile(t, byFile, "dave", model.DeliveryStateFailed, store.WithheldReason, "")
 	rig.requireMentionOnFile(t, byFile, "carol", model.DeliveryStateFailed, usedError, "")
-	answered := outside.answerMention(t, byFile, map[string]any{"body": usedAnswer})
+	answered := ofNone.answerMention(t, byFile, map[string]any{"body": usedAnswer})
 	answer := createdID(t, answered)
 	if !strings.Contains(answered.Body.String(), answerUnheard) {
 		t.Errorf("the agent does not hear that the author misses its answer: %s", answered.Body)
