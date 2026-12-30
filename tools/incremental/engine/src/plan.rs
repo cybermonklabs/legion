@@ -360,6 +360,27 @@ impl Plan {
         !self.took_early && !self.all.iter().any(|one| one.unit.makes)
     }
 
+    /// This unit was taken, and turned out only then to read from these: it waits for each of them that has no end yet, as if
+    /// that had been known when it was added, and is taken again after them. False where it waits for none that it did not
+    /// wait for before.
+    pub fn wait_too(&mut self, unit: &str, reads: &BTreeSet<String>) -> Result<bool> {
+        let no = self.number(unit)?;
+        let one = &self.all[no];
+        let is_known = |other: &No| one.needs.contains(other) || one.after.contains(other) || one.reads.contains(other);
+        let is_open = |other: &No| {
+            *other != no && self.all[*other].is_needed && !self.is_settled(*other) && !self.made(no, *other)
+        };
+        let new = reads.iter().filter_map(|other| self.by_name.get(other).copied());
+        let new: Vec<No> = new.filter(|other| !is_known(other) && is_open(other)).collect();
+        for other in &new {
+            self.all[*other].behind.push((no, Wait::Reads));
+            self.all[no].reads.push(*other);
+            self.all[no].waits_to_read += 1;
+            self.all[no].is_decided = false;
+        }
+        Ok(!new.is_empty())
+    }
+
     /// This unit was taken, and is ready again once [`Plan::release`] is called.
     pub fn hold_back(&mut self, unit: &str) -> Result<()> {
         let no = self.number(unit)?;
@@ -529,6 +550,30 @@ mod tests {
         plan.add(None, &units.into(), &BTreeMap::from(reads), |_| true).expect("it takes the units");
         assert!(plan.take(false, 1).is_empty() && plan.is_in_order());
         assert!(plan.take(true, 1).len() == 1 && !plan.is_in_order());
+    }
+
+    #[test]
+    fn a_unit_that_was_taken_waits_for_what_it_turns_out_to_read() {
+        let mut plan = Plan::default();
+        let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["b"]}"#)];
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("it takes the units");
+        assert_eq!(plan.take(false, usize::MAX).len(), 2, "`a` and `b`");
+        let reads = ["a", "b", "nobody"].map(str::to_owned).into();
+        assert!(plan.wait_too("b", &reads).expect("b"), "`a` has no end yet");
+        assert!(plan.take(false, usize::MAX).is_empty());
+        assert_eq!(plan.waiting().collect::<Vec<_>>(), [("b", "a"), ("c", "b")]);
+        plan.settle("a", true).expect("a");
+        assert_eq!(plan.take(false, usize::MAX)[0].unit, "b");
+        assert!(!plan.wait_too("b", &reads).expect("b"), "`a` has its end");
+        // One of a circle is taken where nothing else can be, and does not wait again for what it waited for before.
+        let mut plan = Plan::default();
+        let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b","needs":["a"]}"#)];
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("it takes the units");
+        let reads = ["b"].map(str::to_owned).into();
+        assert_eq!(plan.take(true, usize::MAX).len(), 1);
+        assert!(plan.wait_too("a", &reads).expect("a"));
+        assert_eq!(plan.take(true, usize::MAX)[0].unit, "a");
+        assert!(!plan.wait_too("a", &reads).expect("a"));
     }
 
     /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time

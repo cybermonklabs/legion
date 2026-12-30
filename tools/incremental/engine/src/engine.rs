@@ -317,6 +317,28 @@ struct Held {
     recorded: usize,
 }
 
+/// How many results of a unit are picked, one after the other, before all count at once ([`Engine::pick`]). One serves a unit
+/// that holds, also by an older result where a file was set back. The second one serves it where an answer of the plug-in was.
+const PICKS: usize = 2;
+
+/// What speaks against the picked results of a unit.
+#[derive(Default)]
+struct Against {
+    /// The questions to which such a result has another answer than was found in its turn, with that answer. A result that has
+    /// another one there too is not picked.
+    now: HashMap<QuestionNo, Answer>,
+    /// One failed for something that is no answer of it, so no other one is picked.
+    is_all: bool,
+}
+
+/// What [`Engine::decide`] finds.
+enum Decided {
+    /// The verdict, with the record that holds.
+    Is(Verdict, Option<Rc<Record>>),
+    /// The picked record ([`Candidate::only`]) does not hold, and by which of its answers, where it is one.
+    PickedFails(Option<NoteNo>),
+}
+
 /// A unit about which a decision is made.
 struct Candidate<'u> {
     unit: &'u str,
@@ -334,6 +356,8 @@ struct Candidate<'u> {
     ran: Option<(Rc<Record>, Option<Excluded>)>,
     /// [`Unit::carry_runs`].
     carry_runs: usize,
+    /// The place of the only one of its records that is looked at ([`Engine::pick`]), or `None` where all are.
+    only: Option<usize>,
 }
 
 impl Candidate<'_> {
@@ -349,7 +373,19 @@ impl Candidate<'_> {
         let one = |one: &(Rc<Record>, Option<Excluded>)| if self.is_own(&one.0) { ran.clone() } else { one.clone() };
         let records = self.records.iter().filter(|(record, _)| with_older || self.is_own(record)).map(one).collect();
         let (asks, before, sight) = (self.asks.clone(), self.before.clone(), self.sight.clone());
-        Some(Self { asks, before, sight, records, own: None, ran: None, ..*self })
+        Some(Self { asks, before, sight, records, own: None, ran: None, only: None, ..*self })
+    }
+
+    /// Those of its records that are looked at, the newest first: each that may be used, or the one that was picked.
+    fn looked_at(&self) -> impl Iterator<Item = &Rc<Record>> {
+        let is_one = |place: usize| self.only.is_none_or(|only| only == place);
+        let usable = self.records.iter().enumerate().filter(move |(place, one)| one.1.is_none() && is_one(*place));
+        usable.map(|(_, (record, _))| record)
+    }
+
+    /// The place of the first of its records from this place on that may be used.
+    fn usable_from(&self, place: usize) -> Option<usize> {
+        self.records.iter().skip(place).position(|(_, excluded)| excluded.is_none()).map(|after| place + after)
     }
 
     /// Whether its asker sees what it saw when this record was made.
@@ -1749,10 +1785,25 @@ impl<'a> Engine<'a> {
         }
         let all_of_these = self.reads(did, names())?;
         let rests = Rests { asker_of: asker_of(&self.held), on: rests_for(&self.store, &self.today) };
-        let by_answers = self.reads.of_answers(&self.store, &self.world, units, &rests);
+        let by_answers = self.reads.of_answers(&self.store, &self.world, units.iter(), &rests);
         // Whether the plug-in says that one writes there, or it only turned out so, orders the two the same.
         let all_of_these = all_of_these.into_iter().map(|(unit, makers)| (unit, makers.into_keys().collect()));
         Ok(Some(all_of_these.chain(by_answers).collect()))
+    }
+
+    /// From which units these read that were decided just now, as far as answers of the plug-in say it. Nothing where the
+    /// plug-in said of no answer in this run on what it rests: then the order of the units had all that ([`Engine::reads`]).
+    ///
+    /// An older result is asked about only where the newest does not hold ([`Engine::hold`]). So on what an answer rests that
+    /// only older ones have can be known as late as this. What the result asked that keeps a unit was asked in the run before,
+    /// so a unit that is kept is left out.
+    pub fn reads_learned(&mut self, decided: &[(impl Borrow<Unit>, Verdict)]) -> BTreeMap<String, BTreeSet<String>> {
+        if !self.today.has_learned() {
+            return BTreeMap::new();
+        }
+        let units = decided.iter().filter(|(_, verdict)| !matches!(verdict, Verdict::Keep { .. }));
+        let rests = Rests { asker_of: asker_of(&self.held), on: rests_for(&self.store, &self.today) };
+        self.reads.of_answers(&self.store, &self.world, units.map(|(unit, _)| -> &Unit { unit.borrow() }), &rests)
     }
 
     /// How often this engine waited until the clock of the files moved on, before it looked at anything.
@@ -2165,12 +2216,48 @@ impl<'a> Engine<'a> {
     ///
     /// All answers have to be of one moment. Where something changes while they are found, they are found once more, and a
     /// unit under which it still changes has to run.
+    ///
+    /// Of a unit with several results it asks the plug-in about one first ([`Engine::pick`]), so a unit that holds asks no more,
+    /// however many runs were before it. Where that one does not hold, nothing that was found for it lets another one hold:
+    /// the next pick, and after [`PICKS`] all of its results at once, are decided with answers that are asked anew and in one
+    /// request.
     pub fn hold<U: Borrow<Unit>>(&mut self, units: &[U]) -> Result<Vec<Verdict>> {
         let _span = profile::Span::new(profile::Class::Compare);
         let units: Vec<&Unit> = units.iter().map(Borrow::borrow).collect();
         let given = std::mem::take(&mut self.given);
-        let mut is_last = false;
         self.meet(units.iter().map(|unit| unit.unit.as_str()));
+        loop {
+            let mut verdicts: Vec<Option<Verdict>> = units.iter().map(|_| None).collect();
+            let mut open: Vec<usize> = (0..units.len()).collect();
+            let (mut against, mut number) = (HashMap::new(), None);
+            for pass in 0..=PICKS {
+                let left: Vec<&Unit> = open.iter().map(|place| units[*place]).collect();
+                let picks = (pass < PICKS).then_some(&mut against);
+                let (found, under) = self.hold_by(&left, &given, picks)?;
+                if number.replace(under).is_some_and(|before| before != under) {
+                    break;
+                }
+                for (place, verdict) in open.iter().zip(found) {
+                    verdicts[*place] = verdict;
+                }
+                open.retain(|place| verdicts[*place].is_none());
+                if open.is_empty() {
+                    return Ok(verdicts.into_iter().flatten().collect());
+                }
+            }
+        }
+    }
+
+    /// [`Engine::hold`] for these units, with what the host found (`given`), and the withdrawal number under which it was
+    /// decided. Where it picks, `against` has of each unit what speaks against the results that were picked before. A unit
+    /// whose picked result does not hold gets no verdict: nothing is noted of it, but what speaks against that one.
+    fn hold_by<'u>(
+        &mut self,
+        units: &[&'u Unit],
+        given: &[(Option<String>, Question, Given)],
+        mut against: Option<&mut HashMap<&'u str, Against>>,
+    ) -> Result<(Vec<Option<Verdict>>, u64)> {
+        let mut is_last = false;
         // What an asker is asked is stated anew with the moment of the looks, which an output that was put back is not older than.
         if self.world.has_put() && units.iter().any(|unit| unit.asker.is_some()) {
             self.look_anew()?;
@@ -2191,10 +2278,13 @@ impl<'a> Engine<'a> {
             }
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at, self.ended(), &self.world, &self.store.facts);
-            for (asker, question, given) in &given {
+            for (asker, question, given) in given {
                 self.take(asker.as_deref(), question, given)?;
             }
-            let candidates = self.candidates(&units, &withdrawn)?;
+            let mut candidates = self.candidates(units, &withdrawn)?;
+            if let Some(against) = &against {
+                self.pick(&mut candidates, against)?;
+            }
             let looks = self.look(&candidates)?;
             let decided: Vec<_> = candidates.iter().map(|candidate| self.decide(candidate, &looks)).collect();
             let changed = {
@@ -2202,7 +2292,8 @@ impl<'a> Engine<'a> {
                 today.changed(&from)
             };
             let is_refused = self.load.as_ref().is_some_and(|state| state.refused.is_some());
-            let runs = decided.iter().any(|(verdict, _)| matches!(verdict, Verdict::Run(_)));
+            let is_run = |decided: &Decided| matches!(decided, Decided::Is(Verdict::Run(_), _));
+            let runs = decided.iter().any(is_run);
             // What was put back since the looks began is a change since their moment, for a unit that runs and for an answer of
             // the plug-in that rests on it. So they serve only where each unit is kept, and else all is found once more.
             if self.world.has_put() && (runs || is_refused || !changed.is_empty()) {
@@ -2216,7 +2307,17 @@ impl<'a> Engine<'a> {
             self.runs |= runs;
             let (mut verdicts, mut later) = (Vec::with_capacity(units.len()), Vec::new());
             let mut lists = Map::default();
-            for (candidate, (mut verdict, mut record)) in candidates.into_iter().zip(decided) {
+            for (candidate, decided) in candidates.into_iter().zip(decided) {
+                let (mut verdict, mut record) = match decided {
+                    Decided::Is(verdict, record) => (verdict, record),
+                    Decided::PickedFails(why) => {
+                        if let Some(all) = against.as_deref_mut() {
+                            self.speaks_against(&candidate, why, all.entry(candidate.unit).or_default());
+                        }
+                        verdicts.push(None);
+                        continue;
+                    }
+                };
                 if let Some(question) = record.as_ref().and_then(|record| self.first_of(&changed, &candidate, record)) {
                     verdict = Verdict::Run(self.moved_why(question));
                     record = None;
@@ -2312,12 +2413,13 @@ impl<'a> Engine<'a> {
                 };
                 // What is given out is given out under today's number.
                 self.held.insert(unit.to_owned(), Held { number, ..held });
-                verdicts.push(verdict);
+                verdicts.push(Some(verdict));
             }
-            self.carry(&units)?;
+            let is_decided = units.iter().zip(&verdicts).filter(|(_, verdict)| verdict.is_some());
+            self.carry(&is_decided.map(|(unit, _)| *unit).collect::<Vec<_>>())?;
             self.note_later(later)?;
             if self.store.withdrawn()?.number == withdrawn.number {
-                return Ok(verdicts);
+                return Ok((verdicts, withdrawn.number));
             }
         }
     }
@@ -2659,6 +2761,7 @@ impl<'a> Engine<'a> {
                     own,
                     ran,
                     carry_runs: unit.carry_runs,
+                    only: None,
                 }
             });
         Ok(candidates.collect())
@@ -2671,14 +2774,88 @@ impl<'a> Engine<'a> {
         of_asker.iter().try_for_each(|(asker, questions)| self.find(*asker, questions))
     }
 
+    /// Picks of each of these units with several usable records the newest against which nothing speaks that the engine
+    /// answers itself, as the content of a file, and no answer that was found when an earlier pick did not hold (`against`). It
+    /// asks the plug-in nothing. Where a unit has no such record, nothing is picked, and all count at once.
+    ///
+    /// Where the picked one holds, it is the one that [`decide`] finds among all, since no newer one does. One that may take over
+    /// a result says what each store has, so all of its records count.
+    fn pick(&mut self, candidates: &mut [Candidate], against: &HashMap<&str, Against>) -> Result<()> {
+        let several = |one: &Candidate| {
+            if against.get(one.unit).is_some_and(|against| against.is_all) {
+                return None;
+            }
+            let first = one.usable_from(0).filter(|_| !self.take_over.contains_key(one.unit))?;
+            one.usable_from(first + 1).map(|_| first)
+        };
+        let mut open: Vec<(usize, usize)> =
+            candidates.iter().enumerate().filter_map(|(no, one)| Some((no, several(one)?))).collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let (mut states, mut asked) = (self.states_now(), Vec::new());
+        // Records share lists, so each list is looked at once.
+        let mut is_other: Map<*const NoteNo, bool> = Map::default();
+        while !open.is_empty() {
+            // What the plug-in said already speaks against a result before anybody looks at its files.
+            for (no, place) in &mut open {
+                let Some(Against { now, .. }) = against.get(candidates[*no].unit) else { continue };
+                let speaks = |note: &NoteNo| {
+                    let note = self.store.facts.notes.get(*note);
+                    now.get(&note.question).is_some_and(|now| !holds(&note.answer, now))
+                };
+                let is_out = |record: &Record| record.notes.iter().flat_map(|list| list.iter()).any(speaks);
+                while candidates[*no].records.get(*place).is_some_and(|(record, _)| is_out(record)) {
+                    *place = candidates[*no].usable_from(*place + 1).unwrap_or(usize::MAX);
+                }
+            }
+            open.retain(|(no, place)| *place < candidates[*no].records.len());
+            let lists = open.iter().flat_map(|(no, place)| candidates[*no].records[*place].0.notes.iter());
+            let mut new: Vec<&Notes> = lists.filter(|list| !is_other.contains_key(&list.as_ptr())).collect();
+            new.sort_unstable_by_key(|list| list.as_ptr());
+            new.dedup_by_key(|list| list.as_ptr());
+            let of_engine = |list: &&Notes| list.iter().copied().filter(|note| self.engine_answers(*note)).collect();
+            let notes: Vec<Vec<NoteNo>> = new.iter().map(of_engine).collect();
+            self.find_notes(&mut states, &mut asked, notes.iter().flatten().copied())?;
+            let fails = |notes: &Vec<NoteNo>| notes.iter().any(|note| states[*note as usize] == State::Fails);
+            is_other.extend(new.iter().map(|list| list.as_ptr()).zip(notes.iter().map(fails)));
+            let mut next = Vec::new();
+            for (no, place) in open {
+                let one = &candidates[no];
+                if one.records[place].0.notes.iter().any(|list| is_other[&list.as_ptr()]) {
+                    next.extend(one.usable_from(place + 1).map(|place| (no, place)));
+                } else {
+                    candidates[no].only = Some(place);
+                }
+            }
+            open = next;
+        }
+        self.keep_states(states, asked);
+        Ok(())
+    }
+
+    /// Notes what speaks against the picked record of this unit, which does not hold for this answer of it (`why`): that one,
+    /// and each other one that the plug-in gave otherwise in this turn. It serves only to pick the next one ([`Engine::pick`]),
+    /// for which all is asked anew.
+    fn speaks_against(&self, candidate: &Candidate, why: Option<NoteNo>, against: &mut Against) {
+        against.is_all |= why.is_none();
+        let (Some(why), Some(place)) = (why, candidate.only) else { return };
+        for number in candidate.records[place].0.notes.iter().flat_map(|list| list.iter()) {
+            let note = self.store.facts.notes.get(*number);
+            let now = self.answer(candidate.asker, note.question);
+            if *number == why || !self.engine_answers(*number) && *now != Answer::Unknown && *now != note.answer {
+                against.now.insert(note.question, now.clone());
+            }
+        }
+    }
+
     /// Finds all that has to be known to decide about these units, and looks at each list of notes once. What only the plug-in
     /// answers is asked first, for all lists at once, so this asks it no more often. A record holds up to its first note that
     /// does not, and nothing after that note decides: so the engine looks at what it answers itself only up to the first
     /// answer of the plug-in that is another one, and at a record's later lists only while the lists before them hold.
     fn look(&mut self, candidates: &[Candidate]) -> Result<Map<*const NoteNo, Look>> {
-        let records = candidates.iter().flat_map(|candidate| &candidate.records);
-        let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
-        let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
+        let records = candidates.iter().flat_map(Candidate::looked_at).filter(|record| !record.notes.is_empty());
+        let records: Vec<&Record> = records.map(|record| &**record).collect();
         let mut states = self.states_now();
         let mut asked = Vec::new();
         let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
@@ -2795,8 +2972,7 @@ impl<'a> Engine<'a> {
                 }
                 Compared { notes, held: 0, fails }
             };
-            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
-            Walk::new(candidate.asker?, records.map(|(record, _)| compared(record)).collect())
+            Walk::new(candidate.asker?, candidate.looked_at().map(|record| compared(record)).collect())
         };
         let mut walks: Vec<Walk> = candidates.iter().filter_map(walk).collect();
         let mut size = self.part;
@@ -2895,23 +3071,32 @@ impl<'a> Engine<'a> {
     }
 
     /// The verdict, and the record that holds.
-    fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
-        let record = match self.find_record(candidate, looks) {
+    fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> Decided {
+        let found = match candidate.only {
+            None => self.find_record(candidate, looks),
+            Some(place) => match self.fails(candidate, looks, &candidate.records[place].0) {
+                None => Ok(place),
+                // Why the unit runs, or which other one holds, is found with other answers.
+                Some(why) => return Decided::PickedFails(why),
+            },
+        };
+        let record = match found {
             Ok(place) => &candidate.records[place].0,
-            Err(why) => return (Verdict::Run(*why), None),
+            Err(why) => return Decided::Is(Verdict::Run(*why), None),
         };
         let is_own = candidate.is_own(record);
         if is_own && record.ended != Ended::Done {
-            return (failed(), Some(record.clone()));
+            return Decided::Is(failed(), Some(record.clone()));
         }
         let is_forced =
             self.forces_all || self.forced.contains(candidate.unit) || self.take_over.contains_key(candidate.unit);
         if !is_own && is_forced {
-            return (Verdict::Run(Why::Excluded(Excluded::new(NotUsed::Asked, "it was asked to run"))), None);
+            let why = Why::Excluded(Excluded::new(NotUsed::Asked, "it was asked to run"));
+            return Decided::Is(Verdict::Run(why), None);
         }
         match self.not_given.get(candidate.unit) {
-            Some(why) => (Verdict::Run(why.clone()), None),
-            None => (self.in_place(record), Some(record.clone())),
+            Some(why) => Decided::Is(Verdict::Run(why.clone()), None),
+            None => Decided::Is(self.in_place(record), Some(record.clone())),
         }
     }
 
@@ -3105,6 +3290,18 @@ impl<'a> Engine<'a> {
                 }
             }
         }))
+    }
+
+    /// Whether this record that may be used does not hold, as [`Engine::find_record`] has it, and the answer that speaks against
+    /// it where one does.
+    fn fails(
+        &self,
+        candidate: &Candidate,
+        looks: &Map<*const NoteNo, Look>,
+        record: &Record,
+    ) -> Option<Option<NoteNo>> {
+        let changed = self.change(candidate, looks, record).map(|changed| changed.ok());
+        changed.or_else(|| self.lacks(candidate, record).map(|_| None))
     }
 
     /// The first answer of this record that does not hold now, or what it saw in part that is in no question of it.
