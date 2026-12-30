@@ -1805,6 +1805,52 @@ PY
 check "and neither it nor that service test counts as a Go test target" "$(is "$status:$out" '0:True True False False')"
 accepted "a control that expects its leg to fail" proofs 'args[1:1] = ["bash", "bazel/lean/expect-failure.sh"]'
 
+echo "case: a model's Go test is read in the build that its tags in the model manifest give"
+printf '//go:build leanlink\n\npackage other\n\nimport "testing"\n\nfunc TestLean(t *testing.T) {}\n' \
+  > "$root/$other/leanlink_test.go"
+lean_test='demo["go_tests"][0].update(module="packages/daemon/internal/other", run="^TestLean$"'
+tagged_leg() {
+  local inner
+  for inner in demo_lean demo_lean_fault; do
+    RULE_GOTAGS=$1 rule "//$other:$inner" go_test auto "ci-inner,manual" -
+  done
+  leg_rule tagged compare "lean = '//$other:demo_lean'"'
+go_tests["comparison"]["binary"] = run["binary"] = f"$(rlocationpath {lean})"
+go_faults["wrong-answer"]["binary"] = f"$(rlocationpath {lean}_fault)"
+run["run"] = "^TestLean$$"
+data[1:2] = [lean, f"{lean}_fault"]'
+}
+model_manifest "$lean_test, tags=[\"leanlink\"])"
+extra="$(tagged_leg leanlink)"$'\n'
+run_check model_tag_held
+check "a leg whose binary has the tag of its Go test is accepted" "$(is "$status:$out" '0:')"
+extra="$(tagged_leg '')"$'\n'
+run_check model_tag_not_built
+check "a leg whose binary does not have that tag is refused, with one finding" \
+  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^$pkg:demo_tagged: MODELS_DECLARED runs the go_test comparison in //$other:demo_lean, whose gotags do not hold leanlink")" '1:1:true')"
+model_manifest "$lean_test)"
+extra="$(tagged_leg leanlink)"$'\n'
+run_check model_tag_not_given
+check "a model manifest that does not give that tag is refused, with one finding" \
+  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: demo go_tests comparison names TestLean, which no _test.go file of $other that a linux/amd64 build compiles declares")" '1:1:true')"
+extra=
+model_manifest 'machine["go_tests"][0].update(run="^TestGone$", tags=["smoke"])'
+run_check model_tag_names_nothing
+check "a tagged Go test that its build does not declare is refused, with one finding" \
+  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: machine go_tests comparison names TestGone, which no _test.go file of $dir that a linux/amd64 build with the tags smoke compiles declares")" '1:1:true')"
+skip='^(TestA|TestPackOne|TestPackTwo|TestSmoke)$$'
+model_manifest 'machine["go_tests"][0].update(run="^TestSmoke$", tags=["smoke"])'
+run_check model_tag_covers_skip
+check "a model's Go test covers a skip of a test that its tags compile" "$(is "$status:$out" '0:')"
+model_manifest 'machine["go_tests"][0].update(run="^TestSmoke$")'
+run_check model_tag_covers_nothing
+check "and with no tags it neither holds that test nor covers its skip" \
+  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: machine go_tests comparison names TestSmoke,"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestSmoke,")" '1:2:true:true')"
+rm "$root/$other/leanlink_test.go"
+defaults
+group1_race=auto
+model_manifest
+
 extra=
 no_leg='sets MODELS_DECLARED and runs no leg of a model as lean_model_tests does'
 refused "an ordinary Go test wrapper with a model's declaration" compare "$no_leg" \
