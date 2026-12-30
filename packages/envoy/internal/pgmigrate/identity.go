@@ -302,7 +302,7 @@ func recheckAll(ctx context.Context, q versionTable, table string, migrations []
 	check := &VersionCheck{}
 	for rows.Next() {
 		check.Recorded++
-		if raw := rows.RawValues(); judgeRaw && raw[1] != nil {
+		if raw := rows.RawValues(); judgeRaw && len(raw) == 1+len(IdentityColumnNames) && raw[1] != nil {
 			if version, ok := rawVersion(raw[0]); ok {
 				if migration, ok := byVersion[version]; ok && matchesRecorded(migration, raw[1], raw[2], raw[3]) {
 					check.Matching++
