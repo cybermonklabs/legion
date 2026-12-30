@@ -444,13 +444,11 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			}
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			held, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
+			retry, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
-			// A held return is decided again after the retry delay: the base move it waits for
-			// owes no issue without a non-attesting input.
-			computed.retry = computed.retry || held || err != nil
+			computed.retry = computed.retry || retry || err != nil
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)

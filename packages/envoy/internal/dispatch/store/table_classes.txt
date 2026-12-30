@@ -58,6 +58,7 @@ check_result_supersessions link content
 check_results link content
 check_run_post_attempts server repositories
 check_run_verdicts server repositories
+check_state_base_waits server content
 check_state_pull_scope_owed server content
 check_state_serials project content
 check_state_sets link content

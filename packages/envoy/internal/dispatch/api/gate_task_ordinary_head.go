@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -31,9 +33,8 @@ import (
 //
 // The read is against merge_window_repositories.base_sha, which a push event on the default
 // branch (delivery/window_facts.go) or a reconcile (delivery/window_reconcile.go) moves, so it can
-// lag the branch: a merge of a newer main then reads as not carrying. So the return is held,
-// with no write, unless GitHub's head of the default branch is the recorded base; the move of
-// base_sha owes the issue again (check_states_owe_merge_basis), and the next settle decides.
+// lag the branch: a merge of a newer main then reads as not carrying. Dispatch holds the decision
+// until the recorded base moves or a later queue read confirms it again.
 //
 // The return marks the producer's report stale under the issue lock and moves readiness, so the
 // producer's task runs again and reports the new head; the checks that attest it, and the
@@ -42,11 +43,10 @@ import (
 //
 // Every GitHub and conflict-worker read (ordinaryTaskHead) is made before the issue lock is taken.
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
-// from. held is true when a decision is left open: GitHub's branch head is not the recorded base,
-// or a stored row moved between the reads and the lock. A base move owes the issue only when it
-// has a non-attesting input (check_states_owe_merge_basis), so the caller leaves a retry mark for
-// a held decision.
-func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
+// from. If it finds a moved row, the settler retries. If the GitHub tip disagrees with the
+// recorded base, the window's next observation wakes the issue. Repositories outside an active
+// window still need a retry because they have no writer of the base to wake them.
+func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, err error) {
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int
@@ -65,8 +65,11 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 		err := row.Scan(&c.repo, &c.head, &c.base, &c.branch, &c.number)
 		return c, err
 	})
-	if err != nil || len(candidates) == 0 {
+	if err != nil {
 		return false, err
+	}
+	if len(candidates) == 0 {
+		return false, g.recordTaskBaseWaits(ctx, issue, nil, nil, nil)
 	}
 	snapshot, err := g.s.readIssueWorkflow(ctx, issue)
 	if err != nil {
@@ -74,8 +77,9 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	w := snapshot.TaskWorkflow
 	if !w.Open || !w.Plan.TaskForm() {
-		return false, nil
+		return false, g.recordTaskBaseWaits(ctx, issue, nil, nil, nil)
 	}
+	var repos, branches, bases []string
 	for _, c := range candidates {
 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
 		if producer == nil {
@@ -83,19 +87,53 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
 		if err != nil {
-			return held, err
+			return retry, err
 		}
-		held = held || unknown
+		if unknown {
+			if slices.ContainsFunc(g.s.Deps.MergeWindowRepos, func(repo string) bool { return strings.EqualFold(repo, c.repo) }) {
+				repos = append(repos, strings.ToLower(c.repo))
+				branches = append(branches, c.branch)
+				bases = append(bases, c.base)
+			} else {
+				retry = true
+			}
+		}
 		if !ordinary {
 			continue
 		}
 		moved, err := g.returnTaskHead(ctx, issue, c.repo, c.number, c.head, c.base, producer)
 		if err != nil {
-			return held, err
+			return retry, err
 		}
-		held = held || moved
+		retry = retry || moved
 	}
-	return held, nil
+	return retry, g.recordTaskBaseWaits(ctx, issue, repos, branches, bases)
+}
+
+func (g *GateReader) recordTaskBaseWaits(ctx context.Context, issue string, repos, branches, bases []string) error {
+	_, err := duty.ExecFenced(ctx, g.s.Deps.Store.Pool, `
+		with expected as materialized (
+			select distinct repo, branch, base from unnest($2::text[], $3::text[], $4::text[]) e(repo, branch, base)
+		), locked as materialized (
+			select b.repo, b.default_branch, b.base_sha
+			from merge_window_repositories b join (select distinct repo from expected) e using (repo)
+			order by b.repo for share of b
+		), waiting as materialized (
+			select e.repo from expected e join locked b
+				on (b.repo, b.default_branch, b.base_sha) = (e.repo, e.branch, e.base)
+		), cleared as (
+			delete from check_state_base_waits h where h.issue_key = $1
+				and not exists (select from waiting w where w.repo = h.repo)
+		), parked as (
+			insert into check_state_base_waits (issue_key, repo)
+			select $1, repo from waiting on conflict (issue_key, repo) do nothing
+		), owe as (
+			insert into check_states_owed (issue_key) select $1
+			where exists (select from expected e where not exists (select from waiting w where w.repo = e.repo))
+			returning issue_key
+		)
+		select pg_notify('dispatch_check_states_owed', '') from owe`, issue, repos, branches, bases)
+	return err
 }
 
 // uncarriedTaskProducer returns the attempt whose standing pass delivers the open pull request at

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch refreshes already resolved repository default branches daily. A check-state decision waiting for a configured merge window's recorded base wakes when the base moves or a later merge-queue read confirms the recorded commit.
+time: 2026-12-30T08:19:42Z
+custom:
+  Issue: INFRA-3663
