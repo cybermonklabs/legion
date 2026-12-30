@@ -1,3 +1,4 @@
+import { COMMIT_ID_PATTERN } from "@legion/contracts";
 import { dispatchPathSegments, matchesDispatchPath } from "./dispatch-route-path";
 import { rawIssueFacts, rawWriteReceiptRoute } from "./raw-write-receipt";
 import { printable } from "./runner-log";
@@ -7,7 +8,8 @@ export function dispatchReadBack(path: string): string {
   return `dispatch api --path "${path.replace(/["\\$`]/g, "\\$&")}"`;
 }
 
-export function resultReadBack(project: string, commit: string, check: string): string {
+export function resultReadBack(project: string, commit: string, check: string): string | undefined {
+  if (COMMIT_ID_PATTERN.exec(commit)?.[0] !== commit) return undefined;
   const query = new URLSearchParams({ commit, check });
   return dispatchReadBack(`/api/v1/projects/${encodeURIComponent(project)}/results?${query}`);
 }

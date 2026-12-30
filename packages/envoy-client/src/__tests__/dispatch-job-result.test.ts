@@ -467,6 +467,53 @@ describe("dispatch result --project, as a CI job writes it", () => {
     namesNoToken(argv, dispatchRefused.stdout, dispatchRefused.stderr);
   }, 30_000);
 
+  test("a result refused for an invalid commit asks for the tested commit before read-back", async () => {
+    const invalidCommit = "fff";
+    const reason = "commit is the commit the job tested: provide the full commit ID";
+    dispatchAnswer = () => Response.json({ code: "RESULT_INPUT", error: reason }, { status: 400 });
+    const argv = record.map((word) => (word === SPEC_COMMIT ? invalidCommit : word));
+    const { code, stdout } = await runJob(argv, jobEnvironment());
+    expect(code, stdout).toBe(1);
+    expect(written.map((send) => [send.method, send.path, send.body])).toEqual([
+      [
+        "POST",
+        "/api/v1/projects/ACME/results",
+        { check: "p-1", commit: invalidCommit, verdict: "pass" },
+      ],
+    ]);
+    const outcome = JSON.parse(stdout);
+    expect(outcome).toMatchObject({
+      write_outcome_unknown: "RESULT_INPUT",
+      status: 400,
+      detail: reason,
+    });
+    expect(outcome).not.toHaveProperty("read_back");
+    expect(outcome.advice).toContain("Find the full commit ID the job tested");
+    expect(outcome.advice).toContain("credential authorized to read this project");
+  });
+
+  test("a refused result with a full commit keeps the authorized read-back", async () => {
+    const reason = "Dispatch could not read the result input.";
+    dispatchAnswer = () => Response.json({ code: "RESULT_INPUT", error: reason }, { status: 400 });
+    const { code, stdout } = await runJob(record, jobEnvironment());
+    expect(code, stdout).toBe(1);
+    expect(written.map((send) => [send.method, send.path, send.body])).toEqual([
+      [
+        "POST",
+        "/api/v1/projects/ACME/results",
+        { check: "p-1", commit: SPEC_COMMIT, verdict: "pass" },
+      ],
+    ]);
+    expect(JSON.parse(stdout)).toEqual({
+      write_outcome_unknown: "RESULT_INPUT",
+      status: 400,
+      detail: reason,
+      read_back: readBack,
+      advice:
+        "Use a signed-in credential authorized to read this project before submitting another write.",
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("an empty --project, --check or --commit is refused before any request, naming the flag", async () => {
     for (const [flag, noun] of [
@@ -1984,7 +2031,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
           const answer = await runJob(withValue("--commit", value), jobEnvironment());
           expect(posts() - before).toBe(1);
           expect(sent().commit).toBe(value);
-          checkRecovery(answer.stdout, "COMMIT_NOT_THE_RUNS", 403, "p-1", value);
+          const recovery = JSON.parse(answer.stdout);
+          expect(recovery).toMatchObject({
+            write_outcome_unknown: "COMMIT_NOT_THE_RUNS",
+            status: 403,
+            detail:
+              "Dispatch reported that the submitted commit differs from the commit the job tested.",
+          });
+          expect(recovery).not.toHaveProperty("read_back");
+          expect(recovery.advice).toContain("Find the full commit ID the job tested");
           return answer;
         },
       ],

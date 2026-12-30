@@ -51,6 +51,9 @@ function resultFailureDetail(error: DispatchWriteUnsettledError): string | undef
   ) {
     return undefined;
   }
+  if (last.status === 400 && last.code === "RESULT_INPUT" && last.fromDispatch) {
+    return last.message.slice(0, 512);
+  }
   if (last.status === 403 && last.code === "COMMIT_NOT_THE_RUNS") {
     return "Dispatch reported that the submitted commit differs from the commit the job tested.";
   }
@@ -77,7 +80,7 @@ interface JobResultRecovery {
   readonly code: string;
   readonly status?: number | undefined;
   readonly detail?: string | undefined;
-  readonly readBack: string;
+  readonly readBack: string | undefined;
 }
 
 export const jobResultRecoveryAdvice = {
@@ -89,7 +92,9 @@ export const jobResultRecoveryAdvice = {
         detail: recovery.detail,
         read_back: recovery.readBack,
         advice:
-          "Use a signed-in credential authorized to read this project before submitting another write.",
+          recovery.readBack === undefined
+            ? "Find the full commit ID the job tested. Use a signed-in credential authorized to read this project to check that commit's results before submitting another write."
+            : "Use a signed-in credential authorized to read this project before submitting another write.",
       })
     );
   },

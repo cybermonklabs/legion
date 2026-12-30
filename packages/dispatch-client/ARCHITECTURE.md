@@ -30,7 +30,8 @@ On `dispatch result`, a complete broker limiter or verifier refusal can pace ano
 The client starts no result retry in the final 14 seconds of the 60-second deadline.
 
 `dispatch result` confirms a 201 only when the echoed key, result identity and submitted facts match and the recording repository and check-run ID match the grant.
-An invalid 201 or a terminal answer-loss marker gives exit 1, `write_outcome_unknown`, the observed status when available and a `read_back` command.
+An invalid 201 or a terminal answer-loss marker gives exit 1, `write_outcome_unknown` and the observed status when available.
+A valid submitted commit permits a `read_back` command. An invalid commit requires finding the full commit the job tested before reading its results.
 `ci-report` counts only confirmed result IDs and reports read-back for an unconfirmed or interrupted child.
 Run the read with a credential authorized for the project before starting another write.
 

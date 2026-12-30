@@ -105,7 +105,7 @@ export function renderCommandsHelp(
     "",
     "For CI results, run agent-secrets result-grant -- dispatch result --project <KEY> with the other result flags.",
     "Add --dry-run to dispatch result --project to check arguments and print JSON without the grant.",
-    "The CI result grant can only write. On write_outcome_unknown, use a signed-in read credential to run read_back before another write.",
+    "The CI result grant can only write. On write_outcome_unknown, use a signed-in read credential to follow read_back when present. If the commit is invalid, find the full commit the job tested and read its results before another write.",
     "Result resends keep the key, body and caller. A complete typed token verification refusal can specify the pacing.",
     "",
   ].join("\n");
