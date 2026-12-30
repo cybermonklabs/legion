@@ -5,9 +5,11 @@ import (
 	"expvar"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +41,59 @@ func pprofHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.Handle("/debug/vars", expvar.Handler())
 	return mux
+}
+
+// goRuntimeFigures are the counts of the Go runtime that /debug/vars publishes as go_runtime: how
+// long goroutines waited to run once they could, what the collector took of the CPU and of the
+// program's time, and what the program allocated and kept.
+var goRuntimeFigures = []string{
+	"/cpu/classes/gc/mark/assist:cpu-seconds",
+	"/cpu/classes/gc/mark/dedicated:cpu-seconds",
+	"/cpu/classes/gc/mark/idle:cpu-seconds",
+	"/cpu/classes/gc/pause:cpu-seconds",
+	"/cpu/classes/user:cpu-seconds",
+	"/gc/cycles/total:gc-cycles",
+	"/gc/heap/allocs:bytes",
+	"/gc/heap/live:bytes",
+	"/sched/latencies:seconds",
+	"/sched/pauses/total/gc:seconds",
+}
+
+func init() {
+	expvar.Publish("go_runtime", expvar.Func(readGoRuntimeFigures))
+}
+
+// goRuntimeFigure is one of goRuntimeFigures: a value, or a histogram's counts with the upper
+// bound of each bucket, the largest finite float for the bucket that has none.
+type goRuntimeFigure struct {
+	Value  float64   `json:"value"`
+	Counts []uint64  `json:"counts,omitempty"`
+	Upper  []float64 `json:"upper,omitempty"`
+}
+
+func readGoRuntimeFigures() any {
+	samples := make([]metrics.Sample, len(goRuntimeFigures))
+	for i, name := range goRuntimeFigures {
+		samples[i].Name = name
+	}
+	metrics.Read(samples)
+	figures := make(map[string]goRuntimeFigure, len(samples))
+	for _, sample := range samples {
+		switch sample.Value.Kind() {
+		case metrics.KindUint64:
+			figures[sample.Name] = goRuntimeFigure{Value: float64(sample.Value.Uint64())}
+		case metrics.KindFloat64:
+			figures[sample.Name] = goRuntimeFigure{Value: sample.Value.Float64()}
+		case metrics.KindFloat64Histogram:
+			histogram := sample.Value.Float64Histogram()
+			upper := make([]float64, len(histogram.Counts))
+			for i := range upper {
+				upper[i] = min(histogram.Buckets[i+1], math.MaxFloat64)
+			}
+			figures[sample.Name] = goRuntimeFigure{Counts: histogram.Counts, Upper: upper}
+		}
+	}
+	return figures
 }
 
 func publishRoomFigures(service *docs.Service) {
