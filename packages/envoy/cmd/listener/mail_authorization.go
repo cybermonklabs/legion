@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -119,6 +121,13 @@ func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *liste
 		return err
 	}
 	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
+}
+
+func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
+	clk := d.clk()
+	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
+	defer cancel()
+	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
 }
 
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {

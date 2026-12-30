@@ -256,13 +256,15 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				if asked.blind {
 					rig.private.view.Store(nil)
 				}
+				rig.deps.registry.RecordRenewalFailures(privOwner, errors.New("a renewal that failed before"), []string{privRole}, nil)
+				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
 				requireStatus(t, answer, http.StatusServiceUnavailable, "cleanup with unread registration authority")
 				if asked.blind {
 					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
-					if failure, failed := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !failed || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
-						t.Errorf("%s has the renewal failure %v (recorded %t), want the outage", privRole, failure.Err, failed)
-					}
+				}
+				if after, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !reflect.DeepEqual(after, recorded) {
+					t.Errorf("the unread record permitted a new renewal failure of %s: before %+v, after %+v", privRole, recorded, after)
 				}
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("the unread authority answer has Retry-After %q", answer.Header().Get("Retry-After"))
