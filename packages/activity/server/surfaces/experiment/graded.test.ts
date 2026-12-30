@@ -226,7 +226,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     project,
     measure: "boot",
     experiment_id: launch,
-    run_key: "saved-attempt",
+    run_key: "saved-run",
     state: "complete",
     reason: null,
     covered_from: day.from - week,
@@ -383,7 +383,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     ]);
   });
 
-  test("returns separate grade changes for two measures of the same attempt and commits", async () => {
+  test("returns separate grade changes for two measures of the same run and commits", async () => {
     using model = routeModel();
     const fixtures = [
       grade("before", day.from - hour, 8, 3),
@@ -410,7 +410,14 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           before: { runId: "before", functions: 8, points: 3 },
           runs: [
             { commit: "first", repositoryId: "4001", branch: "topic" },
-            { commit: "last", runId: "last", runAttempt: 1, functions: 10 },
+            {
+              commit: "last",
+              runId: "last",
+              runAttempt: 1,
+              functions: null,
+              points: null,
+              reason: "grading attempt 2 of this run replaced this result",
+            },
             {
               commit: "last",
               runId: "last",
@@ -474,6 +481,275 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         added: { functions: 1, points: -3, coversWindow: false },
         reason: expect.stringContaining(refusal),
       },
+    ]);
+  });
+
+  const pushed = day.from + hour;
+  const replaced = "grading attempt 2 of this run replaced this result";
+  const retried = (row: Record<string, unknown>, fields: Record<string, unknown> = {}) => ({
+    ...row,
+    run_attempt: 2,
+    graded_at: String(Number(row.pushed_at) + 3 * hour),
+    loaded_at: String(Number(row.pushed_at) + 4 * hour),
+    ...fields,
+  });
+  const unknownResult = (row: Record<string, unknown>, reason: string) => ({
+    ...row,
+    state: "unknown",
+    reason,
+    graded_at: null,
+    grade_failed: null,
+    checked: {},
+    evidence: {},
+  });
+  const expired = "The saved result expired and no unchanged copy was kept.";
+  const unusable = "The new grading job saved a result with no usable counts.";
+  const unsaved = "result_missing";
+  const failedJob = "grading_failed";
+  const unproved = "The fixture's grading attempt could not be verified.";
+  const twoResults =
+    "the scoped grade read gives 2 different results for grading attempt 1 of this run";
+  const noAttempt = "the scoped grade read does not say which grading attempt saved this result";
+  const baseline = { commit: "before", functions: 8, points: 3 };
+  interface AttemptCase {
+    name: string;
+    prior?: Record<string, unknown>[];
+    rows: Record<string, unknown>[];
+    before?: null;
+    runs: Record<string, unknown>[];
+    added: { functions: number | null; points: number | null; coversWindow: boolean } | null;
+    reason?: string;
+  }
+  test.each<AttemptCase>([
+    {
+      name: "a failure then a success",
+      rows: [
+        { ...grade("pushed", pushed, 99, 9), grade_failed: 1 },
+        retried(grade("pushed", pushed, 11, 5)),
+      ],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+        { runAttempt: 2, functions: 11, points: 5, reason: null },
+      ],
+      added: { functions: 3, points: 2, coversWindow: true },
+    },
+    {
+      name: "a changed retry",
+      rows: [grade("pushed", pushed, 10, 4), retried(grade("pushed", pushed, 9, 6))],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+        { runAttempt: 2, functions: 9, points: 6, reason: null },
+      ],
+      added: { functions: 1, points: 3, coversWindow: true },
+    },
+    {
+      name: "an unchanged retry",
+      rows: [grade("pushed", pushed, 11, 5), retried(grade("pushed", pushed, 11, 5))],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+        { runAttempt: 2, functions: 11, points: 5, reason: null },
+      ],
+      added: { functions: 3, points: 2, coversWindow: true },
+    },
+    {
+      name: "a late old delivery",
+      rows: [
+        retried(grade("pushed", pushed, 9, 6)),
+        { ...grade("pushed", pushed, 10, 4), loaded_at: String(pushed + 20 * hour) },
+      ],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+        { runAttempt: 2, functions: 9, points: 6, reason: null },
+      ],
+      added: { functions: 1, points: 3, coversWindow: true },
+    },
+    {
+      name: "expiry with the copy",
+      rows: [
+        grade("first", pushed, 10, 4),
+        grade("second", pushed + 2 * hour, 12, 7),
+        { ...grade("second", pushed + 2 * hour, 12, 7), loaded_at: String(pushed + 30 * hour) },
+      ],
+      runs: [
+        { commit: "first", functions: 10, points: 4, reason: null },
+        {
+          commit: "second",
+          loadedAt: new Date(pushed + 4 * hour).toISOString(),
+          functions: 12,
+          points: 7,
+          reason: null,
+        },
+      ],
+      added: { functions: 4, points: 4, coversWindow: true },
+    },
+    {
+      name: "expiry without the copy",
+      rows: [
+        grade("first", pushed, 10, 4),
+        unknownResult(grade("second", pushed + 2 * hour, 12, 7), expired),
+      ],
+      runs: [
+        { commit: "first", functions: 10, points: 4, reason: null },
+        {
+          commit: "second",
+          functions: null,
+          points: null,
+          reason: expect.stringContaining(expired),
+        },
+      ],
+      added: null,
+      reason: expired,
+    },
+    {
+      name: "the same commit on two branches",
+      rows: [
+        { ...grade("shared", pushed, 10, 4), run_id: "run-topic" },
+        { ...grade("shared", pushed + 2 * hour, 7, 2), branch: "other", run_id: "run-other" },
+        retried(grade("shared", pushed + 2 * hour, 12, 5), {
+          branch: "other",
+          run_id: "run-other",
+        }),
+      ],
+      runs: [
+        { branch: "topic", runAttempt: 1, functions: 10, points: 4, reason: null },
+        { branch: "other", runAttempt: 1, functions: null, points: null, reason: replaced },
+        { branch: "other", runAttempt: 2, functions: 12, points: 5, reason: null },
+      ],
+      added: { functions: 4, points: 2, coversWindow: true },
+    },
+    {
+      name: "a publication-only rerun, which saves attempt 1's result again",
+      rows: [
+        grade("pushed", pushed, 11, 5),
+        { ...grade("pushed", pushed, 11, 5), loaded_at: String(pushed + 30 * hour) },
+      ],
+      runs: [
+        {
+          runAttempt: 1,
+          loadedAt: new Date(pushed + 2 * hour).toISOString(),
+          functions: 11,
+          points: 5,
+          reason: null,
+        },
+      ],
+      added: { functions: 3, points: 2, coversWindow: true },
+    },
+    {
+      name: "a new grading job whose result is unusable",
+      rows: [
+        grade("pushed", pushed, 11, 5),
+        retried(unknownResult(grade("pushed", pushed, 13, 6), unusable)),
+      ],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+        {
+          runAttempt: 2,
+          functions: null,
+          points: null,
+          reason: expect.stringContaining(unusable),
+        },
+      ],
+      added: null,
+      reason: unusable,
+    },
+    ...[unsaved, failedJob].map((reason) => ({
+      name: `the projection's unknown row for a new grading job: ${reason}`,
+      rows: [
+        grade("pushed", pushed, 11, 5),
+        retried(unknownResult(grade("pushed", pushed, 0, 0), reason), {
+          graded_at: null,
+          totals: {},
+        }),
+      ],
+      runs: [
+        {
+          runAttempt: 2,
+          functions: null,
+          points: null,
+          reason: expect.stringMatching(new RegExp(`^${reason}\\.`)),
+        },
+        { runAttempt: 1, functions: null, points: null, reason: replaced },
+      ],
+      added: null,
+      reason,
+    })),
+    {
+      name: "two different results of one attempt",
+      rows: [
+        grade("pushed", pushed, 11, 5),
+        { ...grade("pushed", pushed, 12, 5), loaded_at: String(pushed + 3 * hour) },
+      ],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: twoResults },
+        { runAttempt: 1, functions: null, points: null, reason: twoResults },
+      ],
+      added: { functions: null, points: null, coversWindow: true },
+      reason: twoResults,
+    },
+    {
+      name: "a result that names no grading attempt",
+      rows: [{ ...grade("pushed", pushed, 11, 5), run_attempt: null }],
+      runs: [{ runAttempt: null, functions: null, points: null, reason: noAttempt }],
+      added: { functions: null, points: null, coversWindow: true },
+      reason: noAttempt,
+    },
+    {
+      name: "the projection's row whose grading attempt is unproved, beside an earlier attempt",
+      rows: [
+        grade("pushed", pushed, 11, 5),
+        {
+          ...unknownResult(grade("pushed", pushed, 0, 0), unproved),
+          run_attempt: null,
+          graded_at: String(pushed + 3 * hour),
+        },
+      ],
+      runs: [
+        { runAttempt: 1, functions: null, points: null, reason: noAttempt },
+        {
+          runAttempt: null,
+          functions: null,
+          points: null,
+          reason: expect.stringMatching(/^The fixture's grading attempt could not be verified\./),
+        },
+      ],
+      added: null,
+      reason: unproved,
+    },
+    {
+      name: "a baseline push whose new grading job saved no result",
+      prior: [
+        grade("before", day.from - hour, 8, 3),
+        retried(unknownResult(grade("before", day.from - hour, 0, 0), unsaved)),
+      ],
+      rows: [grade("first", pushed, 11, 5), grade("last", pushed + 2 * hour, 13, 6)],
+      before: null,
+      runs: [
+        { commit: "first", functions: 11, points: 5, reason: null },
+        { commit: "last", functions: 13, points: 6, reason: null },
+      ],
+      added: { functions: 2, points: 1, coversWindow: false },
+      reason: "The prior listing gives no usable graded run for this measure",
+    },
+  ])("reads each push's current grading attempt alone: $name", async (fixture) => {
+    using model = routeModel();
+    const prior = fixture.prior ?? [grade("before", day.from - hour, 8, 3)];
+    await publish(model.db, standIn(listed([...prior, ...fixture.rows])));
+    const { status, graded } = await answer(model, launch, undefined, project);
+    expect(status).toBe(200);
+    expect(graded?.measures).toHaveLength(1);
+    const [measure] = graded?.measures ?? [];
+    expect(measure?.before ?? null).toEqual(
+      fixture.before === null ? null : expect.objectContaining(baseline)
+    );
+    expect(measure?.runs).toEqual(fixture.runs.map((run) => expect.objectContaining(run)));
+    expect(measure?.added ?? null).toEqual(
+      fixture.added === null ? null : expect.objectContaining(fixture.added)
+    );
+    if (fixture.reason === undefined) expect(measure?.reason).toBeNull();
+    else expect(measure?.reason).toContain(fixture.reason);
+    expect([graded?.functionsAdded, graded?.pointsAdded]).toEqual([
+      fixture.added?.functions ?? null,
+      fixture.added?.points ?? null,
     ]);
   });
 
@@ -621,7 +897,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
   });
 
-  test("keeps the known attempt's measures when the window listing has no rows", async () => {
+  test("keeps the known run's measures when the window listing has no rows", async () => {
     using model = routeModel();
     await publish(
       model.db,
@@ -708,53 +984,56 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       to: "2026-12-26T02:00:00Z",
       measure: "earlier-measure",
     },
-  ])("reads saved attempt bindings with $name", async ({ from, to, measure }) => {
-    using model = routeModel();
-    const split = at("2026-12-26T02:00:00Z");
-    await publish(
-      model.db,
-      standIn((params) =>
-        Number(params.until) <= split
-          ? [{ ...grade("earlier-push", split - hour, 5, 3), measure: "earlier-measure" }]
-          : [
-              {
-                ...grade("later-push", split + hour, 9, 4),
-                measure: "later-measure",
-                run_key: "new-attempt",
-              },
-            ]
-      ),
-      "g",
-      observe,
-      2_000,
-      { ...cut, from: split }
-    );
-    const wide = await answer(model, launch, undefined, project);
-    const reply = await answer(model, launch, undefined, project, { from, to });
-    expect(wide.status).toBe(200);
-    expect(wide.graded?.measures).toBeUndefined();
-    const conflict = wide.graded?.reason;
-    expect(conflict?.trim()).toBeTruthy();
-    expect(reply.status).toBe(200);
-    expect(reply.graded).toMatchObject({
-      repositories: [],
-      functionsAdded: null,
-      pointsAdded: null,
-      coversWindow: false,
-    });
-    expect(reply.source).toMatchObject({ publishedAt: null, version: null });
-    if (measure === null) {
-      expect(reply.graded?.measures).toBeUndefined();
-      expect(reply.graded?.reason).toBe(conflict);
-      expect(reply.source?.reason).toBe(conflict);
-    } else {
-      expect(reply.graded?.measures).toMatchObject([
-        { measure, coverage: [], before: null, runs: null, added: null },
-      ]);
-      expect(reply.source?.reason?.trim()).toBeTruthy();
-      expect(reply.source?.reason).not.toBe(conflict);
+  ])(
+    "reads the run of the experiment's saved mapping with $name",
+    async ({ from, to, measure }) => {
+      using model = routeModel();
+      const split = at("2026-12-26T02:00:00Z");
+      await publish(
+        model.db,
+        standIn((params) =>
+          Number(params.until) <= split
+            ? [{ ...grade("earlier-push", split - hour, 5, 3), measure: "earlier-measure" }]
+            : [
+                {
+                  ...grade("later-push", split + hour, 9, 4),
+                  measure: "later-measure",
+                  run_key: "new-run",
+                },
+              ]
+        ),
+        "g",
+        observe,
+        2_000,
+        { ...cut, from: split }
+      );
+      const wide = await answer(model, launch, undefined, project);
+      const reply = await answer(model, launch, undefined, project, { from, to });
+      expect(wide.status).toBe(200);
+      expect(wide.graded?.measures).toBeUndefined();
+      const conflict = wide.graded?.reason;
+      expect(conflict).toContain("the experiment's saved mapping names more than one run");
+      expect(reply.status).toBe(200);
+      expect(reply.graded).toMatchObject({
+        repositories: [],
+        functionsAdded: null,
+        pointsAdded: null,
+        coversWindow: false,
+      });
+      expect(reply.source).toMatchObject({ publishedAt: null, version: null });
+      if (measure === null) {
+        expect(reply.graded?.measures).toBeUndefined();
+        expect(reply.graded?.reason).toBe(conflict);
+        expect(reply.source?.reason).toBe(conflict);
+      } else {
+        expect(reply.graded?.measures).toMatchObject([
+          { measure, coverage: [], before: null, runs: null, added: null },
+        ]);
+        expect(reply.source?.reason?.trim()).toBeTruthy();
+        expect(reply.source?.reason).not.toBe(conflict);
+      }
     }
-  });
+  );
 
   test("withholds an ambiguous prior baseline at a fractional cutoff and keeps the current runs", async () => {
     const split = at("2026-12-26T02:00:00Z");
@@ -765,7 +1044,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       model.db,
       standIn((params) => {
         if (Number(params.until) <= split)
-          return [{ ...grade("old-push", split - hour, 701, 211), run_key: "old-attempt" }];
+          return [{ ...grade("old-push", split - hour, 701, 211), run_key: "old-run" }];
         if (Number(params.until) <= cutoff)
           return [
             coverage({ covered_from: split, covered_until: cutoff, listed_at: cutoff }),
@@ -820,9 +1099,9 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test.each([
-    { name: "two prior attempts", bindTail: true, expectedMeasures: undefined },
+    { name: "two prior runs", bindTail: true, expectedMeasures: undefined },
     {
-      name: "one prior attempt with no eligible push",
+      name: "one prior run with no eligible push",
       bindTail: false,
       expectedMeasures: [{ measure: "boot", coverage: [], before: null, runs: null, added: null }],
     },
@@ -838,7 +1117,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           Number(params.until) <= split
             ? [grade("old-push", split - week + hour, 5, 3)]
             : bindTail
-              ? [{ ...grade("new-push", split + hour, 9, 4), run_key: "new-attempt" }]
+              ? [{ ...grade("new-push", split + hour, 9, 4), run_key: "new-run" }]
               : []
         ),
         "g",
@@ -892,7 +1171,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         project: otherProject,
         experiment_id: otherExperiment,
         measure: "unrelated-measure",
-        run_key: "unrelated-attempt",
+        run_key: "unrelated-run",
       });
       model.db.run("INSERT INTO experiment_scoped_grade_pieces VALUES (?, ?, ?, ?, ?)", [
         otherProject,
@@ -941,16 +1220,16 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(graded?.reason).toBe(graded?.measures?.[0]?.reason);
   });
 
-  test("takes a partial change only from the current attempt when the baseline belongs to another", async () => {
+  test("takes a partial change only from the current run when the baseline belongs to another", async () => {
     using model = routeModel();
     await publish(
       model.db,
       standIn((params) =>
         Number(params.until) <= day.from
           ? [
-              coverage({ run_key: "different-attempt" }),
-              { ...grade("foreign", day.from - hour, 19, 14), run_key: "different-attempt" },
-              coverage({ run_key: "different-attempt", measure: "retired" }),
+              coverage({ run_key: "different-run" }),
+              { ...grade("foreign", day.from - hour, 19, 14), run_key: "different-run" },
+              coverage({ run_key: "different-run", measure: "retired" }),
             ]
           : listed([
               grade("first", day.from + hour, 7, 5),
@@ -964,6 +1243,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       from: "2026-12-26T00:00:00.000000001Z",
     });
     expect([response.status, fractional.status]).toEqual([200, 200]);
+    // toMatchObject below writes its asymmetric matchers into the received objects.
+    const [whole, trimmed] = [response, fractional].map(
+      ({ graded }) => graded?.measures?.[0]?.reason
+    );
+    expect(whole).toContain("the prior listing belongs to another run of the experiment");
+    expect(trimmed).toEqual(expect.any(String));
+    expect(trimmed).not.toBe(whole);
     for (const current of [response, fractional]) {
       expect(current.graded?.measures).toMatchObject([
         {
@@ -979,9 +1265,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       ]);
       expect(current.source?.reason).toBeNull();
     }
-    expect(fractional.graded?.measures?.[0]?.reason).not.toBe(
-      response.graded?.measures?.[0]?.reason
-    );
   });
 
   test.each([
@@ -1340,7 +1623,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.graded?.reason?.split(reason)).toHaveLength(2);
   });
 
-  test("current pieces assigned to different attempts cannot replace the prior scoped grades", async () => {
+  test("current pieces assigned to different runs cannot replace the prior scoped grades", async () => {
     using model = routeModel();
     await publish(model.db, standIn(listed([grade("kept", day.from, 7, 1)])));
     await publish(
@@ -1349,7 +1632,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         coverage({
           covered_from: params.since,
           covered_until: params.until,
-          ...(Number(params.since) >= day.from + week ? { run_key: "another-attempt" } : {}),
+          ...(Number(params.since) >= day.from + week ? { run_key: "another-run" } : {}),
         }),
       ]),
       "g2",

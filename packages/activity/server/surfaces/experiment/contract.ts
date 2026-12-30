@@ -141,7 +141,8 @@ const gradeSchema = z.strictObject({
   gradedAt: timestampSchema.nullable(),
   /**
    * Checked build counts require build evidence and checked points require collector evidence.
-   * A run without a standing successful grade supplies no counts.
+   * A run without a standing successful grade supplies no counts, and neither does a result that
+   * a later grading attempt of its run replaced.
    */
   functions: count.nullable(),
   proofs: count.nullable(),
@@ -163,7 +164,7 @@ const gradeSummarySchema = z.strictObject({
   repositories: z.array(
     z.strictObject({
       repo: z.string().min(1),
-      /** The latest standing grade in the preceding seven days for this attempt and measure. */
+      /** The newest push in the preceding seven days whose current grading attempt is graded. */
       before: gradeSchema.nullable(),
       /** Pushes at the start of the window are included. Pushes at the end are excluded. */
       grades: z.array(gradeSchema),
@@ -212,9 +213,14 @@ const gradeMeasureSchema = z.strictObject({
       reason: z.string().nullable(),
     })
   ),
+  /** The newest push in the preceding seven days whose current grading attempt is graded. */
   before: gradeRunSchema.nullable(),
   /** Null when the measure's listing is incomplete. An empty array is a known empty window. */
   runs: z.array(gradeRunSchema).nullable(),
+  /**
+   * From `before`, or else the window's oldest graded push, to the window's newest push; null when
+   * that push's current grading attempt is not graded.
+   */
   added: gradeChangeSchema.nullable(),
   reason: z.string().min(1).nullable(),
 });
