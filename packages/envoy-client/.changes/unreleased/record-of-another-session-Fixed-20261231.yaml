@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A damaged record of a session that names another session inside is told with what to do about the
+  file, as each other damaged record is.
+time: 2026-12-31T09:30:00Z
+custom:
+  Issue: INFRA-8612

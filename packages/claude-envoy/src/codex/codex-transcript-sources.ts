@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises"
+import { open, realpath } from "node:fs/promises"
 import { TRANSCRIPT_SOURCES_LIMITS } from "@legion/contracts"
 import { z } from "zod"
 import { type KeptSources, readKeptSources } from "../transcript-sources"
@@ -114,7 +114,7 @@ export async function forkSources(
 ): Promise<readonly string[]> {
   const read = threadStart(home, async (rollout) => {
     const start = await startOf(rollout)
-    if (start === undefined) reads.tellDamaged(rollout)
+    if (start === undefined) reads.tellDamaged(await realpath(rollout))
     return start
   })
   const startOfThread: ThreadStart = (thread) =>

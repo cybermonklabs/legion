@@ -24,11 +24,11 @@ const record = (id: string): HostRecord => ({
   kind: "relay-position",
   payload: { consumer: id, sequence: 1 },
 })
-function store(file: string, steps?: HostFileSteps) {
+function store(file: string, steps?: HostFileSteps, of = binding) {
   return createHostFileRecords({
     file,
-    binding,
-    journal: async () => ({ kind: "found", value: journal }),
+    binding: of,
+    journal: async () => ({ kind: "found", value: { ...journal, journalId: of.journalId } }),
     findRow: async () => ({ kind: "absent" }),
     confirmRows: async () => ({ kind: "absent" }),
     steps,
@@ -115,10 +115,62 @@ test("a record file that holds a whole line is damaged and not lost, and no reco
     await writeFile(file, bytes)
     const read = await store(file).read(binding)
     expect(read.kind).toBe("unavailable")
+    expect(read).toHaveProperty("damaged", true)
     expect(read).not.toHaveProperty("lost")
     expect((await store(file).recoverLegacyRecords([initialization])).kind).toBe("unavailable")
     expect(await readFile(file, "utf8")).toBe(bytes)
   }
+})
+
+test("a record of this session that holds the identity of another one makes its file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  expect((await store(file).append(binding, [record("one")])).kind).toBe("committed")
+  const identity = { sessionId: "another-session", source: "agent", eventId: "evt" }
+  const foreign = {
+    ...record("two"),
+    kind: "acceptance-attempt",
+    payload: { identity, acceptedAt: 1 },
+  }
+  await appendFile(file, `${JSON.stringify(foreign)}\n`)
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Host record identity belongs to another recipient",
+    damaged: true,
+  })
+})
+
+test("a record that only a newer release can read does not make its file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  expect((await store(file).append(binding, [record("one")])).kind).toBe("committed")
+  await appendFile(file, `${JSON.stringify({ ...record("two"), format: 2 })}\n`)
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Unsupported required host record semantics",
+  })
+})
+
+test("a whole record file of another session does not count as a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  const other = { sessionId: "another-session", journalId: "another-session" }
+  const saved = await store(file, undefined, other).append(other, [{ ...record("one"), ...other }])
+  expect(saved.kind).toBe("committed")
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Host record belongs to another binding",
+  })
+})
+
+test("a record that cannot be saved does not make the file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  const running = store(file)
+  expect((await running.append(binding, [record("one")])).kind).toBe("committed")
+  const payload = { consumer: "two", sequence: -1 }
+  expect(await running.append(binding, [{ ...record("two"), payload } as HostRecord])).toEqual({
+    kind: "unavailable",
+    reason: "Invalid relay-position host record",
+    broken: true,
+  })
+  expect((await running.append(binding, [record("two")])).kind).toBe("committed")
 })
 
 test("metadata is durable before cards and remains identical across instances", async () => {
