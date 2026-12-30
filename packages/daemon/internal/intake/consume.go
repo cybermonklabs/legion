@@ -1213,9 +1213,10 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 const pinHeader = "Nats-Pin-Id"
 
 type ownReading struct {
-	end    context.CancelFunc
-	closed chan struct{}
-	err    error
+	beginning sync.Mutex
+	end       context.CancelFunc
+	closed    chan struct{}
+	err       error
 }
 
 func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
@@ -1246,7 +1247,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			if metadata, delivered := own.OfJetStream(message); delivered {
 				take(message, metadata)
 			}
-		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.AbortOnMissingResource(), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 			if errors.Is(err, jetstream.ErrNoHeartbeat) {
 				select {
 				case missed <- struct{}{}:
@@ -1271,12 +1272,13 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 		defer close(reading.closed)
 		defer unwatch()
 		for {
+			closed := consuming.Closed()
 			select {
 			case <-running.Done():
 				consuming.Stop()
-				<-consuming.Closed()
+				<-closed
 				return
-			case <-consuming.Closed():
+			case <-closed:
 				if !pinned.Load() {
 					return
 				}
@@ -1285,22 +1287,28 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			case <-silent:
 				consuming.Drain()
 			}
-			if !endedAndConnected(running, consuming, conn, broke, changed) {
-				inHand.Lock()
-				defer inHand.Unlock()
-				return
-			}
 			var err error
-			if pinned.Load() {
-				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); running.Err() != nil {
+			for {
+				if !endedAndConnected(running, closed, conn, broke, changed) {
+					inHand.Lock()
+					defer inHand.Unlock()
 					return
 				}
+				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); len(broke) == 0 {
+					break
+				}
+			}
+			reading.beginning.Lock()
+			if running.Err() != nil {
+				reading.beginning.Unlock()
+				return
 			}
 			if err == nil {
 				consuming, err = begin(consumer)
 			}
+			reading.beginning.Unlock()
 			if err != nil {
-				reading.err = fmt.Errorf("begin a new reading of durable consumer %s: %w", info.Name, err)
+				reading.err = fmt.Errorf("%w: %w", stopped, err)
 				return
 			}
 		}
@@ -1308,11 +1316,11 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 	return reading, nil
 }
 
-func endedAndConnected(ctx context.Context, consuming jetstream.ConsumeContext, conn *nats.Conn, broke, changed <-chan nats.Status) bool {
+func endedAndConnected(ctx context.Context, closed <-chan struct{}, conn *nats.Conn, broke, changed <-chan nats.Status) bool {
 	select {
 	case <-ctx.Done():
 		return false
-	case <-consuming.Closed():
+	case <-closed:
 	}
 	for forget(broke); !conn.IsConnected(); forget(broke) {
 		select {
@@ -1333,7 +1341,11 @@ func forget(reports <-chan nats.Status) {
 	}
 }
 
-func (r *ownReading) Stop() { r.end() }
+func (r *ownReading) Stop() {
+	r.beginning.Lock()
+	defer r.beginning.Unlock()
+	r.end()
+}
 
 func (r *ownReading) wait(ctx context.Context) error {
 	select {
@@ -1357,11 +1369,10 @@ const (
 func lookUpAgain(ctx context.Context, names consumerNaming, physical string, logger *slog.Logger) (jetstream.Consumer, error) {
 	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
 		consumer, err := names.again(ctx, physical)
-		var answer jetstream.JetStreamError
-		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
+		if err == nil || errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, nats.ErrConnectionClosed) {
 			return consumer, err
 		}
-		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
+		logger.Warn("intake: the lookup of a durable consumer failed and is tried again", "consumer", physical, "wait", wait, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
