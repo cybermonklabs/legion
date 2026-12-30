@@ -737,6 +737,35 @@ func TestMayWriteIsWhetherAWriteToTheIssueIsTakenForEachProjectCredential(t *tes
 	}
 }
 
+// Over HTTP the read of an issue outside the credential answers 404, so this asks the function itself.
+func TestAConversationWriteRefusesACredentialThatDoesNotReachTheProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	limited, person := "dana@example.com", apitest.BrokerTestPerson
+	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
+		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", project)
+	}
+	for _, row := range []struct {
+		name, owner, project, issue string
+		want                        bool
+	}{
+		{"a limited member of both projects, on the one the token names", limited, apitest.PrivateTestProject, rig.Private.Issue, true},
+		{"a limited member of both projects, on the public one the token does not name", limited, apitest.PrivateTestProject, rig.Public.Issue, false},
+		{"a token naming the public project, on its issue", person, apitest.BrokerTestProject, rig.Public.Issue, true},
+		{"a token naming the public project, on the private project", person, apitest.BrokerTestProject, rig.Private.Issue, false},
+	} {
+		request := rig.Caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+row.issue+"/tree?view=conversation", apitest.ScopedToken, nil)
+		request.SetPathValue("key", row.issue)
+		request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{
+			Kind: "session", ID: apitest.BrokerTestSession, Owner: &row.owner, Project: &row.project, Credential: &model.Credential{},
+		}}))
+		admitted, err := api.ServerConversationWriteAdmittedForTest(rig.Served, request, rig.Database.Pool)
+		if err != nil || admitted != row.want {
+			t.Errorf("%s: admitted %v (%v), want %v", row.name, admitted, err, row.want)
+		}
+	}
+}
+
 func TestConversationPagesKeepUnderTheByteLimit(t *testing.T) {
 	t.Parallel()
 	c := newCVSeed(t, "CVBYT", "Long posts")
