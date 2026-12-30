@@ -155,8 +155,10 @@ The token a job entry mints names the listed identity as its service and no pers
 `named` and its one project, or `public` and its private projects.
 A request under a job entry may name no project or only projects of the list, and is refused when it names any other, a public project's key under a `public` entry included, since the broker cannot tell a public project's key from a key no project holds.
 The broker asks Dispatch nothing for a job's token: the operator's entry chose the list, and it names no person whose sight of a project there is to check.
+An entry of `BROKER_EXCHANGE_JOB_ACCOUNTS` may fix several sessions, its session field listing them joined by `>`:
+each trade then names one session of the list, and the broker refuses a trade that names any other session or none.
 A job entry that fixes no session takes the session the trade names, and the broker refuses a trade that names none;
-a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session refuses a registration `409 SESSION_FIXED`.
+a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session, or a list of them, refuses a registration `409 SESSION_FIXED`.
 The launcher credential a machine's job trade mints still records the account's `BROKER_VM_SERVICES` service.
 Every machine of a `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` account trades for a job's token and writes to Dispatch as the job, for no person, so list an account there only when every machine that runs as it is the job's.
 The broker refuses to start on an identity that a job setting and the setting of its kind that names a person both list, and on an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` both list, because one identity has one answer.
@@ -251,9 +253,9 @@ Dispatch serves a result entry's token on caller-introspection routes and on the
 Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
 Dispatch serves a deploy entry's token on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami`, `GET /api/v2/me` and caller-introspection routes.
-Caller-introspection routes declare `CallerIntrospection`, currently `POST /api/v2/me/capability-checks` and `GET /api/v2/openapi`.
-The capability check tells the caller what its credential may do; OpenAPI describes the public API contract.
-Neither grants another write.
+Caller-introspection routes declare `CallerIntrospection`, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+The capability check tells the caller what its credential may do; OpenAPI describes the public API contract; the invocation read answers the steps that the caller's own named invocation stored.
+None of them grants another write.
 On either deploy endpoint, the verified workflow service and session must own the requested repository and program in `DISPATCH_DEPLOY_RECORDER_ROWS`.
 Set it to whitespace-separated `SERVICE=SESSION=REPO=PROGRAM` entries, with exactly one owner per repository and program.
 An unset list grants no deploy-only writes.
