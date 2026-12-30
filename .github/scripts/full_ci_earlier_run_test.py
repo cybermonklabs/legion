@@ -1,8 +1,11 @@
+import http.server
 import importlib.util
 import io
 from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -162,20 +165,35 @@ class ClientTest(unittest.TestCase):
                 call("GET", "/c")
         self.assertEqual([30, 10], timeouts)
 
-    def test_a_response_that_ends_after_the_deadline_is_not_used(self):
-        for step, size in [(50, 4), (70, 64)]:
-            with self.subTest(step=step, size=size):
-                now = [1000.0]
+    def test_an_answer_that_keeps_arriving_stops_at_the_deadline(self):
+        body = b'{"ok": true}'.ljust(100)
 
-                class Slow(io.BytesIO):
-                    def read(self, limit=-1):
-                        now[0] += step
-                        return super().read(size)
+        class Dribble(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                for index in range(len(body)):
+                    try:
+                        self.wfile.write(body[index:index + 1])
+                        self.wfile.flush()
+                    except OSError:
+                        return
+                    time.sleep(0.05)
 
-                call = earlier.client({"GH_TOKEN": "token"}, budget=120, clock=lambda: now[0])
-                with mock.patch.object(earlier.urllib.request, "urlopen", lambda request, timeout: Slow(b'{"ok": true}')):
-                    with self.assertRaises(TimeoutError):
-                        call("GET", "/a")
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dribble)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        call = earlier.client({"GH_TOKEN": "token", "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}"},
+                              budget=0.5)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            call("GET", "/jobs")
+        self.assertLess(time.monotonic() - started, 1.5)
 
 
 class MainTest(unittest.TestCase):

@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import sys
 import time
 import urllib.parse
@@ -26,19 +27,22 @@ def client(env, budget=BUDGET, clock=time.monotonic):
     }
     deadline = clock() + budget
 
-    def in_time():
-        if clock() >= deadline:
-            raise TimeoutError(f"GitHub did not answer within {budget} s")
+    def expire(signum=None, frame=None):
+        raise TimeoutError(f"GitHub did not answer within {budget} s")
 
     def call(method, path):
-        in_time()
+        left = deadline - clock()
+        if left <= 0:
+            expire()
         request = urllib.request.Request(api + path, method=method, headers=headers)
-        body = b""
-        with urllib.request.urlopen(request, timeout=min(30, deadline - clock())) as response:
-            while chunk := response.read(65536):
-                body += chunk
-                in_time()
-        in_time()
+        previous = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, left)
+        try:
+            with urllib.request.urlopen(request, timeout=min(30, left)) as response:
+                body = response.read()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
         return json.loads(body) if body else None
 
     return call
