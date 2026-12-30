@@ -175,6 +175,38 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test("each party is the shared option in the page's palette, and Down and Up in the filter move neither the focus nor the choice", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const chosen = () =>
+        inPanel()
+          .getAllByRole("option", { selected: true })
+          .map((one) => one.getAttribute("data-thread-party"));
+      for (const one of inPanel().getAllByRole("option")) {
+        const name = one.getAttribute("data-thread-party") ?? "";
+        expect(one.hasAttribute("data-design-focus"), `${name} is not the shared option`).toBe(
+          true
+        );
+        expect(one.getAttribute("data-palette"), `${name} leaves the page's palette`).toBe("page");
+      }
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      expect(chosen()).toEqual([PLANNER_SESSION]);
+      expect(option(PLANNER_SESSION)?.textContent, "the chosen party draws no tick").toContain("✓");
+      expect(option(PLANNER_ROLE)?.textContent).not.toContain("✓");
+      await user.click(filter);
+      for (const key of ["{ArrowDown}", "{ArrowDown}", "{ArrowUp}"]) {
+        await user.keyboard(key);
+        expect(filter, `${key} moved the focus out of the filter`).toHaveFocus();
+        expect(chosen(), `${key} moved the choice`).toEqual([PLANNER_SESSION]);
+      }
+    } finally {
+      at.done();
+    }
+  });
+
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);

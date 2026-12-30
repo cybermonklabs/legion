@@ -35,8 +35,10 @@ const (
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
+func clusteredHubConfigMap(release string) string { return release + "-config" }
+
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
+	return "/namespaces/" + namespace + "/ConfigMap/" + clusteredHubConfigMap(release)
 }
 
 func clusteredHubTailnetSelector(release string) map[string]string {
@@ -234,7 +236,7 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 }
 
 func clusteredHubChartTransform(release string) pulumi.ResourceTransform {
-	configMapName := release + "-config"
+	configMapName := clusteredHubConfigMap(release)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 		if args.Type != "kubernetes:core/v1:ConfigMap" {
 			return protectClusteredHubStatefulSet(ctx, args)

@@ -931,11 +931,10 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 	began := time.Now()
 	errWait := wait(lockSQL)(testwait.Context(t), waiter)
 	elapsed := time.Since(began)
-	var pgErr *pgconn.PgError
-	if !errors.As(errWait, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
-		t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at the transaction's own bound of %s", errWait, elapsed, ownBound)
+	if state := ReadSQLState(errWait); !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		t.Fatalf("the wait answered %v after %s, want SQLSTATE %s (statement timeout) at the transaction's own bound of %s", errWait, elapsed, pgerrcode.QueryCanceled, ownBound)
 	}
 	if elapsed < ownBound {
-		t.Fatalf("the wait ended with 57014 after %s, before the transaction's own bound of %s", elapsed, ownBound)
+		t.Fatalf("the wait ended with %s after %s, before the transaction's own bound of %s", pgerrcode.QueryCanceled, elapsed, ownBound)
 	}
 }

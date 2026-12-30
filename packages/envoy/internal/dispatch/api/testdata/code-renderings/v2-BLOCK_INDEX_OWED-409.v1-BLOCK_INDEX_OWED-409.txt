@@ -1,0 +1,3 @@
+v1 v2 BLOCK_INDEX_OWED 409, v1 BLOCK_INDEX_OWED 409	409	application/json	{}	{"code":"BLOCK_INDEX_OWED","error":"m"}
+v2 problem v2 BLOCK_INDEX_OWED 409, v1 BLOCK_INDEX_OWED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#block_index_owed","title":"Conflict","status":409,"detail":"m","code":"BLOCK_INDEX_OWED","error":"m"}
+v2 v2 BLOCK_INDEX_OWED 409, v1 BLOCK_INDEX_OWED 409	409	application/json	{}	{"code":"BLOCK_INDEX_OWED","error":"m"}
