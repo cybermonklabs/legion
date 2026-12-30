@@ -5,7 +5,7 @@ STUB_EMBED_DEPLOYMENT=embed-v-4-0
 COPY_VECTORS_SECONDS=1900
 STUB_EMBED_CERT_TRIES=40
 MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
-MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
+MERGE_BOT_MODES_COPY=(cybermonklabs/legion=print)
 MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
 MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
 STUB_CHAT_PORT=8444
@@ -347,7 +347,7 @@ github_fake_start() {
     [ -z "$cancels" ] || apply_dispatch
     return 0
   fi
-  for e in "${MERGE_BOT_MODES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || modes+="${modes:+,}$e"; done
+  for e in "${MERGE_BOT_MODES_COPY[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || modes+="${modes:+,}$e"; done
   for e in "${MERGE_BOT_GROUP_SIZES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || sizes+="${sizes:+,}$e"; done
   # shellcheck disable=SC2016 # $w, $m and $s are jq's variables
   state_set '.github_fake.merge_window = {repos: $w, bot_modes: $m, bot_group_sizes: $s}' --arg w "$window" --arg m "$modes" --arg s "$sizes"
