@@ -5,8 +5,8 @@
 # ! lines except: whole, each folder that a subject's rule covers and those above every subject;
 # alone, each other folder that imports a subject. A new folder of a subject comes in under that
 # subject's rule, with its ! line in shared. A new folder of no subject gets no ! line: its import
-# moves instead. The rules of platform, github and search cover only such new folders so far; an
-# older folder of theirs stands under the shared rule or has a line of its own there.
+# moves instead. The rules of platform and search cover only such new folders so far; an older
+# folder of theirs stands under the shared rule or has a line of its own there.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
@@ -80,6 +80,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "platform stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "platform stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "platform stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "platform stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "platform stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "platform stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "platform stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "platform stands below asks"}
@@ -197,6 +199,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "access stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "access stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "access stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "access stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "access stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "access stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "access stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "access stands below asks"}
@@ -280,8 +284,15 @@ linters:
         github:
           list-mode: lax
           files:
+            - "**/internal/dispatch/githubapi/**"
+            - "**/internal/dispatch/githubapp/**"
+            - "**/internal/dispatch/githuboauth/**"
+            - "**/internal/dispatch/githubreads/**"
             - "**/internal/dispatch/joblogrefusals/**"
             - "!$test"
+          # architecture/notes is platform's, though it stands in the folder of a subject above.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/architecture/notes$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "github stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "github stands below search"}
@@ -301,6 +312,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "github stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "github stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "github stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "github stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "github stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "github stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "github stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "github stands below asks"}
@@ -353,7 +366,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "github stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "github stands below app"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "github may not reach a subject through accesslog"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "github may not reach a subject through answerswindow"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "github may not reach a subject through api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "github may not reach a subject through api/apitest"}
@@ -399,6 +411,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "search stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "search stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "search stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "search stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "search stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "search stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "search stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "search stands below asks"}
@@ -484,6 +498,7 @@ linters:
           files:
             - "**/internal/dispatch/boardrank/**"
             - "**/internal/dispatch/deliveryrank/**"
+            - "**/internal/dispatch/issues/**"
             - "**/internal/dispatch/prioritystore/**"
             - "!$test"
           deny:
@@ -960,10 +975,15 @@ linters:
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
             - "!**/internal/dispatch/store/peoplestore/**"
+            - "!**/internal/dispatch/githubapi/**"
+            - "!**/internal/dispatch/githubapp/**"
+            - "!**/internal/dispatch/githuboauth/**"
+            - "!**/internal/dispatch/githubreads/**"
             - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"
+            - "!**/internal/dispatch/issues/**"
             - "!**/internal/dispatch/prioritystore/**"
             - "!**/internal/dispatch/asks/**"
             - "!**/internal/dispatch/outbox/**"
@@ -1001,10 +1021,6 @@ linters:
             - "!**/internal/dispatch/embed/*.go"
             - "!**/internal/dispatch/embedqueue/*.go"
             - "!**/internal/dispatch/events/*.go"
-            - "!**/internal/dispatch/githubapi/*.go"
-            - "!**/internal/dispatch/githubapp/*.go"
-            - "!**/internal/dispatch/githubapp/ratelimit/*.go"
-            - "!**/internal/dispatch/githubapp/ratelimit/ratelimittest/*.go"
             - "!**/internal/dispatch/graphcensus/*.go"
             - "!**/internal/dispatch/graphstore/*.go"
             - "!**/internal/dispatch/graphstore/graphseedtest/*.go"
@@ -1106,6 +1122,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "a package of no subject stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "a package of no subject stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "a package of no subject stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues$", desc: "a package of no subject stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issues/", desc: "a package of no subject stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "a package of no subject stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "a package of no subject stands below issues"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "a package of no subject stands below asks"}
@@ -1212,8 +1230,10 @@ linters:
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
             - "**/internal/dispatch/githubauthority/**"
+            - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
@@ -1271,6 +1291,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
+            - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
             - "github.com/sjawhar/envoy/internal/dispatch/modelpace$"
@@ -1303,8 +1324,10 @@ linters:
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
             - "**/internal/dispatch/githubauthority/**"
+            - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
@@ -1346,6 +1369,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
+            - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
             - "github.com/sjawhar/envoy/internal/dispatch/modelpace$"

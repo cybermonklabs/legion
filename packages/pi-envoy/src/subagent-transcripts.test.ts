@@ -6,6 +6,7 @@ import {
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
@@ -123,7 +124,11 @@ function reader(
   storage: HostSessionStorage | undefined,
   sessionFile: () => string | undefined = () => PARENT
 ) {
-  const transcripts = new SubagentTranscripts({ sessionFile, storage: () => storage });
+  const transcripts = new SubagentTranscripts({
+    sessionFile,
+    sources: async () => () => UNKNOWN_TRANSCRIPT_SOURCES,
+    storage: () => storage,
+  });
   const children = new AgentStreamChildren();
   return {
     children,
@@ -309,6 +314,7 @@ describe("a subagent's record in the session store", () => {
       frames: [],
       kind: "history",
       session_id: SESSION,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
       v: 1,
     };
     const stored = reader(new StoredSessions());

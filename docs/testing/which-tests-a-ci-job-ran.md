@@ -1,7 +1,12 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+A build or test failure stops that job's remaining tests.
+On a split pull request, the other groups continue.
+Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
+For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
@@ -44,8 +49,16 @@ If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json
 The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
-The `ci` job publishes it for pull requests and merge-bot staging pushes.
+On a staging push or an unsplit pull request, `ci` publishes the record.
+On a split pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+Its `part.json` lists the assigned tests, even when the list is empty.
+For a nonempty list, use `bep.json` to check what actually ran.
+The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
+To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
+If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
+The failed inventory check keeps the run red, so the next run still compares against the last successful run.
+If the repair must start immediately, a person can cancel the run whose inventory check failed.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
