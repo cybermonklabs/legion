@@ -515,7 +515,8 @@ change the text, so the edit never sends your answer in one press. If someone an
 the ask before you, the card says so and offers no retry.
 
 Where Dispatch refuses an answer, a question back or a reply for any other reason, the card gives
-Dispatch's reason with **Retry**, and keeps your pick and your text.
+Dispatch's reason and keeps your pick and your text, with **Retry** where sending the same words
+again can work.
 
 In the Inbox's right column, an ask written in a document opens with that document under its
 question. If Dispatch cannot read the document, the card says it could not open it, with **Retry**,
