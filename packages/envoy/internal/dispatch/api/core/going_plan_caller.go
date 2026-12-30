@@ -512,6 +512,24 @@ func (s *Server) ServeGoingWrite(ctx context.Context, caller ResolvedCaller, cal
 }
 
 func (s *Server) ServeGoingReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) (agentwire.CallAnswer, error) {
+	type ended struct {
+		answer agentwire.CallAnswer
+		err    error
+	}
+	done := make(chan ended, 1)
+	go func() {
+		answer, err := s.serveGoingReversal(context.WithoutCancel(ctx), caller, call, mutation)
+		done <- ended{answer, err}
+	}()
+	select {
+	case got := <-done:
+		return got.answer, got.err
+	case <-ctx.Done():
+		return agentwire.CallAnswer{}, ctx.Err()
+	}
+}
+
+func (s *Server) serveGoingReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) (agentwire.CallAnswer, error) {
 	for {
 		answer, busy := s.ServeGoingWrite(ctx, caller, call, mutation)
 		if busy == 0 {
