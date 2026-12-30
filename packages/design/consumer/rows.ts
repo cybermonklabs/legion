@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { EXPECTED_COLOURS } from "./expected-colours";
 
 export const SCHEMES = ["light", "dark"] as const;
@@ -97,6 +97,7 @@ export async function expectOwnTouchTargets(page: Page, count: number): Promise<
   expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
   const targets = await page.evaluate(() =>
     [...document.querySelectorAll("main button")].map((button) => {
+      button.scrollIntoView({ block: "center" });
       const face = button.getBoundingClientRect();
       const before = getComputedStyle(button, "::before");
       let [across, down] = [face.width, face.height];
@@ -106,12 +107,24 @@ export async function expectOwnTouchTargets(page: Page, count: number): Promise<
       }
       const x = face.left + face.width / 2;
       const y = face.top + face.height / 2;
+      const missed = [-1, 0, 1].flatMap((row) =>
+        [-1, 0, 1].flatMap((column) => {
+          const hit = document.elementFromPoint(
+            x + column * (across / 2 - 1),
+            y + row * (down / 2 - 1)
+          );
+          if (hit !== null && button.contains(hit)) return [];
+          const side = [["above", "", "below"][row + 1], ["left", "", "right"][column + 1]];
+          return [side.filter((word) => word !== "").join(" ") || "centre"];
+        })
+      );
       return {
         name: `${button.closest("section")?.ariaLabel} ${button.ariaLabel ?? button.textContent}`,
-        left: x - across / 2,
-        right: x + across / 2,
-        top: y - down / 2,
-        bottom: y + down / 2,
+        missed,
+        left: x - across / 2 + window.scrollX,
+        right: x + across / 2 + window.scrollX,
+        top: y - down / 2 + window.scrollY,
+        bottom: y + down / 2 + window.scrollY,
       };
     })
   );
@@ -120,6 +133,11 @@ export async function expectOwnTouchTargets(page: Page, count: number): Promise<
     targets
       .filter(({ left, right, top, bottom }) => right - left < 44 || bottom - top < 44)
       .map(({ name }) => name)
+  ).toEqual([]);
+  expect(
+    targets
+      .filter(({ missed }) => missed.length > 0)
+      .map(({ missed, name }) => `${name}: a press does not land ${missed.join(", ")}`)
   ).toEqual([]);
   const shared = targets.flatMap((one, index) =>
     targets
@@ -132,6 +150,43 @@ export async function expectOwnTouchTargets(page: Page, count: number): Promise<
       .map((other) => `${one.name} and ${other.name}`)
   );
   expect(shared).toEqual([]);
+}
+
+export async function expectHeldEnterPressesOnce(page: Page, control: Locator): Promise<void> {
+  await control.focus();
+  const presses = await control.evaluateHandle((node) => {
+    const seen = { count: 0 };
+    node.addEventListener("click", () => {
+      seen.count += 1;
+    });
+    return seen;
+  });
+  const count = () => presses.evaluate((seen) => seen.count);
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  expect(await count()).toBe(1);
+  await page.keyboard.press("Enter");
+  expect(await count()).toBe(2);
+}
+
+export async function forceColours(page: Page): Promise<void> {
+  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
+  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
+  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
+}
+
+const drawnEdge = (control: Locator) =>
+  control.evaluate((node) => {
+    const { backgroundColor, borderTopColor, borderTopStyle, borderTopWidth } =
+      getComputedStyle(node);
+    const seen = borderTopStyle !== "none" && borderTopColor !== backgroundColor;
+    return seen ? Number.parseFloat(borderTopWidth) : 0;
+  });
+
+export async function expectChosenByItsEdge(chosen: Locator, resting: Locator): Promise<void> {
+  await expect(chosen).toHaveAttribute("aria-pressed", "true");
+  await expect(resting).toHaveAttribute("aria-pressed", "false");
+  expect(await drawnEdge(chosen)).toBeGreaterThanOrEqual((await drawnEdge(resting)) + 2);
 }
 
 export async function measureTargets(page: Page): Promise<void> {

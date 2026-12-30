@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 import { CONTROL_TARGET } from "./control-size";
+import { heldEnter } from "./held-enter";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -27,6 +28,7 @@ export function ToggleIconButton({
   label,
   icon,
   onClick,
+  onKeyDown,
   pressed,
   quiet = false,
   ...props
@@ -40,6 +42,10 @@ export function ToggleIconButton({
       className={`${CONTROL_TARGET} flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${quiet ? "" : "md:min-h-8 md:min-w-8"} ${pressed ? "bg-primary text-on-primary not-aria-disabled:hover:bg-primary-hover" : resting}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (heldEnter(event)) event.preventDefault();
+      }}
       type="button"
     >
       <Icon filled={pressed} name={icon} />

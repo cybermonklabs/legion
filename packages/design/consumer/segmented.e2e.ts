@@ -1,7 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  expectChosenByItsEdge,
   expectedRoles,
+  expectHeldEnterPressesOnce,
   expectOwnTouchTargets,
+  forceColours,
   openPage,
   SCHEMES,
   seriousAxeFindings,
@@ -70,6 +73,23 @@ for (const scheme of SCHEMES) {
     expect(colours.slice(-5)).toContain(outline);
   });
 }
+
+test("Enter held on a part presses it once", async ({ page }) => {
+  await open(page, 1440);
+  const group = page.getByRole("group", { name: "Layout, compact" });
+  await expectHeldEnterPressesOnce(page, group.getByRole("button", { name: "Board" }));
+});
+
+test("the chosen part stands out from the others under forced colours", async ({ page }) => {
+  await open(page, 1440);
+  await forceColours(page);
+  const group = page.getByRole("group", { exact: true, name: "Section, compact" });
+  const all = group.getByRole("button", { name: "All" });
+  const blocked = group.getByRole("button", { name: /^Blocked on you/ });
+  await expectChosenByItsEdge(all, blocked);
+  await blocked.click();
+  await expectChosenByItsEdge(blocked, all);
+});
 
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });

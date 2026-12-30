@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize } from "./control-size";
+import { BAR_FACE, type BarSize, CHOSEN_EDGE } from "./control-size";
+import { heldEnter } from "./held-enter";
 
 export interface Segment<Value extends string = string> {
   readonly count?: number;
@@ -12,7 +13,7 @@ export interface Segment<Value extends string = string> {
 const TARGET =
   "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-11 any-pointer-coarse:before:-translate-y-1/2";
 
-const CHOSEN = "font-semibold shadow-sm bg-surface text-text";
+const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
 
 export type SegmentedControlProps<Value extends string = string> = Omit<
@@ -31,6 +32,7 @@ export function SegmentedControl<Value extends string>({
   label,
   narrow = false,
   onChange,
+  onKeyDown,
   parts,
   size = "comfortable",
   value,
@@ -41,6 +43,10 @@ export function SegmentedControl<Value extends string>({
       {...props}
       aria-label={label}
       className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (heldEnter(event)) event.preventDefault();
+      }}
     >
       {parts.map((part) => {
         const chosen = part.value === value;

@@ -1,7 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  expectChosenByItsEdge,
   expectedRoles,
+  expectHeldEnterPressesOnce,
   expectOwnTouchTargets,
+  forceColours,
   openPage,
   SCHEMES,
   seriousAxeFindings,
@@ -69,6 +72,26 @@ test("a chip in a disabled group does not look as if it can be pressed", async (
   };
   expect(await underThePointer("No choice")).toEqual({ cursor: "pointer", lights: true });
   expect(await underThePointer("Off")).toEqual({ cursor: "default", lights: false });
+});
+
+test("Enter held on a chip presses it once", async ({ page }) => {
+  await open(page, 1440);
+  await expectHeldEnterPressesOnce(page, page.getByRole("button", { name: "No choice" }).first());
+  await expect(page.getByRole("status")).toHaveText("Presses: 2");
+});
+
+test("a chosen chip stands out from the others under forced colours", async ({ page }) => {
+  await open(page, 1440);
+  await forceColours(page);
+  const compact = page.getByRole("region", { name: "compact" });
+  const held = compact.getByRole("button", { exact: true, name: "Held" });
+  for (const tone of ["neutral", "muted", "danger"]) {
+    const chip = compact.getByRole("button", { name: `Choose ${tone}` });
+    await chip.click();
+    await expectChosenByItsEdge(chip, held);
+    await page.mouse.move(0, 0);
+    await expectChosenByItsEdge(chip, held);
+  }
 });
 
 test.describe("with a touch screen", () => {

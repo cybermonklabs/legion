@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CONTROL_TARGET } from "./control-size";
+import { BAR_FACE, type BarSize, CHOSEN_EDGE, CONTROL_TARGET } from "./control-size";
+import { heldEnter } from "./held-enter";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 
@@ -27,6 +28,7 @@ export function Chip({
   "aria-disabled": held,
   label,
   onClick,
+  onKeyDown,
   removable = false,
   selected,
   size = "comfortable",
@@ -39,9 +41,13 @@ export function Chip({
       {...props}
       aria-disabled={held}
       aria-pressed={selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${BAR_FACE[size]} ${selected ? SELECTED[tone] : RESTING}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${BAR_FACE[size]} ${selected ? `${CHOSEN_EDGE} ${SELECTED[tone]}` : RESTING}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        if (heldEnter(event)) event.preventDefault();
+      }}
       type="button"
     >
       <span className="truncate" title={title}>
