@@ -60,10 +60,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	versioned := NewPgVersioned(database)
 	fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
 	if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		filler := transaction.GetMap("decode-cap-filler")
-		for entry := range fill {
-			filler.Set(transaction, strconv.Itoa(entry), true)
-		}
+		FillItemsForTest(transaction, "stored", fill)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
