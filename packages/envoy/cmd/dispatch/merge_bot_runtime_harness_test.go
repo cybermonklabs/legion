@@ -406,9 +406,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	// An account of the harness's own, not accountsessiontest.WriterAccount: the rig lists this
-	// account alone, so a process that traded any account but DISPATCH_BROKER_SERVICE_ACCOUNT's is
-	// refused its session.
 	h.broker = accountsessiontest.NewProcessRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
