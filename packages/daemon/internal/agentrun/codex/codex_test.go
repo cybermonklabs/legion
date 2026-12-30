@@ -167,6 +167,10 @@ func TestEndingOfATurn(t *testing.T) {
 			failure: refused(1001, "The Codex app-server was killed by SIGKILL.", `{"exitCode":null,"signal":"SIGKILL","restartable":true}`),
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "1001", Message: "The Codex app-server was killed by SIGKILL.", Retryable: &yes}},
 		},
+		"a Codex that died before the conversation had a message": {
+			failure: refused(1001, "Session 01a2 had no messages yet and was lost when the Codex app-server restarted. Start a new session.", `{"exitCode":null,"signal":null,"restartable":false}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

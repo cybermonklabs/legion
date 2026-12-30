@@ -132,11 +132,8 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 // the adapter does not start Codex again, and says so.
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
-	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
-		var data turnFailure
-		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
-			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
-		}
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
 	return err
 }
@@ -174,19 +171,35 @@ func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agen
 // Nested says whether the update is one of a subagent's own session.
 func (c *Codex) Nested(update acpclient.Update) bool { return c.jobs.nested(update) }
 
-const codexUnavailable = 1001
-
 type turnFailure struct {
 	Message     string          `json:"message"`
 	Kind        json.RawMessage `json:"codexErrorInfo"`
-	Restartable bool            `json:"restartable"`
+	Restartable *bool           `json:"restartable"`
+}
+
+func isGone(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return false
+	}
+	restartable := readFailure(refused).Restartable
+	return restartable != nil && !*restartable
+}
+
+func readFailure(refused *acp.RequestError) turnFailure {
+	var data turnFailure
+	_ = json.Unmarshal(refused.Data, &data)
+	return data
 }
 
 // Ending reads how a turn ended. When Codex itself died, the adapter starts it again with the next prompt,
-// so a new try can help.
+// so a new try can help. After several crashes, or when Codex died before the conversation had a message,
+// only a new run helps, and the turn is interrupted.
 func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	ending := journal.Ending{Model: model(response)}
 	switch {
+	case isGone(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
 	case response.StopReason == acp.StopReasonCancelled:
@@ -214,12 +227,8 @@ func turnError(failure error) journal.TurnError {
 	if !answered {
 		return journal.TurnError{Message: failure.Error()}
 	}
-	var data turnFailure
-	_ = json.Unmarshal(refused.Data, &data)
-	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message)}
-	if data.Restartable {
-		read.Retryable = new(true)
-	}
+	data := readFailure(refused)
+	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
 	kind, status := errorKind(data.Kind)
 	read.Code = cmp.Or(kind, read.Code)
 	switch {
