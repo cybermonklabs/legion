@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +30,7 @@ import (
 // places), two queued behind them and one waiting, GET /metrics must show those counts, the four
 // call slots the held calls take, and the process's goroutines, live heap, total memory, Go memory
 // limit, start time and cache sizes. The server runs with no GOMEMLIMIT, so its Go memory limit is
-// the one it sets itself: 90% of its container's (memorybudget.SetFromContainer).
+// the one it sets itself: its share of its container's beside its agent (memorybudget.SplitOf).
 func TestMetricsShowTheServersRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -114,21 +115,21 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 	if got := stored(); got != want || decisions.heldNow() != 4 {
 		t.Fatalf("the runs moved while the scrape was read: states %+v, held calls %d", got, decisions.heldNow())
 	}
-	t.Logf("GET /metrics while the runs work:\n%s", scrape.lines("envoy_dispatch_going_", "envoy_dispatch_process_", "envoy_dispatch_cache_bytes"))
+	t.Logf("GET /metrics while the runs work:\n%s", scrape.lines("envoy_dispatch_going_", "envoy_dispatch_api_", "envoy_dispatch_cache_bytes"))
 
 	for series, value := range map[string]float64{
 		`envoy_dispatch_going_runs{state="working"}`: 4,
 		`envoy_dispatch_going_runs{state="queued"}`:  2,
 		`envoy_dispatch_going_runs{state="waiting"}`: 1,
 		"envoy_dispatch_going_call_slots_in_use":     4,
-		"envoy_dispatch_process_memory_limit_bytes":  goLimit,
+		"envoy_dispatch_api_memory_limit_bytes":      goLimit,
 	} {
 		scrape.require(t, series, func(got float64) bool { return got == value }, fmt.Sprintf("%v", value))
 	}
-	scrape.require(t, "envoy_dispatch_process_goroutines", func(got float64) bool { return got > 0 }, "more than 0")
-	heap := scrape.require(t, "envoy_dispatch_process_heap_live_bytes", func(got float64) bool { return got > 0 }, "more than 0")
-	scrape.require(t, "envoy_dispatch_process_memory_total_bytes", func(got float64) bool { return got >= heap && got > 0 }, "at least the live heap")
-	scrape.require(t, "envoy_dispatch_process_start_time_seconds", func(got float64) bool {
+	scrape.require(t, "envoy_dispatch_api_goroutines", func(got float64) bool { return got > 0 }, "more than 0")
+	heap := scrape.require(t, "envoy_dispatch_api_heap_live_bytes", func(got float64) bool { return got > 0 }, "more than 0")
+	scrape.require(t, "envoy_dispatch_api_memory_total_bytes", func(got float64) bool { return got >= heap && got > 0 }, "at least the live heap")
+	scrape.require(t, "envoy_dispatch_api_start_time_seconds", func(got float64) bool {
 		return got >= float64(before.Unix()) && got <= float64(healthy.Unix())
 	}, fmt.Sprintf("between %d, before the process started, and %d, when it answered", before.Unix(), healthy.Unix()))
 	for _, cache := range []string{"read", "display_tree", "github_conditional"} {
@@ -266,8 +267,8 @@ func commandBarRunState(t *testing.T, process *dispatchProcess, id string) strin
 	return run.State
 }
 
-// containerGoLimit answers the Go memory limit a server with no GOMEMLIMIT must report here: 90%
-// of this container's own memory limit, read the way the server reads it. Where the container has
+// containerGoLimit answers the Go memory limit a server with no GOMEMLIMIT must report here: its
+// share of this container's own memory limit beside its agent, read the way the server reads it. Where the container has
 // no limit, that is Go's own "no limit", and the check is weaker; the test says so.
 func containerGoLimit(t *testing.T) float64 {
 	t.Helper()
@@ -280,7 +281,7 @@ func containerGoLimit(t *testing.T) float64 {
 		t.Logf("this container holds no memory limit (/sys/fs/cgroup/memory.max: %q, %v), so the Go limit checked is Go's own none", contents, err)
 		return math.MaxInt64
 	}
-	limit := container/10*9 + container%10*9/10
+	limit := memorybudget.SplitOf(container).Server
 	t.Logf("this container's memory limit is %d bytes, so the server's Go memory limit must be %d", container, limit)
 	return float64(limit)
 }

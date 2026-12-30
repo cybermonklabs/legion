@@ -282,8 +282,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
-	registerProcessMetrics(met, processFigures{started: processStarted, background: background,
-		documents: documentService, conditional: state.gitHubConditional})
+	registerRunMetrics(met, runFigures{background: background, documents: documentService, conditional: state.gitHubConditional})
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
 	runner.startJob(jobSearchCoverageReport, func() {

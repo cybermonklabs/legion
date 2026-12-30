@@ -341,16 +341,6 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
-// envoy_dispatch_process_goroutines, envoy_dispatch_process_heap_live_bytes,
-// envoy_dispatch_process_memory_total_bytes and envoy_dispatch_process_memory_limit_bytes, with no
-// label, are this process's goroutines, its live heap as of its last collection, all the memory
-// its Go runtime has mapped, and its Go memory limit, read from runtime/metrics at each scrape
-// (process_metrics.go). The limit is GOMEMLIMIT where the environment sets one; where it sets
-// none, the process sets 90% of its container's memory limit at start
-// (memorybudget.SetFromContainer, logged as "dispatch: Go memory limit"), and 9223372036854775807
-// where the container has no limit either.
-// envoy_dispatch_process_start_time_seconds is when the process started, in Unix seconds.
-//
 // envoy_dispatch_cache_bytes{cache} is the bytes held by each cache whose bound is a share of the
 // memory limit (memorybudget.Share): read, the document read cache; display_tree, the display
 // trees of document text; list_answer, the comment list and activity feed answers kept under their
