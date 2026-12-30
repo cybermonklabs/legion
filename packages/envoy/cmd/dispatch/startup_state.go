@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
@@ -79,6 +81,7 @@ type startupState struct {
 	outboxLaneWindow int
 	presence         *streamPresence
 	agentStream      agentstream.Source
+	agentRelay       *natsgo.Conn
 	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store

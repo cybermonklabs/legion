@@ -7,17 +7,21 @@ go_library(
         "fold.go",
         "line.go",
         "page.go",
+        "relay.go",
         "source.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/acpview",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -27,15 +31,20 @@ go_test(
     srcs = [
         "acpview_test.go",
         "launcher_test.go",
+        "relay_test.go",
     ],
     embed = [":acpview"],
     race = "on",
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

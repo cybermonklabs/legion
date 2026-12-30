@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
@@ -111,6 +112,7 @@ type AppContextOptions struct {
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
 	EnvoyURL                 string
+	AgentRelay               *nats.Conn
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
@@ -218,6 +220,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PushPublicKey:            opts.PushPublicKey,
 		PushEndpointOrigins:      opts.PushEndpointOrigins,
 		EnvoyURL:                 opts.EnvoyURL,
+		AgentRelay:               opts.AgentRelay,
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,

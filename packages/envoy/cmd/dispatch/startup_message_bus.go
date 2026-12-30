@@ -122,6 +122,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			}
 			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
 			agentStream = agentstream.NewNATS(streamConn)
+			state.agentRelay = streamConn
 		}
 	}
 
