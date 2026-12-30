@@ -12500,7 +12500,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestBrowserTimingIDJoinsOnlyEligiblePersonRequests"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestCallerAnswersWhatTheAuthLayerNoted"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestClipIsWhatTheRequestLineLogs"]	300	-
-//packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestClosedByClientIsOnlyTheClientsOwnCancel"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestEachAnsweredRequestIsObservedOnceAtItsBoundary"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses"]	300	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	go	["TestFirstObservationsAtOnceKeepEverySeriesAndItsCount"]	300	-
