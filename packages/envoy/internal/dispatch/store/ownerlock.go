@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -182,6 +183,46 @@ func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, k
 		return nil, err
 	}
 	return held, nil
+}
+
+// OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
+// HoldOwnerAndRead give one out. The zero value covers no owner.
+type OwnerLock struct {
+	tx    pgx.Tx
+	owner Owner
+}
+
+// ErrOwnerNotLocked answers a write whose OwnerLock is not of the written row's owner in the
+// write's own transaction.
+var ErrOwnerNotLocked = errors.New("store: the write needs its owner's lock, taken in its own transaction")
+
+// Covers returns nil where l is the lock of owner in tx. A lock taken in a savepoint covers
+// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back. A
+// savepoint that is sent as SQL, and not opened with tx.Begin, is not noticed.
+func (l OwnerLock) Covers(tx pgx.Tx, owner Owner) error {
+	if l.tx == nil || l.tx != tx || l.owner != owner {
+		return ErrOwnerNotLocked
+	}
+	return nil
+}
+
+// HoldOwner takes the owner's lock in tx. A transaction that has the lock already waits for
+// nothing, and gets the proof of it.
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner) (OwnerLock, error) {
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, nil
+}
+
+// HoldOwnerAndRead is HoldOwner with a read in the same round trip, which sees what the lock
+// waited for. A read that finds no row returns its error beside the lock.
+func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) (OwnerLock, error) {
+	err := LockOwnerAndRead(ctx, tx, owner, read, args, dest...)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, err
 }
 
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {
