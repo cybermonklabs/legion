@@ -164,15 +164,15 @@ func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 	writeSmallCopySource(t, database, "HNSW", 2)
 	before := migratedHNSWIndexes(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `
-		create function public.loadtest_hnsw_dropped() returns boolean language sql stable as $$
+		create function public.loadtest_hnsw_dropped() returns boolean language sql stable as 'select true';
+		alter table public.issues add constraint loadtest_hnsw_dropped check (public.loadtest_hnsw_dropped());
+		create or replace function public.loadtest_hnsw_dropped() returns boolean language sql stable as $$
 			select not exists (
 				select 1 from pg_index x
 				join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
 				where x.indrelid = 'public.embeddings'::regclass and a.amname = 'hnsw'
 			)
-		$$;
-		alter table public.issues add constraint loadtest_hnsw_dropped
-			check (public.loadtest_hnsw_dropped()) not valid
+		$$
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +193,7 @@ func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	requireHNSWIndexesRebuilt(t, ctx, database.Pool, before)
+	requireValidConstraint(t, ctx, database.Pool, "loadtest_hnsw_dropped")
 	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err != nil {
 		t.Fatalf("checkCopyComplete on a finished copy: %v", err)
 	}

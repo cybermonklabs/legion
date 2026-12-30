@@ -233,17 +233,21 @@ func stageJournal(ctx context.Context, tx pgx.Tx, writes []journalWrite) error {
 			answered timestamptz not null, marker text, person text, v jsonb not null, events bigint[] not null) on commit drop`); err != nil {
 		return fmt.Errorf("stage the journal: %w", err)
 	}
+	logins, err := journalLogins(ctx, tx, writes)
+	if err != nil {
+		return fmt.Errorf("stage the journal: %w", err)
+	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "failover_writes"}, []string{"seq", "name", "acknowledged", "sent", "answered", "marker", "person", "v", "events"},
 		pgx.CopyFromSlice(len(writes), func(i int) ([]any, error) {
 			w := writes[i]
-			named, events := w.Named, w.Events
+			named, events := w.named(logins), w.Events
 			if named == nil {
 				named = map[string]string{}
 			}
 			if events == nil {
 				events = []int64{}
 			}
-			return []any{w.Seq, w.name(), w.acknowledged(), w.Sent, w.Answered, emptyNull(w.Marker), emptyNull(w.Person), named, events}, nil
+			return []any{w.Seq, w.name(), w.acknowledged(), w.Sent, w.Answered, emptyNull(w.Marker), emptyNull(logins[w.Person]), named, events}, nil
 		})); err != nil {
 		return fmt.Errorf("stage the journal: %w", err)
 	}
@@ -282,7 +286,7 @@ func (r *failoverRule) query() string {
 		columns["events"] = events("count(*)", named)
 		columns["own"] = events("count(*)", named, r.Event, r.Is)
 		columns["stored"] = events("max(e.created_at)", named, r.Event, r.Is)
-		columns["later"] = "exists " + events("1", r.Event, "e.id > (select max(own) from unnest(w.events) own)")
+		columns["later"] = "exists " + events("1", cmp.Or(r.Later, r.Event), "e.id > (select max(own) from unnest(w.events) own)")
 		if r.Group == "" {
 			columns["again"] = "greatest(" + columns["again"] + ", " + events("count(*)", r.Event, r.Is, "("+named+") is not true") + ")"
 			if r.Repeat != "" {
