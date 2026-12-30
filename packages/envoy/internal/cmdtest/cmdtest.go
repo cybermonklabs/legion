@@ -82,6 +82,8 @@ type Command struct {
 	Target string
 	Flags  []string
 	Env    []string
+
+	goCommand string
 }
 
 var built sync.Map
@@ -244,8 +246,13 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		c.Env = os.Environ()
 	}
 	c.Env = append(buildEnv(c.Env), "PWD="+c.Dir)
+	goCommand, err := exec.LookPath("go")
+	if err != nil {
+		return c, "", nil, err
+	}
+	c.goCommand = goCommand
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
-	parts := append([]string{c.Name, c.Dir, c.Target, overlay, os.Getenv("PATH"), strconv.Itoa(len(c.Flags))}, c.Flags...)
+	parts := append([]string{c.Name, c.Dir, c.Target, overlay, c.goCommand, strconv.Itoa(len(c.Flags))}, c.Flags...)
 	key := strings.Join(append(parts, c.Env...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
@@ -270,14 +277,14 @@ type sharedBinary struct {
 	Path   string            `json:"path"`
 }
 
-func (b sharedBinary) builtWith(env []string) bool {
+func (b sharedBinary) builtWith(goCommand string, env []string) bool {
+	if first, _, _ := strings.Cut(b.Env["PATH"], string(filepath.ListSeparator)); filepath.Join(first, "go") != goCommand {
+		return false
+	}
 	theirs, ours := maps.Clone(b.Env), make(map[string]string, len(env))
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		ours[name] = value
-	}
-	if ours["PATH"] != os.Getenv("PATH") {
-		return false
 	}
 	for _, name := range b.Unread {
 		delete(theirs, name)
@@ -301,7 +308,7 @@ func sharedPath(c Command, overlay string) (string, error) {
 			return "", fmt.Errorf("%s names %q without its flags or its environment", sharedBinariesEnv, binary.Name)
 		}
 		if binary.Name != c.Name || binary.Dir != c.Dir || cmp.Or(binary.Target, ".") != cmp.Or(c.Target, ".") ||
-			!slices.Equal(binary.Flags, c.Flags) || !binary.builtWith(c.Env) {
+			!slices.Equal(binary.Flags, c.Flags) || !binary.builtWith(c.goCommand, c.Env) {
 			continue
 		}
 		if path != "" {
@@ -339,10 +346,10 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	name := "go"
+	name := c.goCommand
 	if niced {
 		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+			name, args = nice, append([]string{"-n", "19", c.goCommand}, args...)
 		}
 	}
 	ctx := context.Background()

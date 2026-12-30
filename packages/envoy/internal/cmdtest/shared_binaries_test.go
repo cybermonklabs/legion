@@ -13,12 +13,11 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	useBuildDir(t)
 	dir, path := t.TempDir(), filepath.Join(t.TempDir(), "one")
 	t.Chdir(filepath.Dir(path))
-	t.Setenv("PATH", "/go/bin")
 	if err := os.WriteFile(path, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	command := func() Command {
-		return Command{Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Env: []string{"HOME=/home/caller", "CC=older", "PATH=/go/bin", "TMPDIR=/tmp/of-the-test", "CC=cc"}}
+		return Command{Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Env: []string{"HOME=/home/caller", "CC=older", "PATH=/go/bin", "TMPDIR=/tmp/of-the-test", "CC=cc"}, goCommand: "/go/bin/go"}
 	}
 	named := sharedBinary{
 		Name: "one", Dir: dir, Flags: []string{"-tags", "a"}, Path: path,
@@ -53,6 +52,7 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 		"another value":     func(c *Command) { c.Env = append(c.Env, "HOME=/home/other") },
 		"a variable more":   func(c *Command) { c.Env = append(c.Env, "CPATH=/include") },
 		"a variable less":   func(c *Command) { c.Env = slices.Delete(c.Env, 0, 1) },
+		"another go":        func(c *Command) { c.goCommand = "/other/bin/go" },
 	} {
 		c := command()
 		if change(&c); find(c, "") != "" {
@@ -62,11 +62,6 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	if find(command(), "/overlay.json") != "" {
 		t.Error("a build with an overlay took the program built without it")
 	}
-	t.Setenv("PATH", "/other/bin")
-	if find(command(), "") != "" {
-		t.Error("a build took the program although this process finds another go than the caller")
-	}
-	t.Setenv("PATH", "/go/bin")
 	unsaid := named
 	unsaid.Unread = nil
 	if list(unsaid); find(command(), "") != "" {

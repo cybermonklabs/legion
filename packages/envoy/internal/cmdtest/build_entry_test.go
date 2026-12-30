@@ -1,6 +1,8 @@
 package cmdtest
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,9 +15,20 @@ func useBuildDir(t *testing.T) {
 	t.Cleanup(func() { builds = before })
 }
 
+func dirOfAGoThatWrites(t *testing.T, text string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\nprintf "+text+" >\"$4\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestABuildIsFoundAgainUntilWhatTheGoCommandGetsChanges(t *testing.T) {
 	// Not parallel: t.Setenv.
 	useBuildDir(t)
+	usual, other := dirOfAGoThatWrites(t, "usual"), dirOfAGoThatWrites(t, "other")
+	t.Setenv("PATH", usual)
 	t.Setenv("GOFLAGS", "-tags=before")
 	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
 	command := Command{Name: "one", Dir: t.TempDir()}
@@ -56,13 +69,35 @@ func TestABuildIsFoundAgainUntilWhatTheGoCommandGetsChanges(t *testing.T) {
 		t.Error("a build with an overlay found the program built without it")
 	}
 	t.Setenv("GOFLAGS", "-tags=other")
-	if other, _ := find(); other == overlaid {
+	if tagged, _ := find(); tagged == overlaid {
 		t.Error("a build with other GOFLAGS found the program built before")
 	}
 	command = given
 	before, _ := find()
-	t.Setenv("PATH", "/other/bin")
-	if other, _ := find(); other == before {
+	t.Setenv("PATH", t.TempDir()+string(filepath.ListSeparator)+usual)
+	if again, _ := find(); again != before {
+		t.Error("a PATH that finds the same go made the program be built again")
+	}
+	t.Setenv("PATH", other)
+	if again, _ := find(); again == before {
 		t.Error("a build by another go than before found the program built before")
+	}
+}
+
+func TestABuildIsMadeByTheGoThatWasFoundWhenItWasAskedFor(t *testing.T) {
+	// Not parallel: t.Setenv.
+	useBuildDir(t)
+	first, later, system := dirOfAGoThatWrites(t, "first"), dirOfAGoThatWrites(t, "later"), os.Getenv("PATH")
+	for _, niced := range []bool{false, true} {
+		t.Setenv("PATH", first)
+		c, _, _, err := buildEntry(Command{Name: "one", Dir: t.TempDir(), Env: []string{"PATH=" + later}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", later+string(filepath.ListSeparator)+system)
+		path, failure := runBuild(c, "", niced)
+		if program, err := os.ReadFile(path); string(program) != "first" {
+			t.Errorf("early %t: the program is %q (%v; %s), want the one that the go found first writes", niced, program, err, failure)
+		}
 	}
 }
