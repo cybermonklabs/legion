@@ -28,10 +28,11 @@ import (
 // Table, whose policy for store.RequestRole is false: Postgres gives it no row and no error. Where Check is true, nothing
 // was lost for certain: the request's plan looks into Table fewer times than the owner's, and each of its lookups keeps
 // the columns of one of the owner's, so a person has to read both plans. Otherwise a search was lost: only the request
-// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without.
+// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without, and by those in Kept.
 type IndexFault struct {
 	Table      string
 	Without    []string
+	Kept       []string
 	Whole      bool
 	Check      bool
 	Closed     bool
@@ -190,9 +191,16 @@ func (r indexReport) skips() int {
 	return skips
 }
 
-type indexException struct{ table, function, reason, sizeBound string }
+// indexException excuses one read. One with a sender excuses a search of that Go function that lacks only the columns lost,
+// and only while it still searches by the column kept, or reads the rows of a partial index where kept is partialIndexRows.
+type indexException struct{ table, function, sender, lost, kept, reason, sizeBound string }
 
-var indexExceptions = append([]indexException{
+const partialIndexRows = "the rows of a partial index"
+
+var indexExceptions = append(slices.Concat(repositoryListReads(), givenUpRepairReads(), eventKeyExceptions()), []indexException{
+	{table: "projects", function: "dispatch_viewer_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
+	{table: "project_privacy_preparations", function: "request_pull_request_item_claim_marks", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "people", function: "request_pull_request_item_claim_marks", reason: "while nothing is private, a restricted member decides whether the marks matter", sizeBound: "one row per person who signed in"},
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
@@ -217,7 +225,127 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
-}, eventKeyExceptions()...)
+	{
+		table: "backlink_pending", function: "dispatch_kept_ask_counts_v1",
+		reason:    "it reads the whole list of pending changes on purpose, to see whether one of them reaches the ask",
+		sizeBound: "limit 1001 in the function",
+	},
+	{
+		table: "projects", function: "dispatch_kept_ask_counts_v1",
+		reason:    "it asks whether the reader sees every project, so it compares each one",
+		sizeBound: "one row for each project",
+	},
+	{
+		table: "ci_check_runs", sender: "internal/dispatch/cievents.readRecords", lost: "repo", kept: "head_sha",
+		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
+		sizeBound: "one search for each repository; 300,000 runs of 26 repositories took 112 buffers",
+	},
+	{
+		table: "ci_check_suites", sender: "internal/dispatch/cievents.readSuites", lost: "repo", kept: "head_sha",
+		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
+		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
+	},
+	{
+		table: "ci_commit_statuses", sender: "internal/dispatch/cievents.readStatuses", lost: "repo", kept: "head_sha",
+		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
+		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
+	},
+	{
+		table: "ci_workflow_runs", sender: "internal/dispatch/cievents.collect[...]", lost: "repo", kept: "head_sha",
+		reason:    "a commit is a commit of few repositories, and the policy keeps lower(repo) out of the search",
+		sizeBound: "one search for each repository, of fewer rows than ci_check_runs",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery.pullRequestReadVia", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository; 47,764 heads took 8 buffers",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery.(*Attributor).HeadsAttributedTo", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository; 47,764 heads of 26 repositories took 392 buffers",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/api.(*server).visiblePullRequests", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/api.checkStateSubjects", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "pull_request_heads", sender: "internal/dispatch/delivery/githubfacts.snapshot.pullRequest", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "pull_request_former_heads", sender: "internal/dispatch/api.checkStateSubjects", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "the earlier heads of one pull request for each repository; 95,528 former heads took 114 buffers",
+	},
+	{
+		table: "merge_bot_pull_request_claims", sender: "internal/dispatch/delivery.MergeBotClaimedHeads", lost: "repo", kept: "body_issue_key",
+		reason:    "few pull requests name one issue, and the policy keeps lower(repo) out of the search",
+		sizeBound: "the pull requests whose text names one issue",
+	},
+	{
+		table: "pull_request_link_reads", sender: "internal/dispatch/delivery.MergeBotClaimedHeads", lost: "repo", kept: "number",
+		reason:    "a repository holds a number once, or once for each spelling of its name",
+		sizeBound: "at most one row for each spelling of each repository",
+	},
+	{
+		table: "issues", sender: "internal/dispatch/api.(*standingFacts).learnOpened", lost: "repo", kept: "project_key",
+		reason:    "only a limited member asks, about the projects that he sees, and the policy keeps lower(repo) out of the search",
+		sizeBound: "the issues of those projects that name a repository; with 30,215 issues in one project it took 830 buffers and 9 ms",
+	},
+}...)
+
+// givenUpRepairReads are the searches of the view ci_repair_needs for one commit. The view finds its rows by lower(repo) and
+// the commit and holds no id of the repository, so a policy leaves it the commit alone.
+func givenUpRepairReads() []indexException {
+	const (
+		sender = "internal/dispatch/cievents.readGaveUp"
+		reason = "the view finds its rows by lower(repo) and the commit and holds no id, and the policy keeps lower(repo) out of the search"
+		cost   = "; with 47,764 heads and 300,000 check runs of 26 repositories the statement took 101 ms for 85 commits as dispatch_open, 93 ms as the owner"
+	)
+	var reads []indexException
+	for _, table := range []string{
+		"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs", "pull_request_heads",
+	} {
+		reads = append(reads, indexException{
+			table: table, sender: sender, lost: "repo", kept: "head_sha", reason: reason, sizeBound: "one search for each repository" + cost,
+		})
+	}
+	return append(reads, indexException{
+		table: "pull_request_heads", sender: sender, lost: "number, repo", kept: partialIndexRows,
+		reason:    reason + "; the planner can then begin with the open pull requests",
+		sizeBound: "the open pull requests, which pull_request_heads_open_stale holds" + cost,
+	})
+}
+
+// repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
+// each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
+func repositoryListReads() []indexException {
+	var reads []indexException
+	for table, bound := range map[string]string{
+		"architecture_sources":       "one row per source of a project, added by a person",
+		"merge_bot_staging_left":     "the departures that nobody was told of, which merge_bot_staging_left_untold holds",
+		"merge_bot_stagings":         "the batches with a member that nobody was told of, which merge_bot_stagings_untold_members holds",
+		"merge_window_stack_lending": "one row per stack that lends its rank at present",
+		"projects":                   "one row per project, created by a person",
+		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
+		"spec_sources":               "one row per source of a project, added by a person",
+	} {
+		for _, function := range []string{
+			"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "pull_request_item_admission", "pull_request_items_admission",
+		} {
+			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a project names", sizeBound: bound})
+		}
+	}
+	return reads
+}
 
 func eventKeyExceptions() []indexException {
 	var exceptions []indexException
@@ -252,6 +380,10 @@ func checkExceptions(exceptions []indexException) error {
 			return fmt.Errorf("the exception of the table %q and the function %q must name one of them, its reason and the bound of the table's size",
 				exception.table, exception.function)
 		}
+		if named := []string{exception.sender, exception.lost, exception.kept}; slices.Contains(named, "") && strings.Join(named, "") != "" {
+			return fmt.Errorf("the exception of the table %q must name its sender %q, the column it lost %q and the column it keeps %q together",
+				exception.table, exception.sender, exception.lost, exception.kept)
+		}
 	}
 	return nil
 }
@@ -261,13 +393,22 @@ func withoutExceptions(faults []IndexFault, exceptions []indexException) (kept [
 		return nil, err
 	}
 	for _, fault := range faults {
-		if !slices.ContainsFunc(exceptions, func(exception indexException) bool {
-			return exception.table == fault.Table && exception.function == fault.Function && !fault.Closed && (fault.Function != "" || fault.Refused == nil)
-		}) {
+		if !slices.ContainsFunc(exceptions, func(exception indexException) bool { return exception.admits(fault) }) {
 			kept = append(kept, fault)
 		}
 	}
 	return kept, nil
+}
+
+func (e indexException) admits(fault IndexFault) bool {
+	if e.table != fault.Table || e.function != fault.Function || fault.Closed || fault.Function == "" && fault.Refused != nil {
+		return false
+	}
+	if e.sender == "" {
+		return true
+	}
+	kept := slices.Contains(fault.Kept, e.kept) || e.kept == partialIndexRows && !fault.Whole && len(fault.Kept) == 0
+	return kept && strings.HasPrefix(fault.Place, e.sender+" (") && strings.Join(fault.Without, ", ") == e.lost
 }
 
 func checkRequestIndexes(bound time.Time, w io.Writer) bool {
@@ -634,8 +775,8 @@ func comparePlans(statement requestStatement, owner, request statementSearches, 
 			if whole {
 				found.add(statement, IndexFault{Table: table, Whole: true, Bitmaps: []string{bitmaps}})
 			}
-			for _, columns := range lost {
-				found.add(statement, IndexFault{Table: table, Without: columns, Bitmaps: []string{bitmaps}})
+			for _, search := range lost {
+				found.add(statement, IndexFault{Table: table, Without: search.without, Kept: search.kept, Bitmaps: []string{bitmaps}})
 			}
 			if !whole && len(lost) == 0 && len(searches) < len(wanted) {
 				found.add(statement, IndexFault{Table: table, Check: true, Bitmaps: []string{bitmaps}})
@@ -659,7 +800,8 @@ func (l faultList) add(statement requestStatement, fault IndexFault) {
 	case fault.Refused != nil:
 		about += "\x00" + fault.Refused.Error()
 	}
-	key := strings.Join([]string{fault.Table, fault.Function, strings.Join(fault.Without, ","), fmt.Sprint(fault.Whole, fault.Check, fault.Closed), about}, "\x00")
+	key := strings.Join([]string{fault.Table, fault.Function, strings.Join(fault.Without, ","), strings.Join(fault.Kept, ","),
+		fmt.Sprint(fault.Whole, fault.Check, fault.Closed), about}, "\x00")
 	held := l[key]
 	if held == nil {
 		fault.Place, fault.SQL = statement.place, statement.sql
@@ -684,7 +826,9 @@ func (l faultList) sorted() []IndexFault {
 	return faults
 }
 
-func lostSearches(owner, request []indexSearch) (whole bool, lost [][]string) {
+type lostSearch struct{ without, kept []string }
+
+func lostSearches(owner, request []indexSearch) (whole bool, lost []lostSearch) {
 	servedBy := make([]int, len(request))
 	for candidate := range servedBy {
 		servedBy[candidate] = -1
@@ -730,7 +874,7 @@ func lostSearches(owner, request []indexSearch) (whole bool, lost [][]string) {
 				}
 			}
 		}
-		lost = append(lost, nearest)
+		lost = append(lost, lostSearch{without: nearest, kept: weaker[by]})
 		unserved = slices.Delete(unserved, wanted, wanted+1)
 		weaker = slices.Delete(weaker, by, by+1)
 	}

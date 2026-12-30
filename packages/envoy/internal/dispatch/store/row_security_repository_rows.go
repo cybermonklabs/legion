@@ -328,6 +328,12 @@ func RowSecurityRepositoryRowMigrations() []RowSecurityMigration {
 	return migrations
 }
 
+var repositoryRowPolicies = tableStage{
+	Step: "repository_row_policy", First: "20261227134701", Other: "20261227134750", Wait: "3s",
+	About:      "A request reads a row of %s where it may read each pull request that the row is about, or where its repository is open to it.",
+	AboutOther: "A request reads a row of these tables where it may read each pull request that the row is about, or where its repository is open to it.",
+}
+
 var repositoryColumns = tableStage{
 	Step: "repository_columns", First: "20261229080005", Other: "20261229080004", Wait: "3s",
 	About:      "A row of %s stores the projects of the pull requests that it is about, whether the source rule of its repository protects it, and whether some of those pull requests have words that are not read. The columns have no default: an earlier build writes without them.",

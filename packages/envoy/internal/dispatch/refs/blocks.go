@@ -886,10 +886,9 @@ func (b BlockIndexing) Stated() graphstore.Uncaused {
 	return b.stated
 }
 
-// Cited is, of the blocks the indexing changes, restores or deletes (textIDs), each that a source
-// cites (citedBlocks), as q holds them before the indexing is written: such a block's text is what
-// every link to it and its own Referenced by panel show, so the version moved what they show. A
-// block whose citing link the indexing itself inserts or deletes is among Moved already, so the
+// Cited is, of the blocks the indexing changes, restores or deletes (textIDs), each whose text a link to it may show, as q
+// holds them before the indexing is written (citedBlocks): the version moved what those links and the block's own
+// Referenced by panel show. A block whose citing link the indexing itself inserts or deletes is among Moved already, so the
 // read names the same targets the written index would.
 func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
@@ -1590,22 +1589,30 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
-// block_refs row points at its node), as a block target.
+// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a block_refs row points at its
+// node), as a block target. Once something may be hidden from somebody it is each of them, cited or not: a block that is
+// named only because it is cited tells every reader of the document that a source which they may not see cites it. The
+// readers know the blocks that a version changed from the versions themselves.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	cited, err := scanTargets(q.Query(ctx, `
+	var cited []Target
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var err error
+		cited, err = scanTargets(q.Query(ctx, `
 		select 'block', b.node_id
 		from (
 			select a.ref_key || '#' || t.id as node_id
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where (select `+access.RecipientAccessRequiredSQL+`)
+		   or exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 	`, artifactID, ids))
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the cited blocks of %s: %w", artifactID, err)
 	}

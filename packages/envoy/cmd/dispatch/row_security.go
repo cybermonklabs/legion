@@ -74,6 +74,8 @@ var rowSecurityByHand = []string{
 	"each release that protects rows is in production, and the test that reads every route as a person outside a project has passed",
 	"every route has met its time limits for 24 hours with row security on",
 	"no pull request has text that was unread when the preparation began, and the counts of older sessions are 0",
+	"a hidden issue hides a pull request under every name that its repository has had, and the pull requests stored before that rule have been settled again",
+	"no carried check result lacks the projects of its pull request: `select count(*) from check_results where carried_from is not null` was 0 when the release that stores them began to serve alone, or a step of the key fill has added them",
 	"the alerts on items that search cannot find are live, and search by meaning reads a private project of any size",
 	"no name in the database holds the project's key",
 	"the secrets broker's workflow entry of the project names a person who sees it",
