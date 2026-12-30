@@ -322,3 +322,16 @@ values ('QUOKKA-1', '70000000-0000-4000-8000-000000000020', 1, 'Report', '', '',
 		t.Errorf("the scrubbed reason has %d characters and names the project: %v, want 2000 and false", characters, named)
 	}
 }
+
+// TestADocumentOfAnUnknownFormStopsTheCopyBeforeItsFirstWrite holds a public document with a field
+// that no shape names. The copy names the field's place, and none of its text.
+func TestADocumentOfAnUnknownFormStopsTheCopyBeforeItsFirstWrite(t *testing.T) {
+	t.Parallel()
+	target := openCopyDocuments(t, `
+insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, reason, revision, children)
+values ('WORK-1', gen_random_uuid(), 1, '{"kind":"user","id":"fixture@example.invalid"}', 'refused', 'Open', 1, '[{"key":"WORK-9","note":"Walrus"}]');`)
+	err := checkCopyJSON(t.Context(), target.Pool)
+	if err == nil || !strings.Contains(err.Error(), "issue_close_requests.children") || !strings.Contains(err.Error(), "$[0].note") || strings.Contains(err.Error(), "Walrus") {
+		t.Errorf("the copy read an unknown form with %v, want the place of its field and no text", err)
+	}
+}
