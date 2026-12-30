@@ -93,7 +93,11 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 		writeBoardAdmissionSnapshot(t, r, w, issue)
 		return true
 	})
-	r.boot()
+	r.boot(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
+		}
+	})
 	if taskAdmissionSlot(t.Context(), t, r, issue) {
 		t.Fatalf("%s already held a slot before becoming eligible", issue)
 	}
@@ -213,10 +217,6 @@ func taskAdmissionSlot(ctx context.Context, t *testing.T, r *busRig, issue strin
 	return slotted
 }
 
-// writeBoardAdmissionSnapshot answers the workflow of an open, labelled and eligible key at the status and revision
-// the board holds for it. Dispatch answers the issue's own status and last_seq (workflowstore readTaskWorkflowFacts),
-// and a grant's checked move to in_progress (check_admission) advances both before its slot commits. A key the
-// board does not hold yet reads as todo at revision 2, the revision of the update each test publishes.
 func writeBoardAdmissionSnapshot(t *testing.T, r *busRig, w http.ResponseWriter, key string) {
 	t.Helper()
 	r.board.mu.Lock()
