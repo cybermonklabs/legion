@@ -53,6 +53,13 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
+    def test_rollback_check_failure_withholds_daemon_release_and_distribution_image(self):
+        name = "incompatible-migration"
+        run = WorkflowRun(name, self.world(name),
+                          failures=["legion_build:Check daemon migration rollback compatibility"])
+        self.assertEqual(run.job_results["legion_build"]["result"], "failure")
+        run.assert_published(*PLUGIN_GROUPS, "worker", *ENVOY_GROUPS, "infra", "nats", "postgres")
+
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
         rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
         without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)

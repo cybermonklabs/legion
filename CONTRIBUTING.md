@@ -91,6 +91,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
+- The daemon release checks new `.up.sql` migrations against SQL it can recover from Go sources at the latest published `legion-v*` tag in the candidate's history.
+  A column drop or rename that matches a previous read stops the release and names the migration, column and read.
+  The check reads Go string literals and compile-time string expressions, including concatenated constants.
+  It cannot see SQL assembled at runtime or SQL embedded in other files, and it does not test data changes or other schema changes.
+  Unqualified columns in queries that read several tables can match any of those tables.
+
 - When changing Bun or a pinned release tool, update its version and digest together.
 
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
