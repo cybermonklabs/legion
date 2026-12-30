@@ -2942,8 +2942,10 @@ impl<'a> Engine<'a> {
     /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
     /// file or a link at the place of an output is replaced, as it was before.
     fn dir_is_its_own(&self, unit: &str, name: &str, path: &Below, at: &Path) -> bool {
-        if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
-            return true;
+        match fs::symlink_metadata(at) {
+            Ok(there) if there.is_dir() => {}
+            Ok(_) => return true,
+            Err(error) => return world::is_answer(&error),
         }
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
@@ -3682,7 +3684,7 @@ impl<'a> Engine<'a> {
                 let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
                 let doubt = match (&answer, at) {
                     (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
-                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(Answer::Absent), Some(at)) if at.try_exists().is_ok_and(|is_there| !is_there) => None,
                     (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
