@@ -101,7 +101,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		checks = len(st.Checks)
 		applied := appliedRecord{state: st, hash: beforeHash, generation: generation}
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
-		written := st
+		written := &st
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.strictBounds {
@@ -130,7 +130,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
-			s.written.wrote(key, revision, buf, written, s.verdictApp)
+			if written != nil {
+				s.written.wrote(key, revision, buf, *written, s.verdictApp)
+			} else {
+				s.written.forget(key)
+			}
 			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
@@ -195,7 +199,7 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 
 type boundWrite struct {
 	buf             []byte
-	state           State
+	state           *State // the state buf encodes, where the path that sealed buf reports it
 	refused         error
 	refusedStatuses []string
 	refusedNotes    []string
@@ -274,7 +278,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
 		buf, err := sealRecord(key, &st, existing, hash, generation)
 		if err == nil {
-			bounded.state = st
+			bounded.state = &st
 		}
 		return buf, err
 	}
@@ -330,7 +334,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return boundWrite{}, err
 		}
 	}
-	bounded.state = st
+	bounded.state = &st
 	return bounded, nil
 }
 
