@@ -55,6 +55,7 @@ func settleSequences() []sequence {
 	}
 	standings := with(reviewing, func(s *State) {
 		s.Tasks[0].Wait = WaitAttestation
+		s.Tasks[0].Needs = []string{"b"}
 		s.Tasks = append(s.Tasks,
 			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskAwaitingChildren},
 			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskRunning})
@@ -227,14 +228,13 @@ func settleSequences() []sequence {
 			start: gated,
 			steps: []step{
 				{NewSettle(300), with(gated, func(s *State) {
-					s.Tasks[0].State, s.Tasks[0].Wait = TaskPassed, ""
+					s.Tasks[0].State, s.Tasks[0].Wait = TaskDone, ""
 					s.OpenRuns = nil
-					s.LastEffect = 3
+					s.LastEffect = 2
 				}), []Effect{
 					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
 					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
-					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},
 		},
@@ -243,7 +243,7 @@ func settleSequences() []sequence {
 			control: "the carried start is never made, raises the attempt, writes over the saved start, or starts again on the next settle",
 			start:   readmitted,
 			steps: []step{
-				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c", JoinWaited: true}}},
+				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
 				unchanged(400, joined),
 			},
 		},
@@ -252,7 +252,7 @@ func settleSequences() []sequence {
 			control: "a legacy wait without a pending operation never starts, or leaves an old joined head",
 			start:   carriedImplementation,
 			steps: []step{
-				{NewSettle(300), startedImplementation, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c", JoinWaited: true}}},
+				{NewSettle(300), startedImplementation, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
 				unchanged(400, startedImplementation),
 			},
 		},

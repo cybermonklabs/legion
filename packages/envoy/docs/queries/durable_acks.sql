@@ -1,7 +1,7 @@
 -- Deliveries a second to service durables, counted on the acknowledgement, by durable and subject
 -- family.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each durable, by its logical name, and family of the `envoy.durable_ack`
 -- lines: the messages it acknowledged whose first acknowledgement lies in the window.
 --

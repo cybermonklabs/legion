@@ -509,10 +509,12 @@ var DispatchEventTypes = []string{
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.eligibility_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
+	"issue.stopped",
 	"issue.updated",
 	"merge_bot.group_recorded",
 	"merge_window.stack_lending_changed",
@@ -529,9 +531,11 @@ var DispatchEventTypes = []string{
 	"project.controller_changed",
 	"project.created",
 	"project.updated",
+	"pull_request.finalized",
 	"references.published",
 	"result.recorded",
 	"result.retracted",
+	"result.superseded",
 	"role.undelivered",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
@@ -548,6 +552,10 @@ var DispatchEventTypes = []string{
 	"user_state.updated",
 	"user_thread_state.updated",
 	"workflow.report.accepted",
+	"workflow.task.changed",
+	"workflow.task.github_readiness.changed",
+	"workflow.wait.acknowledged",
+	"workflow.wait.declared",
 }
 
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
@@ -743,8 +751,8 @@ const StepTaskRule = "lowercase letters, digits and hyphens, starting with a let
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 
@@ -964,9 +972,8 @@ const IdempotencyLease = 60000 * time.Millisecond
 const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// that answers as_of can refuse with this code a filter parameter that it cannot evaluate at that
+// time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = "AS_OF_NOT_SERVED"
 

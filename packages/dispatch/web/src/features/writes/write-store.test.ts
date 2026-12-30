@@ -26,7 +26,9 @@ import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
+  refusedByDispatch,
   SEND_DEADLINE_MS,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -34,7 +36,8 @@ import {
   WriteDiscardedError,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
-import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
+import "./kinds";
+import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
 import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
@@ -74,6 +77,23 @@ const put: WriteRequest = {
   method: "PUT",
   path: "/api/v1/me/state/CORE-1",
 };
+
+function resentToNothing(writes: Writes, request: WriteRequest): Promise<unknown> {
+  let attempts = 0;
+  return writes.run({
+    detail: null,
+    kind: plainWrite,
+    label: "Removed",
+    presentation: "indicator",
+    request,
+    write: attemptOf(request, () => {
+      attempts += 1;
+      return Promise.reject(
+        attempts === 1 ? dropped() : new ApiError(404, { code: "NOT_THERE", error: "not there" })
+      );
+    }),
+  });
+}
 
 let sends: SendAnswers;
 beforeEach(() => {
@@ -226,6 +246,26 @@ test("one key per press, reused by every attempt the store makes", async () => {
     expect(new Set(keys).size).toBe(1);
     expect(writes.rows()).toEqual([]);
   });
+});
+
+test.each([
+  ["/api/v1/issues/CORE-1", "CORE-1"],
+  ["/api/v2/issues/CORE-1/subscribers/planner", "CORE-1"],
+  ["/api/v2/artifacts/artifact-1/subscribers/planner", undefined],
+])("a write to %s is a write of the issue %s", async (path, issue) => {
+  const { writes } = storeOf();
+  const answer = Promise.withResolvers<unknown>();
+  const saved = writes.run({
+    detail: null,
+    kind: plainWrite,
+    label: "Planner",
+    presentation: "indicator",
+    request: { method: "DELETE", path },
+    write: () => answer.promise,
+  });
+  expect(row(writes)?.issue).toBe(issue);
+  answer.resolve({});
+  await saved;
 });
 
 test("a write of an issue tells that issue's listeners as it goes out and settles", async () => {
@@ -1022,6 +1062,66 @@ test("a retried upload whose file is not kept moves its key and is kept nowhere"
   });
 });
 
+test("a row says whether the tab stores it, which is whether a reload brings it back", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const before = new Writes(signedIn(), tab.page(), files);
+    const send = spyOn(api, "send").mockImplementation(
+      () => Promise.withResolvers<never>().promise
+    );
+    const setItem = tab.storage.setItem;
+    tab.storage.setItem = (name, value) => {
+      if (value.includes("Too large to store")) throw new Error("QuotaExceededError");
+      setItem(name, value);
+    };
+    const out = (label: string, stored?: false) =>
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          presentation: "indicator",
+          request: { ...patch },
+          stored,
+        })
+        .catch(() => {});
+    const stored = () =>
+      before
+        .rows()
+        .filter((write) => write.stored)
+        .map((write) => write.label);
+    try {
+      out("Stored");
+      out("Never stored", false);
+      out("Too large to store");
+      for (const name of ["stored.md", "refused.md"]) {
+        const file = new File(["body"], name);
+        void uploadWrite(before, file, () => Promise.reject(verdict)).catch(() => {});
+      }
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored"]);
+
+      const [first = "", second = ""] = files.pending();
+      await files.release(first);
+      await files.release(second, false);
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored", "Upload of stored.md"]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows().map((write) => write.label)).toEqual(stored());
+      expect(after.rows().map((write) => write.stored)).toEqual([true, true]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a write of another login is dropped, kept or in flight", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -1740,23 +1840,131 @@ test("a resent DELETE answered 404 lands", async () => {
       method: "DELETE",
       path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
     };
-    let attempts = 0;
-    const landed = writes.run({
-      detail: null,
-      kind: plainWrite,
-      label: "Source removed",
-      method: "DELETE",
-      presentation: "indicator",
-      write: attemptOf(remove, () => {
-        attempts += 1;
-        return Promise.reject(
-          attempts === 1 ? dropped() : new ApiError(404, { code: "SOURCE_NOT_FOUND" })
-        );
-      }),
-    });
+    const landed = resentToNothing(writes, remove);
     await tick(1_500);
     expect(await landed).toBeNull();
     expect(writes.rows()).toEqual([]);
+  });
+});
+
+test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    const remove: WriteRequest = {
+      method: "DELETE",
+      path: "/api/v2/issues/CORE-1/subscribers/planner",
+      underKey: true,
+    };
+    const refused = resentToNothing(writes, remove).catch((error: unknown) => error);
+    await tick(1_500);
+    const refusal = await refused;
+    expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
+    expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
+    expect(row(writes)).toMatchObject({ status: "refused" });
+  });
+});
+
+const forbidden = (beforeKey: boolean) =>
+  new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);
+
+test("only a send that got no answer leaves a write open, and only a refusal from before its key was looked up keeps it open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    const cases = [
+      { answers: [dropped(), forbidden(true)], open: true },
+      { answers: [dropped(), forbidden(false)], open: false },
+      { answers: [unavailable, forbidden(true)], open: true },
+      { answers: [slowDown, forbidden(true)], open: false },
+      { answers: [slowDown, dropped(), forbidden(true)], open: true },
+    ];
+    for (const { answers, open } of cases) {
+      const { writes } = storeOf();
+      const left = [...answers];
+      const ended = statusWrite(writes, () => Promise.reject(left.shift())).catch(
+        (error: unknown) => error
+      );
+      await tick(10_000);
+      expect(left).toEqual([]);
+      expect(refusedByDispatch(await ended), JSON.stringify(answers)).toBe(!open);
+      expect(row(writes)?.unseen).toBe(open ? "under-key" : undefined);
+    }
+  });
+});
+
+test("a write stopped after answers alone ends with the last of them, and one stopped after a lost answer ends open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    for (const [answer, stopped] of [
+      [slowDown, slowDown],
+      [dropped(), expect.any(SendStoppedError)],
+    ] as const) {
+      const { writes } = storeOf();
+      const ended = statusWrite(writes, () => Promise.reject(answer)).catch(
+        (error: unknown) => error
+      );
+      await tick(SEND_DEADLINE_MS + 1_000);
+      writes.stop(row(writes)?.id ?? 0);
+      await tick(1_000);
+      expect(await ended).toEqual(stopped);
+      expect(row(writes)).toMatchObject({ refusal: stopped, status: "refused" });
+    }
+  });
+});
+
+test("a reload while a write waits after an answer leaves nothing open, and one after a lost answer leaves it open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    for (const [answer, open] of [
+      [slowDown, false],
+      [dropped(), true],
+    ] as const) {
+      const tab = keptTab();
+      const sent = recordedKeys(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ code: "FORBIDDEN", error: "not yours" }), {
+            headers: { "Content-Type": "application/json" },
+            status: 403,
+          })
+        )
+      );
+      try {
+        const before = new Writes(signedIn(), tab.page(), memoryFiles());
+        void statusWrite(before, () => Promise.reject(answer)).catch(() => {});
+        await settle();
+
+        const after = new Writes(signedIn(), tab.page(), memoryFiles());
+        after.resume("alice");
+        await settle();
+        expect(sent.keys).toHaveLength(1);
+        const resumed = row(after);
+        const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+        expect(refusal).toMatchObject({ status: 403 });
+        expect(refusedByDispatch(refusal)).toBe(!open);
+      } finally {
+        sent.restore();
+        tab.close();
+      }
+    }
+  });
+});
+
+test("a read that fails before a write sends anything leaves nothing open", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    const answers = [dropped("/api/v1/me/state"), forbidden(true)];
+    const ended = writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 pinned",
+        method: "PUT",
+        presentation: "indicator",
+        write: () => Promise.reject(answers.shift()),
+      })
+      .catch((error: unknown) => error);
+    await tick(5_000);
+    expect(refusedByDispatch(await ended)).toBe(true);
+    expect(row(writes)?.unseen).toBeUndefined();
   });
 });
 
@@ -2978,6 +3186,109 @@ test("a kept refusal its kind reads as one only of an older build's request is t
     } finally {
       send.mockRestore();
       for (const tab of tabs) tab.close();
+    }
+  });
+});
+
+const earlierUnsubscribe: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v1/issues/CORE-1/subscribers/planner",
+};
+
+const unsubscribeRequest: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v2/issues/CORE-1/subscribers/planner",
+  underKey: true,
+};
+
+function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> = {}): void {
+  keptEntry(tab, key, { status: "sending" }, earlierUnsubscribe);
+  const label = "Planner unsubscribed from CORE-1";
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...(tab.kept(key) as object), keyed: false, label, ...fields })
+  );
+}
+
+test("an unsubscribe that an earlier build kept is sent as this build's own, under its key", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const tab = keptTab();
+    const key = keyMinted(Date.now());
+    try {
+      keptUnsubscribe(tab, key);
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      const own = {
+        key,
+        keyed: true,
+        kind: "unsubscribe",
+        label: "Unsubscribe requested for Planner from CORE-1",
+      };
+      expect(writes.rows()).toMatchObject([{ ...own, issue: "CORE-1", status: "sending" }]);
+      expect(tab.kept(key)).toMatchObject({ ...own, request: unsubscribeRequest });
+      expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
+        [unsubscribeRequest, key],
+      ]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an unsubscribe that an earlier build kept long ago is kept as this build's own, may have been saved, and its Retry is a new write", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const tab = keptTab();
+    const key = keyMinted(Date.now());
+    const takenUp = (): Writes => {
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      return writes;
+    };
+    try {
+      keptUnsubscribe(tab, key);
+      pressedLongAgo(tab, key);
+      for (const writes of [takenUp(), takenUp()]) {
+        expect(row(writes)).toMatchObject({ key, kind: "unsubscribe", status: "refused" });
+        expect(row(writes)).toHaveProperty("refusal", expect.any(SendAnewError));
+        expect(tab.kept(key)).toMatchObject({ kind: "unsubscribe", request: unsubscribeRequest });
+      }
+      const writes = takenUp();
+      writes.retry(row(writes)?.id ?? 0);
+      await settle();
+      const anew = row(writes)?.key ?? "";
+      expect(anew).not.toBe(key);
+      expect(send.mock.calls.map(([request, bounds]) => [request, bounds.key])).toEqual([
+        [unsubscribeRequest, anew],
+      ]);
+      expect(tab.kept(anew)).toMatchObject({ kind: "unsubscribe", request: unsubscribeRequest });
+      expect(tab.kept(key)).toBeUndefined();
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+test("an unsubscribe that an earlier build kept long ago and never sent says that it was not sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      keptUnsubscribe(tab, "never-out", {
+        carried: null,
+        sent: false,
+        state: { status: "queued" },
+      });
+      pressedLongAgo(tab, "never-out");
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      expect(row(writes)).toMatchObject({ kind: "unsubscribe", status: "refused" });
+      expect(row(writes)).toHaveProperty("refusal", expect.any(SendInterruptedError));
+    } finally {
+      tab.close();
     }
   });
 });

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -30,12 +31,15 @@ const (
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
+	jobPrivateProjects
+	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
 	jobKeywordFill
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+	jobEmbedderKeepWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -48,6 +52,7 @@ const (
 	jobSearchWordCountsWalk
 	jobSearchIndexBuild
 	jobIndexRetirement
+	jobSearchIndexCompaction
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -55,6 +60,7 @@ const (
 	jobReferenceExcerptReconciliation
 	jobCompactionSweep
 	jobDisplayTreeFill
+	jobVersionPass
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
@@ -66,6 +72,7 @@ const (
 	jobCIReconcile
 	jobCIVerify
 	jobKeptCounts
+	jobTableSizes
 	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
@@ -78,6 +85,7 @@ const (
 	jobDeliveryIntakes
 	jobLegionIntake
 	jobSearchCoverageCounts
+	jobSearchCoverageReport
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
@@ -88,7 +96,6 @@ const (
 	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
-	jobPrivateProjects
 )
 
 const (
@@ -112,12 +119,15 @@ var jobs = [...]struct {
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
+	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
+	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
 	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
@@ -130,6 +140,7 @@ var jobs = [...]struct {
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
+	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
@@ -137,6 +148,7 @@ var jobs = [...]struct {
 	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{docs.ReferenceExcerptLease}},
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
+	jobVersionPass:                    {"version pass", workerRole, nil, nil},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
@@ -148,6 +160,7 @@ var jobs = [...]struct {
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
+	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
@@ -160,6 +173,7 @@ var jobs = [...]struct {
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
+	jobSearchCoverageReport:           {"search coverage report", workerRole, []string{"search coverage report"}, []string{embedqueue.ReportLease}},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
@@ -170,7 +184,6 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

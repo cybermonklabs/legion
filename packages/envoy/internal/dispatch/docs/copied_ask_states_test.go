@@ -801,7 +801,6 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	service, original := newTestServiceTo(t, logger)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
@@ -1217,7 +1216,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 		eventType = "ask.answered"
 		change := asks.Answered(*answer)
 		change.Who, change.At, change.Held = alice, answer.At, &held
-		settled, err := ledger.PlanSettle(closing, source.ID, change)
+		settled, err := ledger.Asks.PlanSettle(closing, source.ID, change)
 		if err != nil {
 			return fmt.Errorf("plan the source's answer: %w", err)
 		}

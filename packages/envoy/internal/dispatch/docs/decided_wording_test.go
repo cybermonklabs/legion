@@ -57,7 +57,7 @@ func TestARestorationRefusesAnAskAnsweredSinceItsPlan(t *testing.T) {
 		t.Fatalf("answer the decided ask again: %v", err)
 	}
 
-	if err := ledger.runQueue(ctx, nil); !errors.Is(err, errDecidedWordingsMoved) {
+	if err := ledger.writes.Send(ctx); !errors.Is(err, errDecidedWordingsMoved) {
 		t.Fatalf("the restoration's write phase = %v, want %v", err, errDecidedWordingsMoved)
 	}
 	if err := tx.Rollback(ctx); err != nil {

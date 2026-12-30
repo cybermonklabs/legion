@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -98,7 +99,11 @@ type KV struct {
 
 const scanIdle = 5 * time.Second
 
-func (k KV) Get(key string) ([]byte, uint64, error) { return valueOf(k.KV.Get(key)) }
+func (k KV) Get(key string) ([]byte, uint64, error) {
+	entry, err := k.KV.Get(key)
+	eventline.APIError("KV.Get", "DIRECT.GET", err)
+	return valueOf(entry, err)
+}
 
 func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
 	return valueOf(k.KV.GetFromLeader(context.Background(), key))
@@ -118,9 +123,11 @@ func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 }
 
 func (k KV) Delete(key string, revision uint64) error {
-	return k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
+	err := k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
 		Subject: "$KV." + k.KV.Bucket() + "." + key, Sequence: revision + 1,
 	})
+	eventline.APIError("KV.Delete", "STREAM.PURGE", err)
+	return err
 }
 
 func (k KV) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {

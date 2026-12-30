@@ -1,0 +1,15 @@
+# nats-session-path-told-without-the-judgement: the answer beside a stored path repeats what the token was told, and not what the hub does with the token now.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatIsToldOfALoginIsWhatTheLoginGets/silent-on-native
+# must fail: TestWhatIsToldOfALoginIsWhatTheLoginGets/actor-moved-since-its-token
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -151,7 +151,7 @@
+ 		return Standing{}, err
+ 	}
+ 	judged := rules.judge(l, path)
+-	return Standing{Path: word(path), Problem: judged.problem, Refused: judged.refused != ""}, nil
++	return Standing{Path: word(path), Problem: l.Told.Problem, Refused: judged.refused != ""}, nil
+ }
+ 
+ // Tell answers the path that a token names. It stores what the request says of its program and its

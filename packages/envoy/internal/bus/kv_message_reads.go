@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type streamMessageReads struct {
@@ -77,12 +79,15 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		if revision == 0 {
 			message, err := kv.js.GetLastMsg(stream, subject, opt)
+			eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 			if err != nil {
 				return nil, err
 			}
 			return message, refuseCrossed(subject, message.Subject)
 		}
-		return kv.js.GetMsg(stream, revision, opt)
+		message, err := kv.js.GetMsg(stream, revision, opt)
+		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
+		return message, err
 	})
 	if err == nil && revision != 0 && message.Subject != subject {
 		return nil, 0, nats.ErrKeyNotFound

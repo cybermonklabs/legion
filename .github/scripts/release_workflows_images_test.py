@@ -31,31 +31,92 @@ from release_workflows_test import (
 )
 
 
+class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
+    artifact = "merge-proofs-image-oci-amd64"
+    archive = "envoy-merge-proofs-amd64.oci.tar"
+    image = f"{LISTENER_IMAGE}-merge-proofs"
+
+    def test_merge_proofs_archive_is_required_before_listener_publication(self):
+        world = self.world("merge-proofs-missing")
+        missing = WorkflowRun("missing", world, plant={self.artifact: lambda _: {}})
+        self.assertEqual(missing.results["envoy_publish"]["result"], "failure", missing.ledger("failure"))
+        self.assertIn(self.archive, str(missing.ledger("failure")))
+        self.assertEqual(missing.ledger("index"), [])
+        self.assertFalse(any(row[1].startswith(LISTENER_IMAGE) for row in missing.ledger("image", "attest-image")))
+        self.assertEqual(set(missing.artifacts[self.artifact]), {self.archive})
+
+    def test_merge_proofs_archive_publishes_with_attestation(self):
+        world = self.world("merge-proofs-present")
+        present = WorkflowRun("present", world)
+        self.assertEqual(present.results["envoy_publish"]["result"], "success", present.ledger("failure"))
+        self.assertEqual({name for name in present.artifacts if name.startswith("merge-proofs-image-oci-")},
+                         {self.artifact})
+        self.assertEqual(set(present.artifacts[self.artifact]), {self.archive})
+        listener_indexes = [row for row in present.ledger("index-archives")
+                            if row[1] == LISTENER_IMAGE or row[1].startswith(f"{LISTENER_IMAGE}-")]
+        self.assertCountEqual(listener_indexes, [
+            ("index-archives", LISTENER_IMAGE, "envoy-amd64.oci.tar", "envoy-arm64.oci.tar"),
+            ("index-archives", f"{LISTENER_IMAGE}-merge-window",
+             "envoy-merge-window-amd64.oci.tar", "envoy-merge-window-arm64.oci.tar"),
+            ("index-archives", f"{LISTENER_IMAGE}-intake-receiver",
+             "envoy-intake-receiver-amd64.oci.tar", "envoy-intake-receiver-arm64.oci.tar"),
+            ("index-archives", self.image, self.archive),
+        ])
+        [build] = [row for row in present.ledger("image-input") if row[1] == "merge_proofs_docker"]
+        self.assertEqual(build[2:4], (present.sha, present.sha))
+        self.assertIn(f"LEGION_COMMIT={present.sha}", build)
+        rows = present.ledger()
+        order = [rows.index(row) for row in (("index", self.image), ("attest-image", self.image, IMAGE_DIGEST),
+                                              ("image", f"{self.image}:{present.sha}"))]
+        self.assertEqual(order, sorted(order))
+
+    def test_merge_proofs_build_failure_skips_publication(self):
+        world = self.world("merge-proofs-build-failed")
+        failed = WorkflowRun("build-failed", world, failures=["merge_proofs_docker"])
+        self.assertEqual(failed.results["merge_proofs_docker"]["result"], "failure")
+        self.assertEqual(failed.results["envoy_publish"]["result"], "skipped")
+        self.assertEqual(failed.ledger("index"), [])
+
+
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
         jobs = ("image_source", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
-                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build")
+                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
-        optional = {"bazel/images/postgres/BUILD.bazel": "postgres-fixture-oci",
-                    "packages/envoy/docker/loadtest.Dockerfile": "loadtest-oci-amd64"}
+        optional = {
+            "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
+            "packages/envoy/docker/loadtest.Dockerfile": ("loadtest-oci-amd64",),
+            "bazel/images/legion-dist/BUILD.bazel": ("legion-dist-oci", "legion-dist-inventory"),
+        }
         def reached(run):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
-                world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
+                world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
-                self.assertEqual(set(run.artifacts), required | {artifact for path, artifact in optional.items() if path not in missing})
+                self.assertEqual(set(run.artifacts), required | {artifact for path, artifacts in optional.items()
+                                                                if path not in missing for artifact in artifacts})
                 self.assertEqual(run.ledger("reserve", "attest", "consume"), [])
                 [worker] = run.ledger("worker-input")
                 self.assertEqual(worker[1], selected)
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
-                self.assertEqual(run.ledger("notices"), [("notices", workflow, selected)])
+                notices = [("notices", workflow, selected)]
+                if not missing:
+                    notices.append(("notices", workflow, selected))
+                    [dist] = run.ledger("dist-input")
+                    self.assertEqual(dist[1:3], (selected, selected))
+                    self.assertIn(f"LEGION_REVISION={selected}", dist)
+                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+                    self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
+                else:
+                    self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
+                self.assertEqual(run.ledger("notices"), notices)
                 planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
                 self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
                 rows, images = run.ledger(), run.ledger("image-input")
@@ -71,7 +132,9 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world.missing = {workflow: (".github/release-version-args.json",)}
         missing_args = WorkflowRun("missing-workflow-version-args", world, event="workflow_dispatch", source_commit=selected)
         missing_args.assert_published()
-        self.assertEqual(reached(missing_args), dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"})
+        expected = dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"}
+        del expected["dist_build"]
+        self.assertEqual(reached(missing_args), expected)
         self.assertNotIn("worker-oci", missing_args.artifacts)
         world.missing = {}
         for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),

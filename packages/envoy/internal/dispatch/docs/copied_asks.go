@@ -71,8 +71,8 @@ func readCopiedAskSources(
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
-		if ledger := queueFor(ctx, tx); ledger != nil && ask.BlockArtifactID != nil {
-			if pending, queued := ledger.askBlocks[*ask.BlockArtifactID][*ask.BlockID]; queued && pending.ID == ask.ID {
+		if ask.BlockArtifactID != nil {
+			if pending, queued := unsentAsks(ctx, tx).Blocks(*ask.BlockArtifactID)[*ask.BlockID]; queued && pending.ID == ask.ID {
 				ask = pending
 			}
 		}
@@ -284,7 +284,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
 		b := &pgx.Batch{}
@@ -405,7 +404,6 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
 	if err != nil {
