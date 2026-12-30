@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -648,13 +649,17 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	taken, err := store.TryLockOwners(ctx, rig.rig.Database.Pool, store.IssueOwner(rig.issue))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(taken) != 1 {
-		t.Fatal("the annotation held the issue lock while waiting for GitHub")
-	}
+	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
+	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
+		taken, err := store.TryLockOwners(ctx, rig.rig.Database.Pool, store.IssueOwner(rig.issue))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(taken) == 0 && time.Now().After(beforeAnIdleHolderEnds) {
+			t.Fatal("the annotation held the issue lock while waiting for GitHub")
+		}
+		return len(taken) == 1
+	})
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()
