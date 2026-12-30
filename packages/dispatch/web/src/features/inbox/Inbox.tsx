@@ -18,7 +18,6 @@ import { flushSync } from "react-dom";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
@@ -291,11 +290,11 @@ const ROW_LEFT_WORDS: Record<InboxShow, string> = {
 };
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
-const MARK_ALL_GLYPH = textGlyph("✓");
+const MARK_ALL_GLYPH = "check";
 
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = textGlyph("✎");
+const NEW_MESSAGE_GLYPH = "pencil";
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -4350,8 +4349,7 @@ function InboxBody({
   // header taller: the bar is one line that
   // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
   // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
-  // drawer is at most 32rem wide from 768 px, so in a window 768 px wide or wider its bar takes
-  // the narrow layout by its own width.
+  // drawer's bar has no search box, so it takes the narrow layout at every width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
   // page's name with its count, Inbox search, which opens the row's search box in the bar,
@@ -4369,6 +4367,7 @@ function InboxBody({
       chips={chips}
       clear={clearFilters}
       display={displayMenu}
+      keyScope={keymapScope === DIALOG_SCOPE ? "dialog" : "inbox"}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowClearInMore
       narrowDisplayInMore

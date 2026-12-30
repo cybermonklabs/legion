@@ -28,7 +28,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, holdReadMarks } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
@@ -1139,8 +1139,7 @@ test("with a mouse: the Inbox passes design audits and leaves no empty band @pr"
   page,
   scene,
 }, testInfo) => {
-  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
-  // left and correctly disappears. Audit both widths before opening that reply.
+  await holdReadMarks(page);
   for (const width of [1440, SPLIT_WIDTH] as const) {
     await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
       auditsAt(page, scene, width));
@@ -1156,6 +1155,7 @@ test("with a mouse: Inbox headings and cards stay readable across widths @pr", a
   page,
   scene,
 }, testInfo) => {
+  await holdReadMarks(page);
   await restoreDraggedListWidth(page);
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
@@ -1178,6 +1178,7 @@ test.describe("with touch", () => {
     scene,
   }, testInfo) => {
     test.setTimeout(300_000);
+    await holdReadMarks(page);
     await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
     await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>

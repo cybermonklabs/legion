@@ -142,7 +142,7 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
   }
 });
 
-test("an item whose key is a shifted letter draws ⇧ and runs on that key, not on the letter", async () => {
+test("an item whose key is a shifted letter draws a Shift arrow and runs on that key, not on the letter", async () => {
   const user = userEvent.setup();
   const rewrite = mock(() => {});
   const withInstructions = mock(() => {});
@@ -165,7 +165,9 @@ test("an item whose key is a shifted letter draws ⇧ and runs on that key, not 
       ],
     ]);
     const entry = screen.getByRole("menuitem", { name: "Rewrite with instructions…" });
-    expect(entry.querySelector("kbd")?.textContent).toBe("⇧R");
+    const key = entry.querySelector("kbd");
+    expect(key?.textContent).toBe("R");
+    expect(key?.querySelector('svg[data-icon="shift"]')?.getAttribute("aria-hidden")).toBe("true");
     await user.keyboard("{Shift>}R{/Shift}");
     expect(withInstructions).toHaveBeenCalledTimes(1);
     expect(rewrite).not.toHaveBeenCalled();

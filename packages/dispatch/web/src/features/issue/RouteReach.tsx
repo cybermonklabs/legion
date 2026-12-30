@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { IssueDetails } from "../../api/types";
@@ -110,9 +111,7 @@ function UnreachableRoute({
       style={{ flexShrink: showRoute ? 1 : 0 }}
       title={tooltips ? explanation : undefined}
     >
-      <span aria-hidden="true" className="shrink-0">
-        ⚠
-      </span>
+      <Icon name="warning" />
       {showRoute ? (
         <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
           {sessionId === undefined ? (

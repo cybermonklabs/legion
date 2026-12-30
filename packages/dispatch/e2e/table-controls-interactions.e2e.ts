@@ -1394,10 +1394,10 @@ test("a panel with no room under its trigger opens over it, and one with room on
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/projects/CORE/issues?group=epic");
-  const actions = page.getByRole("button", { name: "Epic actions ▾" }).first();
+  const actions = page.getByRole("button", { name: "Epic actions" }).first();
   await shortenUnder(actions);
   await actions.click();
-  const actionsPanel = page.getByRole("dialog", { name: "Epic actions ▾" });
+  const actionsPanel = page.getByRole("dialog", { name: "Epic actions" });
   await expect.poll(place(actions, actionsPanel)).toBe("over its trigger, whole, in the window");
   await actions.click();
   await expect(actionsPanel, "a press on the open panel's trigger left it open").toHaveCount(0);
@@ -2089,7 +2089,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await page
           .getByRole("row")
           .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions ▾" })
+          .getByRole("button", { name: "Epic actions" })
           .click();
       },
       trigger: mergeInto,
@@ -3052,7 +3052,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const sourceName = `${source} · Table epic`;
       const targetName = `${target} · Other epic`;
       const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
+      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions" });
       await page.setViewportSize(size);
       await page.goto(`/projects/${key}/issues?group=epic`);
       if (merge.drawn === "first") {
@@ -3094,14 +3094,14 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
         page.getByRole("region", { name: "Project issues" }).getByRole("status")
       ).toContainText("Merged “Table epic” into “Other epic”.");
       await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
+        lineOf(targetName).getByRole("button", { name: "Epic actions" })
       ).not.toHaveAttribute("aria-disabled", "true");
       await nextFrames(page);
       await nextFrames(page);
       // One read is the answer: the merge and the read after it are over, and nothing moves now.
       const now = await landing();
       const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
+      if (now.inHead || now.name !== "Epic actions" || now.line !== targetName) {
         wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
       } else if (!now.whole) {
         wrong.push(`${where}: ${said}, not wholly in sight`);

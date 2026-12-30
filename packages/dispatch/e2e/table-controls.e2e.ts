@@ -519,19 +519,28 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const expectListed = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-issue-row]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? "")),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectRowsOf =
+    (ready: Locator, attribute: string, readyWithin?: { timeout: number }) =>
+    async (address: string, expected: readonly string[], why: string) => {
+      await page.goto(address);
+      await expect(ready).toBeVisible(readyWithin);
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(`[${attribute}]`)
+              .evaluateAll(
+                (nodes, name) => nodes.map((node) => node.getAttribute(name) ?? ""),
+                attribute
+              ),
+          { message: why }
+        )
+        .toEqual(expected);
+    };
+  const expectListed = expectRowsOf(
+    page.getByRole("table", { name: "Project issues table" }),
+    "data-issue-row"
+  );
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
   await expectListed(
     "/projects/CORE/issues?sort=-key",
@@ -575,23 +584,11 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const expectCarded = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible({
-      timeout: 0,
-    });
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-board-card]")
-            .evaluateAll((nodes) =>
-              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
-            ),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectCarded = expectRowsOf(
+    page.getByRole("region", { exact: true, name: "Project board" }),
+    "data-board-card",
+    { timeout: 0 }
+  );
   await openIssuesTab(page, "CORE", "Board");
   await expectCarded(
     "/projects/CORE/issues?label=backend",
@@ -2131,7 +2128,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
-  const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2193,7 +2189,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     copied,
     drawerTrigger,
     idsOf,
-    lineChips,
     listed,
     peek,
     rowOf,
@@ -2351,8 +2346,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
-  const { bar, drawerTrigger, lineChips, listed, peek, rowOf, search, seeded } =
-    await openSeededDrawer(page, isPhoneProject(testInfo));
+  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
+    page,
+    isPhoneProject(testInfo)
+  );
   await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
   await shutDisplay(peek);
@@ -2441,8 +2438,8 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in the bar's line"
-  ).toBeVisible();
+    "View in More where the drawer is 720 px wide"
+  ).toHaveCount(0);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2452,8 +2449,17 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
-  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
+  await openFilterPanel(page, peek);
+  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await closeControlPanel(peek);
+  await more.click();
+  await page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Clear filters" })
+    .click();
+  await openFilterPanel(page, peek);
+  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
   await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
@@ -2511,6 +2517,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
+  await holdReadMarks(page);
   await createProject({ key: "CORE", name: "Core" });
   const mine: { id: string; issue: string }[] = [];
   for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {

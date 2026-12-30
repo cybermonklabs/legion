@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
@@ -283,10 +284,10 @@ export function AskRecordRow({
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`font-semibold ${tones.tick}`}
+          className={`flex h-5 w-3 shrink-0 items-center justify-center ${tones.tick}`}
           role="img"
         >
-          ✓
+          <Icon name="check" />
         </span>
       ) : (
         <span aria-hidden className="w-3" />
