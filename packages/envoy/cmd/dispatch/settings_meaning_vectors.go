@@ -6,7 +6,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 94,
+	Order: 98,
 	Settings: []setting{
 		{Name: "DISPATCH_MEANING_FILL_DUTY", Default: "`0.25`", Required: "no",
 			Description: "The share of its own time the meaning vector fill spends in batches, from 0.001 to 1. After a batch, it sleeps at least the batch duration times (1/duty − 1). Read at boot."},

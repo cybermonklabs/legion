@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -112,7 +114,7 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 				if !open.inTheGap {
 					begun()
 				}
-				repair, err := claimMeaningVectorOwnerRepair(ctx, pool, nil)
+				repair, _, err := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real()}.claim(ctx, nil, time.Now().Add(time.Minute))
 				if err != nil || creator == nil {
 					t.Fatalf("the claim answers %v, with the document's transaction begun = %t", err, creator != nil)
 				}
@@ -148,6 +150,79 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 	}
 }
 
+func idleInsideADelivery(t *testing.T, ctx context.Context, db *Store) uint32 {
+	t.Helper()
+	const receiveBuffer, payload, moreThanTheSocketsHold = 4 << 10, 7900, 16 << 20
+	config := db.Pool.Config().ConnConfig
+	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return conn, conn.(interface{ SetReadBuffer(bytes int) error }).SetReadBuffer(receiveBuffer)
+	}
+	listener, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.PgConn().Conn().Close() })
+	if _, err := listener.Exec(ctx, `listen repair_delivery`); err != nil {
+		t.Fatal(err)
+	}
+	execFixture(t, ctx, db, "send more than the sockets hold", `select pg_notify('repair_delivery', g || repeat('x', $1)) from generate_series(1, $2::int) g`, payload, moreThanTheSocketsHold/payload)
+	pid := listener.PgConn().PID()
+	testwait.Until(t, "PostgreSQL to stand in a delivery that the idle session's client does not read", func() (string, bool) {
+		state, wait := stateOfItsTransaction(t, ctx, db, pid)
+		return state + " " + wait, state == "idle" && wait == "ClientWrite"
+	})
+	return pid
+}
+
+func idleInItsTransaction(t *testing.T, ctx context.Context, db *Store) uint32 {
+	t.Helper()
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	readerSQL(t, tx, `select count(*) from artifacts`)
+	return tx.Conn().PgConn().PID()
+}
+
+func stateOfItsTransaction(t *testing.T, ctx context.Context, db *Store, pid uint32) (state, wait string) {
+	t.Helper()
+	if err := db.Pool.QueryRow(ctx, `select coalesce(max(state), 'none'), coalesce(max(wait_event), 'none') from pg_stat_activity where pid = $1 and xact_start is not null`, int32(pid)).Scan(&state, &wait); err != nil {
+		t.Fatal(err)
+	}
+	return state, wait
+}
+
+func TestOnlyAClientsTransactionHoldsAClaimBack(t *testing.T) {
+	t.Parallel()
+	for _, session := range []struct {
+		name, state string
+		open        func(*testing.T, context.Context, *Store) uint32
+		repaired    int
+	}{
+		{"an idle session in which PostgreSQL delivers notifications", "idle", idleInsideADelivery, 1},
+		{"a session that is idle in its transaction", "idle in transaction", idleInItsTransaction, 0},
+	} {
+		t.Run(session.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			pid := session.open(t, ctx, db)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			if repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil || repaired != session.repaired {
+				t.Errorf("the pass repaired %d owners, %v; want %d", repaired, err, session.repaired)
+			}
+			if state, _ := stateOfItsTransaction(t, ctx, db, pid); state != session.state {
+				t.Errorf("control: after the pass the session with an older transaction is %q, want %q", state, session.state)
+			}
+		})
+	}
+}
+
 func TestTheBoundOfAClaimIsNoLaterThanItsLook(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -162,7 +237,7 @@ func TestTheBoundOfAClaimIsNoLaterThanItsLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if repair, err := claimMeaningVectorOwnerRepair(ctx, NewPool(pool), nil); err != nil || repair != nil {
+	if repair, _, err := (meaningVectorOwnerRepairs{pool: NewPool(pool), clock: clock.Real()}).claim(ctx, nil, time.Now().Add(time.Minute)); err != nil || repair != nil {
 		t.Errorf("the claim takes %v, %v; want nothing that was seen after its look", repair, err)
 	}
 }
@@ -273,7 +348,7 @@ func TestAnOwnerThatIsBackAfterTheBatchAskedForItIsRepairedByItsOwnEntry(t *test
 	if want := []string{questionForSources, endOfARepair}; !slices.Equal(statements, want) {
 		t.Errorf("the turn sent %q, want %q and no write", statements, want)
 	}
-	if left := queuedEntries(t, db); len(left) != 1 || slices.Contains(repair.entries, left[0]) || heldCopies(t, db) != "none" {
+	if left := queuedEntries(t, db); len(left) != 1 || holdsAny(left, repair.entries) || heldCopies(t, db) != "none" {
 		t.Errorf("after the turn the entries %d and the copies %s are left, want one entry that is none of %d, and no copy", left, heldCopies(t, db), repair.entries)
 	}
 	finishRepairs(t, ctx, db)
@@ -387,5 +462,61 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	attach, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = attach.Rollback(context.WithoutCancel(ctx)) }()
+	attached := false
+	var refusals []string
+	pool := tracedBy(t, db, repairTracer{
+		before: func(ctx context.Context, conn *pgx.Conn, sql string) {
+			if attached || !strings.Contains(sql, writeOfACopy) {
+				return
+			}
+			attached = true
+			withoutLimits(ctx, conn, sql)
+			if _, err := attachMeaningVectorPartitionInTx(ctx, attach, "LABL", 10); err != nil {
+				t.Errorf("attach the partition before the write: %v", err)
+			}
+		},
+		after: func(err error) {
+			if refusal := ReadSQLState(err).PgError(); refusal != nil {
+				refusals = append(refusals, refusal.Code)
+			}
+		},
+	}, nil)
+	pid := pidOfPool(t, pool)
+	type result struct {
+		repaired int
+		err      error
+	}
+	ended := make(chan result, 1)
+	go func() {
+		repaired, err := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
+		ended <- result{repaired, err}
+	}()
+	if pass, early := awaitBlockedBy(t, db, attach.Conn().PgConn().PID(), pid, ended); early {
+		t.Fatalf("the pass ends with %d owners, %v, before its write waits for the attach", pass.repaired, pass.err)
+	}
+	if err := attach.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pass := testwait.Receive(t, "the pass beside the attach", ended); pass.err != nil || pass.repaired != 1 {
+		t.Errorf("the pass beside the attach ends with %d owners repaired, %v; want 1 and no error", pass.repaired, pass.err)
+	}
+	if !slices.Equal(refusals, []string{pgerrcode.CheckViolation}) {
+		t.Errorf("control: PostgreSQL refused statements of the pass with %q, want the write alone, by the default partition's constraint", refusals)
+	}
+	if copies := repairCount(t, db, `select count(*) from public.meaning_vectors_p_labl where owner_id = $1 and model = 'second'`, repairedDocument); copies != 1 {
+		t.Errorf("after the pass the new partition holds %d repaired copies, want 1", copies)
 	}
 }

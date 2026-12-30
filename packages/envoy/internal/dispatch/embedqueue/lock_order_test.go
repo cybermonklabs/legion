@@ -26,6 +26,8 @@ const (
 	lockOrderPost     = "# One\n\n# Two\n\n# Three"
 	holdEmbedding     = `select from embeddings where kind = $1 and id = $2 for update`
 
+	holdEmbedderWrites = `lock table embedding_queue in share row exclusive mode`
+
 	releaseBeforeRenewal = `
 		with locked as materialized (
 			select e.kind, e.id
@@ -263,7 +265,8 @@ func startBehind(t *testing.T, database *store.Store, holder pgx.Tx, writer rows
 // the slot and the rows in different orders each hold what the other needs, and Postgres ends one of them. An owner's
 // lock would hide the order, because this release's embedder leaves a window whose owner is held. A message with no
 // issue has no owner, so only the slot and the order of the rows keep the two apart there. The write of the document and
-// the deletion of the comment run here without the lock that their callers hold.
+// the deletion of the comment run here without the lock that their callers hold. This release's embedder leaves the
+// windows whose slot the other writer took first, so there it returns while the middle window is still held.
 func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 	t.Parallel()
 	type windowsWrite struct {
@@ -303,10 +306,16 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 						first, second = second, first
 					}
 					firstAnswer := startBehind(t, database, held.Tx, first)
-					secondAnswer := startBehind(t, database, held.Tx, second)
-					held.Release()
+					var secondErr error
+					if embedderFirst || embedder.older {
+						secondAnswer := startBehind(t, database, held.Tx, second)
+						held.Release()
+						secondErr = testwait.Receive(t, second.name+" once the middle window is free", secondAnswer)
+					} else {
+						secondErr = second.run(testwait.Context(t), database)
+						held.Release()
+					}
 					firstErr := testwait.Receive(t, first.name+" once the middle window is free", firstAnswer)
-					secondErr := testwait.Receive(t, second.name+" once the middle window is free", secondAnswer)
 					if firstErr != nil || secondErr != nil {
 						t.Errorf("%s ended with %v and %s with %v, want both to finish", first.name, firstErr, second.name, secondErr)
 					}
@@ -317,7 +326,9 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 }
 
 // TestTheEmbedderLeavesARowThatChangedWhileItWaited: each write of the embedder is for the text that it read, so an item
-// whose text another transaction changes while the embedder waits for it keeps all that this transaction wrote.
+// whose text another transaction changes while the embedder waits for it keeps all that this transaction wrote. The
+// embedder does not wait for a held slot, so the other transaction also holds the queue's table lock (holdEmbedderWrites),
+// which the embedder waits for after it read its items and before it tries their slots.
 func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	document := func(t *testing.T, database *store.Store) []pendingRow {
@@ -365,6 +376,7 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 			if rewritten == before[rows[1].id] {
 				t.Fatalf("the rewrite left the rows of %s as they were: %s", rows[1].id, rewritten)
 			}
+			mustExec(t, rewrite.Tx, holdEmbedderWrites)
 			answered := startBehind(t, database, rewrite.Tx, write.of(deps, rows))
 			if err := rewrite.Tx.Commit(ctx); err != nil {
 				t.Fatalf("commit the rewrite: %v", err)

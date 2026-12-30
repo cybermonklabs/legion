@@ -1090,6 +1090,20 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 }
 
+var plainAccessTree issuelistseed.Corpus
+
+func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "issuelistseed." + issuelistseed.AccessTree.String() + ".plain",
+		Fill: func(ctx context.Context, template *store.Store) (err error) {
+			plainAccessTree, err = issuelistseed.Seed(ctx, template.Pool, issuelistseed.AccessTree)
+			return err
+		},
+	})
+	return database, plainAccessTree
+}
+
 // TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor=, key= and
 // changed_after= requests (alone, per project, with priority=/advances=, with ref= and with
 // route_status) over AccessTree and the changed_after fixture (changedAfterFixture) on both custom
@@ -1111,11 +1125,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("AccessTree", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		const ghRef = "example-org/example-repo#4242"
 		if _, err := database.Pool.Exec(ctx, `
 			insert into issue_external_links (issue_key, url, kind)
@@ -1281,11 +1291,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("ChangedAfter", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-		if err != nil {
-			t.Fatalf("seed AccessTree: %v", err)
-		}
+		database, corpus := openPlainAccessTree(t)
 		fixture := newChangedAfterFixture(t, database, corpus)
 		roster := &apitest.FakeRoster{}
 		roster.Set("ses_changed_after_live", changedAfterLiveRole)
@@ -2681,17 +2687,8 @@ func requireChangedItems(t *testing.T, label string, got []apitest.V2IssueListTe
 }
 
 func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
-	ctx := testwait.Context(t)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestContext := ctx
-		if mark := r.Context().Value(apitest.CountedRead{}); mark != nil {
-			requestContext = context.WithValue(ctx, apitest.CountedRead{}, mark)
-		}
-		handler.ServeHTTP(w, r.WithContext(requestContext))
-		if ctx.Err() != nil {
-			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
-		}
-	})
+	t.Helper()
+	return apitest.UnderTheSharedWait(t, what, handler, apitest.CountedRead{})
 }
 
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
@@ -2963,10 +2960,11 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
-// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
-// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
-// does. The other triggers of issues run as they do for any insert.
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with four triggers of
+// issues off, and writes what they would. issue_resolved and priority_members come from the
+// functions their triggers call, as issuelistseed's Scale fills them, and the embeddings rows from
+// one statement, whose own trigger writes each issue's search coverage. The other triggers of
+// issues run as they do for any insert.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -2980,10 +2978,13 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 			}
 		}
 	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	exec(insert, arguments...)
+	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
 	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 	for batch := range slices.Chunk(keys, 500) {
 		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
 		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)

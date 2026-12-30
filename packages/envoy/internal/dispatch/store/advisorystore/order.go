@@ -488,6 +488,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 var Order = []string{
 	DutyLease.Name,
 	Migration.Name,
+	WorkflowTaskAttemptKeysFill.Name,
 	EventIDsRaise.Name,
 	LensKind.Name,
 	GoingAgent.Name,

@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "search_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "as_of_cost_test.go",
         "as_of_meaning_cost_test.go",
@@ -180,6 +181,7 @@ go_test(
     deadline = 300,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 4,  # keep
