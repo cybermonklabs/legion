@@ -541,6 +541,19 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertIn("larger/ci", repo.runs[marked["ci-full.yaml"]]["jobs"])
         self.assertEqual("running", repo.state(marked["ci-full.yaml"]))
 
+    def test_known_limit_a_late_cancel_after_a_force_push_back_cancels_the_restored_head(self):
+        """Not covered. A -> B -> A, with B's events delivered after A's second push: B's cancel ends
+        the runs of the restored head, which then shows only cancelled `ci` runs until someone reruns
+        all jobs. main's per-pull-request group does the same when B is clean and its run comes late."""
+        for workflows, conflict in ((current_workflows(), True), (old_workflows(), False)):
+            with self.subTest(old_configuration=not conflict):
+                repo = Repository(workflows)
+                repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
+                restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING)
+                repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict)
+                for name in ("ci.yaml", "ci-full.yaml"):
+                    self.assertEqual("cancelled", repo.state(restored[name]), name)
+
     def test_group_names_match_without_regard_to_case(self):
         holder = {"on": {"push": None}, "concurrency": {"group": "Probe-A"}, "jobs": {"hold": {}}}
         canceller = {"on": {"push": None}, "concurrency": {"group": "probe-a", "cancel-in-progress": True},
