@@ -1,0 +1,15 @@
+# nats-session-path-login-migration-without-a-limit-of-its-silence: the server waits for ever for the next statement of a migration whose connection went silent, with its locks held.
+# package: ./internal/cipher/store/
+# must fail: TestTheRunnersTransactionsLimitTheirSilenceBeforeTheirFirstLock
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -393,9 +393,6 @@
+ 
+ func inMigrationLockTx(ctx context.Context, conn *pgxpool.Conn, locking pgmigrate.Locking, fn func(pgx.Tx) error) error {
+ 	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+-		if _, err := tx.Exec(ctx, EndSilentTransaction); err != nil {
+-			return fmt.Errorf("limit the silence of the transaction: %w", err)
+-		}
+ 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, migrationsLockKey); err != nil {
+ 			return fmt.Errorf("lock migrations: %w", err)
+ 		}
