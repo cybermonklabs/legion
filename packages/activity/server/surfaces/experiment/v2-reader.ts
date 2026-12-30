@@ -27,26 +27,23 @@ import { uncheckedSurfaceHistory } from "../../model/replica-recovery";
 import { sessionSpans } from "../../model/session-spans";
 import { msText } from "../../model/time-ns";
 import { waitMembers } from "../../model/time-split";
-import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
+import type { WorkNs } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { ExactWindow } from "../../v2-query";
-import { costRowsSql, modelCallRowsSql, type Scope, toolRowsSql } from "./call-window";
+import { modelCallRowsSql, type Scope, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import { time } from "./merges";
 import {
-  type CallGap,
   labelTieInWindowSql,
   labelTieLegionSql,
   otherSessionPeriods,
-  readExperiment,
   readExperimentList,
-  readMissingCallGaps,
-  readWorkGaps,
+  readExperimentWithCost,
+  type SessionReads,
   sessionCostReason,
   sessionWorkReason,
-  type WorkGap,
 } from "./read";
 import { hourMs } from "./storage";
 import {
@@ -627,13 +624,16 @@ const overlapNs = (a: bigint, b: bigint, lo: bigint, hi: bigint) => {
  * Each session of the selection with what the reader does not give per session: its role and
  * issue as the reader takes them, its span, the UTC hours its span touches inside its belonging
  * periods (the data set's published hour rows), its open time in the window, its work by R6
- * state, its tool time and starts by class, its model calls and its cost.
+ * state, its tool time and starts by class, its model calls and its cost. The work, its gaps, the
+ * tool time, the cost and the missing calls come from the reader's own read of them (`reads`), so
+ * each source is read once.
  */
 function readSessions(
   db: Database,
   read: ExperimentRead,
   experiment: string,
   item: Experiment,
+  reads: SessionReads,
   window: ExactWindow
 ): SeamSession[] {
   const generation = read.receipt.generation;
@@ -682,67 +682,18 @@ function readSessions(
     .all({ from: read.from, to: read.to }))
     shared.set(sessionKey(row.host, row.sessionId), row);
 
-  const workCurrent =
-    db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
-    1;
-  const work = new Map<string, WorkNs[]>();
-  for (const entry of readWorkNs(
-    db,
-    `WITH population AS (
-      SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
-      FROM ${sessions}
-    )`,
-    bindings,
-    read.trims
-  )) {
-    const [host = "", sessionId = ""] = JSON.parse(entry.rowKey) as string[];
-    const list = work.get(sessionKey(host, sessionId)) ?? [];
-    list.push(entry);
-    work.set(sessionKey(host, sessionId), list);
-  }
-  const workGaps = new Map<string, Set<WorkGap>>();
-  for (const { host, sessionId, gap } of readWorkGaps(db, `SELECT * FROM ${sessions}`, bindings)) {
-    const gaps = workGaps.get(sessionKey(host, sessionId)) ?? new Set();
-    gaps.add(gap);
-    workGaps.set(sessionKey(host, sessionId), gaps);
-  }
+  const { workCurrent, work, workGaps } = reads;
   const cutNotes = readCutNotes(db, generation, sessions, read);
 
   const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
-  const tools = new Map<string, ToolRow[]>();
+  const tools = reads.tools ?? new Map<string, ToolRow[]>();
   const costs = new Map<
     string,
     { usd: number; unpriced: number; negative: number; calls: number }
   >();
-  const callGaps = new Map<string, keyof CallGap>();
-  const guardWords = new Map<string, string>();
   if (callsReason === null) {
-    for (const row of db
-      .query<
-        { host: string; sessionId: string; class: string; ns: string; starts: number },
-        Bindings
-      >(
-        // The sum is read as text: a float could not hold a long, much overlapped class total.
-        `${ids} SELECT host, session_id AS sessionId, class, CAST(sum(ns) AS TEXT) AS ns,
-           sum(calls) AS starts
-         FROM (${toolRowsSql(callScope)}) GROUP BY host, session_id, class`
-      )
-      .all(callBindings)) {
-      const list = tools.get(sessionKey(row.host, row.sessionId)) ?? [];
-      list.push({ class: row.class, ns: BigInt(row.ns), starts: row.starts });
-      tools.set(sessionKey(row.host, row.sessionId), list);
-    }
-    for (const row of db
-      .query<
-        { host: string; sessionId: string; usd: number; unpriced: number; negative: number },
-        Bindings
-      >(
-        `${ids} SELECT host, session_id AS sessionId, sum(max(usd, 0)) AS usd,
-           sum(unpriced) AS unpriced, sum(usd < 0) AS negative
-         FROM (${costRowsSql("$from", callScope)}) GROUP BY host, session_id`
-      )
-      .all(callBindings))
-      costs.set(sessionKey(row.host, row.sessionId), { ...row, calls: 0 });
+    for (const [key, { usd, unpriced, negative }] of reads.costs)
+      costs.set(key, { usd, unpriced, negative, calls: 0 });
     for (const row of db
       .query<{ host: string; sessionId: string; calls: number }, Bindings>(
         `${ids} SELECT host, session_id AS sessionId, sum(calls) AS calls
@@ -758,15 +709,6 @@ function readSessions(
           negative: 0,
           calls: row.calls,
         });
-    }
-    for (const { host, sessionId, gap, words } of readMissingCallGaps(
-      db,
-      ids,
-      { ...callBindings, costFrom: read.from - hourMs },
-      labelPeriods
-    )) {
-      callGaps.set(sessionKey(host, sessionId), gap);
-      if (words !== undefined) guardWords.set(sessionKey(host, sessionId), words);
     }
   }
 
@@ -830,8 +772,7 @@ function readSessions(
       ? unknownSplit(partsReason)
       : guardedSplit(splits.get(key), parts ?? zeroParts(), statesNs, toolRows);
     const cost = costs.get(key);
-    const gap = callGaps.get(key);
-    const words = guardWords.get(key);
+    const { gap, words } = reads.callGaps.get(key) ?? {};
     const costReason =
       callsReason ??
       sessionCostReason(
@@ -1484,14 +1425,17 @@ export function readItemFromExperimentReader(
     (read): ItemFacts => {
       if (selection.project !== null) requireProject(model.db, selection.project);
       const window = admittedWindow(selection.window, read);
-      const item = readExperiment(
+      const { item, sessions: reads } = readExperimentWithCost(
         model.db,
         read,
         { project },
         options,
         verifiedToolsOf(model.db, read, tools)
       );
-      const sessions = readSessions(model.db, read, member, item, window);
+      // An exact window reads whole milliseconds and trims them (`withExperimentSelection`), so
+      // the reader gives each session's nanoseconds.
+      if (reads === null) throw new Error("The experiment reader gave no session nanoseconds.");
+      const sessions = readSessions(model.db, read, member, item, reads, window);
       const unmapped =
         sessions.length === 0 && item.total.sessions === 0
           ? requireExperiment(model.db, member)

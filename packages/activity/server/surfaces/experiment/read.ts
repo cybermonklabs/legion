@@ -20,8 +20,11 @@ import { labelTiesCurrentSql } from "../../model/experiments";
 import { belongingPeriods, labelSharedPeriods, sessionSpans } from "../../model/session-spans";
 import {
   readWork,
+  readWorkNs,
   transcriptCoverage,
   verifiedWorkCoverage,
+  type Work,
+  type WorkNs,
   workCutoffSql,
   workIncomplete,
   workRecoveryUnavailable,
@@ -630,6 +633,21 @@ function readOtherSessions(
 }
 
 /**
+ * What one read gives each selected session, keyed by `host` and `session_id` joined by NUL: the
+ * v2 seam (`readSessions`) takes these instead of reading the same sources again. Work and tool
+ * time are exact nanoseconds, so only a window of whole milliseconds gives them. `tools` is null
+ * when the read does not show tool time.
+ */
+export interface SessionReads {
+  workCurrent: boolean;
+  work: ReadonlyMap<string, readonly WorkNs[]>;
+  workGaps: ReadonlyMap<string, ReadonlySet<WorkGap>>;
+  tools: Map<string, { class: string; ns: bigint; starts: number }[]> | null;
+  costs: Map<string, { usd: number; unpriced: number; negative: number }>;
+  callGaps: Map<string, { gap: keyof CallGap; words?: string }>;
+}
+
+/**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
@@ -764,16 +782,20 @@ export function readExperimentWithCost(
     if (gap === "transcript") heldHosts.add(host);
   }
 
-  // One read of the work of each session, keyed by the session and its role and issue.
-  const work = readWork(
-    db,
-    `${sessions}, population AS (
+  // One read of the work of each session, keyed by the session and its role and issue. A window of
+  // whole milliseconds, trimmed or not, has exact nanoseconds: the v2 seam takes each session's
+  // sums (`SessionReads`), and this reader's milliseconds divide each sum once, as `readWork`
+  // does. A bound inside a millisecond has none, so that window keeps `readWork`.
+  const exactNs = Number.isInteger(read.from) && Number.isInteger(read.to);
+  const workBase = `${sessions}, population AS (
       SELECT json_array(role, host, session_id, issue_key, title) AS rowKey, host, session_id, from_at, to_at
       FROM sessions
-    )`,
-    bindings,
-    { ...trims, oneSpan: true }
-  );
+    )`;
+  const workOptions = { ...trims, oneSpan: true };
+  const workNs = exactNs ? readWorkNs(db, workBase, bindings, workOptions) : null;
+  const work: Work[] =
+    workNs?.map(({ ns, ...key }) => ({ ...key, ms: Number(ns) / 1e6 })) ??
+    readWork(db, workBase, bindings, workOptions);
   type Row = {
     role: string;
     host: string;
@@ -781,9 +803,10 @@ export function readExperimentWithCost(
     issueKey: string | null;
     title: string | null;
   };
+  const workBySession = new Map<string, WorkNs[]>();
   const bySession = new Map<string, { row: Row; rows: typeof work }>();
-  for (const entry of work) {
-    const session = bySession.get(entry.rowKey);
+  for (const [index, entry] of work.entries()) {
+    let session = bySession.get(entry.rowKey);
     if (session) session.rows.push(entry);
     else {
       const [role, host, sessionId, issueKey, title] = JSON.parse(entry.rowKey) as [
@@ -793,11 +816,15 @@ export function readExperimentWithCost(
         string | null,
         string | null,
       ];
-      bySession.set(entry.rowKey, {
-        row: { role, host, sessionId, issueKey, title },
-        rows: [entry],
-      });
+      session = { row: { role, host, sessionId, issueKey, title }, rows: [entry] };
+      bySession.set(entry.rowKey, session);
     }
+    const total = workNs?.[index];
+    if (total === undefined) continue;
+    const own = `${session.row.host}\u0000${session.row.sessionId}`;
+    const list = workBySession.get(own);
+    if (list) list.push(total);
+    else workBySession.set(own, [total]);
   }
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
@@ -946,16 +973,51 @@ export function readExperimentWithCost(
     : historyHeld
       ? `Earlier tool time and model cost are waiting because ${openLoadReason}.`
       : null;
-  const classRows =
+  // One read of the tool rows gives both sums: each role's classes for this reader, and each
+  // session's classes in exact nanoseconds for the v2 seam (`SessionReads`).
+  const toolRows =
     costed.state === "costed"
       ? db
-          .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
-            `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-             FROM ids i CROSS JOIN (${toolRowsSql(callScope)}) t USING (host, session_id)
-             GROUP BY i.role, t.class`
+          .query<
+            {
+              kind: 0 | 1;
+              role: string;
+              host: string;
+              sessionId: string;
+              class: string;
+              ms: number;
+              ns: string;
+              calls: number;
+            },
+            Bindings
+          >(
+            `${ids}, rows AS MATERIALIZED (
+               SELECT i.role, t.host, t.session_id, t.class, t.ms, t.ns, t.calls
+               FROM ids i CROSS JOIN (${toolRowsSql(callScope)}) t USING (host, session_id)
+             )
+             SELECT 0 AS kind, role, NULL AS host, NULL AS sessionId, class, sum(ms) AS ms,
+               NULL AS ns, sum(calls) AS calls
+             FROM rows GROUP BY role, class
+             UNION ALL
+             SELECT 1, NULL, host, session_id, class, NULL, CAST(sum(ns) AS TEXT), sum(calls)
+             FROM rows GROUP BY host, session_id, class
+             ORDER BY kind, role, host, sessionId, class`
           )
           .all(callBindings)
-      : [];
+      : null;
+  const classRows = toolRows?.filter(({ kind }) => kind === 0) ?? [];
+  let sessionTools: SessionReads["tools"] = null;
+  if (toolRows !== null && exactNs) {
+    sessionTools = new Map();
+    for (const row of toolRows) {
+      if (row.kind === 0) continue;
+      const key = `${row.host}\u0000${row.sessionId}`;
+      const tool = { class: row.class, ns: BigInt(row.ns), starts: row.calls };
+      const list = sessionTools.get(key);
+      if (list) list.push(tool);
+      else sessionTools.set(key, [tool]);
+    }
+  }
   const costs = new Map<string, number>();
   // Each session contributes to one role. Round only after each scope's raw sum is known.
   const roleUsd = new Map<string, number>();
@@ -975,6 +1037,8 @@ export function readExperimentWithCost(
   // session, which pass through verbatim beside the reader's own words.
   const guardWords = new Map<string, Set<string>>();
   const wordsOf = (key: string) => guardWords.get(key) ?? [];
+  const sessionCosts: SessionReads["costs"] = new Map();
+  const callGaps: SessionReads["callGaps"] = new Map();
   if (callsRead.state === "costed") {
     for (const row of db
       .query<
@@ -995,6 +1059,7 @@ export function readExperimentWithCost(
       )
       .all(callBindings)) {
       costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
+      sessionCosts.set(`${row.host}\u0000${row.sessionId}`, row);
       roleUsd.set(row.role, (roleUsd.get(row.role) ?? 0) + row.usd);
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
       if (row.negative > 0) addGap(row.host, row.sessionId, row.role, "negative", row.negative);
@@ -1006,6 +1071,7 @@ export function readExperimentWithCost(
       labelPeriods
     )) {
       addGap(host, sessionId, role, gap);
+      callGaps.set(`${host}\u0000${sessionId}`, words === undefined ? { gap } : { gap, words });
       if (words !== undefined)
         for (const key of ["", `role\u0000${role}`, `session\u0000${host}\u0000${sessionId}`])
           guardWords.set(key, (guardWords.get(key) ?? new Set()).add(words));
@@ -1350,7 +1416,17 @@ export function readExperimentWithCost(
     },
     notes,
   };
-  return { item, canonicalCost: roundedCost };
+  const reads: SessionReads | null = exactNs
+    ? {
+        workCurrent: workByGeneration,
+        work: workBySession,
+        workGaps: workGapsBySession,
+        tools: sessionTools,
+        costs: sessionCosts,
+        callGaps,
+      }
+    : null;
+  return { item, canonicalCost: roundedCost, sessions: reads };
 }
 
 /** Read the public Experiment item. */

@@ -97,8 +97,10 @@ test("an item read sends the same statements for 20 sessions as for 2", async ()
   // The comparison reads ten items, so a statement per session would make it grow with the
   // experiment until it misses the route's deadline. The store's check of the saved tool time
   // (`proveItemTools`, then `verifiedToolsOf` in the read) adds its statements once per read.
+  // The v2 seam reads no source the reader already read (`SessionReads`): the work, its gaps, the
+  // tool time, the cost and the missing calls are read once.
   expect([await itemStatements(two), await itemStatements(twenty)]).toEqual([
-    { status: 200, statements: 111 },
-    { status: 200, statements: 111 },
+    { status: 200, statements: 84 },
+    { status: 200, statements: 84 },
   ]);
 });
