@@ -1,0 +1,334 @@
+// trial.c: starts a program with the recorder's filter and serves its stops. A trial, no product code.
+// trial -m plain|filter|stop|page [-o TABLE] [-t THREADS] [-w PREFIX: own, never remembered] [-n: nothing is remembered] [-d: open door] [-l: say each stopped look] -- PROGRAM ...
+#define _GNU_SOURCE
+#include "inside.h"
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#ifndef SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV
+#define SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV (1UL << 5)
+#endif
+static const struct sock_filter own_filter[] = {
+#include "filter.inc"
+};
+static const int INSIDE[] = {SYS_newfstatat, SYS_openat, SYS_open, SYS_stat, SYS_lstat, SYS_statx, SYS_access, SYS_faccessat, SYS_faccessat2, SYS_readlink, SYS_readlinkat, SYS_getdents64, SYS_getcwd, SYS_rt_sigaction};
+#define MANY(x) (sizeof(x) / sizeof *(x))
+enum { PLAINMODE, FILTER, STOP, PAGE } mode = PAGE;
+static int listener, memfd, says, door;
+static struct shared *S;
+static u8 *code;
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
+
+// ---- what is known of a file with code
+struct site { u32 off; u8 patched; };
+struct patch { u32 off, len; u8 bytes[16]; };
+struct module { u8 head[4096]; u64 base; int is_static, nsites, npatches; struct site *sites; struct patch *patches; u32 end; u32 cave, cavelen; u8 *cavebytes; char name[64]; };
+static struct module *modules[4096]; static _Atomic int nmodules; static pthread_mutex_t adding = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic u64 setups, setup_ns, learned, learn_ns, refused[8], patches_ns, patched_modules;
+static const char *WHY[8] = {"", "more than one thread", "no such file", "no room for the first step", "memory not written", "no room behind the code", "no site", "setup failed"};
+
+static int inside_nr(u32 nr) { for (u32 i = 0; i < MANY(INSIDE); i++) if ((u32)INSIDE[i] == nr) return 1; return 0; }
+static u8 *put(u8 *p, const void *b, int n) { memcpy(p, b, n); return p + n; }
+static u8 *put32(u8 *p, u32 v) { return put(p, &v, 4); }
+
+static struct module *learn(const char *path, const char *name, u64 at_base) {
+  double from = now();
+  int fd = open(path, O_RDONLY | O_CLOEXEC); struct stat st;
+  if (fd < 0 || fstat(fd, &st) || st.st_size < 4096) return 0;
+  u8 *f = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
+  Elf64_Ehdr *e = (void *)f; Elf64_Phdr *ph = (void *)(f + e->e_phoff), *x = 0;
+  if (memcmp(f, ELFMAG, 4)) { munmap(f, st.st_size); return 0; }
+  u64 low = ~0ull;
+  for (int i = 0; i < e->e_phnum; i++) if (ph[i].p_type == PT_LOAD) { if (ph[i].p_vaddr < low) low = ph[i].p_vaddr; if (ph[i].p_flags & PF_X) x = &ph[i]; }
+  struct module *m = calloc(1, sizeof *m);
+  memcpy(m->head, f, 4096); m->is_static = e->e_type == ET_EXEC; m->base = low & ~4095ull;
+  snprintf(m->name, sizeof m->name, "%s", name);
+  // offsets below are from the first byte of the first segment
+  u32 start = x->p_vaddr - m->base, size = x->p_filesz; const u8 *t = f + x->p_offset;
+  m->end = start + size; m->cave = (m->end + 15) & ~15u; u32 room = ((m->end + 4095) & ~4095u) - m->cave;
+  int is_go = memmem(f, st.st_size, "\xff Go buildinf:", 14) != 0, cap = 0;
+  m->cavebytes = malloc(4096); u8 *c = m->cavebytes; m->patches = malloc(sizeof(struct patch) * 256);
+  // Three rounds: what surely looks at paths, then what the caller decides, then nothing more.
+  for (const u8 *p = t; (p = memmem(p, t + size - p, "\x0f\x05", 2)); p += 2) {
+    if (m->nsites == cap) m->sites = realloc(m->sites, (cap = cap * 2 + 64) * sizeof *m->sites);
+    m->sites[m->nsites++] = (struct site){start + (p - t), 0};
+  }
+  for (int round = 0; round < 2; round++) for (int i = 0; i < m->nsites; i++) {
+    const u8 *p = t + m->sites[i].off - start; int moved = 0;
+    if (p - t < 64 || p + 16 > t + size || m->sites[i].patched) continue;
+    u32 nr = p[-5] == 0xb8 ? *(u32 *)(p - 4) : ~0u;
+    for (int back = 6; nr == ~0u && back < 40; back++) if (p[-back] == 0xb8 && *(u32 *)(p - back + 1) < 0x1d0) nr = *(u32 *)(p - back + 1);
+    int is_near = p[-5] == 0xb8 && nr < 0x1d0;
+    if (p[2] == 0x48 && p[3] == 0x3d && p[6] == 0xff && p[7] == 0xff && p[5] == 0xf0) moved = 6;
+    else if (p[2] == 0x3d && p[4] == 0xf0 && p[5] == 0xff && p[6] == 0xff) moved = 5;
+    else if (is_go && !memcmp(p + 2, "\x89\x44\x24\x28\xc3", 5)) moved = 4;
+    else if (is_near && inside_nr(nr) && (p[2] == 0x48 || p[2] == 0x49 || p[2] == 0x4c || p[2] == 0x4d) && (p[3] == 0x85 || p[3] == 0x89 || p[3] == 0x63) && p[4] >= 0xc0 && p[4] < 0xff) moved = 3;
+    else if (is_near && inside_nr(nr) && p[2] == 0x48 && p[3] == 0x83 && p[4] == 0xf8) moved = 4;
+    if (!moved || (round == 0) != (nr < 0x1d0 && inside_nr(nr)) || (round == 1 && nr < 0x1d0) || (round == 1 && !is_go)) continue;
+    if (c - m->cavebytes + 64 > room || m->npatches == 255) break;
+    u32 here = m->cave + (c - m->cavebytes), back = m->sites[i].off + 2 + moved;
+    u8 *b = c;
+    c = put32(put(c, "\x3d", 1), 0x1c0);                         // cmp $0x1c0,%eax
+    c = put(c, "\x73\x1a", 2);                                   // jae direct
+    c = put32(put(c, "\x0f\xa3\x04\x25", 4), LOCAL + offsetof(struct local, inside)); // bt %eax,inside
+    c = put(c, "\x73\x10", 2);                                   // jnc direct
+    c = put32(put(c, "\x48\x8d\x0d", 3), 9 + 2);                 // lea ret(%rip),%rcx
+    c = put32(put(c, "\x41\xbb", 2), is_go ? ENTRY_GO : ENTRY_C); c = put(c, "\x41\xff\xe3", 3); // jmp entry
+    c = put(c, "\x0f\x05", 2);                                   // direct: syscall
+    c = put(c, p + 2, moved);                                    // ret: what stood behind the call
+    c = put(c, "\xe9", 1); c = put32(c, back - (here + (c - b) + 4));
+    struct patch *q = &m->patches[m->npatches++];
+    q->off = m->sites[i].off; q->len = 2 + moved; memset(q->bytes, 0x90, 16); q->bytes[0] = 0xe9; put32(q->bytes + 1, here - (q->off + 5));
+    m->sites[i].patched = 1;
+  }
+  m->cavelen = c - m->cavebytes;
+  munmap(f, st.st_size);
+  modules[nmodules] = m; nmodules++; learned++; learn_ns += (u64)((now() - from) * 1e3);
+  return m;
+}
+
+static int is_site(struct module *m, u32 off) {
+  int low = 0, high = m->nsites - 1;
+  while (low <= high) { int at = (low + high) / 2; if (m->sites[at].off == off) return at + 1; if (m->sites[at].off < off) low = at + 1; else high = at - 1; }
+  return 0;
+}
+static int peek(int tid, u64 at, void *to, u64 n) { struct iovec a = {to, n}, b = {(void *)at, n}; return process_vm_readv(tid, &a, 1, &b, 1, 0) == (ssize_t)n; }
+static int poke(int tid, u64 at, const void *from, u64 n) { struct iovec a = {(void *)from, n}, b = {(void *)at, n}; return process_vm_writev(tid, &a, 1, &b, 1, 0) == (ssize_t)n; }
+
+/// Which file the code at this place is of, and where its first segment lies.
+static struct module *find(int tid, u64 ip, u64 *base) {
+  u8 head[4096];
+  for (int i = 0; i < nmodules; i++) {
+    struct module *m = modules[i];
+    if (m->is_static) { if (ip < m->base || ip - m->base > m->end || !is_site(m, ip - 2 - m->base)) continue; *base = m->base; if (peek(tid, *base, head, 4096) && !memcmp(head, m->head, 4096)) return m; continue; }
+    for (int s = 0; s < m->nsites; s++) if (((ip - 2 - m->sites[s].off) & 4095) == 0) {
+      *base = ip - 2 - m->sites[s].off;
+      if (peek(tid, *base, head, 4096) && !memcmp(head, m->head, 4096)) return m;
+    }
+  }
+  char path[64], line[4400]; snprintf(path, sizeof path, "/proc/%d/maps", tid);
+  FILE *f = fopen(path, "re"); struct module *m = 0; u64 first = 0; char prior[4200] = "";
+  while (f && fgets(line, sizeof line, f)) {
+    u64 from, to, off; char rights[8], file[4200] = ""; unsigned a, b; u64 ino;
+    if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu %4199[^\n]", &from, &to, rights, &off, &a, &b, &ino, file) < 7) continue;
+    if (strcmp(file, prior)) { first = from; strcpy(prior, file); }
+    if (ip >= from && ip < to) {
+      if (file[0] != '/') break;
+      snprintf(path, sizeof path, "/proc/%d/map_files/%lx-%lx", tid, from, to);
+      pthread_mutex_lock(&adding);
+      const char *name = strrchr(file, '/') + 1;
+      m = learn(file, name, first);
+      pthread_mutex_unlock(&adding);
+      *base = first; if (m && !m->is_static) m->base = 0;
+      break;
+    }
+  }
+  if (f) fclose(f);
+  return m;
+}
+
+// ---- what is known of a thread
+static _Atomic u8 *state;   // bit 0: known, 1: the page is there, 2: not to be set up, 3: the first step runs
+static u16 *program;        // by thread
+static struct { char name[24]; } programs[2048]; static _Atomic int nprograms = 1; static pthread_mutex_t naming = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic u32 nchunks = 1;
+static struct pending { int tid; u64 at; u8 old[96]; int len; u32 nr; struct module *m; u64 base; double from; } pending[256];
+static _Atomic u32 (*counts)[512][3]; // by program, call, and where it stopped: 0 at a place of its own, 1 sent by the page, 2 in a program without a page
+
+static int name_of(int tid) {
+  char path[64], to[4096]; snprintf(path, sizeof path, "/proc/%d/exe", tid);
+  ssize_t n = readlink(path, to, sizeof to - 1); if (n < 0) n = 0;
+  to[n] = 0; char *base = strrchr(to, '/'); base = base ? base + 1 : to;
+  char *gone = strstr(base, " (deleted)"); if (gone) *gone = 0;
+  pthread_mutex_lock(&naming);
+  int i; for (i = 1; i < nprograms; i++) if (!strncmp(programs[i].name, base, 23)) break;
+  if (i == nprograms && i < 2047) { snprintf(programs[i].name, 24, "%.23s", base); nprograms++; }
+  pthread_mutex_unlock(&naming);
+  return i;
+}
+static int memory(int tid) { char path[64]; snprintf(path, sizeof path, "/proc/%d/mem", tid); return open(path, O_RDWR | O_CLOEXEC); }
+static int threads(int tid) { char path[64]; struct stat s; snprintf(path, sizeof path, "/proc/%d/task", tid); return stat(path, &s) ? 0 : (int)s.st_nlink - 2; }
+
+static const u8 BOOT1[] = {
+  0x48,0x8d,0x64,0x24,0x80,             // lea -128(%rsp),%rsp
+  0x57,0x56,0x52,0x41,0x52,0x41,0x50,0x41,0x51, // push rdi rsi rdx r10 r8 r9
+  0x41,0x89,0xc0,                       // mov %eax,%r8d
+  0xbf,0x00,0x00,0x10,0x00,             // mov $CODE,%edi
+  0xbe,0x00,0x40,0x00,0x00,             // mov $CODELEN,%esi
+  0xba,0x05,0x00,0x00,0x00,             // mov $5,%edx
+  0x41,0xba,0x01,0x00,0x10,0x00,        // mov $(NOREPLACE|SHARED),%r10d
+  0x45,0x31,0xc9,                       // xor %r9d,%r9d
+  0xb8,0x09,0x00,0x00,0x00, 0x0f,0x05,  // mmap
+  0xb9,0x60,0x00,0x10,0x00, 0xff,0xe1 }; // jmp boot2
+
+static void patch(int tid, int fd, struct module *m, u64 base) {
+  double from = now();
+  u8 first;
+  if (!m->npatches || (pread(fd, &first, 1, base + m->patches[0].off) == 1 && first == 0xe9)) return;
+  if (pwrite(fd, m->cavebytes, m->cavelen, base + m->cave) != m->cavelen) { refused[4]++; return; }
+  for (int i = 0; i < m->npatches; i++) if (pwrite(fd, m->patches[i].bytes, m->patches[i].len, base + m->patches[i].off) != m->patches[i].len) { refused[4]++; return; }
+  patched_modules++; patches_ns += (u64)((now() - from) * 1e3);
+}
+
+/// Sets a program up at its first stop: the thread gets the page's descriptor in place of its call, maps it, and makes the call again.
+/// Says whether the call was answered so.
+static int set_up(struct seccomp_notif *q) {
+  int tid = q->pid; double from = now(); u64 ip = q->data.instruction_pointer, base;
+  if (threads(tid) != 1) { refused[1]++; return 0; }
+  struct module *m = find(tid, ip, &base);
+  if (!m) { refused[2]++; return 0; }
+  if (ip + sizeof BOOT1 > base + ((m->end + 4095) & ~4095u)) { refused[3]++; return 0; }
+  struct pending *p = 0;
+  for (int i = 0; i < 256 && !p; i++) { int none = 0; if (__atomic_compare_exchange_n(&pending[i].tid, &none, tid, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) p = &pending[i]; }
+  if (!p) return 0;
+  int fd = memory(tid);
+  *p = (struct pending){tid, ip, {0}, sizeof BOOT1, q->data.nr, m, base, from};
+  if (fd < 0 || pread(fd, p->old, p->len, ip) != p->len || pwrite(fd, BOOT1, p->len, ip) != p->len) { refused[4]++; if (fd >= 0) close(fd); p->tid = 0; return 0; }
+  close(fd);
+  struct seccomp_notif_addfd add = {.id = q->id, .flags = SECCOMP_ADDFD_FLAG_SEND, .srcfd = memfd};
+  if (ioctl(listener, SECCOMP_IOCTL_NOTIF_ADDFD, &add) < 0) { fd = memory(tid); if (fd >= 0) { if (pwrite(fd, p->old, p->len, ip) < 0) {} close(fd); } refused[7]++; p->tid = 0; return errno == ENOENT; }
+  state[tid] = 1 | 8;
+  return 1;
+}
+static void finish(struct seccomp_notif *q, struct seccomp_notif_resp *r) {
+  int tid = q->pid; struct pending *p = 0;
+  for (int i = 0; i < 256; i++) if (pending[i].tid == tid) p = &pending[i];
+  if (!p) { fprintf(stderr, "trial: %d ends a setup that nobody began\n", tid); _exit(9); }
+  int fd = memory(tid);
+  if (pwrite(fd, p->old, p->len, p->at) != p->len) { fprintf(stderr, "trial: the old code of %d is not back\n", tid); _exit(9); }
+  patch(tid, fd, p->m, p->base);
+  close(fd);
+  int prog = name_of(tid); u32 chunk = nchunks++ % CHUNKS;
+  snprintf(S->chunk[chunk].name, 24, "%s", programs[prog].name);
+  struct local l = {.busy = 0, .chunk = chunk, .prog = prog, .resume = p->at - 2};
+  for (u32 i = 0; i < MANY(INSIDE); i++) l.inside[INSIDE[i] / 64] |= 1ull << (INSIDE[i] % 64);
+  if (!poke(tid, LOCAL, &l, sizeof l)) { fprintf(stderr, "trial: %d has no area\n", tid); _exit(9); }
+  program[tid] = prog; state[tid] = 1 | 2;
+  *r = (struct seccomp_notif_resp){.id = q->id, .val = p->nr};
+  setups++; setup_ns += (u64)((now() - p->from) * 1e3);
+  p->tid = 0;
+}
+
+static void *serve(void *_) {
+  for (;;) {
+    struct seccomp_notif q = {0}; struct seccomp_notif_resp r = {0};
+    if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &q)) { if (errno == ENOENT || errno == EINTR) { struct { int fd; short a, b; } f = {listener, 0, 0}; if (syscall(SYS_poll, &f, 1, 0) == 1 && f.b & 0x10) return 0; continue; } return 0; }
+    r = (struct seccomp_notif_resp){.id = q.id, .flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE};
+    int tid = q.pid, nr = q.data.nr; u64 ip = q.data.instruction_pointer;
+    if (nr == MAGIC_OK) { finish(&q, &r); goto answer; }
+    u8 s = state[tid];
+    if (nr == SYS_execve || nr == SYS_execveat) {
+      if (!program[tid]) program[tid] = name_of(tid);
+      counts[program[tid]][nr][0]++; state[tid] = 0; program[tid] = 0; goto answer;
+    }
+    if (!(s & 1)) { // the first stop of this thread or of a new program
+      u64 magic = 0; struct local l;
+      if (mode == PAGE && peek(tid, CODE, &magic, 8) && !memcmp(&magic, "INSIDE01", 8)) { s = 1 | 2; if (peek(tid, LOCAL, &l, sizeof l)) program[tid] = l.prog; }
+      else { program[tid] = name_of(tid); s = 1; if (mode == PAGE && set_up(&q)) continue; if (mode == PAGE) s |= 4; }
+      state[tid] = s;
+    }
+    int is_sent = ip == PLAIN_IP;
+    if (s & 2 && !is_sent && ip > CODE + CODELEN) { // a file that came later, as the C library: its places are changed while it has one thread
+      u64 base; u8 there[2];
+      struct module *m = peek(tid, ip - 2, there, 2) && threads(tid) == 1 ? find(tid, ip, &base) : 0;
+      if (m) { int fd = memory(tid); if (fd >= 0) { patch(tid, fd, m, base); close(fd); } }
+    }
+    counts[program[tid]][nr & 511][is_sent ? 1 : s & 2 ? 0 : 2]++;
+    if (says && (nr == SYS_openat || nr == SYS_newfstatat)) {
+      char path[256] = ""; struct iovec a = {path, 255}, b = {(void *)q.data.args[1], 255}; if (process_vm_readv(tid, &a, 1, &b, 1, 0) < 0) { a.iov_len = b.iov_len = 32; if (process_vm_readv(tid, &a, 1, &b, 1, 0) < 0) {} }
+      fprintf(stderr, "stopped: %s %s \"%s\"%s at %lx\n", programs[program[tid]].name, nr == SYS_openat ? "openat" : "newfstatat", path, is_sent ? " (sent by the page)" : "", ip & 4095);
+    }
+    __atomic_fetch_add(&S->writes, is_sent, __ATOMIC_RELEASE);
+  answer:
+    ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &r);
+  }
+}
+
+int main(int count, char **args) {
+  int opt, nthreads = 4; const char *out = 0; S = 0; char own[256] = ""; int memo = 1;
+  while ((opt = getopt(count, args, "+m:o:t:w:ndl")) > 0) switch (opt) {
+    case 'm': mode = !strcmp(optarg, "plain") ? PLAINMODE : !strcmp(optarg, "filter") ? FILTER : !strcmp(optarg, "stop") ? STOP : PAGE; break;
+    case 'o': out = optarg; break; case 't': nthreads = atoi(optarg); break; case 'w': snprintf(own, 256, "%s", optarg); break;
+    case 'n': memo = 0; break; case 'd': door = 1; break; case 'l': says = 1; break; default: return 64;
+  }
+  args += optind;
+  if (mode == PLAINMODE) { execvp(args[0], args); return 127; }
+  char self[4096]; ssize_t n = readlink("/proc/self/exe", self, 4000); self[n] = 0; strcpy(strrchr(self, '/') + 1, "page.bin");
+  memfd = memfd_create("inside", MFD_CLOEXEC);
+  if (ftruncate(memfd, CODELEN + sizeof(struct shared))) return 70;
+  code = mmap(0, CODELEN, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+  S = mmap(0, sizeof(struct shared), PROT_READ | PROT_WRITE, MAP_SHARED, memfd, CODELEN);
+  int page = open(self, O_RDONLY | O_CLOEXEC); if (page < 0 || read(page, code, CODELEN) < 100) return 71;
+  strcpy(S->own, own); S->ownlen = strlen(own); S->usememo = memo;
+  state = mmap(0, 1 << 22, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); program = mmap(0, 1 << 23, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  counts = mmap(0, 2048 * sizeof *counts, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); strcpy(programs[0].name, "?");
+  // The recorder's filter with a door in it: these calls pass where they come from that one address.
+  struct sock_filter f[400]; int at = 6, many = MANY(INSIDE), rest = MANY(own_filter) - 6;
+  memcpy(f, own_filter, 6 * sizeof *f);
+  if (mode == PAGE) {
+    for (int i = 0; i < many; i++) f[at++] = (struct sock_filter){0x15, many - i, 0, INSIDE[i]};
+    int check = door ? 1 : 6;
+    f[at++] = (struct sock_filter){0x05, 0, 0, check};
+    if (!door) {
+      f[at++] = (struct sock_filter){0x20, 0, 0, 12}; f[at++] = (struct sock_filter){0x15, 0, 3, 0};
+      f[at++] = (struct sock_filter){0x20, 0, 0, 8}; f[at++] = (struct sock_filter){0x15, 0, 1, PASS_IP};
+      f[at++] = (struct sock_filter){0x06, 0, 0, SECCOMP_RET_ALLOW}; f[at++] = (struct sock_filter){0x20, 0, 0, 0};
+    } else f[at++] = (struct sock_filter){0x06, 0, 0, SECCOMP_RET_ALLOW};
+  }
+  memcpy(f + at, own_filter + 6, rest * sizeof *f); at += rest;
+  if (mode == FILTER) for (int i = 0; i < at; i++) if (f[i].code == 6 && f[i].k == SECCOMP_RET_USER_NOTIF) f[i].k = SECCOMP_RET_ALLOW;
+  struct sock_fprog prog = {at, f};
+  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  double from = now();
+  if (mode == FILTER) { if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog)) { perror("filter"); return 72; } execvp(args[0], args); return 127; }
+  int ready[2]; if (pipe2(ready, O_CLOEXEC)) return 73;
+  // The threads that serve have to be there without the filter, so they start first and wait for the listener.
+  pthread_t t[64]; static void *(*wait_then_serve)(void *);
+  void *begin(void *_) { char b; if (read(ready[0], &b, 1) != 1) return 0; return serve(0); }
+  wait_then_serve = begin;
+  for (int i = 0; i < nthreads; i++) pthread_create(&t[i], 0, wait_then_serve, 0);
+  int done[2]; if (pipe2(done, O_CLOEXEC)) return 73;
+  // A thread of its own takes the filter, and the work is a fork of it, so that this one stays without.
+  void *keep(void *_) {
+    listener = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER | SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, &prog);
+    if (listener < 0) { perror("listener"); _exit(72); }
+    if (write(ready[1], "                                                                ", nthreads) < 0) _exit(74);
+    pid_t pid = syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (!pid) { execvp(args[0], args); _exit(127); }
+    if (write(done[1], &pid, 4) != 4) _exit(74);
+    return 0;
+  }
+  pthread_t k; pthread_create(&k, 0, keep, 0); pthread_join(k, 0);
+  int pid, status; if (read(done[0], &pid, 4) != 4) return 75;
+  waitpid(pid, &status, 0);
+  double took = now() - from;
+  usleep(20000);
+  FILE *o = out ? fopen(out, "w") : stderr;
+  fprintf(o, "wall_us\t%.0f\nsetups\t%lu\nsetup_us_each\t%.1f\nmodules_changed\t%lu\nchange_us_each\t%.1f\nfiles_learned\t%lu\nlearn_us_each\t%.0f\nnotes_without_room\t%lu\n", took, setups, setups ? setup_ns / 1e3 / setups : 0, patched_modules, patched_modules ? patches_ns / 1e3 / patched_modules : 0, learned, learned ? learn_ns / 1e3 / learned : 0, (u64)S->full);
+  for (int i = 1; i < 8; i++) if (refused[i]) fprintf(o, "refused\t%s\t%lu\n", WHY[i], refused[i]);
+  u64 bytes = 0, notes = 0; for (int i = 0; i < RINGS; i++) { u64 h = S->ring[i].head; bytes += h < RING ? h : RING; for (u64 at = 0; at < h && at < RING;) { struct note *q = (void *)(S->notes[i] + at); if (!q->len) break; notes++; if (says) fprintf(o, "noted\t%s\t%d\t%.*s\t%.*s\t%d\n", programs[q->prog].name, q->kind, q->at, q->text, q->path, q->kind == K_LIST ? "" : q->text + q->at, q->res); at += q->len; } }
+  fprintf(o, "note_bytes\t%lu\nnotes_read\t%lu\n", bytes, notes);
+  int busy = 0; for (int i = 0; i < 256 * 4; i++) busy += S->slot[0][i].busy; fprintf(o, "calls_begun_and_not_ended\t%d\n", busy);
+  static const char *KIND[] = {"stat", "lstat", "open", "list", "access", "readlink", "getcwd", "sigaction", "fstat by path"};
+  for (int i = 0; i < CHUNKS; i++) if (S->chunk[i].name[0]) for (int k = 0; k < KINDS; k++) if (S->chunk[i].hits[k] | S->chunk[i].notes[k]) fprintf(o, "inside\t%s\t%s\t%u\t%u\t%u\n", S->chunk[i].name, KIND[k], S->chunk[i].hits[k], S->chunk[i].notes[k], S->chunk[i].again[k]);
+  for (int i = 0; i < nprograms; i++) for (int nr = 0; nr < 512; nr++) for (int w = 0; w < 3; w++) if (counts[i][nr][w]) fprintf(o, "stopped\t%s\t%d\t%s\t%u\n", programs[i].name, nr, w == 0 ? "own" : w == 1 ? "sent" : "nopage", counts[i][nr][w]);
+  if (o != stderr) fclose(o);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
