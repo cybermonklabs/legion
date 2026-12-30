@@ -343,7 +343,7 @@ export interface Keymap {
   actions(): KeymapAction[];
   /** The catalogue actions whose keys this press completes, after any first presses waiting, in
    *  the scopes it reaches: the bindings `handleKeyDown` would choose among, before their `when`s.
-   *  It changes nothing. */
+   *  A repeat of a held key whose press the registry read completes none. It changes nothing. */
   actionsOfPress(event: KeyboardEvent): KeymapActionId[];
   describe(): KeyBindingDescription[];
   conflicts(): KeyConflict[];
@@ -379,7 +379,14 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   let pendingTimer: number | undefined;
   let pendingKeys = "";
   let registrationRevision = 0;
-  const consumedKeys = new Set<string>();
+  /** The keys, by `code` or else `key`, whose last fresh press the registry read, so that their
+   *  repeats run nothing: "taken" where it kept that press from the page, and keeps the repeats
+   *  too, and "left" where the press completed a key whose binding did not apply, and the page
+   *  has the repeats as it had the press. */
+  const consumedKeys = new Map<string, "left" | "taken">();
+  /** How the registry read the press of the key `event` repeats, if `event` is a repeat of one. */
+  const heldOver = (event: KeyboardEvent) =>
+    event.repeat ? consumedKeys.get(event.code || event.key) : undefined;
 
   const notify = () => {
     pendingKeys = pending.map((press) => press.key).join(" ");
@@ -612,7 +619,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return offered;
     },
     actionsOfPress(event) {
-      if (unread(event)) return [];
+      if (unread(event) || heldOver(event) !== undefined) return [];
       const editable = isEditableTarget(event.target);
       const press = pressOf(event);
       const read = matchesOf([...pending, press], editable);
@@ -674,6 +681,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return [...described.values()];
     },
     effectOf(event) {
+      if (unread(event)) return undefined;
+      // A repeat of a held key whose press the registry read runs nothing: the page has it only
+      // where the page had the press.
+      const held = heldOver(event);
+      if (held !== undefined) return held === "taken" ? "moves nothing" : undefined;
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {
         return resolution.exact.binding.effect;
@@ -683,8 +695,11 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     handleKeyDown(event) {
       const key = event.code || event.key;
       if (!event.repeat) consumedKeys.delete(key);
-      else if (consumedKeys.has(key) && !event.defaultPrevented && !inputMethodKey(event)) {
-        event.preventDefault();
+      const held = heldOver(event);
+      if (held !== undefined) {
+        if (held === "taken" && !event.defaultPrevented && !inputMethodKey(event)) {
+          event.preventDefault();
+        }
         return;
       }
       const read = readThePress(event);
@@ -695,13 +710,15 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
-        if (resolution.exact.binding.suppressRepeat || presses.length > 1) consumedKeys.add(key);
+        if (resolution.exact.binding.suppressRepeat || presses.length > 1) {
+          consumedKeys.set(key, "taken");
+        }
         resolution.exact.binding.run(event);
         return;
       }
       if (resolution.partial && !event.repeat) {
         event.preventDefault();
-        consumedKeys.add(key);
+        consumedKeys.set(key, "taken");
         if (pendingTimer !== undefined) {
           unschedule(pendingTimer);
         }
@@ -713,10 +730,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         notify();
         return;
       }
+      // The presses complete a key whose binding does not apply: holding the last one runs nothing.
+      if (resolution.complete && presses.length > 1) consumedKeys.set(key, "left");
       clearPending();
     },
     suppressRepeatsFor(event) {
-      consumedKeys.add(event.code || event.key);
+      consumedKeys.set(event.code || event.key, "taken");
       clearPending();
     },
     pending() {
