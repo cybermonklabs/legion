@@ -268,7 +268,7 @@ type relatedRecord struct {
 	meaningMS    *int
 	totalMS      int
 	answerMS     *int
-	crossProject crossProjectOutcome
+	crossProject *asks.CrossProject
 }
 
 type relatedStage struct {
@@ -493,12 +493,12 @@ func (s *Server) RunRelatedCheck(
 	if answered && answer.cross != nil {
 		results, leg := s.AwaitCrossProject(meaningWait, answer.cross, answer.leg)
 		answer.otherProjects = slices.DeleteFunc(results, func(result displaymodel.SearchResult) bool {
-			return !ViewerReads(answer.viewer, result.Owner.Project)
+			return !answer.viewer.Reads(result.Owner.Project)
 		})
 		record.crossProject = leg
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	} else if answered && crossRefused {
-		record.crossProject = crossProjectOutcome{reason: CrossProjectNoConnection}
+		record.crossProject = &asks.CrossProject{DropReason: CrossProjectNoConnection}
 	}
 	endMeaning()
 	input.embedding.end()
@@ -667,21 +667,9 @@ type crossProjectLeg struct {
 	reason  string
 }
 
-type crossProjectOutcome struct {
-	took   *int
-	reason string
-}
-
-func (o crossProjectOutcome) stored() *asks.CrossProject {
-	if o == (crossProjectOutcome{}) {
-		return nil
-	}
-	return &asks.CrossProject{MS: o.took, DropReason: o.reason}
-}
-
 func (s *Server) AwaitCrossProject(
 	meaningCtx context.Context, cross <-chan []displaymodel.SearchResult, leg *crossProjectLeg,
-) ([]displaymodel.SearchResult, crossProjectOutcome) {
+) ([]displaymodel.SearchResult, *asks.CrossProject) {
 	clk := s.Clock()
 	grace, endGrace := clk.WithTimeout(meaningCtx, cmp.Or(s.CrossProjectWait, crossProjectGrace))
 	defer endGrace()
@@ -699,11 +687,11 @@ func (s *Server) AwaitCrossProject(
 	if leg.reading.Load() {
 		reason = CrossProjectGraceEnded
 	}
-	return nil, crossProjectOutcome{took: milliseconds(clk.Now().Sub(leg.started)), reason: reason}
+	return nil, &asks.CrossProject{MS: milliseconds(clk.Now().Sub(leg.started)), DropReason: reason}
 }
 
-func (leg *crossProjectLeg) answered() crossProjectOutcome {
-	return crossProjectOutcome{took: milliseconds(leg.took), reason: leg.reason}
+func (leg *crossProjectLeg) answered() *asks.CrossProject {
+	return &asks.CrossProject{MS: milliseconds(leg.took), DropReason: leg.reason}
 }
 
 func awaitRelatedMeaning(
@@ -835,7 +823,7 @@ func (s *Server) relatedMeaningSearch(
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	switch {
-	case !ViewerReads(viewer, project):
+	case !viewer.Reads(project):
 		matches = relatedMatches{}
 	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
 		// A status comment matches by the lines its reader sees, so a match made for another view of
@@ -1107,7 +1095,7 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 			ID: uuid.New(), Project: record.project, Source: stored,
 			Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.reason, Terms: record.terms,
 			KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
-			CrossProject: record.crossProject.stored(),
+			CrossProject: record.crossProject,
 		})
 	}
 	if len(checks) == 0 {

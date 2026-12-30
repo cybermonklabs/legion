@@ -1328,6 +1328,23 @@ built and recorded warm. Until its graph is warm, a project's document or commen
 than 10,000 copies is left out of searches, whose answers are marked
 `degraded: "meaning_partial"`.
 
+### Web search
+
+`webSearchKind`, unset by default, names the search service that the command bar's runs search
+the web through, and renders `DISPATCH_WEB_SEARCH_KIND` in the app's `envoy-dispatch` container.
+The component passes the kind as given: a Dispatch build refuses to start with a kind it does not
+hold, and names the kinds it holds. `webSearchEndpoint`, optional, renders
+`DISPATCH_WEB_SEARCH_ENDPOINT`, the service's address where it is not the service's own.
+`webSearchKeySecret`, optional, is the Secret Manager secret's resource path whose value is the
+service's key. The component mounts it through the SecretProviderClass `<hostname>-web-search-key`
+and its CSI volume, read-only at `/var/run/secrets/web-search`, as the file `key` that
+`DISPATCH_WEB_SEARCH_KEY_FILE` names, under the grant `<hostname>-web-search-key-accessor` that the
+app Deployment waits for. Dispatch reads the file at each search. The CSI driver writes the file
+when a pod starts, so a new key version reaches Dispatch when its pods restart. A kind whose
+service needs no key, such as `model`, takes no key secret. The component refuses
+`webSearchEndpoint` or `webSearchKeySecret` without `webSearchKind`, and an empty
+`webSearchKind`. Unset, nothing of it renders, and Dispatch starts with no web search.
+
 ### Input validation
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
@@ -1473,7 +1490,7 @@ unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` on the NATS seed secret, on the Azure key
-secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
+secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
 secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
 NATS seed a second time by its uid,
 `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
