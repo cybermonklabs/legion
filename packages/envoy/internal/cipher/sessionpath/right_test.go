@@ -32,6 +32,8 @@ func TestTheRightOfATokenNamesWhomTheListKnows(t *testing.T) {
 		"a robot":         {oauthwire.Introspection{Service: robot, ProjectScope: "public", Projects: []string{"P"}}, job(robot), nil},
 		"a machine's own service": {oauthwire.Introspection{Service: "example-fleet", ProjectScope: "person"},
 			rights.Subject{Service: "example-fleet", SharedMachine: true, Scope: rights.ScopePerson}, nil},
+		"a machine under a person's session name": {oauthwire.Introspection{Service: "example-fleet", ProjectScope: "person", HoldPerson: "Ada@example.com"},
+			rights.Subject{Service: "example-fleet", SharedMachine: true, HoldPerson: "Ada@example.com", Scope: rights.ScopePerson}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
