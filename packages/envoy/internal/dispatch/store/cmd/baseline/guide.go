@@ -357,7 +357,7 @@ To undo this cut:
 
 const storeTest = "//packages/envoy/internal/dispatch/store:store_test"
 
-const minutesOfTheTests = 40
+const minutesOfTheTests = 50
 
 var testsOfACut = []string{
 	"//packages/envoy:edited_migrations",
