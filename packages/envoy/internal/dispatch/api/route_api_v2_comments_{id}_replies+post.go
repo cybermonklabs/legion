@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"mentions is 400 MENTION_INPUT and stores nothing. " +
 			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
 			definitionAnswerDescription + " " +
-			core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).replyCommentV2,
 		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentReplyInput{}},

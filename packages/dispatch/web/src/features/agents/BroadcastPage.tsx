@@ -40,6 +40,7 @@ import {
   capabilitiesForTarget,
   DeliveryRetry,
   DeliveryStatus,
+  takenAsUserTurn,
 } from "../conversation/TargetedMessageCard";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
@@ -122,6 +123,7 @@ function BroadcastRecipientRow({
     recipient.message.target
   );
   const latest = attempts.at(-1);
+  const taken = takenAsUserTurn(attempts);
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
   return (
@@ -143,11 +145,12 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryable={answeredBy === undefined}
+          retryable={answeredBy === undefined && !taken}
           targetName={recipientAgent}
         />
       )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
+      {answeredBy !== undefined || taken || latest?.state === "sent" ? null : latest?.state ===
+        "failed" ? (
         <DeliveryRetry
           capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}

@@ -366,7 +366,6 @@
 ["TestTheCappedCountComparisonSeesAStaleLabel"]	300
 ["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300
 ["TestTheCountStatementAnswersTheTotalsTheInStatementCountDid"]	300
-["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]	300
 ["TestTheKeywordFillWritesWhileTheServerAnswers"]	300
 ["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300
 ["TestTheKindsReadTheConditionOnce"]	300

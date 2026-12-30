@@ -147,12 +147,8 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			handler(w, r)
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), q, *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.Database(), *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
 		}, &mounted, r); err != nil {
@@ -207,7 +203,7 @@ func (s *server) projectScopeRefusal(
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !core.ViewerReads(reads, belongsTo) {
+	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
@@ -216,7 +212,7 @@ func (s *server) projectScopeRefusal(
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			route.HidesRow != nil && !core.ViewerReads(reads, checkProject) {
+			route.HidesRow != nil && !reads.Reads(checkProject) {
 			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}

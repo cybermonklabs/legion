@@ -155,6 +155,14 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
+	var blockRead *queuedItemBlocks
+	var blockReader model.Actor
+	if opts.includeBlocks {
+		var err error
+		if blockReader, err = s.GraphReader(ctx, who); err != nil {
+			return core.CommentRead{}, nil, err
+		}
+	}
 	var applySides func()
 	var applyCut func() map[string]bool
 	reply := asof.ElementsOf("/replies")
@@ -173,29 +181,32 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			}
 			return reply(index - 1)
 		}, opts.trees)
+		if opts.includeBlocks {
+			if blockRead, err = s.queueItemBlocks(ctx, &second, asPostOwner(blockReader, comments[0].DirectSessionID), refs.ItemComment, id); err != nil {
+				return err
+			}
+		}
 		return send(&second).Close()
 	}
 	pool := s.Deps.Store.Pool
-	var blocks *displaymodel.ItemBlocks
 	var err error
 	if opts.includeBlocks {
-		var reader model.Actor
-		if reader, err = s.GraphReader(ctx, who); err != nil {
-			return core.CommentRead{}, nil, err
-		}
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			if err := stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) }); err != nil {
-				return err
-			}
-			read, err := s.itemBlocks(ctx, tx, asPostOwner(reader, comments[0].DirectSessionID), refs.ItemComment, id)
-			blocks = &read
-			return err
+			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
 		err = stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendBatchInOneTrip(ctx, b) })
 	}
 	if err != nil {
 		return core.CommentRead{}, nil, err
+	}
+	var blocks *displaymodel.ItemBlocks
+	if blockRead != nil {
+		read, err := blockRead.answer()
+		if err != nil {
+			return core.CommentRead{}, nil, err
+		}
+		blocks = &read
 	}
 	applySides()
 	undatedBlocks := applyCut()

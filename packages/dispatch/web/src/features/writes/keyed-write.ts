@@ -146,26 +146,14 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   );
 }
 
+export function mayStandUnderAnotherKey(refusal: Error): boolean {
+  return unseenBefore.get(refusal) === "elsewhere";
+}
+
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
   return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
     ? "elsewhere"
     : undefined;
-}
-
-export function earlierWriteNote(
-  ending: unknown,
-  method: WriteMethod = "POST"
-): string | undefined {
-  if (
-    !(ending instanceof Error) ||
-    ending instanceof SendStoppedError ||
-    !unseenBefore.has(ending)
-  ) {
-    return undefined;
-  }
-  return method === "PUT"
-    ? "An earlier save may have gone through."
-    : "An earlier send may have been posted.";
 }
 
 export function refusedByDispatch(refusal: unknown): boolean {
@@ -184,7 +172,7 @@ export function retryNote(
   words?: RetryWords
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
-  const elsewhere = unseenBefore.get(refusal) === "elsewhere";
+  const elsewhere = mayStandUnderAnotherKey(refusal);
   if (retriesUnderItsKey(refusal)) {
     return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
   }

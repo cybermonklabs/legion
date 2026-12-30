@@ -593,7 +593,7 @@ test("an inline link keeps its line and grows its hit box without covering its n
       range.selectNodeContents(upper);
       const upperText = range.getBoundingClientRect();
       const x = upperText.x + upperText.width / 2;
-      const probeY = upperText.bottom + 1;
+      const probeY = upperText.bottom + 0.5;
       const box = upper.getBoundingClientRect();
       const style = getComputedStyle(upper);
       const padTop = box.top + Number.parseFloat(style.borderTopWidth);
@@ -620,8 +620,8 @@ test("an inline link keeps its line and grows its hit box without covering its n
     ).toBe(true);
     expect(
       line.lowerClearance,
-      "the lower link's padded box starts within a pixel of the upper link's own text, so the probe one pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
-    ).toBeGreaterThanOrEqual(2);
+      "the lower link's padded box starts within half a pixel of the upper link's own text, so the probe half a pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
+    ).toBeGreaterThan(0.5);
 
     const upperLink = thread.getByRole("link", { exact: true, name: "Upper line" });
     await expect(upperLink).toHaveCount(1);

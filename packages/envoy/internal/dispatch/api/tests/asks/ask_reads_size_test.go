@@ -188,7 +188,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 	for _, form := range []struct {
 		thread bool
 		limit  int
-	}{{false, fallback}, {true, core.IncludedPageDefaultForTest(core.V2AskListForTest)}} {
+	}{{false, fallback}, {true, core.IncludedPageDefault(core.V2AskListForTest)}} {
 		call.route = apitest.V2IssueAsksRoute
 		if form.thread {
 			call.route += "?include=thread"
@@ -336,7 +336,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			filter.WaitsOn = &call.who.ID
 		}
 		b.Stage(call, "asks.SnapshotTime", asks.SnapshotTime)
-		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefaultForTest(core.V2AskListForTest)}))
+		ids := b.askPage(call, "asks.Across("+mode+")", asks.Across(credential, filter, &asks.Page{Limit: core.IncludedPageDefault(core.V2AskListForTest)}))
 		b.askDetails(call, ids)
 		b.askThreads(call, ids, true)
 	}

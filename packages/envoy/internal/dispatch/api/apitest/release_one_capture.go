@@ -129,6 +129,7 @@ var AuditedRows = map[string]struct{ Post, Of string }{
 	"request_keys":                   {Post: `$1->'recovery'->>'message_id'`, Of: `coalesce($1->'recovery' ? 'message_id', false)`},
 	"kept_delivery_expiries":         {Post: `$1->>'post_id'`, Of: `$1->>'post_kind' = 'message'`},
 	"embeddings":                     {Post: `$1->>'id'`, Of: `$1->>'kind' in ('message_block', 'message')`},
+	"embedding_queue":                {Post: `$1->>'id'`, Of: `$1->>'kind' = 'message_block'`},
 	"embedding_window_states":        {Post: `$1->>'owner_key'`, Of: `$1->>'kind' = 'message_block'`},
 	"refs":                           {Post: `$1->>'from_id'`, Of: `$1->>'from_kind' = 'message'`},
 	"word_questions":                 {Post: `$1->>'answers'`, Of: `$1->>'answers' like 'message:%'`},

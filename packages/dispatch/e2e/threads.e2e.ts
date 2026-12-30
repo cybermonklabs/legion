@@ -412,7 +412,7 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
     ] as const) {
       const names = delivery.getByRole("link", { name: plannerSession.title });
       await expect(names, "the recipient, and who takes no Send").toHaveCount(2);
-      const again = delivery.getByRole("button", { exact: true, name: "Send again" });
+      const again = delivery.getByRole("button", { exact: true, name: "Send again as Send" });
       expect(await tappedBeside(page, names.first(), link)).toContain(plannerSession.title);
       expect(await tappedBeside(page, names.last(), again)).toContain(plannerSession.title);
     }

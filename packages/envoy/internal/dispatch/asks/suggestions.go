@@ -27,9 +27,8 @@ type Suggestion struct {
 	IssueKey *string
 }
 
-// RecordSuggestions stores what a writer was offered.
-func RecordSuggestions(ctx context.Context, pool *store.Pool, source SuggestionSource, offered []Suggestion) error {
-	batch := &pgx.Batch{}
+// QueueSuggestions queues the insert of what a writer was offered.
+func QueueSuggestions(batch *pgx.Batch, source SuggestionSource, offered []Suggestion) {
 	for _, item := range offered {
 		batch.Queue(`
 			insert into write_suggestions
@@ -41,7 +40,6 @@ func RecordSuggestions(ctx context.Context, pool *store.Pool, source SuggestionS
 			source.Writer.Kind, source.Writer.ID, item.Role, item.Rank, item.Kind, item.ID, item.IssueKey,
 		)
 	}
-	return pool.SendBatch(ctx, batch).Close()
 }
 
 // RelatedCheck is one search for the items related to a source.

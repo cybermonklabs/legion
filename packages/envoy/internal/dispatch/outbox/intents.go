@@ -82,7 +82,7 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 		if roleHolder != "" {
 			return contracts.LegacyAgentSubject(roleHolder)
 		}
-		return contracts.RoleTopicPrefix + role
+		return contracts.RoleTopic(role)
 	}
 	return contracts.LegacyAgentSubject(intent.Addressee)
 }

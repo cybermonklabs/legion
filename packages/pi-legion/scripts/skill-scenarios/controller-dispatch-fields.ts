@@ -556,6 +556,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/room-faults"],
+      ["PUT", "/api/v2/_test/artifacts/room-faults"],
+    ]),
+    fields: exclusions([
+      "drop_legacy.[] drop_received.[] drop_sent.[] hold.[]",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
       ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
     ]),
@@ -582,6 +592,21 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
+    fields: exclusions(
+      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].node ops.[].under ops.[].serves.[]",
+        "references to other records (the node, its source and the requirements a check serves)",
+      ],
+      ["ops.[].revision", "write precondition, not the replacement"],
+      [
+        under("ops.[].fields", "procedure removes subject surface when"),
+        "state or routing tags (a check's enum and true-or-false fields)",
+      ]
     ),
   },
   {

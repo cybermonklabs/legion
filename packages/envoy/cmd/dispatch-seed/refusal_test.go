@@ -189,3 +189,24 @@ func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 		t.Errorf("total = %d, want 1097", got.Total)
 	}
 }
+
+func TestRunPlanCountsTheInboxReadersRows(t *testing.T) {
+	t.Parallel()
+	planned := func(args ...string) map[string]int {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args = append([]string{"--plan", "--profile", expertPressProfile, "--scale", "0.001"}, args...)
+		if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("run %q = %d, stderr %q; want exit 0", args, code, stderr.String())
+		}
+		var plan searchPlan
+		if err := json.Unmarshal(stdout.Bytes(), &plan); err != nil {
+			t.Fatalf("decode the plan: %v", err)
+		}
+		return plan.Kinds
+	}
+	without, with := planned(), planned("--inbox-reader", "inbox-reader@example.com")
+	if asks, comments := with["ask_part"]-without["ask_part"], with["comment_block"]-without["comment_block"]; asks != 450 || comments != 1600 {
+		t.Errorf("--inbox-reader adds %d asks and %d comments to the plan, want 450 and 1600", asks, comments)
+	}
+}

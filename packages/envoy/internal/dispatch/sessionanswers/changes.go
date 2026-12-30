@@ -244,7 +244,7 @@ var touchedQuery = `
 	select 'comment', c.id::text from comments c
 	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
 
-var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask' else 'comment' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
+var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask' else 'comment' end, f.id`, "$2", "$1", ` where f.id is not null and f.event <= $3`)
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone:
 // $4 the touched asks and $5 the touched comments, each kind through the index of its events'
@@ -269,7 +269,7 @@ func touchedEventsOf(types, ids string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       ((` + destinationTest("$2", "$3") + `)
-		        or (` + onForms("$8") + ` and e.created_at >= $2)) as reached
+		        or (` + onForms("$2", "$8::text[]") + `)) as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }

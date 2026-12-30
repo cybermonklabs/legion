@@ -257,7 +257,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
+		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout %s", err, pgerrcode.LockNotAvailable)
 	}
 	if took < window || took > window+5*time.Second {
 		t.Errorf("the boot's ensure returned after %s, want about its window %s", took, window)

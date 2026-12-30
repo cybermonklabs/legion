@@ -280,8 +280,8 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			t.Errorf("the already closed child changed sequence from %d to %d", closedSeq, got)
 		}
 		requireIssueStateReason(t, rig.Database, named, "The whole tree is finished.", "alice")
-		if comments := storedComments(t, rig.Database, named, child, leaf); len(comments) != 3 {
-			t.Errorf("cascade comments = %v, want one per option move and the named summary", comments)
+		if comments := storedComments(t, rig.Database, named, child, leaf); len(comments) != 4 {
+			t.Errorf("cascade comments = %v, want the reason, one per option move and the named summary", comments)
 		}
 	})
 

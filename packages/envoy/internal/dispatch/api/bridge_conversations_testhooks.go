@@ -34,6 +34,15 @@ func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConve
 	return v.agentConversationMessage
 }
 
+func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
+	stored := v.stored()
+	copies := make([]RecordedCopyForTest, len(stored))
+	for index, held := range stored {
+		copies[index] = RecordedCopyForTest{Subject: held.subject, MsgID: held.msgID, Envelope: held.envelope}
+	}
+	return copies
+}
+
 const AgentStreamBufferBytesForTest = agentStreamBufferBytes
 
 func AgentStreamReplayStateForTest(v *agentStreamReplay) replayAnswer { return v.state }
@@ -86,7 +95,7 @@ var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
 var IntentMayRetryForTest = intentMayRetry
 
-var IssueSubscriberBasesForTest = issueSubscriberBases
+var IssueSubjectsForTest = issueSubjects
 
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
@@ -149,6 +158,10 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
+func NewSystemFrameForTest(f SystemFrameFieldsForTest) systemFrame {
+	return systemFrame{id: f.ID, body: f.Body, writer: f.Writer, key: f.Key, mode: f.Mode}
+}
+
 var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
 
 type PendingAttemptsReadForTest = pendingAttemptsRead
@@ -163,6 +176,11 @@ type PressTimeFieldsForTest struct {
 type PressTimeForTest = pressTime
 
 var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
+
+type RecordedCopyForTest struct {
+	Subject, MsgID string
+	Envelope       contracts.Envelope
+}
 
 type ReplayAnswerForTest = replayAnswer
 
@@ -179,6 +197,8 @@ type ResolvedDeliveryFieldsForTest struct {
 	Target         ResolvedMention
 	Wanted         contracts.ExpectsReply
 }
+
+func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
 
 type ResolvedDeliveryForTest = resolvedDelivery
 
@@ -222,11 +242,15 @@ var ServerSendAgentMessageForTest = (*server).sendAgentMessage
 
 var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
 
+var ServerSendSystemFrameForTest = (*server).sendSystemFrame
+
 var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
 
 var ServerWarmCommentListsForTest = (*server).warmCommentLists
+
+var SideQuestionFrameForTest = sideQuestionFrame
 
 const StopAnswerWaitForTest = stopAnswerWait
 
@@ -235,5 +259,9 @@ const StopPressTimeQueryForTest = stopPressTimeQuery
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
 
 const SubscriptionSessionColumnForTest = subscriptionSessionColumn
+
+type SystemFrameFieldsForTest struct {
+	ID, Body, Writer, Key, Mode string
+}
 
 var WithAfterForTest = withAfter

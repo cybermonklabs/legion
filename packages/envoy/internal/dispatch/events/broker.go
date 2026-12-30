@@ -130,6 +130,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if _, err := eventOwnerKey(e); err != nil {
 		return err
 	}
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
+		return err
+	}
 	if logins != nil {
 		if _, err := withThreadLogins(e.Payload, nil); err != nil {
 			return err
@@ -175,9 +178,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
-		ownerRevision := store.ProjectRankRevisionOf("$3")
+		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
-			ownerRevision = store.IssueRankRevisionOf("$1")
+			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
@@ -464,7 +467,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case "project.updated":
-		return rankOrderOnly(e.Payload)
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -533,6 +536,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}
@@ -545,6 +550,8 @@ func directPost(payload any) bool {
 	case map[string]any:
 		_, direct := comment["direct_session_id"].(string)
 		return direct
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(comment, "direct_session_id") != ""
 	default:
 		return false
 	}
@@ -626,16 +633,16 @@ func rankCaused(payload any) bool {
 	}
 }
 
-func rankOrderOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.ProjectRankOrderEventPayload:
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		return len(names) == 1 && names[0] == model.ProjectRankOrderField
-	default:
-		return false
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
 	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {

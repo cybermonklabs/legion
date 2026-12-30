@@ -492,8 +492,12 @@ export function createStackHarness(lane: Lane) {
       .then((minted) => minted.token);
     return personal;
   };
-  const directPost = (sid: string, input: Record<string, unknown>): Promise<Post> =>
-    live.asPerson<Post>("POST", `/api/v1/agents/${encodeURIComponent(sid)}/comments`, {
+  const directPost = (
+    sid: string,
+    input: Record<string, unknown>,
+    asPerson: PersonRequest = live.asPerson
+  ): Promise<Post> =>
+    asPerson<Post>("POST", `/api/v1/agents/${encodeURIComponent(sid)}/comments`, {
       delivery: "steer",
       ...input,
     });

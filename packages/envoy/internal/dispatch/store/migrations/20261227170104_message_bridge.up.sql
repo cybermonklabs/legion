@@ -27,7 +27,12 @@
 --
 -- A new message's comment owes its embedding windows at once, as a new comment does. The comment of
 -- an older message owes none: the moved posts' tick marks those a small group at a time, so their
--- windows never hold back the text written now (docs.ReconcileMovedPosts).
+-- windows never hold back the text written now (docs.ReconcileMovedPosts). A delete removes the other
+-- side's windows and the texts that wait in embedding_queue, from which the embedder would store them
+-- again. It takes the owner's search upkeep slot before its windows, as every writer of windows does
+-- (refs.queueWindowsBounded). A release before this one can delete a message and know nothing of
+-- embedding_queue, so the message's trigger takes the message's own texts out of it, also where the
+-- message has no comment yet.
 --
 -- From the comment to the message go two things: a delete, and an attempt at the message's own
 -- target with its state, its take and its withdrawal. So the release before shows no deleted text,
@@ -280,7 +285,9 @@ begin
   update public.comment_blocks set excerpt = '' where comment_id = p_comment and excerpt <> '';
   update public.comment_block_texts set text = null where comment_id = p_comment and text is not null;
   delete from public.comment_block_texts_owed where comment_id = p_comment;
+  perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot('comment_block', 'comment/' || p_comment)]);
   delete from public.embeddings where kind = 'comment_block' and pg_catalog.split_part(id, '#', 1) = 'comment/' || p_comment;
+  delete from public.embedding_queue where kind = 'comment_block' and pg_catalog.split_part(id, '#', 1) = 'comment/' || p_comment;
   delete from public.embedding_window_states where kind = 'comment_block' and owner_key = 'comment/' || p_comment;
   update public.comment_block_state set windows_owed_at = null where comment_id = p_comment and windows_owed_at is not null;
   delete from public.refs where from_kind = 'comment' and from_id = p_comment::text;
@@ -296,7 +303,9 @@ begin
     return;
   end if;
   update public.message_blocks set excerpt = '' where message_id = p_message and excerpt <> '';
+  perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot('message_block', 'message/' || p_message)]);
   delete from public.embeddings where kind = 'message_block' and pg_catalog.split_part(id, '#', 1) = 'message/' || p_message;
+  delete from public.embedding_queue where kind = 'message_block' and pg_catalog.split_part(id, '#', 1) = 'message/' || p_message;
   delete from public.embedding_window_states where kind = 'message_block' and owner_key = 'message/' || p_message;
   update public.message_block_state set windows_owed_at = null where message_id = p_message and windows_owed_at is not null;
   delete from public.refs where from_kind = 'message' and from_id = p_message::text;
@@ -315,6 +324,9 @@ begin
     end if;
   else
     if new.deleted_at is not null and old.deleted_at is null then
+      perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot('comment_block', 'comment/' || new.id),
+        public.search_upkeep_slot('message_block', 'message/' || new.id)]);
+      delete from public.embedding_queue where kind = 'message_block' and pg_catalog.split_part(id, '#', 1) = 'message/' || new.id;
       perform public.message_comment_delete(new.id, new.deleted_at, new.deleted_by);
     elsif (new.body, new.edited_at) is distinct from (old.body, old.edited_at) then
       update public.comments set body = new.body, edited_at = new.edited_at where id = new.id and deleted_at is null;

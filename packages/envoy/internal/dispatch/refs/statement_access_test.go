@@ -602,19 +602,25 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			{"with no condition on (kind, id)", [][2]string{{".kind = '", ".kind || '' = '"}, {".id = any(", ".id || '' = any("}}},
 			{"by kind alone", [][2]string{{".id = any(", ".id || '' = any("}}},
 		} {
-			sql := statement.SQL
-			for _, part := range control.parts {
-				from := listedStoredNodeAlias + part[0]
-				if strings.Count(sql, from) != 1 {
-					t.Fatalf("loader statement %d holds %q %d times, not once: %s", index+1, from, strings.Count(sql, from), statementHead(sql))
-				}
-				sql = strings.Replace(sql, from, listedStoredNodeAlias+part[1], 1)
+			reads := strings.Count(statement.SQL, listedStoredNodeAlias+".kind = '")
+			if reads == 0 {
+				t.Fatalf("loader statement %d reads no stored rows by their kind: %s", index+1, statementHead(statement.SQL))
 			}
-			for _, mode := range explaintest.PlanCacheModes {
-				name := fmt.Sprintf("loader statement %d reading its stored rows %s under %s", index+1, control.name, mode)
-				planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
-				explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
-					func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+			for read := range reads {
+				sql := statement.SQL
+				for _, part := range control.parts {
+					pieces := strings.Split(sql, listedStoredNodeAlias+part[0])
+					if read+1 >= len(pieces) {
+						t.Fatalf("loader statement %d holds %q %d times, not once in each read of its stored rows: %s", index+1, listedStoredNodeAlias+part[0], len(pieces)-1, statementHead(sql))
+					}
+					sql = strings.Join(pieces[:read+1], listedStoredNodeAlias+part[0]) + listedStoredNodeAlias + part[1] + strings.Join(pieces[read+1:], listedStoredNodeAlias+part[0])
+				}
+				for _, mode := range explaintest.PlanCacheModes {
+					name := fmt.Sprintf("loader statement %d making its read %d of stored rows %s under %s", index+1, read+1, control.name, mode)
+					planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
+					explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
+						func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+				}
 			}
 		}
 	}

@@ -189,8 +189,8 @@ func sightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	if err != nil || found && sees {
 		return nil, err
 	}
-	if !found && answersSideQuestion(route) {
-		if _, asked, err := sideQuestionWriter(ctx, q, path.PathValue("id"), viewer); err != nil || asked {
+	if answersSideQuestion(route) {
+		if _, asked, err := sideQuestionWriter(ctx, q, path.PathValue("id"), viewer); err != nil || asked && !found {
 			return nil, err
 		}
 	}

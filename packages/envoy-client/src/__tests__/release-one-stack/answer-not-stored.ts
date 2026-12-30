@@ -8,6 +8,7 @@ import { commandOf, ROUTE_TRIES } from "../../../test/direct-reply-stand-in";
 import {
   type ModelTurn,
   newInputText,
+  type ProxyVerdict,
   type SessionStack,
   startRecordingProxy,
   stringsIn,
@@ -18,35 +19,43 @@ export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
 export type UnstoredPost = "btw" | "typed";
 
-interface ToldSession {
+interface AnsweringSession {
   readonly sid: string;
   prompt(text: string): void | Promise<void>;
   dispatch(args: readonly string[]): Block;
 }
 
+type StartSession = (stack: SessionStack, cleanup: Cleanup) => Promise<AnsweringSession>;
+
+interface Answered {
+  readonly post: string;
+  readonly text: string;
+}
+
 const DirectReply = z.object({ body: z.string().optional() });
 
-export async function tellsWhatWasNotStored(
+async function sessionWhoseAnswersAreHeld(
   harness: StackHarness,
   label: string,
   command: string,
-  start: (stack: SessionStack, cleanup: Cleanup) => Promise<ToldSession>,
-  posts: readonly UnstoredPost[] = ["btw", "typed"]
-): Promise<void> {
+  start: StartSession
+) {
   const { cleanup, directPost, phase, repliesTo, stand, turnsOf } = harness;
   const dispatch = running(harness.stack, "the Dispatch stack");
   const older = await phase("the older build beside release 1", () =>
     dispatch.startProcess({ binary: harness.baseBinary() })
   );
-  const olderAlone = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
   const answersRoute = (post: string): string => `/api/v1/comments/${post}/direct-replies`;
   const held = new Map<string, string>();
   let serving = dispatch.url;
+  let asPerson = harness.signedInAt(serving);
+  let verdict: () => ProxyVerdict = () => "forward";
   const proxy = startRecordingProxy(() => serving, {
     before: ({ path: route, body }) => {
       if (!route.endsWith("/direct-replies")) return undefined;
       held.set(route, body);
-      return olderAlone.promise.then(() => "forward" as const);
+      return released.promise.then(() => verdict());
     },
   });
   cleanup.push(() => proxy.stop());
@@ -84,14 +93,19 @@ export async function tellsWhatWasNotStored(
     return nextResult(args);
   };
 
-  const noticeIn = (turn: ModelTurn, post: string): string | undefined =>
-    new RegExp(
-      `Dispatch did not store [^\\n]*\\(comment ${post}\\)[\\s\\S]*?\\nTo send it again: dispatch comment [\\s\\S]*? --reply-to ${post}`
-    ).exec(stringsIn(turn.request.body.messages).join("\n"))?.[0];
+  const noticesIn = (turn: ModelTurn, post: string): string[] =>
+    stringsIn(turn.request.body.messages)
+      .join("\n")
+      .match(
+        new RegExp(
+          `Dispatch did not store [^\\n]*\\(comment ${post}\\)[\\s\\S]*?\\nTo send it again: dispatch comment [^\\n]*`,
+          "g"
+        )
+      ) ?? [];
   const noticeOf = (post: string): Promise<string> => {
     const held = (): string | undefined => {
       for (const turn of turnsOf(label, 0)) {
-        const notice = noticeIn(turn, post);
+        const [notice] = noticesIn(turn, post);
         if (notice !== undefined) return notice;
       }
       return undefined;
@@ -110,34 +124,94 @@ export async function tellsWhatWasNotStored(
     });
   };
 
-  const askedAside = async (): Promise<{ post: string; text: string }> => {
+  const askedAside = async (): Promise<Answered> => {
     const question = `Which flag gates the rollout ${randomUUID()}`;
     const answer = `The canary flag gates it ${randomUUID()}.`;
     stand().answer(async (turn) => {
       if (turn.label !== label || !newInputText(turn).includes(question)) return undefined;
-      await olderAlone.promise;
+      await released.promise;
       return [{ type: "text", text: answer }];
     });
-    const { id } = await directPost(session.sid, { body: question, delivery: "btw" });
+    const { id } = await directPost(session.sid, { body: question, delivery: "btw" }, asPerson);
     await until(`${label}'s side question at the stand-in model`, () =>
       turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
     );
     return { post: id, text: answer };
   };
-  const typedCommand = async (): Promise<{ post: string; text: string }> => {
-    const { id } = await directPost(session.sid, { body: command });
+  const typedCommand = async (): Promise<Answered> => {
+    const { id } = await directPost(session.sid, { body: command }, asPerson);
     const outcome = await until(`${label}'s outcome of ${command}`, () =>
       held.get(answersRoute(id))
     );
     return { post: id, text: DirectReply.required().parse(JSON.parse(outcome)).body };
   };
-  const lost: { post: string; text: string }[] = [];
-  for (const kind of posts) lost.push(await (kind === "btw" ? askedAside() : typedCommand()));
+  return {
+    session,
+    triesOf,
+    noticesIn,
+    noticeOf,
+    nextResult,
+    runs,
+    askedAside,
+    typedCommand,
+    resultsRead: () => ran,
+    async olderServesAlone(): Promise<void> {
+      await phase("release 1's stop", () => dispatch.stopFirst());
+      serving = older.url;
+      released.resolve();
+    },
+    async releaseOneServesAgain(): Promise<void> {
+      const { url } = await phase("release 1 serves again", async () =>
+        dispatch.startProcess({ binary: await harness.dispatchServer() })
+      );
+      serving = url;
+      asPerson = harness.signedInAt(url);
+      await phase("the older build's stop", () => older.stop());
+    },
+    answersGet(next: () => ProxyVerdict): void {
+      verdict = next;
+    },
+    async expectOneStoredAnswer({ post, text }: Answered, why: string): Promise<void> {
+      expect(
+        (await repliesTo(post)).filter((reply) => reply.body === text),
+        `the answer to ${post} ${why}`
+      ).toMatchObject([
+        { author: { kind: "session", id: session.sid }, direct_session_id: session.sid },
+      ]);
+    },
+  };
+}
+
+async function expectOwnAnswerRefused(
+  { runs }: Pick<Awaited<ReturnType<typeof sessionWhoseAnswersAreHeld>>, "runs">,
+  label: string,
+  post: string
+): Promise<void> {
+  expect(
+    await runs(["comment", "--reply-to", post, "--body", `My own answer ${randomUUID()}.`]),
+    `the result of ${label}'s own answer while the older build alone serves`
+  ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+}
+
+export async function tellsWhatWasNotStored(
+  harness: StackHarness,
+  label: string,
+  command: string,
+  start: StartSession,
+  posts: readonly UnstoredPost[] = ["btw", "typed"]
+): Promise<void> {
+  const { repliesTo, stand } = harness;
+  const scene = await sessionWhoseAnswersAreHeld(harness, label, command, start);
+  const { session, triesOf, noticesIn, noticeOf, nextResult } = scene;
+  const lost: Answered[] = [];
+  for (const kind of posts) {
+    lost.push(await (kind === "btw" ? scene.askedAside() : scene.typedCommand()));
+  }
   const first = lost[0];
   if (first === undefined) throw new Error("the row names no post");
 
   const holdsEachNotice = (turn: ModelTurn): boolean =>
-    turn.label === label && lost.every(({ post }) => noticeIn(turn, post) !== undefined);
+    turn.label === label && lost.every(({ post }) => noticesIn(turn, post).length > 0);
   const servesAgain = Promise.withResolvers<{
     commands: readonly (readonly string[])[];
     after: number;
@@ -158,14 +232,8 @@ export async function tellsWhatWasNotStored(
     return holdsEachNotice(turn) ? undefined : [{ type: "text", text: "Done." }];
   });
 
-  await phase("release 1's stop", () => dispatch.stopFirst());
-  serving = older.url;
-  olderAlone.resolve();
-
-  expect(
-    await runs(["comment", "--reply-to", first.post, "--body", `My own answer ${randomUUID()}.`]),
-    `the result of ${label}'s own answer while the older build alone serves`
-  ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+  await scene.olderServesAlone();
+  await expectOwnAnswerRefused(scene, label, first.post);
 
   for (const { post, text } of lost) {
     await until(
@@ -176,28 +244,74 @@ export async function tellsWhatWasNotStored(
   triesLeft = false;
   triesOver.resolve();
 
-  const again: { post: string; text: string; args: string[] }[] = [];
+  const again: (Answered & { readonly args: string[] })[] = [];
   for (const { post, text } of lost) {
     const notice = await noticeOf(post);
-    const args = commandOf(notice);
-    expect(args).toContain(text);
+    expect(notice).toContain(text);
     expect(triesOf(post, text)).toEqual(Array(ROUTE_TRIES).fill(404));
     expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
-    again.push({ post, text, args });
+    again.push({ post, text, args: commandOf(notice, text) });
   }
 
-  const release1 = await phase("release 1 serves again", async () =>
-    dispatch.startProcess({ binary: await harness.dispatchServer() })
-  );
-  serving = release1.url;
-  servesAgain.resolve({ commands: again.map(({ args }) => args), after: ran });
-  for (const { post, text, args } of again) {
+  await scene.releaseOneServesAgain();
+  servesAgain.resolve({ commands: again.map(({ args }) => args), after: scene.resultsRead() });
+  for (const { args, ...answered } of again) {
     const result = await nextResult(args);
-    expect(
-      (await repliesTo(post)).filter((reply) => reply.body === text),
-      `the answer to ${post} that ${label} sent again, whose command said: ${result}`
-    ).toMatchObject([
-      { author: { kind: "session", id: session.sid }, direct_session_id: session.sid },
-    ]);
+    await scene.expectOneStoredAnswer(
+      answered,
+      `that ${label} sent again, whose command said: ${result}`
+    );
   }
+}
+
+export async function storesWhatWaited(
+  harness: StackHarness,
+  label: string,
+  command: string,
+  start: StartSession
+): Promise<void> {
+  const { repliesTo, turnsOf } = harness;
+  const scene = await sessionWhoseAnswersAreHeld(harness, label, command, start);
+  const { triesOf } = scene;
+  const aside = await scene.askedAside();
+  const waiting = [aside, await scene.typedCommand()];
+  const triedWith = (status: number): Promise<unknown> =>
+    until(`a try of each answer of ${label} that gets ${status}`, () =>
+      waiting.every(({ post, text }) => triesOf(post, text).includes(status))
+    );
+
+  scene.answersGet(() => "drop");
+  await scene.olderServesAlone();
+  await triedWith(503);
+  scene.answersGet(() => "forward");
+  await expectOwnAnswerRefused(scene, label, aside.post);
+  await triedWith(404);
+  for (const { post } of waiting) {
+    expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
+  }
+
+  await scene.releaseOneServesAgain();
+  await triedWith(201);
+  for (const answered of waiting) {
+    await scene.expectOneStoredAnswer(answered, `that ${label}'s plugin kept`);
+    expect(triesOf(answered.post, answered.text).at(-1)).toBe(201);
+  }
+
+  scene.answersGet(() =>
+    Response.json({ code: "REPLY_FORBIDDEN", error: "the thread is closed" }, { status: 403 })
+  );
+  const refused = await scene.askedAside();
+  const notice = await scene.noticeOf(refused.post);
+  scene.answersGet(() => "forward");
+  expect(notice).toContain(refused.text);
+  expect(triesOf(refused.post, refused.text)).toEqual([403]);
+  const args = commandOf(notice, refused.text);
+  const result = await scene.runs(args);
+  await scene.expectOneStoredAnswer(
+    refused,
+    `that ${label} sent again, whose command said: ${result}`
+  );
+  const newest = turnsOf(label, 0).at(-1);
+  if (newest === undefined) throw new Error(`${label} asked its model nothing`);
+  expect(scene.noticesIn(newest, refused.post)).toHaveLength(1);
 }

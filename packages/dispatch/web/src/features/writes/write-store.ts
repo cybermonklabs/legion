@@ -194,6 +194,16 @@ function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   return kept;
 }
 
+function attemptAfterReload(
+  kind: AnyKind | undefined,
+  detail: unknown,
+  request: WriteRequest | null,
+  carried: WriteMethod | null
+): Attempt<unknown> | undefined {
+  if (kind?.resume !== undefined) return kind.resume(detail, request, carried);
+  return request === null ? undefined : (bounds) => api.send(request, bounds);
+}
+
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -934,9 +944,7 @@ export class Writes {
 
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
-    let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request, kept.carried);
-    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    const attempt = attemptAfterReload(kind, detail, request, kept.carried);
     const refused =
       kept.state.status === "refused" &&
       kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
@@ -1351,6 +1359,7 @@ export class Writes {
         if (!endedWithoutVerdict(write.refusal)) continue;
         entry.outdated = true;
         this.#forget(entry);
+        this.#show(entry, { ...write, stored: false });
       }
     }
   }
@@ -1416,8 +1425,9 @@ export class Writes {
       return;
     }
     const kind = kinds.get(write.kind);
+    const carried = this.carried(write.key);
     const kept = this.#kept.keep({
-      carried: this.#carried.get(write.key) ?? null,
+      carried,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
       issue: write.issue ?? null,
       key: write.key,
@@ -1438,7 +1448,9 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    if (write.stored !== kept) entry.write = { ...write, stored: kept };
+    const stored =
+      kept && attemptAfterReload(kind, write.detail, entry.request, carried) !== undefined;
+    if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
       takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];

@@ -74,10 +74,6 @@ var (
 )
 
 var (
-	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound, "The queued-messages test hook reads a process that queues targeted messages on the bus, not in the hook's recorder.")
-)
-
-var (
 	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden, "The caller may not answer the delivery attempt: for example it is not an agent session the attempt or its role names, a reply carries neither or both of body and error, a command_outcome answers no accepted command of its own session, or it answers a definition's side question that did not go to it.")
 )
 

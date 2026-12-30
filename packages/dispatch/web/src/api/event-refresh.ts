@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -13,9 +13,10 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
   architectureSourcesQuery,
-  inboxQuery,
+  inboxKey,
   inboxThreadsKey,
   myAsksKey,
+  myInboxKey,
   myRepliesKey,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
@@ -51,7 +52,6 @@ import type {
 } from "./types";
 import { isViewer } from "./write-events";
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -874,7 +874,7 @@ function issueWriteTargets(
   }
 
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -1962,5 +1962,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] === true) {
     targets.push(SEARCH_ANSWERS);
   }
+  const movesCounts = targets.some(
+    ({ exact, queryKey, when }) =>
+      when === undefined &&
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
+  );
+  if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;
 }

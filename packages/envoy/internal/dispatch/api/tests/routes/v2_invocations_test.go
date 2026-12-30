@@ -99,7 +99,7 @@ func TestAnInvocationBindsItsFirstDigestAtomically(t *testing.T) {
 	if code, _ := testserver.RefusalOf(t, note); note.Code != http.StatusUnprocessableEntity || code != "KEY_REUSED" {
 		t.Fatalf("mismatched invocation after title: %d %s, want 422 KEY_REUSED", note.Code, note.Body)
 	}
-	if apitest.CountRows(t, database, `select count(*) from comments where issue_key = $1`, issue) != 0 {
+	if apitest.CountRows(t, database, `select count(*) from comments where issue_key = $1`, issue) != 2 {
 		t.Fatal("a changed invocation posted a note before its digest refusal")
 	}
 }

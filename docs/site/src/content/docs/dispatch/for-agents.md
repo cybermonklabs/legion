@@ -314,11 +314,11 @@ the write exceeded. `dispatch limits` prints the limits of the server you write 
   keeps every comment it has had, so one whose margin is full takes more once it is split;
 - a Markdown document is at most 1 MiB, and any other file at most 25 MiB.
 
-To show a picture inline, pass its local path with `--image` on `dispatch comment`,
-`dispatch message` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per
-picture. The command uploads it to the issue — to the project for a comment or ask on a project
-document, and to the direct conversation, `dispatch://agent/<session id>`, for a post in one — and
-appends one `![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
+To show a picture inline, pass its local path with `--image` on `dispatch comment` or
+`dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per picture. The command uploads
+it to the issue — to the project for a comment or ask on a project document, and to the direct
+conversation, `dispatch://agent/<session id>`, for a post in one — and appends one
+`![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
 `dispatch doc-read` and `dispatch read` write the pictures they return to files and print each
 one's path; `dispatch read` returns the pictures the messages, asks and comments it shows embed,
 newest first, at most eight and 10 MiB per read. A picture over 3,750,000 bytes (5 MB once
@@ -470,13 +470,12 @@ reach every session that wrote the issue's spec, by the same mention rule.
 A comment can reach you more than once. When a mention's receipt times out, Dispatch records it as
 failed though it may have reached you, so the comment can arrive as the mention and also directly. A
 Retry of a mention also sends you the comment again, with a higher attempt number: that is a new
-request. Treat every other further copy as the same comment. While a new comment waits until its
+request. Every other further copy is the same comment. While a new comment waits until its
 mention has arrived or failed, its edit, resolution or reopening waits behind it.
 
-Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
-A higher number means a new request for the same post, as **Retry** sends.
+A higher attempt number means a new request for the same post, as **Retry** sends.
 The card shows the number as `attempt`; a card without one counts as attempt 1.
-Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Where you have seen a later edit time for a comment's ID, an earlier one or none means an old text.
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
@@ -489,8 +488,9 @@ A write suggests the project-qualified topic when the client can read your subsc
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
-the meantime still arrives once you are back, each message once and in the order it was
-published, for up to 72 hours. A person's BTW that arrives late this way starts no side turn, so
+the meantime still arrives once you are back, in the order it was published, for up to 72 hours.
+Each message arrives once, except that a crash can make your session show one again ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
+A person's BTW that arrives late this way starts no side turn, so
 answer it with `dispatch comment --reply-to <id>` if it still matters. Where your listener
 cannot keep a consumer for your session (its NATS user lacks the grant, or it is of an earlier
 release), a missed message is recovered from the stream instead, marked as published while your
@@ -590,10 +590,10 @@ the ask prints the reference of each option and of its answer, with whatever poi
 under it, so you can cite the option a decision turns on rather than the whole ask.
 
 To answer one block rather than the whole item, pass its reference to
-`dispatch comment --reply-to` or `dispatch message --in-reply-to`, and a part of an ask to
-`dispatch comment --reply-to-ask`. Dispatch records the reply as
-answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
-text before its body, or `Re: block <id> (removed)` once an edit removed it.
+`dispatch comment --reply-to`, and a part of an ask to `dispatch comment --reply-to-ask`. Dispatch
+records the reply as answering that block, and `dispatch read` of the reply prints
+`Re: block <id>:` and the block's text before its body, or `Re: block <id> (removed)` once an edit
+removed it.
 
 ## The HTTP API
 

@@ -3,6 +3,7 @@ import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants"
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  acceptedAttemptFailure,
   broadcastDelivery,
   deliveryModesOf,
   deliveryOutcomeState,
@@ -76,6 +77,25 @@ test("a row reads as answered with an error only when a send that reached the li
   expect(rowAnsweredWithError({ state: "failed", envelope_id: "envelope-1" })).toBe(true);
   expect(rowAnsweredWithError({ state: "failed", envelope_id: null })).toBe(false);
   expect(rowAnsweredWithError({ state: "sent", envelope_id: "envelope-1" })).toBe(false);
+});
+
+test("an accepted attempt that failed reads out its stored error, whoever stored it", () => {
+  const accepted = { accepted_as: "user_turn" } as const;
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: "e1", error: "it refused", state: "failed" })
+  ).toBe("The session answered: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: null, state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed.");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "sent" })
+  ).toBe(undefined);
+  expect(
+    acceptedAttemptFailure({ envelope_id: null, error: "no live session", state: "failed" })
+  ).toBe(undefined);
 });
 
 test("the guidance is separated from a cause that has no trailing punctuation", () => {
@@ -155,4 +175,25 @@ test("a reply keeps its exchange's last mode, but for a Send its session refuses
   expect(replyDelivery("steer", ["aside", "btw"])).toBe("btw");
   expect(replyDelivery("steer", ["aside"])).toBe("aside");
   expect(replyDelivery("steer", [])).toBe("steer");
+});
+
+test("a withdrawn attempt reads out no accepted failure, whatever its stored state", () => {
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: "envelope-1",
+      error: "the session refused the turn",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
 });

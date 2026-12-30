@@ -109,8 +109,10 @@ const alice: Actor = { id: "alice", kind: "user" };
 const now = Date.now();
 const recentAttemptAt = new Date(now - 60_000).toISOString();
 
+let knownRead: Mock<typeof api.getKnownSessions>;
 beforeEach(() => {
   setSystemTime(new Date(now));
+  knownRead = stubKnownSessions(() => new Promise(() => undefined));
 });
 
 function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
@@ -348,6 +350,7 @@ function stubScrollIntoView() {
 afterEach(() => {
   jest.useRealTimers();
   setSystemTime();
+  knownRead.mockRestore();
 });
 
 // If this test fails because it is brittle, delete it.
@@ -909,7 +912,7 @@ test("a failed mention says why, when Dispatch first tried it and when it stoppe
       `session:untried… · failed · untried failed. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.${buttons}`,
       `session:earlier… · failed · earlier failed. ${retryGuidance}${buttons}`,
       "session:retried… · failed · retried failed",
-      "session:retried… · sentSend again as AsideSend again as BTW",
+      "session:retried… · sentSend againSend again as AsideSend again as BTW",
       `session:deleted… · Ended by the post's delete${buttons}`,
     ]);
   } finally {
@@ -2677,7 +2680,7 @@ test("a plain reply into an agent thread goes in the mode of the newest delivery
   }
 });
 
-test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field, and the key still held writes nothing there", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const stub = stubLists({
@@ -2696,13 +2699,20 @@ test("the docked composer's Cancel reply pressed from the keyboard hands the foc
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
     act(() => cancel.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter>}");
     await waitFor(() => expect(cancel.isConnected).toBe(false));
     await afterFrameAndTasks();
     expect({
       onBody: document.activeElement === document.body,
       onField: document.activeElement === field,
     }).toEqual({ onBody: false, onField: true });
+    const writes = (repeat: boolean) =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(writes(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(writes(false)).toBe(true);
   } finally {
     view.unmount();
     stub.restore();
@@ -3494,7 +3504,11 @@ test.each([
       const [worker, reviewer] = mentionRows(list);
       expect(worker?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
       expect(worker?.buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
-      expect(reviewer?.buttons).toEqual(["Send again as Aside", "Send again"]);
+      expect(reviewer?.buttons).toEqual([
+        "Send again",
+        "Send again as Aside",
+        "Send again as Send",
+      ]);
     } finally {
       view.unmount();
       stub.restore();
@@ -3537,11 +3551,31 @@ test("a mention offers its other modes whatever its latest attempt's state, unti
       [],
       ["Use Aside instead", "Use BTW instead"],
       ["Use Aside instead", "Use BTW instead"],
-      ["Use Aside instead", "Use BTW instead"],
+      ["Retry", "Use Aside instead", "Use BTW instead"],
       [],
       [],
       [],
     ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention that was sent in a mode its agent no longer takes says so once", async () => {
+  const stub = stubLists({
+    agents: [agent("reviewer-session", "Reviewer", ["aside", "steer"])],
+    comments: [comment("comment-1", { deliveries: [reached] })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await within(list).findByText(wholeText("Reviewer does not support BTW."));
+    expect(within(list).getByRole("button", { name: "Send again" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(list).not.toHaveTextContent("no longer supports");
   } finally {
     view.unmount();
     stub.restore();

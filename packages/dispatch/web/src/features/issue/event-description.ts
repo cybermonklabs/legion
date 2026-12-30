@@ -137,7 +137,7 @@ function deliveryReceipt(
 ): string {
   const mode = capabilityLabel(receipt.delivery);
   if (receipt.state !== "queued" && receipt.duplicate === true) {
-    return `${kind} already delivered: ${mode}`;
+    return `${kind} already sent: ${mode}`;
   }
   if (receipt.state === "failed" && receipt.error === DELETED_POST_DELIVERY_ERROR) {
     return `${kind} send ended by the post's delete: ${mode}`;

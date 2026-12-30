@@ -245,8 +245,6 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	return ref, true
 }
 
-const sourceQuestionsCacheControl = "private, max-age=60"
-
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +283,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
 			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 				w.Header().Add("Vary", sourceQuestionsVary)
 			}
 			w.WriteHeader(http.StatusNotModified)
@@ -302,7 +299,6 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -611,7 +607,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
@@ -625,6 +621,15 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		return err
 	})
 	return list, err
+}
+
+type oneTripTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
 }
 
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {

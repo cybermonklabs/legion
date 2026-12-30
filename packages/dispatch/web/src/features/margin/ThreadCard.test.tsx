@@ -563,6 +563,59 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
   }
 });
 
+test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
+  const user = userEvent.setup();
+  const actions: string[] = [];
+  const onAction = (_id: string, action: string) => actions.push(action);
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const resolved = thread({
+    resolved: true,
+    root: {
+      comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", {
+        resolved: true,
+        resolved_at: "2026-09-10T00:02:00Z",
+        resolved_by: { id: "bob", kind: "user" },
+      }),
+      kind: "comment",
+    },
+  });
+  const view = renderCard(undefined, { onAction, pendingAction: true }, client);
+  try {
+    await user.pointer({
+      keys: "[MouseLeft>]",
+      target: screen.getByRole("button", { name: "Resolve" }),
+    });
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EditableCard
+            actionFailure={undefined}
+            artifactSlug="spec"
+            expanded
+            hovered={false}
+            isClosed={false}
+            onAction={onAction}
+            onEdit={async () => undefined}
+            onRetryAction={() => {}}
+            onToggle={() => {}}
+            owner={{ key: "CORE-1", kind: "issue" }}
+            pendingAction={false}
+            thread={resolved}
+            viewerLogin="alice"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
+    await user.pointer({ keys: "[/MouseLeft]" });
+    expect(actions).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a saving comment edit hides every Edit control across the card", () => {
   const idle = renderCard(undefined, { savingCommentEditId: undefined });
   try {
@@ -621,6 +674,45 @@ function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
     <EditableCard {...props} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
   );
 }
+
+test("an Enter held on Cancel reply closes the thread and does not open it again from its card, until it is let go", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ToggledCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={thread()}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("button", { name: "Cancel reply" }).focus());
+    await user.keyboard("{Enter>}");
+    const card = await screen.findByRole("button", { expanded: false });
+    expect(card).toHaveFocus();
+    const opens = (repeat: boolean) =>
+      card.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(opens(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(opens(false)).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
 
 const replyKey = marginReplySendKey(root.id);
 

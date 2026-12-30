@@ -333,7 +333,8 @@ test("releasing a recipient while the secondary button is held ends the broadcas
     const point = await pressRecipient(page, checkbox);
     await page.mouse.down({ button: "right" });
     const before = await page.evaluate(() => window.scrollY);
-    const top = () => checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
     const beforeTop = await top();
     try {
       await page.mouse.move(point.x + 80, point.y);

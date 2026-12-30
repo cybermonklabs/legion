@@ -23,7 +23,7 @@ const movedWindowsNext = `
 	       )
 	from moved_posts_copy r
 	where r.done and r.windows_cursor is not null
-	  and not exists (select from embeddings where embedded_hash is distinct from content_hash and not dead)
+	  and not exists (select from embedding_queue where not dead)
 	  and (select count(*) from (select from comment_block_state where windows_owed_at is not null limit $1) waiting) < $1`
 
 const movedWindowsOwed = `

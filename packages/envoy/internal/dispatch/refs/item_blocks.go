@@ -542,6 +542,13 @@ func PlanItemIndex(
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 }
 
+// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
+// insert the calling transaction has just made: never indexed, with no block and no block mention,
+// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
+func NeverIndexed() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its
 // block index holds: the blocks, their ids, the maker each records, the links their mentions
 // write and the targets they move. It reads nothing and writes nothing; what it plans is written
@@ -1519,7 +1526,7 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 }
 
 // currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's readItemBlockRows pairs them: the item's current block rows in
+// splits now, paired as api's indexedBlocks pairs them: the item's current block rows in
 // body order, one for each block, each standing at that block's identity hash. aligned is false
 // where they do not pair - another count of blocks, or a block whose hash moved - which says the
 // rows were written from another reading of the text than this one.

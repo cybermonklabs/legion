@@ -35,6 +35,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
     "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -128,6 +129,18 @@ def _part(
         tags = tags,
         tools = tools,
     )
+
+_NO_DATABASE = {
+    "check": "//packages/envoy/scripts:api_no_database_skips_check",
+    "data": _CONTRACTS_DATA,
+    "env": {
+        "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    "services": [],
+    "tags": ["resources:memory:4000"],
+}
 
 # The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
 # runs them all, and release 2 deletes them by these groups.
@@ -242,17 +255,13 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(
-        ["no_database"],
-        check = "//packages/envoy/scripts:api_no_database_skips_check",
-        data = _CONTRACTS_DATA,
-        env = {
-            "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "GO_TEST_WRAP_TESTV": "1",
-        },
-        services = [],
-        tags = ["resources:memory:4000"],
+    "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
+    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "personal_tokens_test": _part(
+        ["personal_tokens"],
+        check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
@@ -290,6 +299,19 @@ _PARTS = {
     "round_trips_threads_test": _part(
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
+    ),
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
+    # about a third of the package's test time, which its go_test's two shards cannot also run inside
+    # their deadline. The tests need the go_test's tools and memory.
+    "route_tour_test": _part(
+        ["route_tour"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
     ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
@@ -346,6 +368,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
+    ),
+    "edit_time_rig_test": _part(
+        ["edit_time_rig"],
+        check = _CASES_CHECK,
+        plain = True,
     ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
@@ -450,7 +477,6 @@ _PARTS = {
         ["pg_stat"],
         check = _SKIPS_CHECK,
         env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-        env_inherit = ["DISPATCH_BENCH_TIMING"],
         plain = True,
         services = ["postgres_pg_stat"],
     ),
@@ -496,6 +522,7 @@ _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_ranker",
     "continued_walk",
+    "edit_time_rig",
     "either_ranker",
     "norace",
     "pg_stat",

@@ -54,7 +54,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	key := r.PathValue("key")
-	comment, err := s.IssueMessageComment(r.Context(), s.Deps.Store.Pool, key, input, func() bool {
+	comment, err := s.IssueMessageComment(r.Context(), s.Database(), key, input, func() bool {
 		actor, err := s.RecordedActor(r, caller, human, input.Actor)
 		return err == nil && actor.Kind == "user"
 	})
@@ -108,7 +108,7 @@ func (input createAgentMessageInput) directPost() directPostInput {
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	r = core.AsMessageRoute(r, true)
-	if err := s.agentMessageRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("session_id"), input); err != nil {
+	if err := s.agentMessageRefusal(r.Context(), s.Database(), r.PathValue("session_id"), input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

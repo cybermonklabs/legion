@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -320,14 +319,10 @@ var PostWriters = []postWriter{
 		}
 	}},
 	{"", "the embed scan", func(t *testing.T, rig *ReleaseOneRig) {
-		if _, _, _, _, err := embedqueue.ProcessBatch(context.Background(), embedqueue.Deps{Store: rig.Database, Embedder: &apitest.FakeEmbedder{}}); err != nil {
-			t.Fatalf("the embed scan's batch: %v", err)
-		}
+		apitest.ProcessAllPending(t, rig.Database, &apitest.FakeEmbedder{})
 	}},
 	{"", "the coverage pass", func(t *testing.T, rig *ReleaseOneRig) {
-		if err := embedqueue.Cover(context.Background(), embedqueue.Deps{Store: rig.Database, Embedder: &apitest.FakeEmbedder{}}); err != nil {
-			t.Fatalf("the coverage pass: %v", err)
-		}
+		coverSearch(t, rig, &apitest.FakeEmbedder{})
 	}},
 	{"", "the task notice from check settlement", func(t *testing.T, rig *ReleaseOneRig) {
 		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{

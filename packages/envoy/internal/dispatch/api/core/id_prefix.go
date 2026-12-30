@@ -51,7 +51,7 @@ func WholeID(ctx context.Context, q Queryer, kind string, scope refs.Scope, pref
 // RequestWholeID is WholeID for a request, whose ambiguous answer also shows the first line of each
 // direct post whose session the caller replaced: only the listener knows that.
 func (s *Server) RequestWholeID(r *http.Request, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
-	who, q := caller.Recorded(), s.Deps.Store.Pool
+	who, q := caller.Recorded(), s.Database()
 	candidate, err := refs.ResolvePrefix(r.Context(), q, who, kind, scope, prefix, viewer)
 	var ambiguous *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguous) {
@@ -87,7 +87,7 @@ func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
 			continue
 		}
-		direct, owner, head, _, err := DirectPostOwner(ctx, s.Deps.Store.Pool, candidate.ID)
+		direct, owner, head, _, err := DirectPostOwner(ctx, s.Database(), candidate.ID)
 		if err != nil {
 			return nil, false, err
 		}

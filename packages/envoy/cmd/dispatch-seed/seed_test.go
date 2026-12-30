@@ -21,7 +21,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -41,7 +40,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -554,12 +552,21 @@ func rollBackToTheBase(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		for _, statement := range pgmigrate.Statements(string(text)) {
+		statements := pgmigrate.Statements(string(text))
+		if !slices.ContainsFunc(statements, runsOutsideATransaction) {
+			statements = slices.Concat([]string{"begin"}, statements, []string{"commit"})
+		}
+		for _, statement := range statements {
 			if _, err := session.Exec(context.Background(), statement); err != nil {
 				t.Fatalf("roll back %s: %s: %v", name, statement, err)
 			}
 		}
 	}
+}
+
+func runsOutsideATransaction(statement string) bool {
+	text := strings.ToLower(strings.TrimSpace(pgmigrate.WithoutComments(statement)))
+	return text == "begin" || strings.Contains(text, "concurrently")
 }
 
 // TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
@@ -767,7 +774,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
 				t.Fatalf("make the schema: %v", err)
 			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(oldSchemaScale), Out: io.Discard}); err != nil {
 				t.Fatalf("Seed without migrating: %v", err)
 			}
 			var issues int
@@ -1003,7 +1010,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatalf("the database carries schema_migrations %v before the seed was pointed at it", before)
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -1033,7 +1040,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatal("the test database records no migration, so its before and after compare nothing")
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 

@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -211,13 +209,7 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			commit = requireLaneMigrate(t, db, page, p)
 		} else {
 			_, nats := multiprocessNATS(t)
-			lane := testnats.Connect(t, nats)
-			js, err := lane.JetStream()
-			if err != nil {
-				t.Fatalf("open JetStream on the lane step's NATS: %v", err)
-			}
-			declareClickHouseDurable(t, js)
-			lane.Close()
+			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			if seed != nil && i == 0 {
@@ -245,8 +237,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 	}
 }
 
-func declareClickHouseDurable(t *testing.T, js natsgo.JetStreamContext) {
+func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	_, js := streamCheckBus(t, natsURL)
 	durable := bus.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
 		t.Fatalf("declare ClickHouse's durable: %v", err)
@@ -387,10 +380,15 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
+	return b.a
+}
+
+func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
@@ -448,7 +446,7 @@ func shortCommit(commit string) string {
 
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer, err := tryGetJSON(context.Background(), p, path, into)
+	answer, err := tryGetJSON(p.requestContext(), p, path, into)
 	if err != nil {
 		t.Fatal(err)
 	}

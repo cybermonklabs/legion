@@ -392,6 +392,8 @@ const (
 // by the function the ask's column reads.
 const askBodySQL = `(e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer')`
 
+const itemVectorSQL = `search_vector('', search_text(r.body))`
+
 // readEventsQuery reads one batch's events: those above the cursor ($1) and at or below the safe
 // horizon ($2), in id order, at most $3 of them, and of those the first whose bytes come to at
 // most $4, the first one whatever its size. Of an event of a type a rule reads ($5) it counts the
@@ -580,7 +582,7 @@ func insertVersionsQuery(form versions.Form) string {
 	         when 'issue' then issue_search_vector(r.id, r.body,
 	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
-	         else search_vector('', search_text(r.body))
+	         else ` + itemVectorSQL + `
 	       end
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::integer[],
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])

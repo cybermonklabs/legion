@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -85,7 +86,7 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return "", false
 	}
-	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Database(), r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -101,7 +102,7 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
 		return "", false
 	}
-	if err := s.RefuseNamedConversationSession(r.Context(), s.Deps.Store.Pool, caller, session); err != nil {
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
@@ -114,6 +115,9 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.ThreadForbidden,
 			"session "+session+" is not in this direct conversation and did not replace its session")
 		return "", false
+	}
+	if named := core.RequestSession(r); named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
 	}
 	if successor {
 		return owner, true
@@ -152,7 +156,7 @@ func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id
 	if person || session == "" {
 		return "", nil
 	}
-	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Database(), id)
 	if err != nil || !direct {
 		return "", err
 	}
@@ -221,7 +225,7 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		direct, owner, head, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
+		direct, owner, head, found, err := core.DirectPostOwner(r.Context(), s.Database(), id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -235,7 +239,7 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 				return
 			}
 			r = carried
-			if writer, asked, err = sideQuestionWriter(r.Context(), s.Deps.Store.Pool, id, viewer); err != nil {
+			if writer, asked, err = sideQuestionWriter(r.Context(), s.Database(), id, viewer); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -381,7 +385,7 @@ func (s *server) judgeDeliveryRetry(ctx context.Context, q core.Queryer, caller 
 }
 
 func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
-	err := directPostWriteRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	err := directPostWriteRefusal(r.Context(), s.Database(), r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
@@ -414,7 +418,7 @@ type directReplyInput struct {
 
 func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	direct, _, _, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
+	direct, _, _, found, err := core.DirectPostOwner(r.Context(), s.Database(), id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

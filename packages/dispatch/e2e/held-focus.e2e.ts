@@ -461,6 +461,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
@@ -815,7 +819,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -832,7 +836,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });

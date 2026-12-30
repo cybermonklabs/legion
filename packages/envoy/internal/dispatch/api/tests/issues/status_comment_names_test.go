@@ -18,8 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
@@ -39,6 +42,7 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 		reopened(240),
 		reopened(480),
 		"Dispatch changed the issues below." + strings.Repeat("\n- "+hidden+" moved from `icebox` to `done` (`include_children`)", 40) + tail,
+		"Dispatch changed the issues below." + strings.Repeat("\n- "+hidden+" closed "+strings.Repeat("with its own long reason ", 6), 30) + tail,
 	}
 
 	type words struct {
@@ -374,6 +378,124 @@ func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
 						}
 					}
 				})
+			}
+		}
+	}
+}
+
+const statusThreadDefinition = `{"definitions":[{"words":"way","meaning":"The course the project takes.","links":[]}]}`
+
+func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: statusThreadDefinition}},
+		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}},
+	)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the change", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Other issue of the change", nil)
+	body := "Dispatch reopened " + parent + " because " + hidden + " is still open.\n\n- " + hidden + " moved from `icebox` to `todo`"
+	rig.MakePrivate(t)
+	for _, login := range []string{apitest.BrokerTestPerson, "bob"} {
+		t.Run(login, func(t *testing.T) {
+			ask := rig.OpenAsk(t, parent)
+			apitest.SeedExec(t, rig.Database, "the status comment in the ask's thread",
+				`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
+				parent, core.ParentStatusRuleActorForTest, body, ask)
+			as := func(method, path string, input any) *httptest.ResponseRecorder {
+				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, input, "", ""), login))
+			}
+			before := len(stand.Requests())
+			response := as(http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
+			apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
+			id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
+			testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
+				read := as(http.MethodGet, "/api/v1/definitions/"+id, nil)
+				apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
+				defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
+				return defined, defined.State != core.DefinitionDefiningForTest
+			})
+			rewrite := as(http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil)
+			apitest.RequireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
+			apitest.WaitAskRewrite(t, rig.Database, ask, "rewritten")
+			calls := stand.Requests()[before:]
+			if len(calls) != 2 {
+				t.Fatalf("Define and Rewrite made %d model calls, want one each", len(calls))
+			}
+			shown := "Dispatch reopened " + parent + " because an issue is still open.\n\n- an issue moved (`include_children`)"
+			if login == apitest.BrokerTestPerson {
+				shown = body
+			}
+			for _, call := range calls {
+				if !strings.Contains(call.Text, shown) {
+					t.Errorf("the model did not get the thread text %q: %s", shown, call.Text)
+				}
+				if login != apitest.BrokerTestPerson && (strings.Contains(call.Text, hidden) || strings.Contains(call.Text, "icebox")) {
+					t.Errorf("the model got words the person asking may not see: %s", call.Text)
+				}
+			}
+		})
+	}
+}
+
+func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: statusThreadDefinition}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	const otherProject = "OTHR"
+	apitest.RequireTaken(t, "create the other project",
+		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": otherProject, "name": otherProject}), http.StatusCreated)
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Parent of the change", nil)
+	listed := rig.Issue(t, apitest.PrivateTestProject, "Changed issue of the listed project", nil)
+	other := rig.Issue(t, otherProject, "Changed issue of the other project", nil)
+	ask := rig.OpenAsk(t, parent)
+	rig.MakePrivate(t)
+	apitest.SeedExec(t, rig.Database, "make the other project private too",
+		`update projects set visibility = 'private', owner = $2 where key = $1`, otherProject, apitest.BrokerTestPerson)
+	for _, project := range []string{apitest.PrivateTestProject, otherProject} {
+		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessFull, "full", project)
+	}
+	listedMoves := "Dispatch changed the issues below.\n\n- " + listed + " moved from `backlog` to `todo`\n"
+	apitest.SeedExec(t, rig.Database, "the status comment in the ask's thread",
+		`insert into comments (issue_key, author, body, ask_id, created_at) values ($1, $2::jsonb, $3, $4::uuid, now() - interval '1 minute')`,
+		parent, core.ParentStatusRuleActorForTest, listedMoves+"- "+other+" moved from `icebox` to `done`", ask)
+	token := apitest.MintListingToken(t, rig.Handler, apitest.AccessFull, "a token for one project", []string{apitest.PrivateTestProject})
+	finished := func(id string) core.DefinitionReadForTest {
+		return testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
+			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+id, nil, token, "")
+			apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
+			defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
+			return defined, defined.State != core.DefinitionDefiningForTest
+		})
+	}
+	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
+	apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
+	finished(id)
+	testwait.Returns(t, "the first run to end", rig.Served.Detached.Wait)
+	testserver.StopDefinition(t, rig.Database, id)
+	if err := api.ServerResumeDefinitionForTest(rig.Served, t.Context(), id, apitest.AccessFull); err != nil {
+		t.Fatalf("resume the stopped definition: %v", err)
+	}
+	if resumed := finished(id); len(resumed.Definitions) != 1 {
+		t.Fatalf("the resumed definition = %+v, want the model's one definition", resumed)
+	}
+	calls := stand.Requests()
+	if len(calls) != 2 {
+		t.Fatalf("the Define and its resumed run made %d model calls, want one each", len(calls))
+	}
+	shown := listedMoves + contracts.DispatchStatusCommentHiddenMove
+	for index, run := range []string{"first", "resumed"} {
+		if !strings.Contains(calls[index].Text, shown) {
+			t.Errorf("the %s run did not send the thread text %q: %s", run, shown, calls[index].Text)
+		}
+		for _, word := range []string{other, "icebox"} {
+			if strings.Contains(calls[index].Text, word) {
+				t.Errorf("the %s run sent %q, which the token hides: %s", run, word, calls[index].Text)
 			}
 		}
 	}

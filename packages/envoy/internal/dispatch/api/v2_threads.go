@@ -528,7 +528,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		blocks, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, who, refs.ItemComment, id)
+		blocks, err := s.itemBlocks(r.Context(), who, refs.ItemComment, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

@@ -552,7 +552,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err := core.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person
+		subject.Reader, subject.Viewer = person, viewer
 		rewrites, err := s.AskReads().RewordingsUnchecked(ctx, []string{askID})
 		if err != nil {
 			return defineSubject{}, err

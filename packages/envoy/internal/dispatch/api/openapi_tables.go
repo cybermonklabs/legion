@@ -232,11 +232,10 @@ var (
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
 		"description": "an issue priority, P0 to P3. " +
-			"Numeric levels do not order delivery rank. " +
-			"The admission line, the merge window and the next issue follow board rank. " +
-			"The following P0 effects remain until a later change retires them: " +
-			"starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-			"and a holder's resolved level determines which cap counts it.",
+			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+			"and P0 work uses the high model-gateway class. " +
+			"A holder's resolved priority decides which cap counts it and which gateway class it gets.",
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",

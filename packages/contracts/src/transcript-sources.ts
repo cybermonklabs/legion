@@ -7,7 +7,10 @@ export const TRANSCRIPT_SOURCES_LIMITS = { sessions: 100, sessionChars: 200 } as
  * known ones and others may be missing, so with no ids the plugin cannot tell.
  * A registration or an answer without a statement comes from a build that makes none, which is
  * none of the three. A list can grow under one session, and the newest statement holds for what a
- * reader already has.
+ * reader already has. A history page of a subagent's record, which was asked for through a
+ * `transcriptCursor` or the `earlier` cursor of such a page, is judged by its own statement and by
+ * the session's newest one together, and neither replaces the other: only the page's own names a
+ * session that the subagent alone consulted.
  */
 export type TranscriptSources =
   | { readonly kind: "none" }

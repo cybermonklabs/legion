@@ -2022,7 +2022,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    "Accepted by Planner (Aside), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -2040,7 +2040,7 @@ for (const [name, session, read, headline, retries] of [
         }),
       ],
     },
-    "Delivered to Planner's conversation (Send)",
+    "Accepted by Planner (Send), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -2059,7 +2059,25 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    0,
+  ],
+  [
+    "a turn the session accepted and then answered with an error",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [
+          sentAttempt("message-1", "aside", {
+            ...accepted,
+            error: "The session refused the turn",
+            state: "failed",
+          }),
+        ],
+      }),
+      replies: [],
+    },
+    "Failed: The session refused the turn",
     0,
   ],
   [
@@ -2094,7 +2112,7 @@ for (const [name, session, read, headline, retries] of [
   string,
   number,
 ])[]) {
-  test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
+  test(`Agents shows ${name} as "${headline}"`, async () => {
     const user = userEvent.setup();
     const page = renderAgents({
       messages: [
@@ -2189,7 +2207,7 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
   }
 });
 
-test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
+test("an agent's unread reply shows on its row until its conversation is opened, and in no second count of the navigation", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: { "planner-session": { unread_replies: 1 } },
@@ -2203,10 +2221,11 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();
     await user.click(opener);
     await expect(within(planner).findByText("At /dash.")).resolves.toBeTruthy();
@@ -2285,7 +2304,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   });
 
   try {
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
@@ -4602,7 +4620,9 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
     await within(staleCard).findByText("Yes, still here.");
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
+    expect(
+      within(staleCard).getByRole("button", { hidden: true, name: "New reply 1 from Stale" })
+    ).toBeTruthy();
 
     await user.click(fold);
     await waitFor(() =>

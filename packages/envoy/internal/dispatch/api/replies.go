@@ -368,13 +368,6 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
-	if wantReply || after != nil {
-		var admitted bool
-		if credential, _, admitted = core.AdmittedCallerOf(r); !admitted {
-			return displaymodel.MyRepliesResponse{}, core.ErrNoAdmittedCaller
-		}
-	}
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
@@ -388,7 +381,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
 	if wantReply || after != nil {
-		viewer, err := access.Resolve(ctx, tx, credential)
+		var viewer model.Viewer
+		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -817,8 +811,8 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 		where `+threadReadMoves, login, threadID, readThrough); err != nil {
 		return nil, err
 	}
-	event := core.ProjectOwner(project).Event(
-		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
+	event := model.UserThreadStateUpdated.New(
+		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
 	)
 	return &event, nil
 }

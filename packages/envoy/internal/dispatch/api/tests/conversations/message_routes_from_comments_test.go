@@ -35,14 +35,18 @@ import (
 
 type messageRouteRig struct {
 	*testserver.DirectPostRig
-	contracts map[core.ApiVersionForTest]*testserver.TourContract
+	contracts map[string]*testserver.TourContract
 }
 
 func newMessageRouteRig(t *testing.T) *messageRouteRig {
 	t.Helper()
+	contracts := map[string]*testserver.TourContract{}
+	for _, path := range []string{api.OpenAPIDocumentPath, api.OpenAPIV2DocumentPath, api.OpenAPITestHooksDocumentPath} {
+		contracts[path] = testserver.NewDocumentContract(t, path)
+	}
 	return &messageRouteRig{
 		DirectPostRig: testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{TestHooks: true}),
-		contracts:     map[core.ApiVersionForTest]*testserver.TourContract{core.ApiV1ForTest: testserver.NewDocumentContract(t, core.ApiV1ForTest), core.ApiV2ForTest: testserver.NewDocumentContract(t, core.ApiV2ForTest)},
+		contracts:     contracts,
 	}
 }
 
@@ -183,7 +187,8 @@ func (rig *messageRouteRig) requireHeld(t *testing.T, version core.ApiVersionFor
 	} else {
 		held.Body.Write(response.Body.Bytes())
 	}
-	rig.contracts[version].Hold(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern}}), held)
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern}, Version: version})
+	rig.contracts[testserver.OpenAPIPathOf(route)].Hold(t, route, held)
 	return decodedAnswer(t, method+" "+pattern, response)
 }
 
@@ -441,7 +446,7 @@ func TestEachMessageRouteAnswersInItsShapeFromComments(t *testing.T) {
 		files[row.method+" "+row.pattern] = true
 	}
 	var served []string
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
 		if strings.Contains(route.Pattern, "/messages") && !strings.HasPrefix(route.Pattern, "/api/v2/_test") {
 			served = append(served, route.Method+" "+route.Pattern)
 		}

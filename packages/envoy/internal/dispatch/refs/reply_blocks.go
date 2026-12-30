@@ -280,7 +280,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + statusBody + `, ` + kind.postMarkColumns("post") + `
 		from comments r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
-		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
+		cross join lateral (select one.* from ` + tables.items + ` one where one.id = b.` + tables.item + ` offset 0) post` + joins + `
 		where r.id = any($1::uuid[]) and r.replies_to_block is not null
 		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
 }

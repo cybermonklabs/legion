@@ -41,12 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import {
-  agentThreadOf,
-  type BeginReply,
-  type ReplyTarget,
-  replyTargets,
-} from "./composer-model";
+import { agentThreadOf, type BeginReply, type ReplyTarget, replyTargets } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
@@ -70,7 +65,7 @@ import {
 import { ReplyButton } from "./ReplyButton";
 import { TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
-import { capabilitiesForTarget, OtherModes } from "./TargetedMessageCard";
+import { capabilitiesForTarget, ResendModes, takesMode } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
@@ -251,7 +246,7 @@ function CommentDeliveryList({
           offered &&
           latest.get(delivery.target) === delivery.attempt &&
           !targetHasPost(comment, delivery, replies);
-        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
+        const canRetry = takesMode(capabilities, delivery.delivery);
         const guidance = actionable ? failureGuidance(delivery) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
@@ -286,7 +281,7 @@ function CommentDeliveryList({
                 : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
-            {!canRetry || !actionable || delivery.state !== "failed" ? null : (
+            {!canRetry || !actionable || (delivery.state !== "failed" && !withdrawn) ? null : (
               <button
                 className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
                 {...heldPress(retrying, () => onRetry(delivery, recipient))}
@@ -296,7 +291,7 @@ function CommentDeliveryList({
               </button>
             )}
             {!actionable ? null : (
-              <OtherModes
+              <ResendModes
                 capabilities={capabilities}
                 onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
                 retrying={retrying}
@@ -307,7 +302,7 @@ function CommentDeliveryList({
                 withdrawn={withdrawn}
               />
             )}
-            {canRetry ? null : (
+            {canRetry || (actionable && delivery.state === "sent" && !withdrawn) ? null : (
               <span className={textMutedOnSurface}>
                 <AgentParts
                   parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}

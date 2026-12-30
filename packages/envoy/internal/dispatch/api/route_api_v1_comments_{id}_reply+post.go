@@ -37,7 +37,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
 	Sight:   core.SightPathForAPI,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
-		core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " " + definitionAnswerDescription + "\n\n" + deliveryCallbackDescription,
+		core.CommentQuoteDescription() + " " + definitionAnswerDescription + "\n\n" + deliveryCallbackDescription,
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).replyComment(arg0, arg1)
 	},

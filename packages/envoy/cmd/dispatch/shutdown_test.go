@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1457,6 +1459,7 @@ type dispatchProcess struct {
 	databaseURL  string
 	budget       int
 	earlierBuild bool
+	requests     context.Context
 }
 
 type outputs []labelledProcess
@@ -1517,6 +1520,7 @@ type dispatchOptions struct {
 	OwnProcessGroup bool
 	Without         []string
 	HeldStderr      *os.File
+	Stderr          *os.File
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1551,6 +1555,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
+	if options.Stderr != nil {
+		cmd = exec.Command("/bin/sh", "-c", `exec 2>&3 3>&-; exec "$0"`, binary)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.Stderr)
+	}
 	port := options.BindPort
 	var held *cmdtest.HeldPort
 	if port == 0 {
@@ -1684,11 +1692,11 @@ const exitCauseLines = 5
 
 const dispatchOutputHeading = "Dispatch's output:"
 
-func untilTheBinaryGivesUp() (context.Context, context.CancelFunc) {
+func untilTheBinaryGivesUp(ctx context.Context) (context.Context, context.CancelFunc) {
 	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		return context.WithDeadline(context.Background(), end)
+		return context.WithDeadline(ctx, end)
 	}
-	return context.Background(), func() {}
+	return ctx, func() {}
 }
 
 func (p *dispatchProcess) healthyOrGiveUp() error {
@@ -1700,7 +1708,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx, cancel := untilTheBinaryGivesUp()
+	ctx, cancel := untilTheBinaryGivesUp(context.Background())
 	defer cancel()
 	var failed error
 	listened := false
@@ -1842,7 +1850,7 @@ func (p *dispatchProcess) call(t *testing.T, method, path, body string, status i
 }
 
 func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte, error) {
-	return p.tryCallWithin(context.Background(), method, path, body, status)
+	return p.tryCallWithin(p.requestContext(), method, path, body, status)
 }
 
 func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
@@ -1867,8 +1875,15 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
+func (p *dispatchProcess) requestContext() context.Context {
+	if p.requests == nil {
+		return context.Background()
+	}
+	return p.requests
+}
+
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	ctx, cancel := untilTheBinaryGivesUp()
+	ctx, cancel := untilTheBinaryGivesUp(p.requestContext())
 	defer cancel()
 	return p.trySendWithin(ctx, method, path, body, header)
 }
@@ -1908,8 +1923,23 @@ func (p *dispatchProcess) createIssue(t *testing.T) (key, artifactID string) {
 	return issue.Key, issue.PrimaryArtifactID
 }
 
+func waitForSearchUpkeepToApplyTheIssueOf(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "search upkeep to activate and apply every mark of the issue of document "+artifactID, func() (bool, bool) {
+		var applied bool
+		if err := database.Pool.QueryRow(context.Background(), `select
+			coalesce((select activated_at is not null and marking from search_upkeep_state), false)
+			and not exists (select from search_upkeep_marks where source = any($1) and key = (select issue_key from artifacts where id = $2))`,
+			upkeep.OwnSources, artifactID).Scan(&applied); err != nil {
+			t.Fatalf("read search upkeep's state and the marks of the issue of document %s: %v", artifactID, err)
+		}
+		return applied, applied
+	})
+}
+
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
+	waitForSearchUpkeepToApplyTheIssueOf(t, database, artifactID)
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if !settlementOwed(t, database, artifactID) {
@@ -2012,7 +2042,8 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 }
 
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	query := schemapage.Query()
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
 func markdown(editor *docstest.Peer) string {

@@ -637,8 +637,10 @@ var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
-	`set local plan_cache_mode = force_custom_plan`,
+	searchCustomPlans,
 }
+
+const searchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
@@ -887,6 +889,13 @@ func (r searchReadRow) Scan(dest ...any) error {
 	return err
 }
 
+func (s *Server) searchReadFailed(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrSearchTimedOut) || errors.Is(err, ErrSearchDeadlinePassed) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return SearchFailed(ctx, SearchEndedAt(err, s.SearchSpan(ctx)))
+}
+
 func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.SearchBounds(ctx)
 	return s.BeginSearchScan(ctx, searchMeaningScan, bound)
@@ -901,17 +910,23 @@ func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParamete
 }
 
 func (p SearchParameters) readScan(scan []string) []string {
-	if p.Versions != nil || p.builtin {
+	if p.Versions != nil {
 		return scan
+	}
+	if p.builtin {
+		return append(slices.Clip(scan), searchCustomPlans)
 	}
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() []string {
-	if !p.namesProjects() {
-		return nil
+func (p SearchParameters) countScan() (set []string, reset string) {
+	switch {
+	case p.countsAuthorFirst():
+		return searchAuthorCountScan, searchAuthorCountReset
+	case p.namesProjects():
+		return []string{searchCountWorkMem}, searchCountWorkMemReset
 	}
-	return []string{searchCountWorkMem}
+	return nil, ""
 }
 
 const searchCountWorkMemSize = "16MB"
@@ -1344,7 +1359,10 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 
 func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
 	reads := s.SearchReads(parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = s.searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.Versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.searchRead(ctx, reads)
@@ -1352,7 +1370,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		if read.Missing != 0 {
+		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
 		if parameters.Engine == nil {
@@ -1456,7 +1474,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	if busy && response.Total == 0 {
 		return displaymodel.SearchResponse{}, searchBusyError()
 	}
-	if parameters.missingIndexes != 0 && response.Degraded == "" {
+	if parameters.missingIndexes.LeavesOut() && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	return response, nil
@@ -1717,7 +1735,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var read searchBM25Read
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startBM25()
-		read, err = readBM25By(ctx, tx, parameters, deadline)
+		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
 		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)

@@ -28,6 +28,7 @@ import {
   rebuildThroughResubscribe,
   replyToDirectPost,
   setAgentStreamResponder,
+  takeDirectPost,
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -463,7 +464,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Ther", true));
@@ -739,6 +740,122 @@ test("a Send no row carries stands below the session's later rows until Dispatch
     await expect(view.getByText("The answer to the Send")).toBeVisible();
     await expect.poll(() => orderOf(page, taken)).toEqual(taken);
     await expect(view.getByText(body)).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
+const QUEUED_FOR_THIS_SESSION =
+  "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
+
+const ACCEPTED_BY_THIS_SESSION =
+  "Accepted by this session (Send), not yet confirmed in its conversation";
+
+const UNKNOWN_READ =
+  "Dispatch does not know whether the agent read this message. Sending it again may run it twice.";
+
+function sendRow(page: Page, body: string): Locator {
+  return frontLiveView(page)
+    .getByTestId("agent-thread")
+    .locator("[data-message-id]")
+    .filter({ hasText: body });
+}
+
+// SLOW(>=2s): a stopped session's queued attempt, read back in a freshly opened live view
+test("the live view says a message that waits for a stopped session is queued", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  await setSessionStopped(planner.session_id, true);
+  const body = `Report status when you are back ${crypto.randomUUID()}`;
+  await createDirectPost(planner.session_id, { body, delivery: "steer" }, { login: "alice" });
+  await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("queued");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const row = sendRow(page, body);
+    await expect(row).toContainText(QUEUED_FOR_THIS_SESSION);
+    await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a Send accepted by its session, then a registry poll and a row that carries it
+test("the page that sent a Send says the session accepted it and that it is not yet confirmed, says Dispatch does not know whether the agent read it once the session leaves the live list, and drops the line when a row carries it", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    await view.getByTestId("agent-composer").locator("textarea").fill(body);
+    await view.getByRole("button", { exact: true, name: "Send" }).click();
+    const storedSend = async () =>
+      (await listAgentComments(planner.session_id)).find((post) => post.body === body);
+    await expect.poll(async () => (await storedSend())?.id).toBeDefined();
+    const stored = await storedSend();
+    if (stored === undefined) throw new Error("Dispatch stored the Send");
+    const row = sendRow(page, body);
+    await expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${stored.id}`);
+    await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
+
+    await takeDirectPost(stored.id, 1, { id: planner.session_id, kind: "session" });
+    await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+    await setLiveSessions([]);
+    await nextRegistryPoll(page);
+    await expect(row).toContainText(UNKNOWN_READ);
+    await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row.getByRole("button", { name: "Send again" })).toBeVisible();
+
+    const storedAt = Date.parse(stored.created_at);
+    await publishAgentStreamFrame(
+      planner.session_id,
+      turnFrame(4, "take", storedAt + 1_000, "user", body, stored.id)
+    );
+    await expect(row).not.toContainText(UNKNOWN_READ);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a page opened after the session accepted a Send says it is not yet confirmed, since its rows reach back past the Send", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(
+    planner.session_id,
+    {
+      ...replay,
+      conversation: { id: `session:${planner.session_id}`, kind: "conversation", seq: 0, v: 1 },
+    },
+    "replay"
+  );
+  const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+  const stored = await createDirectPost(
+    planner.session_id,
+    { body, delivery: "steer" },
+    { login: "alice" }
+  );
+  await takeDirectPost(stored.id, 1, { id: planner.session_id, kind: "session" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const row = sendRow(page, body);
+    await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -1698,6 +1815,27 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     await expect
       .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
       .toBeGreaterThan(0);
+    await page.keyboard.type(".");
+    await expect
+      .poll(
+        () =>
+          box.evaluate((input) => {
+            const viewport = window.visualViewport;
+            if (viewport === null) throw new Error("no visualViewport");
+            const style = getComputedStyle(input);
+            const top = input.getBoundingClientRect().top + input.clientTop;
+            const end =
+              top + input.scrollHeight - input.scrollTop - Number.parseFloat(style.paddingBottom);
+            const start = end - Number.parseFloat(style.lineHeight);
+            const shown = Math.min(end, top + input.clientHeight) - Math.max(start, top);
+            return {
+              aboveTheKeyboard: end <= viewport.offsetTop + viewport.height,
+              lettersInTheBox: shown >= Number.parseFloat(style.fontSize),
+            };
+          }),
+        "the last line of a long draft is out of sight"
+      )
+      .toEqual({ aboveTheKeyboard: true, lettersInTheBox: true });
     await box.fill("");
     await expect
       .poll(() =>
@@ -2118,7 +2256,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     const tool = page.getByTestId("agent-tool-call");
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
     const before = await topmostTurn(page);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2512,7 +2650,8 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
+    await tool.getByRole("button", { name: "raw" }).click();
 
     const args = tool.locator("pre");
     await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
@@ -2564,7 +2703,7 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     }
     expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
     await expect(args).toHaveRole("region");
-    await expect(args).toHaveAccessibleName("Tool call arguments");
+    await expect(args).toHaveAccessibleName("Raw arguments");
   } finally {
     await context.close();
   }

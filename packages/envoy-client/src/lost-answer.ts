@@ -154,7 +154,7 @@ export function waitingAnswerNotice(
   const words = lostWords(delivery, result, undefined, /^[/!]/);
   if (words === undefined) return undefined;
   return [
-    `The sign-in of this session is not accepted, so Dispatch did not store ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
+    `The sign-in of this session is not accepted, so Dispatch has not confirmed ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
     `The error is: ${reason}`,
     quotedAnswer(words.held, result),
     "This session sends the same text again until Dispatch stores it. Do not send it yourself.",

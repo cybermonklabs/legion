@@ -6057,6 +6057,157 @@ test("the open question the page opens on is held on screen as the page grows, u
   }
 });
 
+for (const { from, key, to } of [
+  { from: "comment-1", key: "j", to: "ask-other" },
+  { from: "ask-other", key: "k", to: "comment-1" },
+  { from: "comment-1", key: "{End}", to: "ask-other" },
+  { from: "ask-other", key: "{End}", to: "ask-other" },
+  { from: "comment-1", key: "q", to: "ask-other" },
+]) {
+  test(`the row ${key} moves to from ${from} is held on screen as the page grows, until the reader acts`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      if (from !== "comment-1") await user.keyboard("j");
+      await waitFor(() => expect(focusedRow(container)).toBe(from));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe(to));
+      const [row] = rowsFor(container, to);
+      if (row === undefined) throw new Error(`the tree draws no row for ${to}`);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `the row ${key} moved to was pushed off screen`).toHaveBeenCalledWith(
+        0,
+        436
+      );
+
+      await act(async () => window.dispatchEvent(new Event("wheel")));
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page took back a scroll of the reader's").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const key of ["j", "q"]) {
+  test(`the hold of the row ${key} moves to ends at a scroll that leaves no part of the row on screen, and at no other scroll`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    let bodyHeight = 2000;
+    const bodyBox = spyOn(document.body, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 1440, bodyHeight)
+    );
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe("ask-other"));
+      const [row] = rowsFor(container, "ask-other");
+      if (row === undefined) throw new Error("the tree draws no row for ask-other");
+      const stands = spyOn(row, "getBoundingClientRect");
+      const scrollTakesTheRowTo = async (top: number) => {
+        stands.mockReturnValue(new DOMRect(0, top, 600, 28));
+        await act(async () => window.dispatchEvent(new Event("scroll")));
+      };
+      const bodyGrows = async () => {
+        scrolled.mockClear();
+        await sizes.resized(document.body);
+      };
+
+      await scrollTakesTheRowTo(window.innerHeight - 10);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll that left part of the row on screen ended the hold"
+      ).toHaveBeenCalledWith(0, 26);
+
+      bodyHeight += 0.25;
+      await scrollTakesTheRowTo(window.innerHeight + 400);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll event between the growth of the rows above and the page's answer to it ended the hold"
+      ).toHaveBeenCalledWith(0, 436);
+
+      await scrollTakesTheRowTo(-400);
+      bodyHeight += 100;
+      await bodyGrows();
+      expect(scrolled, "the page took back a scroll no key or press made").not.toHaveBeenCalled();
+    } finally {
+      bodyBox.mockRestore();
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const branch of [false, true]) {
+  test(`a request from elsewhere on the page ${branch ? "for a branch" : "for a row"} focuses its row and holds it nowhere as the page grows`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const page = renderPageTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "comment-2", text: "The second words.", type: "comment" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      const { container } = page.view;
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard("{Shift}");
+      await page.ask("comment-2", branch);
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
+      const [row] = rowsFor(container, "comment-2");
+      if (row === undefined) throw new Error("the tree draws no row for comment-2");
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page scrolled to a row no key moved to").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
 async function framesPass(count = 3): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {
     await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
@@ -8534,8 +8685,6 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
-  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
-  // with no Legion task.
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
       Response.json({ issue: params.key, tasks: [] })
@@ -9362,9 +9511,10 @@ test.each([
     await frames.run();
     await frames.run();
     if (pending) {
-      expect(rowsFor(page.main, "head-b"), "the first read must leave the comment undrawn").toHaveLength(
-        0
-      );
+      expect(
+        rowsFor(page.main, "head-b"),
+        "the first read must leave the comment undrawn"
+      ).toHaveLength(0);
     } else {
       expect(focusedRow(page.main)).toBe("head-b");
       await user.keyboard("{Shift}");

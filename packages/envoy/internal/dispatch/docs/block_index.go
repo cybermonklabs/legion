@@ -134,21 +134,14 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // that release, which runs that release's block index rather than this build's: this build's
 // block-index arms then wait for a period that a process of this build serves first.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	s.runBlockIndexReconciliation(ctx, leases, interval, nil)
+	duty.RunLeasedPassesAfterEachTo(poolguard.WithTransactionTracking(ctx), s.logger, leases, cmp.Or(interval, BlockIndexReconcileInterval), s.blockIndexPasses(interval)...)
 }
 
-// RunBlockIndexReconciliationOnWake lets tests wake the same ticks under the same leases without
-// waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
-func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runBlockIndexReconciliation(ctx, leases, 0, wake)
-}
-
-func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration, wake <-chan struct{}) {
-	ctx = poolguard.WithTransactionTracking(ctx)
+func (s *Service) blockIndexPasses(interval time.Duration) []duty.LeasedPass {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	passes := []duty.LeasedPass{
+	return []duty.LeasedPass{
 		{Lease: BlockIndexLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
 			var wait time.Duration
 			wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
@@ -158,30 +151,6 @@ func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.L
 			return cmp.Or(interval, s.movedPostsTick(ctx))
 		}},
 	}
-	if wake != nil {
-		duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, Pass: func(ctx context.Context) time.Time {
-			return s.runWokenPasses(ctx, leases, passes)
-		}})
-		return
-	}
-	duty.RunLeasedPassesAfterEachTo(ctx, s.logger, leases, cmp.Or(interval, BlockIndexReconcileInterval), passes...)
-}
-
-func (s *Service) runWokenPasses(ctx context.Context, leases duty.Leases, passes []duty.LeasedPass) time.Time {
-	var next time.Time
-	for _, leased := range passes {
-		wait := duty.Jittered(blockIndexStep)
-		duty.Exclusive(ctx, s.logger, leases, leased.Lease, time.Time{}, 0, func(ctx context.Context) {
-			wait = leased.Pass(ctx, 0)
-		})
-		if ctx.Err() != nil {
-			return time.Time{}
-		}
-		if at := time.Now().Add(wait); next.IsZero() || at.Before(next) {
-			next = at
-		}
-	}
-	return next
 }
 
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {

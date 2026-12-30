@@ -171,6 +171,11 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	side.shapes = storetest.SeedMessageShapes(t, side.database, storetest.MessageShapesOn{
 		IssueKey: side.issue, Login: dispatchTestLogin, Sessions: side.sessions, Role: "r-dropped",
 	})
+	releaseOneExecDropped(t, side.database, "queue the window that waits for its vector", `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+		select kind, id, text_snapshot, content_hash, covers from embeddings
+		where kind = 'message_block' and embedded_hash is distinct from content_hash
+		on conflict (kind, id) do nothing`)
 	releaseOneExecDropped(t, side.database, "start the copy's record at its first step", `update moved_posts_copy set step = '', cursor = null, done = false`)
 	if err := copyMovedPosts(testwait.Context(t), side.database); err != nil {
 		t.Fatalf("%s: the copy's release pass: %v", side.name, err)

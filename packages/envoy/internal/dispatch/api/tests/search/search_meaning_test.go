@@ -483,7 +483,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		t.Fatalf("ask row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)
@@ -497,7 +497,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	if !current || identity != client.Identity() {
 		t.Fatalf("the ask's window current=%v model=%q once Azure answers 200, want current under %q", current, identity, client.Identity())
 	}
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, client.Identity(), "azure", "embed-v-4-0")
 	if report.Kinds.AskPart.Current != 1 || report.Kinds.AskPart.Lacking != 0 {
 		t.Errorf("ask_part coverage = %+v, want the ask's one window current", report.Kinds.AskPart)

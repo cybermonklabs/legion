@@ -196,31 +196,46 @@ func TestADeleteCrossesBothWaysAndLeavesNoText(t *testing.T) {
 		select body as held from comments where id = $1 union all select excerpt from comment_blocks where comment_id = $1
 		union all select text from comment_block_texts where comment_id = $1
 		union all select text_snapshot from embeddings where id like 'comment/' || $1::text || '#%'
+		union all select text_snapshot from embedding_queue where id like 'comment/' || $1::text || '#%'
 		union all select excerpt_text from refs where from_kind = 'comment' and from_id = $1::text) stored where held like '%somebody deletes%'`
+	waiting := func(side, id string) {
+		for _, table := range []string{"embeddings", "embedding_queue"} {
+			b.exec(`insert into `+table+` (kind, id, text_snapshot, content_hash) values ($1 || '_block', $1 || '/' || $2 || '#b1', $3, 'x')`, side, id, secret)
+		}
+	}
 	seed := func() string {
 		id := b.message(bridgeIssue, "session:s1", secret, "")
 		b.exec(`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
 			values ($1::uuid, 'b1', 'comment/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), 1, now())`, id, secret)
 		b.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, 'b1', 1, $2)`, id, secret)
-		b.exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/' || $1::text || '#b1', $2, 'x')`, id, secret)
+		waiting("comment", id)
 		b.exec(`insert into refs (from_kind, from_id, to_kind, to_id, excerpt_text) values ('comment', $1::text, 'issue', 'BRIDGE-1', $2)`, id, secret)
 		return id
 	}
-	older := seed()
-	b.want("the places that hold the text", "5", leftOnTheComment, older)
-	b.exec(`update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, older)
-	b.want("the places that hold the text after the older build's delete", "0", leftOnTheComment, older)
-	b.want("the comment's delete mark", "true", `select deleted_at is not null and deleted_by is not null from comments where id = $1`, older)
+	uncopied := b.message(bridgeIssue, "session:s1", secret, "")
+	b.exec(`delete from comments where id = $1`, uncopied)
+	for what, older := range map[string]string{"a message with its comment": seed(), "a message that is not copied yet": uncopied} {
+		if older != uncopied {
+			b.want("the places that hold the text of "+what, "6", leftOnTheComment, older)
+		}
+		waiting("message", older)
+		b.exec(`update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, older)
+		b.want("the places that hold the text of "+what+" after the older build's delete", "0", leftOnTheComment, older)
+		b.want("the waiting texts of "+what, "0", `select count(*) from embedding_queue where split_part(id, '#', 1) in ('comment/' || $1::text, 'message/' || $1::text)`, older)
+		b.want("the delete mark of the comment of "+what, "true", `select deleted_at is not null and deleted_by is not null from comments where id = $1`, older)
+	}
 
-	newer := seed()
-	b.exec(`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_at)
-		values ($1::uuid, 'b1', 'message/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), now())`, newer, secret)
-	b.exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', 'message/' || $1::text || '#b1', $2, 'x')`, newer, secret)
-	b.exec(`update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, newer)
-	b.want("the places of the message that hold the text", "0", `select count(*) from (
-		select body as held from messages where id = $1 union all select excerpt from message_blocks where message_id = $1
-		union all select text_snapshot from embeddings where id like 'message/' || $1::text || '#%') stored where held like '%somebody deletes%'`, newer)
-	b.want("the message's delete mark", "true", `select deleted_at is not null and deleted_by is not null from messages where id = $1`, newer)
+	for what, newer := range map[string]string{"an issue's message": seed(), "a direct message": b.message(nil, "session:s1", secret, "")} {
+		b.exec(`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_at)
+			values ($1::uuid, 'b1', 'message/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), now())`, newer, secret)
+		waiting("message", newer)
+		b.exec(`update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, newer)
+		b.want("the places of "+what+" that hold the text", "0", `select count(*) from (
+			select body as held from messages where id = $1 union all select excerpt from message_blocks where message_id = $1
+			union all select text_snapshot from embeddings where id like 'message/' || $1::text || '#%'
+			union all select text_snapshot from embedding_queue where id like 'message/' || $1::text || '#%') stored where held like '%somebody deletes%'`, newer)
+		b.want("the delete mark of "+what, "true", `select deleted_at is not null and deleted_by is not null from messages where id = $1`, newer)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

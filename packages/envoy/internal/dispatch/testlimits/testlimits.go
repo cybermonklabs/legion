@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 141 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1151 to run all eight processes without shrinking their pools.
+// A server needs 8 x 145 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1183 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -47,8 +47,7 @@ const FewestProcesses = MaxProcessesAtOnce
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
 // together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
-// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
-// (store.ConnectionsPerTestProcess).
+// listener dispatchd-test holds besides (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each

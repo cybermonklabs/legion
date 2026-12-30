@@ -30,17 +30,27 @@ func bodyNamesDeliveredParty(body []text.Located) bool {
 }
 
 func (s *server) delegatedWriteRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, delivery *delegatedDelivery, decodeErr, refusal error) {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		if err := delegationBodyRefusal(*route, members, data); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	if decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data); decodeErr != nil {
-		return nil, nil, decodeErr, nil
+	if decoded, decodeErr, refusal = decodeDelegatedBody(route, path, data); decodeErr != nil || refusal != nil {
+		return nil, nil, decodeErr, refusal
 	}
 	delivery, refusal = s.delegatedTargetRefusal(ctx, q, covers, subject, route, path, decoded.Body)
 	return decoded, delivery, nil, refusal
+}
+
+func decodeDelegatedBody(route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, decodeErr, refusal error) {
+	judged := data
+	if route.Body.Optional && len(data) == 0 {
+		judged = []byte("{}")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(judged, &members); err != nil {
+		return nil, core.InvalidJSONBody(err), nil
+	}
+	if err := delegationBodyRefusal(*route, members, judged); err != nil {
+		return nil, nil, err
+	}
+	decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data)
+	return decoded, decodeErr, nil
 }
 
 func delegationBodyRefusal(route core.ApiRoute, members map[string]json.RawMessage, data []byte) error {
@@ -122,7 +132,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.writeV2DecodeError(w, r, err)
 				return
 			}
-			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, data)
+			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, data)
 			if decodeErr != nil {
 				s.writeV2DecodeError(w, r, decodeErr)
 				return
@@ -138,7 +148,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, body); err != nil {
+			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, body); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

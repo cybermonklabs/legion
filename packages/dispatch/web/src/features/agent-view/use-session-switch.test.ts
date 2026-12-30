@@ -151,19 +151,14 @@ test("a send Dispatch answers with a failed attempt ends at once, saying no answ
   );
 });
 
-test("a delivery the session's own error reply later fails is the session's answer", async () => {
+test("a delivery the session's own error reply fails is the session's answer", async () => {
   const hook = renderSwitch();
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
-  const accepted = switchMessage("s1", "/model anthropic/model-b", [
-    attempt({ accepted_as: "user_turn", error: "listener closed", state: "failed" }),
-  ]);
-  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
-  expect(hook.result.current.pending).toBe(true);
-
   const failed = switchMessage("s1", "/model anthropic/model-b", [
     attempt({
+      accepted_as: "user_turn",
       envelope_id: "envelope-1",
       error: "the session refused the attempt",
       state: "failed",
@@ -173,6 +168,140 @@ test("a delivery the session's own error reply later fails is the session's answ
   expect(hook.result.current.status).toEqual(
     words("The session answered: the session refused the attempt")
   );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a stored failure on an accepted delivery ends the switch in words that name no author", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted attempt that failed reads out the stored failure", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+  expect(hook.result.current.status).toEqual(
+    words(
+      "Accepted as a turn of the live conversation. The attempt failed: the host refused the turn"
+    )
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("the session's later reply replaces a stored failure on an accepted delivery", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted failure still takes the session's later reply", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+
+  const answeredLater = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ accepted_as: "user_turn", envelope_id: null, reply_id: "r1", state: "sent" }),
+  ]);
+  hook.rerender({
+    thread: [
+      { message: answeredLater, replies: [reply("r1", "s1", "Model set to anthropic/model-b.")] },
+    ],
+  });
+  expect(hook.result.current.status).toEqual(answered("r1", "Model set to anthropic/model-b."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a stop that withdraws an accepted delivery replaces its stored failure", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const failedFields = {
+    accepted_as: "user_turn",
+    envelope_id: null,
+    error: "listener closed",
+    state: "failed",
+  } as const;
+  const failed = switchMessage("s1", "/model anthropic/model-b", [attempt(failedFields)]);
+  hook.rerender({ thread: [{ message: failed, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+
+  const withdrawn = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({ ...failedFields, withdrawn_at: "2026-10-25T10:00:05Z" }),
+  ]);
+  hook.rerender({ thread: [{ message: withdrawn, replies: [] }] });
+  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with a withdrawn attempt says a stop withdrew it", async () => {
+  const hook = renderSwitch();
+  const withdrawn = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-10-25T10:00:05Z",
+    }),
+  ]);
+  await pick(hook, MODEL_B, withdrawn);
+  expect(hook.result.current.status).toEqual(words("A stop withdrew this message before it ran."));
   expect(hook.result.current.pending).toBe(false);
 });
 

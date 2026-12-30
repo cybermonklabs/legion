@@ -65,7 +65,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
-		missing, err := resolveShortIDs(r.Context(), s.Deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, viewer.Projects,
+		missing, err := resolveShortIDs(r.Context(), s.Database(), entry, r, r.SetPathValue, id, blockID, viewer.Projects,
 			func(kind string, scope refs.Scope, prefix string) (string, error) {
 				whole, err := s.RequestWholeID(r, kind, scope, prefix, actor, viewer)
 				return whole, s.ambiguousDirectPostRefusal(r.Context(), actor, viewer, err)
@@ -198,12 +198,12 @@ func (s *server) ambiguousDirectPostRefusal(ctx context.Context, caller model.Ac
 		if candidate.Kind != "comment" || candidate.IssueKey != "" {
 			continue
 		}
-		direct, _, _, _, readErr := core.DirectPostOwner(ctx, s.Deps.Store.Pool, candidate.ID)
+		direct, _, _, _, readErr := core.DirectPostOwner(ctx, s.Database(), candidate.ID)
 		if readErr != nil {
 			return readErr
 		}
 		if direct {
-			if refusal := s.RefuseNamedConversationSession(ctx, s.Deps.Store.Pool, caller, viewer.Session); refusal != nil {
+			if refusal := s.RefuseNamedConversationSession(ctx, s.Database(), caller, viewer.Session); refusal != nil {
 				return refusal
 			}
 			return err

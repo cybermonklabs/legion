@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var releaseOneUpdate = flag.Bool("update", false, "rewrite each row's half of packages/contracts/fixtures/no_route_answers.json from the answers it reads")
+var releaseOneUpdate = flag.Bool("update-no-route-answers", false, "rewrite each row's half of packages/contracts/fixtures/no_route_answers.json from the answers it reads")
 
 // TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback: release 1
 // writes a direct post, a broadcast copy and an Ask Rewrite side question while a base process
@@ -702,7 +702,7 @@ func recordReleaseOneFixture(t *testing.T, set func(*releaseOneNoRouteFile)) {
 func requireReleaseOneFixtureHalf[T any](t *testing.T, what string, run, held []T) {
 	t.Helper()
 	if len(held) == 0 {
-		t.Errorf("%s: %s records none; run the row with -update to record them", what, releaseOneNoRouteFixture)
+		t.Errorf("%s: %s records none; run the row with -update-no-route-answers to record them", what, releaseOneNoRouteFixture)
 		return
 	}
 	if len(run) != len(held) {
@@ -752,8 +752,9 @@ func releaseOnePatternMatches(pattern, path string) bool {
 // NO_ROUTE at /api/v2) with an error that starts "no route for " and Connection: close, and no
 // row changes; the base's route list (GET /api/v2) holds no pattern that matches any of these
 // paths under any method. The base's answers on the first post are the base half of
-// packages/contracts/fixtures/no_route_answers.json: under -update, before its assertions run, the
-// row rewrites that half from them, and otherwise a run whose answers differ from it fails.
+// packages/contracts/fixtures/no_route_answers.json: under -update-no-route-answers, before its
+// assertions run, the row rewrites that half from them, and otherwise a run whose answers differ from
+// it fails.
 func TestTheBaseAnswersNoRouteAtEachNewPath(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -891,8 +892,8 @@ type releaseOneReply struct {
 // COMMENT_NOT_FOUND. The row requires each of those itself. Those answers, named as the fixture
 // names them (releaseOneFixtureNames), are the head half of
 // packages/contracts/fixtures/no_route_answers.json, which the daemon's answer loop test replays:
-// under -update the row rewrites that half from them once its assertions pass, and otherwise a run
-// whose answers differ from it fails.
+// under -update-no-route-answers the row rewrites that half from them once its assertions pass, and
+// otherwise a run whose answers differ from it fails.
 func TestTheHeadsDirectReplyAnswersAreTheFixture(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)

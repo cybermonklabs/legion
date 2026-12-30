@@ -15,6 +15,7 @@ import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
+  acceptedParts,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
@@ -96,11 +97,8 @@ function deliveryHeadline(
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
   if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
-    return {
-      parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
-      asking: false,
-    };
+  if (delivery?.acceptedAs === "user_turn" && delivery.state !== "failed") {
+    return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
   }
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);
@@ -170,21 +168,24 @@ export function DeliveryStatus({
   );
 }
 
-function takes(capabilities: readonly string[] | undefined, mode: MessageDeliveryMode): boolean {
+export function takesMode(
+  capabilities: readonly string[] | undefined,
+  mode: MessageDeliveryMode
+): boolean {
   return capabilities?.includes(mode) !== false;
 }
 
-function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
+function resendLabel(mode: MessageDeliveryMode, used: MessageDeliveryMode, again: boolean): string {
   if (!again) return `Use ${MODE_LABELS[mode]} instead`;
-  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+  return mode === used ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
 }
 
 /**
  * A button for each mode but `used`. Once the recipient has the post, another send is a second one,
- * so the buttons say "Send again"; the state of an attempt a stop withdrew stays `sent`, and the
- * recipient never ran it.
+ * so the buttons say "Send again" and `used` is offered too, first. An attempt a stop withdrew stays
+ * `sent`, and the recipient never ran it: its own mode has the Retry of a failed one.
  */
-export function OtherModes({
+export function ResendModes({
   capabilities,
   onRetry,
   retrying,
@@ -204,26 +205,29 @@ export function OtherModes({
   withdrawn: boolean;
 }): ReactNode {
   const again = state === "sent" && !withdrawn;
-  return DELIVERY_CAPABILITIES.filter((mode) => mode !== used).map((mode) => (
+  const others = DELIVERY_CAPABILITIES.filter((mode) => mode !== used);
+  return (again ? [used, ...others] : others).map((mode) => (
     <div key={mode}>
       <Button
         {...heldPress(retrying, () => onRetry(mode))}
         aria-description={again ? "The agent may see this again." : undefined}
         pending={retrying}
         refused={
-          takes(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
+          takesMode(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
         }
         variant={variant}
       >
-        {otherModeLabel(mode, again)}
+        {resendLabel(mode, used, again)}
       </Button>
-      {takes(capabilities, mode) ? null : (
+      {takesMode(capabilities, mode) ? null : (
         <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
           <AgentParts
             parts={[
               targetName,
               ` does not support ${MODE_LABELS[mode]}`,
-              mode === "steer" && takes(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".",
+              mode === "steer" && takesMode(capabilities, "btw")
+                ? ` — use ${MODE_LABELS.btw}.`
+                : ".",
             ]}
           />
         </p>
@@ -251,25 +255,28 @@ export function DeliveryRetry({
       ? capabilities.judged
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
+  const withdrawn = latest?.withdrawnAt != null;
   return (
     <div className="mt-3 flex flex-wrap gap-3">
-      {latest?.state !== "failed" ? null : (
+      {latest?.state !== "failed" && !withdrawn ? null : (
         <div>
           <Button
             {...heldPress(retrying, () => onRetry(mode))}
             pending={retrying}
-            refused={takes(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`}
+            refused={
+              takesMode(taken, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
+            }
           >
             Retry
           </Button>
-          {takes(taken, mode) ? null : (
+          {takesMode(taken, mode) ? null : (
             <p className={`mt-1 text-xs any-pointer-coarse:mt-3 ${textMutedOnSurface}`}>
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
             </p>
           )}
         </div>
       )}
-      <OtherModes
+      <ResendModes
         capabilities={taken}
         onRetry={onRetry}
         retrying={retrying}
@@ -277,7 +284,7 @@ export function DeliveryRetry({
         targetName={targetName}
         used={mode}
         variant="secondary"
-        withdrawn={latest?.withdrawnAt != null}
+        withdrawn={withdrawn}
       />
     </div>
   );

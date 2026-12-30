@@ -19,10 +19,10 @@ import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import { THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
-import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, EntryActs, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
@@ -276,17 +276,10 @@ export function OpenedRecord({
               quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
             />
             {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
-                  data-entry-reply={record.root.id}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.reply}
-                </button>
-              </p>
+              <EntryActs
+                id={record.root.id}
+                onReply={() => setOpen({ id: record.root.id, kind: "reply" })}
+              />
             )}
             {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
           </li>

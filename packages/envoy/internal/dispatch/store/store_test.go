@@ -357,6 +357,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_fence_protocols",
 		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
@@ -1411,6 +1412,26 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 		t.Fatalf("load migrations: %v", shipped.err)
 	}
 	return shipped.migrations
+}
+
+func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range slices.Backward(migrations) {
+		if migration.Baseline != nil {
+			return migration
+		}
+	}
+	t.Fatal("the set holds no baseline")
+	return pgmigrate.Migration{}
+}
+
+func countBaselineRuns(store *Store) *int {
+	runs := new(int)
+	store.beforeBaseline = func(context.Context) error {
+		*runs++
+		return nil
+	}
+	return runs
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
