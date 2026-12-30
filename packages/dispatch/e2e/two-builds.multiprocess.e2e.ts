@@ -1242,9 +1242,9 @@ async function roll(
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
-    const mark = (await proxied()).length;
     stopped = true;
     await stopProcess(outgoing);
+    const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
       .toEqual([to.dist.entry]);
