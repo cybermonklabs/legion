@@ -152,6 +152,7 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
 }
 const SOURCE = path.join(import.meta.dir, "visible-world.ts");
 const BUNDLE = path.join(bundles, "run-names", "visible-world.js");
+const BUNDLE_INPUTS = path.join(bundles, "visible-world.meta.json");
 let bundled = false;
 function bundle(): string {
   if (bundled) return BUNDLE;
@@ -162,6 +163,7 @@ function bundle(): string {
     SOURCE,
     "--target=bun",
     `--outfile=${BUNDLE}`,
+    `--metafile=${BUNDLE_INPUTS}`,
   ]);
   if (exitCode !== 0) throw new Error(`visible-world.ts did not bundle: ${stderr.toString()}`);
   symlinkSync(path.join(import.meta.dir, "worlds"), path.join(bundles, "worlds"));
@@ -223,6 +225,20 @@ function flagsFor(out: string, ...matched: string[]) {
   for (const text of matched) expect(terms.some((term) => term.text === text)).toBe(true);
   return terms.map((term) => matched.includes(term.text));
 }
+
+// Each search starts the bundle in a new Bun process, and that process evaluates every module the
+// bundle holds before it reads the run. The zod contracts were most of that work: about 0.08 s of
+// CPU and 2,600 page faults in each of the file's 70 or so starts (INFRA-9347).
+test("visible-world.ts's bundle holds neither zod nor the scenario contracts", () => {
+  bundle();
+  const meta: unknown = JSON.parse(readFileSync(BUNDLE_INPUTS, "utf8"));
+  const listed = meta !== null && typeof meta === "object" && "inputs" in meta ? meta.inputs : {};
+  const inputs = Object.keys(listed ?? {});
+  expect(inputs.map((input) => path.basename(input))).toEqual(
+    expect.arrayContaining(["visible-world.ts", "run-fields.ts"])
+  );
+  expect(inputs.filter((input) => /(^|\/)zod\/|-contracts\.ts$/.test(input))).toEqual([]);
+});
 
 test("a native module is inspected completely and finds another run after 64 MiB", () => {
   const run = runIn(works.large, {});
