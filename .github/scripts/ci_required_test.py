@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import importlib.util
 import json
@@ -9,12 +10,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
+REPO = SCRIPT.parents[2]
 
 
 def load_tests(loader, tests, pattern):
@@ -541,19 +543,22 @@ sh_test rule //pkg/nested:unit
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
         self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')
         self.write('pkg/README.md')
+        self.write('pkg/go.sum')
         self.write('pkg/testdata/fixture.go', 'package fixture\n')
         self.write('gen/testdata/wrapped/BUILD.bazel')
         self.write('gen/testdata/wrapped/case_test.go', 'package wrapped\n')
         self.write('patches/gazelle-order-importpaths.patch')
+        self.write('patches/rules_go-sdk-package-list.patch')
         base = self.base = self.commit()
         cases = (
             ('pkg/lib.go', 'package pkg\n\nimport "strings"\n', '//pkg:BUILD.bazel', True),
-            ('pkg/go.sum', '', '//pkg:BUILD.bazel', True),
+            ('pkg/go.sum', 'changed', '//pkg:BUILD.bazel', True),
             ('pkg/static/page.html', '', '//pkg:BUILD.bazel', True),
             ('pkg/old', None, '//pkg:BUILD.bazel', True),
             ('gen/testdata/wrapped/case_test.go', 'package wrapped\n\nimport "testing"\n',
              '//gen/testdata/wrapped:BUILD.bazel', True),
             ('patches/gazelle-order-importpaths.patch', 'changed', '//:BUILD.bazel', True),
+            ('patches/rules_go-sdk-package-list.patch', 'changed', '//:BUILD.bazel', True),
             ('pkg/README.md', 'changed', '//pkg:BUILD.bazel', False),
             ('pkg/testdata/fixture.go', 'package fixture\n\nimport "os"\n', '//pkg:BUILD.bazel', False),
             ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
@@ -781,6 +786,51 @@ service_test rule //packages/envoy/sub:smoke
                           '//packages/envoy/sub:smoke', '//packages/envoy:go_vet_darwin',
                           '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
+
+
+class GazelleInputsTest(unittest.TestCase):
+    def label_path(self, label):
+        for prefix in ('@@//', '@//', '//'):
+            label = label.removeprefix(prefix)
+        package, colon, name = label.partition(':')
+        return PurePosixPath(package, name if colon else PurePosixPath(package).name)
+
+    def assert_named(self, paths):
+        inputs = runpy.run_path(str(SCRIPT))['GAZELLE_INPUTS']
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        with tempfile.TemporaryDirectory() as work:
+            for path in paths:
+                self.assertTrue(path.parts and not path.is_absolute() and '..' not in path.parts, path)
+                Path(work, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(work, path).touch()
+            for args in (('init', '-q'), ('add', '-A')):
+                subprocess.run(['git', '-C', work, *args], env=env, check=True)
+            listed = subprocess.check_output(['git', '-C', work, 'ls-files', '-z', '--', *inputs], env=env, text=True)
+        self.assertEqual(set(), {str(path) for path in paths} - set(listed.split('\0')[:-1]))
+
+    def test_gazelle_inputs_name_each_patch_of_gazelle_and_rules_go(self):
+        patches = []
+        for statement in ast.parse((REPO / 'MODULE.bazel').read_text()).body:
+            call = getattr(statement, 'value', None)
+            if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'single_version_override':
+                override = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
+                if override['module_name'] in ('gazelle', 'rules_go'):
+                    patches += override.get('patches', [])
+        self.assertTrue(patches)
+        self.assert_named([self.label_path(label) for label in patches])
+
+    def test_gazelle_inputs_name_each_file_type_of_gazelle_files(self):
+        calls = [{keyword.arg: keyword.value for keyword in node.keywords}
+                 for node in ast.walk(ast.parse((REPO / 'bazel/go/all_files.bzl').read_text())) if isinstance(node, ast.Call)]
+        [srcs] = [call['srcs'] for call in calls
+                  if 'srcs' in call and 'name' in call and ast.unparse(call['name']) == "'gazelle_files'"]
+        [exclude] = [keyword.value for keyword in srcs.keywords if keyword.arg == 'exclude']
+        self.assertEqual("['**/testdata/**/*.go'] + exclude", ast.unparse(exclude))
+        elsewhere = {'**/*.go', '**/BUILD', '**/BUILD.bazel'}
+        include = set(ast.literal_eval(srcs.args[0]))
+        self.assertLess(elsewhere, include)
+        self.assert_named([PurePosixPath(glob.replace('**/', prefix).replace('*', 'name'))
+                           for glob in include - elsewhere for prefix in ('', 'deep/dir/')])
 
 
 class NativeVetTest(RequiredFixture):
@@ -1530,6 +1580,8 @@ sh_test rule //pkg/new:moved
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        # The selection step runs the tested checkout's ci-larger-parts.py, as the merge of a pull request holds it.
+        self.write('.github/scripts/ci-larger-parts.py', SCRIPT.with_name('ci-larger-parts.py').read_text())
         self.write('zeta/change')
         head = self.commit()
         rows = ('source file //:BUILD.bazel\nsh_test rule //:trusted\n'
@@ -1549,7 +1601,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode,
                                              LEGION_PLAN_RESULT=plan, LEGION_PART_RESULT=parts,
-                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
+                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment), BEP_DIR=str(runner),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
             if status == '7' or (mode == 'required' and (plan, parts) != ('success', 'skipped')):
                 self.assertNotEqual(0, result.returncode)
