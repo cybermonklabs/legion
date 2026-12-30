@@ -171,15 +171,16 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 //
 // A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
 // not other work in the job. It explains the job only when explains says the job
-// failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
-// keeps its cause unknown and the group splits. This includes jobs that failed in
+// failed there alone. When another step failed after the build, keep the
+// diagnostic labels but leave the cause unknown.
+// Other unexplained failures get a nil entry. This includes jobs that failed in
 // other or several steps, had cancelled, timed-out or incomplete steps, had no
 // listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
 // beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
-// A listed artifact that cannot be read whole is a read error, not a final unexplained
-// job: the bot retries it within its recovery reach.
+// The bot retries a required artifact it cannot read within its recovery reach.
+// A missing diagnostic leaves the two failed steps unexplained.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -189,10 +190,21 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
+	_, ciIndex := runJobLayout(jobs, r.staging)
+	var ciHead, extraFailure string
+	if ciIndex >= 0 {
+		ci := jobs[ciIndex]
+		ciHead, extraFailure = ci.HeadSHA, failureAfterBuild(ci)
+	}
 	var byName map[string]delivery.FetchedArtifact
-	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
+	failures, err := RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
+			if extraFailure != "" {
+				// Let RunFailuresOf keep the unexplained job even when we
+				// cannot find out whether it uploaded a diagnostic.
+				return nil, nil
+			}
 			return nil, err
 		}
 		byName = make(map[string]delivery.FetchedArtifact, len(artifacts))
@@ -208,7 +220,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == runner.BazelBEPArtifact {
-			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact])
+			file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}
@@ -220,13 +232,33 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return mergebot.DecodeFailedTargets(data), nil
 	})
+	if err != nil || extraFailure == "" || len(failures.Jobs) != 1 {
+		return failures, err
+	}
+	artifact, ok := byName[runner.BazelBEPArtifact]
+	if !ok {
+		return failures, ctx.Err()
+	}
+	file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, artifact)
+	if err != nil {
+		// This job already has an unknown cause. Losing an optional diagnostic
+		// must not prevent recording it. Respect cancellation of the caller.
+		return failures, ctx.Err()
+	}
+	if file != nil && file.TargetsOnly && !file.Complete {
+		// Even zero out-of-memory kills cannot explain another failed step.
+		file.Infrastructure = strings.TrimSpace(file.Infrastructure + " " + extraFailure)
+		failures.Jobs[0].Evidence.File = file
+	}
+	return failures, nil
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	_, oneJob := runJobLayout(jobs, staging)
+	_, ciIndex := runJobLayout(jobs, staging)
+	oneJob := ciIndex >= 0
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {
@@ -314,6 +346,37 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 		}
 	}
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
+}
+
+func failureAfterBuild(job delivery.FetchedJob) string {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) {
+		return ""
+	}
+	var buildFailed bool
+	var reason string
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return ""
+		}
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			continue
+		}
+		if !failedExactly(step.Conclusion) {
+			return ""
+		}
+		switch {
+		case !buildFailed && step.Name == runner.BazelBuildStep:
+			buildFailed = true
+		case !buildFailed || step.Name == runner.BazelBuildStep:
+			return ""
+		case step.Name == "Check for runner out-of-memory kills":
+			reason = "The runner memory check failed."
+		case reason == "":
+			reason = "Another step failed after the build."
+		}
+	}
+	return reason
 }
 
 func explains(job delivery.FetchedJob) bool {
