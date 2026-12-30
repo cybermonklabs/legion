@@ -394,12 +394,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopBacklog, BySeq: stopSeq(fact)}
-		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
-			return err == nil, err
-		}
-		_, err := e.ApplyStop(ctx, tx, issue, in)
-		return true, err
+		return true, nil
 	case resumesPark(issue, fact):
 		issue.Status = fact.Status
 		if status := PhaseStatus(phase.Verifying); fact.Status == "todo" && status != "" {

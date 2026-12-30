@@ -1247,7 +1247,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
 				return err
 			}
-			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
+			changed, err = marking[:0], nil
 			if err == nil && fact.Seq > 0 {
 				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
 			}
@@ -1291,7 +1291,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				})
 				return nil
 			}
-			changed, err = nil, nil
+			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
 		return err
