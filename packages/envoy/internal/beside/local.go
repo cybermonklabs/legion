@@ -146,16 +146,27 @@ type sessionAnswer struct {
 }
 
 func (l *link) describe(ctx context.Context) sessionAnswer {
-	listed, _ := l.listed(ctx)
+	listed, unsure := l.listed(ctx)
 	trouble := l.fault()
+	if unsure != nil && trouble == "" {
+		trouble = "Envoy does not answer: " + unsure.Error()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	answer := sessionAnswer{
-		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir, Role: l.asked.Role,
+		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir,
 		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
-	if given := l.asked.given(listed.Roles); answer.Role == "" && len(given) > 0 {
+	own := l.asked.Role
+	switch given := l.asked.given(listed.Roles); {
+	case own != "" && (unsure != nil || slices.Contains(listed.Roles, own)):
+		answer.Role = own
+	case len(given) > 0:
 		answer.Role = given[0]
+	}
+	if own != "" && answer.Role != own {
+		// Another agent took it. The registration finds that out and tells the agent.
+		l.again()
 	}
 	following := forms(l.asked.Topics)
 	for _, topic := range listed.Topics {
@@ -201,7 +212,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	warnings, _ := l.registerNow(ctx, topics)
+	warnings, _ := l.registerAsked(ctx, topics)
 	answer := struct {
 		Added             []string       `json:"added"`
 		Already           []string       `json:"already"`
@@ -222,10 +233,13 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	listed, _ := l.listed(ctx)
+	listed, unsure := l.listed(ctx)
 	mine := l.wants().Topics
 	all := slices.Concat(mine, without(listed.Topics, forms(mine)))
 	if len(topics) == 0 {
+		if unsure != nil {
+			return nil, &fault{http.StatusServiceUnavailable, "not_connected", "only Envoy knows every topic of this session, and it does not answer: " + unsure.Error()}
+		}
 		topics = all
 	}
 	removed, kept := []string{}, []string{}
@@ -233,7 +247,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 		switch {
 		case strings.HasPrefix(topic, contracts.AgentTopicPrefix), strings.HasPrefix(topic, contracts.RoleTopicPrefix):
 			kept = append(kept, topic)
-		case slices.Contains(all, topic):
+		case unsure != nil, slices.Contains(all, topic):
 			removed = append(removed, topic)
 		}
 	}
@@ -245,7 +259,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, _ = l.registerNow(ctx, nil)
+	_, _ = l.registerAsked(ctx, nil)
 	return struct {
 		Removed           []string `json:"removed"`
 		Kept              []string `json:"kept"`
@@ -253,45 +267,59 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	}{removed, kept, l.fault()}, nil
 }
 
-func (l *link) takeRole(ctx context.Context, role string) (any, error) {
+func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
+	// The listener lists a role by this key: "_.infra-lead" is "infra-lead".
+	name, err := contracts.RoleClaimOf(asking)
+	if err != nil || !native.ValidRole(name.Role) {
+		return nil, &fault{http.StatusBadRequest, "invalid", fmt.Sprintf("%q is not a role", asking)}
+	}
+	role := name.Key
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	listed, err := l.listed(ctx)
 	if err != nil {
 		return nil, &fault{http.StatusServiceUnavailable, "not_connected", "Envoy does not answer: " + err.Error()}
 	}
-	earlier := l.wants().Role
-	if given := without(l.wants().given(listed.Roles), []string{role}); len(given) > 0 {
-		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + given[0] + ", and it stays"}
-	}
-	topic := []string{contracts.RoleTopicPrefix + role}
-	answer, err := l.claim(ctx, role, false)
-	var failed *fault
-	if role != earlier && errors.As(err, &failed) && failed.Code == "not_connected" {
-		// The listener may have given the role, and only its answer was lost.
-		err = errors.Join(err, l.change(func(a *asked) { a.Leaving = append(without(a.Leaving, topic), topic...) }))
-		l.again()
-	}
-	if err != nil {
-		return nil, err
-	}
-	err = l.change(func(a *asked) {
-		a.Role, a.Session, a.Leaving = role, l.session, without(a.Leaving, topic)
-		if earlier != "" && earlier != role {
-			a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+earlier)
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
 	taken := struct {
 		Role     string   `json:"role"`
 		Released string   `json:"released,omitempty"`
 		Warnings []string `json:"warnings"`
-	}{Role: role, Warnings: append([]string{}, answer.Warnings...)}
-	if earlier != "" && earlier != role {
-		taken.Released = earlier
-		_, _ = l.registerNow(ctx, nil)
+	}{Role: role, Warnings: []string{}}
+	was := l.wants()
+	switch given := was.given(listed.Roles); {
+	case slices.Contains(given, role):
+		return taken, nil
+	case len(given) > 0:
+		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + given[0] + ", and it stays"}
+	}
+	topic := []string{contracts.RoleTopicPrefix + role}
+	if role != was.Role {
+		// The listener may give the role without this program hearing or saving that. Then it goes back.
+		if err := l.change(func(a *asked) { a.Leaving = append(without(a.Leaving, topic), topic...) }); err != nil {
+			return nil, err
+		}
+	}
+	answer, err := l.claim(ctx, asking, false)
+	if err == nil {
+		err = l.change(func(a *asked) {
+			a.Role, a.Session, a.Leaving = role, l.session, without(a.Leaving, topic)
+			if was.Role != "" && was.Role != role {
+				a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+was.Role)
+			}
+		})
+	}
+	if err != nil {
+		// A give-back does nothing at the listener where this agent did not get the role.
+		l.again()
+		return nil, err
+	}
+	taken.Warnings = append(taken.Warnings, answer.Warnings...)
+	if was.Role != "" && was.Role != role {
+		if _, err := l.registerAsked(ctx, nil); err != nil {
+			taken.Warnings = append(taken.Warnings, "the role "+was.Role+" goes back as soon as Envoy answers: "+err.Error())
+		} else {
+			taken.Released = was.Role
+		}
 	}
 	return taken, nil
 }
@@ -300,15 +328,16 @@ type roleAnswer struct {
 	Warnings []string `json:"warnings"`
 }
 
-// claim asks the listener for a role. A soft claim takes no role from another agent.
+// claim asks the listener for a role. A soft claim, of the role that the agent has, takes none from
+// another agent, but from the earlier conversation of this one.
 func (l *link) claim(ctx context.Context, role string, soft bool) (roleAnswer, error) {
 	var answer roleAnswer
-	previous := ""
-	if was := l.wants(); was.Role == role && was.Session != l.session {
+	was, previous := l.wants(), ""
+	if soft && was.Session != l.session {
 		previous = was.Session
 	}
 	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/roles/set", listenerwire.RoleSetRequest{
-		SessionID: l.session, Role: role, Soft: soft, PreviousSessionID: previous, ClientInstanceID: l.instance,
+		SessionID: l.session, Role: role, Soft: soft, PreviousSessionID: previous, ClientInstanceID: was.Instance,
 	}, &answer)
 	var refused *refusal
 	switch {

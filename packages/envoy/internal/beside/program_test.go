@@ -315,9 +315,9 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.killProgram(t)
 			p.stop()
 			p.start()
-			before := p.registered(t).ClientInstanceID
+			before := p.registered(t).LastSeen
 			p.startProgram(t)
-			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).LastSeen > before })
 			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
 			p.mu.Lock()
 			turns := p.turns
