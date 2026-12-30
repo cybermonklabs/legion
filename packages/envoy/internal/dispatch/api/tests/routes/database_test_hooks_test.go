@@ -324,3 +324,39 @@ func TestForgetDropsAListAnswerBegunBeforeIt(t *testing.T) {
 		t.Errorf("control: a second read of %s after the hook wrote %d kept answers, want 1", feed, written)
 	}
 }
+
+// The kept comment list of a read begun before the forget hook is not kept after it either. The
+// hook runs while the comment list reads its comments, before it keeps the list it builds from them.
+func TestForgetDropsACommentListBegunBeforeIt(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: gate})
+	key, comments, _ := apitest.ListTargets(t, handler, "FGTC", 2)
+	keptLists := func() int {
+		lists := served.CommentLists
+		core.CommentListCacheMuForTest(lists).Lock()
+		defer core.CommentListCacheMuForTest(lists).Unlock()
+		return len(core.CommentListCacheItemsForTest(lists))
+	}
+	forgot := false
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "from comments\n") && strings.Contains(query.SQL, "anchor->>'artifact_id' = $2") &&
+			len(query.Args) > 0 && query.Args[0] == any(key)
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
+			t.Errorf("the forget hook answered %d %s, want 200", status, body)
+		}
+		forgot = true
+	})
+	testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Trees: true})
+	if !forgot {
+		t.Fatalf("the read of %s ran no statement on its comments, so the hook did not run inside it", comments)
+	}
+	if kept := keptLists(); kept != 0 {
+		t.Errorf("after the hook, the comment lists keep %d lists that a read begun before the hook built, want 0", kept)
+	}
+	testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Trees: true})
+	if kept := keptLists(); kept != 1 {
+		t.Errorf("control: after a read of %s begun after the hook, the comment lists keep %d lists, want 1", comments, kept)
+	}
+}

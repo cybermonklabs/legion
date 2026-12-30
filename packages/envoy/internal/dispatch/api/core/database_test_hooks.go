@@ -1,7 +1,6 @@
 package core
 
 import (
-	"container/list"
 	"fmt"
 	"time"
 
@@ -23,13 +22,7 @@ func (s *Server) forgetDatabaseReads() error {
 	}
 	s.Deps.IdentityCache.ForgetAll()
 	s.ListAnswers.Forget()
-	if lists := s.CommentLists; lists != nil {
-		lists.mu.Lock()
-		lists.Items = map[CommentListKey]*list.Element{}
-		lists.Order = list.New()
-		lists.held, lists.evicted = 0, 0
-		lists.mu.Unlock()
-	}
+	s.CommentLists.Forget()
 	if s.QuestionBlocksCache != nil {
 		s.QuestionBlocksCache.Clear()
 	}
