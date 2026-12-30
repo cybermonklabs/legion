@@ -35,6 +35,9 @@ func runtimeThatLeavesAQueuedRoot(t *testing.T) (*workflowRuntime, *leavesOnce) 
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: queuedUnderATree, Tree: queuedUnderATree, Parent: &under, Project: "CAPTURE", Title: queuedUnderATree,
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutRankState(ctx, tx, "CAPTURE", record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: catchUpClock()}})
+	})
 	beside := &leavesOnce{Store: w.records, issue: queuedUnderATree}
 	w.admission = admit.New(beside, w.engine, 5, "CAPTURE", quietLogger())
 	w.handlers = []intake.Handler{w.engine, w.admission}
@@ -71,15 +74,19 @@ func TestTheOwedPassAdoptsAQueuedRootThatItsSettlementLeft(t *testing.T) {
 		if !beside.left {
 			t.Fatalf("%s locked no row of %s", step.name, queuedUnderATree)
 		}
-		tree, status := queuedUnderATree, "todo"
+		want := queuedUnderATree
 		if step.adopted {
-			tree, status = writeRoot, "in_progress"
+			want = writeRoot
 		}
 		got := readIssue(t, w.pool, queuedUnderATree)
+		var ownTrees int
+		if err := w.pool.QueryRow(t.Context(), "select count(*) from tree_lifecycles where tree = $1", queuedUnderATree).Scan(&ownTrees); err != nil {
+			t.Fatalf("count the trees of %s: %v", queuedUnderATree, err)
+		}
 		owed, paid, _ := w.admission.OwedPasses()
-		if got.Tree != tree || got.Status != status || (owed > paid) == step.adopted {
-			t.Fatalf("after %s: %s is %s in the tree of %s, with %d passes owed and %d paid; want it %s in the tree of %s, and a pass owed until it is adopted",
-				step.name, queuedUnderATree, got.Status, got.Tree, owed, paid, status, tree)
+		if got.Tree != want || ownTrees != 0 || (owed > paid) == step.adopted {
+			t.Fatalf("after %s: %s is %s under %s and opened %d trees of its own, with %d passes owed and %d paid; want it under %s with no tree of its own, and a pass owed until it is adopted",
+				step.name, queuedUnderATree, got.Status, got.Tree, ownTrees, owed, paid, want)
 		}
 	}
 }
