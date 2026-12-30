@@ -623,6 +623,18 @@ export function askHandOnRequest(id: string, askedOf: string) {
   return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
 }
 
+export function projectAccessRequest(
+  key: string,
+  input: Body<"/api/v2/projects/{key}/access", "put">
+) {
+  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+}
+
+export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
+  const path = "/api/v2/projects/{key}/access/persons/{email}";
+  return writeRequest(listed ? "put" : "delete", path, { key, email });
+}
+
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
   return writeRequest(
     "put",
@@ -1395,31 +1407,6 @@ export class DispatchApiClient {
 
   getProjectAccess(project: string) {
     return this.read("/api/v2/projects/{key}/access", { key: project });
-  }
-
-  putProjectAccess(
-    project: string,
-    input: Body<"/api/v2/projects/{key}/access", "put">,
-    bounds: WriteBounds
-  ) {
-    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
-  }
-
-  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.put(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      undefined,
-      bounds
-    );
-  }
-
-  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.remove(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      bounds
-    );
   }
 
   listMembers(query: Query<"/api/v2/members", "get"> = {}) {

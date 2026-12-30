@@ -1,3 +1,4 @@
+import { Checkbox } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -12,7 +13,7 @@ import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -74,24 +75,22 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <input
-        aria-label="Select every row on this page"
+      <Checkbox
         checked={table.getIsAllPageRowsSelected()}
-        className={checkboxAccent}
-        onChange={table.getToggleAllPageRowsSelectedHandler()}
-        type="checkbox"
+        label="Select every row on this page"
+        labelHidden
+        onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
       />
     ),
     cell: ({ row }) => (
-      <input
-        aria-label={`Select ${row.original.issue.key}`}
+      <Checkbox
         checked={row.getIsSelected()}
-        className={checkboxAccent}
-        onChange={(event) => {
-          if (event.target.checked) onMark(row.id);
-          row.toggleSelected(event.target.checked);
+        label={`Select ${row.original.issue.key}`}
+        labelHidden
+        onCheckedChange={(checked) => {
+          if (checked) onMark(row.id);
+          row.toggleSelected(checked);
         }}
-        type="checkbox"
       />
     ),
     enableHiding: false,
