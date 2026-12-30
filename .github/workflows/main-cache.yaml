@@ -290,6 +290,9 @@ jobs:
       - name: Check test inventory against the comparison base
         id: inventory
         timeout-minutes: 6
+        env:
+          # The build service's switch: true when this run holds the build service's secret.
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -297,6 +300,17 @@ jobs:
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
+          # sends its actions to the build service; only those that need this runner run here
+          # (bazel/remote/README.md). On a pull request whose selection comes from ci-required.py, which reads
+          # no comparison server, the inventory then runs beside Build and test, in the next step, and the job
+          # fails at the wait after Build and test if it fails.
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n ${LEGION_PACKAGE_TESTS:-} &&
+                ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
+            printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            echo 'Build and test runs on the build service, so the next step checks the test inventory beside it.'
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
           fi
@@ -330,13 +344,22 @@ jobs:
             cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
           case "$*" in
             'build //bazel/bun:typescript'|'info bazel-bin')
               cd "$GITHUB_WORKSPACE"
-              exec "$LEGION_TARGET_BAZEL" "$@"
+              bazel=$LEGION_TARGET_BAZEL
               ;;
           esac
-          exec "$LEGION_INVENTORY_BAZEL" "$@"
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
           SH
             inventory_bazel=$scratch/inventory-bazel
             chmod +x "$inventory_bazel"
@@ -402,6 +425,76 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      - name: Check test inventory beside Build and test
+        id: inventory-beside-build
+        background: true
+        timeout-minutes: 11
+        env:
+          # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
+          # same check took 123 to 140 s alone. A checker of the comparison base that predates this
+          # variable keeps its own 360 s.
+          LEGION_INVENTORY_TIME_LIMIT: '600'
+          # Each Bazel server of this inventory gets its own output base (inventory-bazel below).
+          LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
+        run: |
+          set -euo pipefail
+          if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
+            echo 'The previous step checked the test inventory.'
+            exit 0
+          fi
+          # The previous step's pull request inventory without the comparison server: check-inventory.sh
+          # then queries the base's rules itself, as it does there when the comparison does not match. The
+          # checkout is this step's own, so Build and test cannot change it, and holds the base's checkers.
+          scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
+          checker_paths() {
+            git ls-tree -rz --name-only "$1" -- bazel/ |
+              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+          }
+          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
+          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
+          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
+          tree=$scratch/source
+          git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+          trap 'git worktree remove --force "$tree"' EXIT
+          while IFS= read -r -d '' path; do
+            parent="$tree/${path%/*}"
+            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+              exit 1
+            fi
+            rm -f -- "$tree/$path"
+          done < "$scratch/checkers"
+          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          # Both the current and historical Bun checker load this compiler as executable JavaScript.
+          cat > "$scratch/inventory-bazel" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          bazel=$LEGION_INVENTORY_BAZEL
+          case "$*" in
+            'build //bazel/bun:typescript'|'info bazel-bin')
+              cd "$GITHUB_WORKSPACE"
+              bazel=$LEGION_TARGET_BAZEL
+              ;;
+          esac
+          # Beside Build and test, each Bazel server of the inventory has an output base of its own, named for
+          # its directory, in this file's temporary directory: a startup option on the command line outranks
+          # every rc file's, and no rc line of the candidate can know that directory's random name, so none
+          # gives the inventory Build and test's output base and lock. A caller that names an output base keeps it.
+          if [[ ${LEGION_INVENTORY_OWN_OUTPUT_BASES:-} == true && " $* " != *' --output_base='* ]]; then
+            key=$(pwd -P | sha256sum)
+            exec "$bazel" "--output_base=${BASH_SOURCE[0]%/*}/output-bases/${key:0:16}" "$@"
+          fi
+          exec "$bazel" "$@"
+          SH
+          inventory_bazel=$scratch/inventory-bazel
+          chmod +x "$inventory_bazel"
+          (
+            cd "$tree"
+            export LEGION_INVENTORY_BAZEL="$BAZEL"
+            export BAZEL="$scratch/inventory-bazel"
+            exec bash bazel/check-inventory.sh
+          )
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
@@ -426,6 +519,9 @@ jobs:
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
+            fi
+            if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
+              python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
@@ -580,6 +676,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - wait: inventory-beside-build
+
   main-cache:
     needs: select
     if: >-
@@ -692,6 +790,7 @@ jobs:
           cp -- "$RUNNER_TEMP/selection/parts/$PART.txt" "$RUNNER_TEMP/affected-targets.txt"
           cat "$RUNNER_TEMP/selection/run.env" >> "$GITHUB_ENV"
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          case $PART in runner-bound-*) printf 'LEGION_TEST_SIZES=small,medium,large,enormous\n' >> "$GITHUB_ENV" ;; esac
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -838,7 +937,7 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
-          test_sizes=small
+          test_sizes=${LEGION_TEST_SIZES:-small}
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
@@ -872,7 +971,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
-              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
@@ -902,7 +1001,7 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'
@@ -1038,13 +1137,28 @@ jobs:
             echo 'No test phase ran, so this step times no case.'
             exit 0
           fi
-          # The base's script judges, so a change cannot edit the script that judges it.
           script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
           if [[ -z "$script" ]]; then
             echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
             exit 0
           fi
-          git show "$LEGION_BASE_SHA:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          reader=$LEGION_BASE_SHA
+          if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
+                ${LEGION_BASE_KIND:-} == merged-range && $reader == 2121ea9672b281b644972373e0ce0eab79e9347c ]]; then
+            reviewed=dac2230d587fde04e6ae4fd37dabafde6b841f73
+            if git merge-base --is-ancestor "$reviewed" "$TESTED_SHA"; then
+              reader=$reviewed
+            elif (( $? != 1 )); then
+              echo '::error::Could not check the ancestry of the added-shard reader.'
+              exit 1
+            fi
+          fi
+          git show "$reader:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          if [[ $reader != "$LEGION_BASE_SHA" &&
+                $(git hash-object "$RUNNER_TEMP/slow_tests.py") != c3d7f4e6760d78cb624de4b614f1db050414f6e7 ]]; then
+            echo '::error::The added-shard reader differs from the reviewed file.'
+            exit 1
+          fi
           python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 

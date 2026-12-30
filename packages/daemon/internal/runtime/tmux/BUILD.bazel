@@ -48,6 +48,7 @@ go_library(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -223,12 +224,14 @@ type PodUpdateSignalled struct {
 }
 
 type RequestSpawn struct {
-	Claim       claim.Token
-	Exempt      bool
-	Start       StartWork
-	Readmission Readmission
-	Unfinished  bool
-	Place       *wakepace.Place
+	Claim                  claim.Token
+	Exempt                 bool
+	Start                  StartWork
+	Readmission            Readmission
+	CallerRetriesAdmission bool
+	Unfinished             bool
+	UnfinishedGeneration   *uint64
+	Place                  *wakepace.Place
 }
 
 type RequestRegister struct {
@@ -879,7 +882,9 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
-	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
+	t.row(onEnd, "cancel a requeued launch if the claim owes one; otherwise its session is already ended", endQueuedSession,
+		[]ClaimState{StateQueued}, StateQueued)
+	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
@@ -2003,6 +2008,21 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	generationBound := spawn.Unfinished && spawn.UnfinishedGeneration != nil
+	if spawn.Unfinished {
+		if m.claim.Locator != nil {
+			return nil
+		}
+		if generation := spawn.UnfinishedGeneration; generation != nil {
+			if *generation != m.claim.Generation || m.launchMet() {
+				return nil
+			}
+			owed, err := m.readBootRelaunch(ctx)
+			if err != nil || !owed {
+				return err
+			}
+		}
+	}
 	if !spawn.Exempt {
 		if err := m.stopHeldStart("spawn"); err != nil {
 			return err
@@ -2017,6 +2037,15 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.Launched() {
 		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
 			return err
+		}
+	}
+	if generationBound || spawn.CallerRetriesAdmission {
+		if until, waits := m.writesWait(); waits {
+			err := writesHeldUntil(until)
+			if generationBound {
+				err = fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, err)
+			}
+			return wait.Routine(err)
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()

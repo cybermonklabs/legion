@@ -192,6 +192,8 @@ func TestDispatchRefusesWhatTheIAPDoorCannotServe(t *testing.T) {
 		}, needsOrigin},
 		{"signInClientId", "signInClientId", with(func(a *gcp.DispatchArgs) { a.SignInClientId = "example-client-id" }), clientRefusal("signInClientId")},
 		{"signInClientSecret", "signInClientSecret", with(func(a *gcp.DispatchArgs) { a.SignInClientSecret = pulumi.String("example-client-secret") }), clientRefusal("signInClientSecret")},
+		{"signInClientSecretName", "signInClientSecretName", with(func(a *gcp.DispatchArgs) { a.SignInClientSecretName = "example-sign-in" }), clientRefusal("signInClientSecretName")},
+		{"signInClientSecretKey", "signInClientSecretKey", with(func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = "value" }), clientRefusal("signInClientSecretKey")},
 		{"no signInDomain", "signInDomain", with(func(a *gcp.DispatchArgs) { a.SignInDomain = "" }),
 			`signInDomain "" must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, ` +
 				"which Dispatch holds IAP's signed header's hd claim to and refuses to boot without"},

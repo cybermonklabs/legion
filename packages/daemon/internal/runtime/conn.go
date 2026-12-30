@@ -49,6 +49,19 @@ func RefusalReason(err error) string {
 	return ""
 }
 
+// ResultRefusal is the reason of a refusal that the named result frame carried. A refusal that
+// another frame carried, or that names no frame, gives "".
+func ResultRefusal(err error, frame string) string {
+	var refusal interface {
+		RefusalReason() string
+		RefusalFrame() string
+	}
+	if errors.As(err, &refusal) && refusal.RefusalFrame() == frame {
+		return refusal.RefusalReason()
+	}
+	return ""
+}
+
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
 var ErrGitHubCipherUnreachable = errors.New("the worker's Cipher GitHub endpoint cannot be reached before sending a request")
