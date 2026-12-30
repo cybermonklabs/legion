@@ -1,0 +1,34 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Description: "Upload an issue document or file. " + core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText +
+			" " + artifactUploadRoleText + " " + core.ArtifactUploadAnswerText + " " + core.ArtifactUploadRefusals("") +
+			" The write's advice rides the answer. 409 ISSUE_CLOSED for a closed issue and 404 ISSUE_NOT_FOUND for one " +
+			"that does not exist, both decided before the body is stored to disk or parsed; the body is still read and " +
+			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead.",
+		Handler:  (&server{Server: s}).uploadIssueArtifactV2,
+		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: core.WriteAdvice{},
+			OtherAdvice: []any{core.DocumentWriteAdvice{}}, Refusals: core.UploadPreconditionRefusalAnswers(),
+		},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		WritesContent:      true,
+		Replay:             core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
+		RefusesClosedOwner: true,
+		Refusals: core.DocumentContentRefusals(
+			core.UploadBodyRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, roleDocumentNameRefusal, core.DocumentDeletedRefusal,
+				core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal)...,
+		),
+	}
+})

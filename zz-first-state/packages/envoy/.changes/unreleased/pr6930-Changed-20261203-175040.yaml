@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Dispatch batches the single-ask reads, ask lists, Inbox and comment-thread reads into one PostgreSQL round trip per stage (one more on a connection that has not prepared the stage's texts yet), independent of how many rows they return and, for an ask list or `GET /api/v1/inbox`, of whether an ask of it has a route. At a past time (`as_of=`) a stage takes that one round trip too, between the begin and the rollback of a read-only transaction where the read holds none. `GET /api/v2/comments/{id}?include=blocks` still reads the comment's own blocks one statement at a time.
+    A connection that ran a statement with large arguments (more than 64 KiB) clears them on Dispatch's side when it is released. PostgreSQL gets no statement for that any more, so each such read and write waits for one round trip less.
+    Dispatch's PostgreSQL connection setup pins `datestyle=ISO`, `intervalstyle=postgres`, `bytea_output=hex` and `extra_float_digits=3` alongside `jit=off` (replacing case-variant startup keys while leaving `TimeZone` and unrelated options intact) so one-trip text result decoding does not depend on server or client output defaults.
+time: 2026-12-03T17:50:40Z
+custom:
+    Issue: pr6930

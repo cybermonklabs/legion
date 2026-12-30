@@ -1,0 +1,16 @@
+# requests-scope-token-given-back: a release that fails gives back every minted value it read, its scope's token among them, so
+# GitHub revokes the token every other release of the scope was served.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails
+
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -367,7 +367,7 @@
+ 	}
+ 	var back []minted
+ 	for _, released := range read {
+-		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" && released.from.scope == scopeUnused {
++		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" { // MUTANT: a scope's token is given back too.
+ 			back = append(back, minted{giveBack, released.name, released.value, released.gitHubValue})
+ 		}
+ 	}

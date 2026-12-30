@@ -1,0 +1,5 @@
+0 -> pipe:[49817081]
+1 -> pipe:[49817082]
+2 -> /tmp/apalache-tcp6.P36m3oxC/out/tcp4-tcp6-same-port/owned-stderr.log
+3 -> socket:[49771179]
+4 -> socket:[49771180]

@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Search keeps following writes when many long items change at once. The search items worker took up
+  to 500 rows of its queue in each batch, whatever their size. A batch that passed the role's 30 s
+  `statement_timeout` wrote nothing and was tried again with the same rows, so search showed no write
+  made after them. The worker now starts at one row, sizes each batch by how long the last one held
+  the search items lock, for a target of two seconds, and goes on with at most half of the rows when
+  the time limit ends a batch. It logs that as the warning `dispatch: a search items worker batch ran
+  into its time limit; the worker goes on with fewer rows`. An item that cannot be written inside the
+  limit even alone moves behind the others in the queue, and the worker's error names its kind and id.
+  A batch now finds its last queue id once. When the queue had been almost empty at its last
+  `analyze`, a batch read the oldest rows again for each row that waited: with 50,000 rows waiting,
+  one batch of 500 took 25 s.
+time: 2026-12-27T13:59:00Z
+custom:
+    Issue: INFRA-7302

@@ -526,7 +526,7 @@ func (s *editServer) uploadWarmUp(t *testing.T) editedDocument {
 
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
 	t.Helper()
-	return storetest.Filled{Key: "edit time: " + shape.name, Fill: func(_ context.Context, database *store.Store) error {
+	return storetest.Filled{Key: "edit time with empty key columns: " + shape.name, Fill: func(_ context.Context, database *store.Store) error {
 		start := time.Now()
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
@@ -545,6 +545,7 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server.replaceStored(t, document, server.stored(t, document))
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
+		emptyKeyColumns(t, database)
 		return nil
 	}}
 }

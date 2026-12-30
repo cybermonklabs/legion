@@ -1,0 +1,51 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"cmp"
+	"log/slog"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type DocsTestOptions struct {
+	LeavesOwedSettlements bool
+	DocumentTestHooks     bool
+	DeferBlockIndexBlocks int
+	Persistence           func(*store.Store) docs.VersionedStore
+	RoomQueryDeadline     clock.Deadline
+	DocumentSocket        bool
+	DocumentLogger        *slog.Logger
+	BrowserPeers          bool
+	NoCompactionQueue     bool
+	DocumentRoomIdle      time.Duration
+}
+
+func DocsTestPersistence(options DocsTestOptions, database *store.Store) docs.VersionedStore {
+	if options.Persistence == nil {
+		return nil
+	}
+	return options.Persistence(database)
+}
+
+func DocsTestSocketIdentity(options DocsTestOptions, database *store.Store) identity.Identity {
+	if !options.DocumentSocket && !options.BrowserPeers {
+		return nil
+	}
+	return HeaderIdentity(database)
+}
+
+func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
+	deps.Logger = cmp.Or(options.DocumentLogger, deps.Logger)
+	deps.DeferBlockIndexBlocks = options.DeferBlockIndexBlocks
+	deps.NoCompactionQueue = options.NoCompactionQueue
+	deps.RoomQueryDeadline = options.RoomQueryDeadline
+	deps.TestHooks = options.DocumentTestHooks
+	deps.RoomIdleTimeout = options.DocumentRoomIdle
+	return deps
+}

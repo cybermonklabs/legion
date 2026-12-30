@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "after": {},
+    "arguments": {},
+    "before": {},
+    "claim": {
+      "$ref": "#/components/schemas/GoingPlanHolder"
+    },
+    "class": {
+      "enum": [
+        "field",
+        "link",
+        "claim",
+        "create_plain",
+        "document"
+      ],
+      "type": "string"
+    },
+    "fields": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "row": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "approved",
+        "done",
+        "failed",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "row",
+    "tool",
+    "class",
+    "state",
+    "arguments",
+    "needs",
+    "item",
+    "before",
+    "after"
+  ],
+  "type": "object"
+}

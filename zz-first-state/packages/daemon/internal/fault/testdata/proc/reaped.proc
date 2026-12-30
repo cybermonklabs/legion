@@ -1,0 +1,7 @@
+# Captured on 4.19.0-gvisor, after waitpid reaped the child.
+# cat /proc/9366/stat; readlink -v /proc/9366/exe; ls /proc/9366/fd
+cat: /proc/9366/stat: No such file or directory
+# exe:
+readlink: /proc/9366/exe: No such file or directory
+# fd:
+ls: cannot access '/proc/9366/fd': No such file or directory

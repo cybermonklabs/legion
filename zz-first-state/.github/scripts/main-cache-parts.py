@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Divide main-cache.yaml's one selection of targets among the machines that build it.
+
+Usage: main-cache-parts.py divide SELECTION DIRECTORY
+
+SELECTION holds one target label a line, or the one line //... for every target. The script writes
+DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
+is the workflow's matrix. A target belongs to the part that names the deepest directory above its
+package. The Dispatch layout suite and its shards run together outside the other web tests.
+The agent-session tests share a job with their control inventory.
+A target below no named directory belongs to `rest`, so a new package needs no edit here.
+It fails, and prints no list, unless the files hold each selected target exactly once.
+
+For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
+that as one target where a package has a target of the name `all`, so a BUILD file that names one
+is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
+rules of the web and scripts packages to separate their targets even on a full selection.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+REST = 'rest'
+PARTS = {
+    'daemon': ('packages/daemon',),
+    'sessions': ('packages/daemon/internal/agentsession',),
+    'envoy': ('packages/envoy',),
+    'libraries': ('packages/envoy/internal',),
+    'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
+    'dispatch': ('packages/envoy/internal/dispatch',),
+    'programs': ('packages/envoy/cmd',),
+    'server': ('packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/telemetry'),
+    'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
+    'clients': ('docs/site', 'packages', 'scripts'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
+    'web': ('packages/dispatch',),
+}
+LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
+WEB = '//packages/dispatch:'
+SCRIPTS = '//scripts:'
+
+
+def part_of(label):
+    local = re.sub(r'^@@?//', '//', label)
+    if local == SCRIPTS + 'e2e_control_runs':
+        return 'sessions'
+    if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
+        return 'layout'
+    package = local.removeprefix('//').partition(':')[0]
+    owners = {
+        directory: part
+        for part, directories in PARTS.items()
+        for directory in directories
+        if f'{package}/'.startswith(f'{directory}/')
+    }
+    return owners[max(owners, key=len)] if owners else REST
+
+
+def package_rules(prefix):
+    rows = subprocess.check_output([
+        os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+        '--noproto:rule_inputs_and_outputs', prefix + 'all',
+    ], text=True)
+    labels = set()
+    for row in rows.splitlines():
+        rule = json.loads(row)['rule']
+        label = rule['name']
+        if not label.startswith(prefix) or not re.fullmatch(r'[^\s:*]+', label[len(prefix):]) or label == prefix + 'all':
+            sys.exit(f'::error::Unexpected rule for {prefix}all: {label!r}')
+        tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
+        if not any('manual' in attr.get('stringListValue', []) for attr in tags):
+            labels.add(label)
+    if not labels:
+        sys.exit(f'::error::Bazel returned no non-manual rules for {prefix}all')
+    return labels
+
+
+def targets(selection):
+    lines = selection.read_text().split()
+    if lines == ['//...']:
+        tracked = subprocess.check_output(
+            ['git', 'ls-files', '-z', '--', ':(glob)**/BUILD.bazel', ':(glob)**/BUILD'], text=True
+        ).split('\0')[:-1]
+        if named := [path for path in tracked if re.search(r'\bname\s*=\s*[\'"]all[\'"]', Path(path).read_text())]:
+            sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
+        lines = [f'//{path.rpartition("/")[0]}:all' for path in tracked]
+    selected = set()
+    for line in lines:
+        if not LABEL.fullmatch(line):
+            sys.exit(f'::error::{selection}: {line!r} is no target label')
+        local = re.sub(r'^@@?//', '//', line)
+        selected.add(local if local.startswith((WEB, SCRIPTS)) else line)
+    for prefix in (WEB, SCRIPTS):
+        if prefix + 'all' in selected:
+            selected.remove(prefix + 'all')
+            selected.update(package_rules(prefix))
+    return sorted(selected)
+
+
+def check(selected, directory):
+    held = Counter(line for file in directory.glob('*.txt') for line in file.read_text().split())
+    problems = [f'{label} is in {held[label]} parts, not 1' for label in selected if held[label] != 1]
+    problems += [f'{label} is in a part and not selected' for label in held.keys() - set(selected)]
+    if problems:
+        sys.exit('\n'.join(f'::error::{directory}: {problem}' for problem in sorted(problems)))
+
+
+def divide(selection, directory):
+    parts = {}
+    selected = targets(selection)
+    for label in selected:
+        parts.setdefault(part_of(label), []).append(label)
+    directory.mkdir()
+    for part, labels in (parts or {REST: []}).items():
+        (directory / f'{part}.txt').write_text(''.join(f'{label}\n' for label in labels))
+        print(f'{part}: {len(labels)} target patterns', file=sys.stderr)
+    check(selected, directory)
+    print(json.dumps(sorted(file.stem for file in directory.glob('*.txt'))))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4 or sys.argv[1] != 'divide':
+        sys.exit(__doc__)
+    divide(Path(sys.argv[2]), Path(sys.argv[3]))

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When proven sessions are on, Dispatch no longer uses role holders published with the shared token to authorize child status changes or priority-zero child creation, or to assign roles to check results.
+  After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker token.
+  Wait for the daemon's boot publications to record proof for its live holders before enabling proven sessions.
+  Refusals and result notices identify the holder that needs proof.
+time: 2026-12-22T14:03:20Z
+custom:
+  Issue: INFRA-3570
