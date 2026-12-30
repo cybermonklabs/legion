@@ -306,7 +306,26 @@ fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_k
             assert_eq!(scratch.read("out/reader"), "b", "{scene}, {:?}", reader.after);
             scratch.write(edit.0, edit.1);
             plugin.started.borrow_mut().clear();
-            let (ends, later) = drive_and_later(&scratch, &mut plugin);
+            plugin.without_run.borrow_mut().clear();
+            let result = {
+                let mut engine = scratch.engine(&mut plugin);
+                drive(&mut engine, &[], 4).map(|ends| {
+                    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+                    (ends, starts.map(|(unit, later)| (unit.clone(), later.why.clone())).collect::<std::collections::BTreeMap<_, _>>())
+                })
+            };
+            let started: Vec<Vec<String>> =
+                plugin.started.borrow().iter().map(|one| one.iter().map(|unit| unit.unit.clone()).collect()).collect();
+            let kept: Vec<String> = plugin.without_run.borrow().iter().map(|(_, one)| one.unit.clone()).collect();
+            eprintln!("DIAG {scene}, after {:?}: started {started:?}, given out kept {kept:?}", reader.after);
+            let (ends, later) = match result {
+                Ok(both) => both,
+                Err(error) => {
+                    wrong.push(format!("error: {scene}, after {:?}: {error:?}", reader.after));
+                    continue;
+                }
+            };
+            eprintln!("DIAG ends {ends:?}, later {later:?}");
             let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
             let read = scratch.read("out/reader");
             let what = format!("{scene}, after {:?}: reader holds {read:?}, there is {now:?}: {ends:?}", reader.after);
