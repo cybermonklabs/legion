@@ -1372,7 +1372,7 @@ func (r *rhrRun) daemonStartedRole() {
 	var held api.OperatorClaim
 	r.await("the task roster's start of a task claim on "+issue+", held at the runtime since the proof began", 3*time.Minute, func() bool {
 		for _, c := range r.d.claims() {
-			if strings.HasPrefix(string(c.Token), prefix) {
+			if rhrHashedTask(c.Token, prefix) && r.gate.waitingAt(c.Token) {
 				held = c
 				return true
 			}
