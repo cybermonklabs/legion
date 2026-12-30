@@ -164,13 +164,44 @@ service_shell_binaries = {name for name in service_runners if name in graph.rule
                           and graph.rules[name].kind == "sh_binary"}
 test_file_targets = test_names | service_shell_binaries
 
+tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+BUN_BINARY = "$(rlocationpath @bun//:bun)"
+
+
+def bun_runs(name):
+    """The tracked files a Bun target runs where its own args say which, or None where they are
+    the test files of its data. A bun_script_test (no tag bun-case-cap) is no test run: it runs
+    only the files its command names, as `bash stage-preview.test.sh`. A bun_test whose command
+    is `bun test` followed by files alone runs only those. A target whose args are on its service
+    wrapper holds no command, and none of these rules applies to it."""
+    if not graph.listed(name, "tags", rf"\b{BUN_TAG}\b"):
+        return None
+    args = list(graph.values(name, "args"))
+    if BUN_BINARY not in args:
+        return None
+    start = args.index(BUN_BINARY)
+    if "--" not in args[start:]:
+        return None
+    directory = args[start + 2]
+    command = args[args.index("--", start) + 1:]
+    named = [os.path.normpath(os.path.join(directory, word)) for word in command]
+    if not graph.listed(name, "tags", r"\bbun-case-cap\b"):
+        return {path for path in named if path in tracked}
+    if command[:2] == ["bun", "test"] and named[2:] and all(path in tracked for path in named[2:]):
+        return set(named[2:])
+    return None
+
+
 holders = set()
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
+    runs = bun_runs(name)
+    data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
+    for label in graph.values(name, "srcs") + data:
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
+    holders.update((path, name) for path in runs or ())
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
@@ -186,7 +217,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
             wrappers.write(graph.rules[name].line + "\n")
 
 problems = []
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
 # One loader owns every package.json this run reads: it opens, reads and shapes each path once,
 # and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
