@@ -94,6 +94,10 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	stopped.waiting = false
 	r.wantOver(stopped.key.claim)
 	r.awaitEvicted(stopped.key.claim, "the stopped claim's machine to leave the supervisor")
+	saved, found, err := r.st.ClaimOfProject(t.Context(), r.project, stopped.key.claim)
+	if err != nil || !found || saved.WakePlace == nil {
+		t.Fatalf("stopped claim before restart has wake place %+v (found %t, %v), want its waiting position saved", saved.WakePlace, found, err)
+	}
 	r.d.stop()
 	r.setIssueStatus(stopped.issue, "in_progress")
 	rebindHeldPorts(t, &r.cfg)
@@ -101,6 +105,14 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
+	r.checkpoint("stopped launch absent after daemon restart")
+	restored, found, err := r.st.ClaimOfProject(t.Context(), r.project, stopped.key.claim)
+	if err != nil || !found || restored.WakePlace == nil ||
+		restored.WakePlace.Boot != saved.WakePlace.Boot || restored.WakePlace.Sequence != saved.WakePlace.Sequence ||
+		restored.WakePlace.Queue != saved.WakePlace.Queue {
+		t.Fatalf("stopped claim after restart has wake place %+v (found %t, %v), want its saved place %+v", restored.WakePlace, found, err, saved.WakePlace)
+	}
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
 	due = r.checkpoint("stopped launch back at its place after daemon restart")
 	if !due[stopped.key].Before(due[later.key]) {
