@@ -67,14 +67,10 @@ func (e *stopEvidence) answeredLocked(key session.ExpiryKey) {
 	e.answered[key.StreamID][0].add(key.Sequence)
 }
 
-func (e *stopEvidence) hasAnsweredLocked(key session.ExpiryKey) bool {
-	return slices.ContainsFunc(e.answered[key.StreamID], func(answered seqRanges) bool { return answered.contains(key.Sequence) })
-}
-
 func (e *stopEvidence) hasAnswered(key session.ExpiryKey) bool {
 	e.relays.framesMu.Lock()
 	defer e.relays.framesMu.Unlock()
-	return e.hasAnsweredLocked(key)
+	return slices.ContainsFunc(e.answered[key.StreamID], func(answered seqRanges) bool { return answered.contains(key.Sequence) })
 }
 
 func (e *stopEvidence) heardNoAnswer() bool {
@@ -83,14 +79,15 @@ func (e *stopEvidence) heardNoAnswer() bool {
 	return len(e.answered) == 0
 }
 
-func (e *stopEvidence) judgement(look expiryLook) session.ExpiryRead {
+func (e *stopEvidence) judgement(look expiryLook) relayRead {
 	read := e.relays.expiryReadOf(e.sessionID, look)
 	e.relays.framesMu.Lock()
 	defer e.relays.framesMu.Unlock()
 	if e.last != nil && e.last.expiry.streamID == read.StreamID {
 		old := expiryOld(read.Now, read.MaxAge)
-		read.Unanswered = append(read.Unanswered, e.last.expiry.progress.Unanswered(old)...)
-		read.Proof = e.last.expiry.progress.Limit(read.Proof, read.First, old)
+		read.relay, read.stopped = e.last.expiry.progress, true
+		read.Unanswered = append(read.Unanswered, read.relay.Unanswered(old, read.First)...)
+		read.Proof = read.relay.Limit(read.Proof, read.First, old)
 	}
 	return read
 }
@@ -155,7 +152,7 @@ func (m *sessionRelays) settleStopped(ctx context.Context, sessionID string, evi
 		}
 		for _, owed := range slices.Clone(record.Expiry.Owed) {
 			if answered(owed) {
-				record.Expiry.Withhold(owed.Key())
+				record.Expiry.TakeAnswered(owed.Key())
 			}
 		}
 		return nil
