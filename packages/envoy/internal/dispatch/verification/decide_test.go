@@ -30,7 +30,6 @@ type fakeReader struct {
 	gateReads    int
 	checks       []Check
 	plan         *workflowstore.Plan
-	evidence     TaskEvidence
 	steps        []workflowstore.StepRead
 	attestations []workflowstore.Attestation
 	acceptance   *workflowstore.Step
@@ -59,10 +58,6 @@ func (f *fakeReader) Checks(context.Context, string, PR) ([]Check, error) {
 
 func (f *fakeReader) Plan(context.Context, string) (*workflowstore.Plan, error) {
 	return f.plan, f.err("plan")
-}
-
-func (f *fakeReader) TaskEvidence(context.Context, string, PR) (TaskEvidence, error) {
-	return f.evidence, f.err("task evidence")
 }
 
 func (f *fakeReader) Steps(context.Context, string) ([]workflowstore.StepRead, error) {
@@ -208,8 +203,8 @@ func TestDecideCountsNoRecordOfAnotherCommit(t *testing.T) {
 	d := decide(t, r, headB)
 	wantMissing(t, d,
 		"check: k1 reads no (no_result) at bbbbbbbbbb",
-		"attestation: task base: step 2 of task base has no attestation at bbbbbbbbbb",
-		"attestation: task impl: step 2 of task impl has no attestation at bbbbbbbbbb",
+		"attestation: task base: step 2 of task base has no attestation record at bbbbbbbbbb",
+		"attestation: task impl: step 2 of task impl has no attestation record at bbbbbbbbbb",
 		"acceptance: the acceptance of #7 is at aaaaaaaaaa, not at bbbbbbbbbb")
 }
 
@@ -217,7 +212,7 @@ func TestDecideRequiresEveryAttesterOfEveryCarriedTask(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
 	r.attestations = r.attestations[:1]
-	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation at aaaaaaaaaa")
+	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
 }
 
 func TestDecideRefusesALegionPRWhosePlanRecordsNoAttesters(t *testing.T) {
@@ -244,8 +239,8 @@ func TestDecideTakesTheNewestAttestationOfEachAttester(t *testing.T) {
 	read.Verdict, read.Attempt = workflowstore.VerdictRead, 1
 	r.attestations = append(r.attestations, failed, read)
 	wantMissing(t, decide(t, r, headA),
-		"attestation: task base: step 2 of task base attested read",
-		"attestation: task impl: step 2 of task impl attested fail")
+		"attestation: task base: step 2 of task base attested read at aaaaaaaaaa",
+		"attestation: task impl: step 2 of task impl attested fail at aaaaaaaaaa")
 }
 
 func TestDecideCountsNoAttestationOfAnotherPullRequestOrGeneration(t *testing.T) {
@@ -254,8 +249,8 @@ func TestDecideCountsNoAttestationOfAnotherPullRequestOrGeneration(t *testing.T)
 	r.attestations[1].PullRequest = &workflowstore.StepPullRequest{Repo: repo, Number: number + 1}
 	r.attestations[0].Generation = 2
 	wantMissing(t, decide(t, r, headA),
-		"attestation: task base: step 2 of task base has no attestation at aaaaaaaaaa",
-		"attestation: task impl: step 2 of task impl has no attestation at aaaaaaaaaa")
+		"attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa",
+		"attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
 }
 
 func TestDecideComparesALegacyAttestationsSourceHead(t *testing.T) {
@@ -267,7 +262,7 @@ func TestDecideComparesALegacyAttestationsSourceHead(t *testing.T) {
 	stray.PullRequest = nil
 	r.attestations = []workflowstore.Attestation{legacy, stray}
 	r.steps[2].PullRequest = &workflowstore.StepPullRequest{Repo: repo, Number: number + 1}
-	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation at aaaaaaaaaa")
+	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
 }
 
 func TestDecideRefusesAMissingAcceptance(t *testing.T) {
@@ -321,27 +316,28 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 	}
 }
 
-func TestDecideUsesTheTaskEvidenceOfATaskFormPlan(t *testing.T) {
+func TestDecideTakesATaskFormPlansAttestersFromThePlan(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
-	r.plan.Tasks = []workflowstore.PlanTask{{ID: "impl", Role: "implementer"}}
-	r.acceptance, r.fail = nil, "acceptance"
-	r.evidence = TaskEvidence{Accepted: true, Reports: []workflowstore.DecidingReport{
-		{Task: "review", Attempt: "attempt-2", Receipt: "receipt-2", Commit: headA, Pass: true},
-		{Task: "impl", Attempt: "attempt-1", Receipt: "receipt-1", Commit: headA},
-	}}
+	r.plan.Tasks = []workflowstore.PlanTask{
+		{ID: "impl", Role: "implementer", Needs: needs()},
+		{ID: "review", Role: "reviewer", Attests: []string{"impl"}, Needs: needs("impl")},
+	}
 	if !r.plan.TaskForm() {
 		t.Fatal("the fixture's plan is not task-form")
 	}
+	review := pass("impl", 1, headA)
+	review.Attester, review.Step = "review", "step-impl.2"
+	r.attestations = []workflowstore.Attestation{review}
 	d := decide(t, r, headA)
 	wantMissing(t, d)
-	if got := d.Counted[2]; got != (Record{Kind: KindAttestation, ID: "receipt-2", Commit: headA, Source: "task review attempt attempt-2", Detail: "a standing pass of task review"}) || len(d.Counted) != 3 {
-		t.Fatalf("Decide counted %+v, want the review's report after the design gate and the check", d.Counted)
+	if got := d.Counted[2]; got != (Record{Kind: KindAttestation, ID: "impl/review", Commit: headA, Source: "session session-impl.2 (step step-impl.2)", Detail: "task impl, task review, pass"}) {
+		t.Fatalf("Decide counted %+v, want the review's attestation after the design gate and the check", d.Counted)
 	}
-	r.evidence = TaskEvidence{Missing: []workflowstore.MissingEvidence{workflowstore.NewMissingTaskCheck("task-review", "review", headA, other)}}
-	wantMissing(t, decide(t, r, headA),
-		"attestation: task_check:review: expected aaaaaaaaaa, found cccccccccc",
-		"acceptance: the plan's acceptance of #7 does not stand at aaaaaaaaaa")
+	r.attestations = nil
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: task review has no attestation record at aaaaaaaaaa")
+	r.plan.Tasks[1].Attests = nil
+	wantMissing(t, decide(t, r, headA), "attestation: the plan records no attesters for task impl")
 }
 
 func TestDecideAnswersAFailedReadAsItsError(t *testing.T) {

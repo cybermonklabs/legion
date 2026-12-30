@@ -83,15 +83,6 @@ type CheckResult struct {
 	CarriedFrom string
 }
 
-// TaskEvidence is the merge gate's decision on a task-form plan's evidence for a pull request at a
-// head (workflowstore.TaskWorkflow.MergeEvidence). Accepted is the owner's acceptance. Reports are
-// the passing reports it counted, and Missing what it lacks.
-type TaskEvidence struct {
-	Accepted bool
-	Reports  []workflowstore.DecidingReport
-	Missing  []workflowstore.MissingEvidence
-}
-
 // Reader reads the records a decision is made of. Every read answers its error; Decide answers no
 // decision where a read fails.
 type Reader interface {
@@ -103,8 +94,6 @@ type Reader interface {
 	Checks(ctx context.Context, issueKey string, pr PR) ([]Check, error)
 	// Plan answers the issue's newest plan, or nil.
 	Plan(ctx context.Context, issueKey string) (*workflowstore.Plan, error)
-	// TaskEvidence answers the task-form plan's evidence for pr at pr.Head.
-	TaskEvidence(ctx context.Context, issueKey string, pr PR) (TaskEvidence, error)
 	// Steps answers the issue's step records.
 	Steps(ctx context.Context, issueKey string) ([]workflowstore.StepRead, error)
 	// Attestations answers the issue's attestation records (workflowstore.IssueAttestations).
@@ -223,9 +212,6 @@ func (d *decider) attestations() error {
 		d.miss(KindAttestation, "%s records no plan", d.issue)
 		return nil
 	}
-	if plan.TaskForm() {
-		return d.taskEvidence()
-	}
 	steps, err := d.r.Steps(d.ctx, d.issue)
 	if err != nil {
 		return err
@@ -248,16 +234,35 @@ func (d *decider) attestations() error {
 		sessions[step.ID] = step.Session
 	}
 	for _, task := range carried {
-		if task.Attesters == nil {
+		required, ok := requiredAttesters(plan, task)
+		if !ok {
 			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
 			continue
 		}
-		for _, attester := range *task.Attesters {
+		for _, attester := range required {
 			d.attestation(plan, steps, sessions, attestations, task.ID, attester)
 		}
 	}
 	return nil
 }
+
+func requiredAttesters(plan *workflowstore.Plan, task workflowstore.PlanTask) ([]workflowstore.PlanAttester, bool) {
+	if !plan.TaskForm() {
+		if task.Attesters == nil {
+			return nil, false
+		}
+		return *task.Attesters, true
+	}
+	var required []workflowstore.PlanAttester
+	for _, other := range plan.Tasks {
+		if slices.Contains(other.Attests, task.ID) {
+			required = append(required, workflowstore.PlanAttester{Task: other.ID, Place: anyPlace})
+		}
+	}
+	return required, len(required) > 0
+}
+
+const anyPlace = -1
 
 func (d *decider) ownTasks(plan *workflowstore.Plan, steps []workflowstore.StepRead) []string {
 	named := map[string]bool{}
@@ -318,21 +323,25 @@ func (d *decider) attestation(plan *workflowstore.Plan, steps []workflowstore.St
 	var newest *workflowstore.Attestation
 	for i := range attestations {
 		a := &attestations[i]
-		if a.Generation != plan.Generation || a.Task != task || a.Attester != attester.Task || a.Place != attester.Place ||
-			!d.countsFor(steps, a) {
+		if a.Generation != plan.Generation || a.Task != task || a.Attester != attester.Task ||
+			attester.Place != anyPlace && a.Place != attester.Place || !d.countsFor(steps, a) {
 			continue
 		}
 		if newest == nil || newerAttestation(a, newest) {
 			newest = a
 		}
 	}
+	step := "step " + strconv.Itoa(attester.Place) + " of task " + attester.Task
 	id := task + "/" + attester.Task + "." + strconv.Itoa(attester.Place)
+	if attester.Place == anyPlace {
+		step, id = "task "+attester.Task, task+"/"+attester.Task
+	}
 	if newest == nil || attestedHead(newest) != d.pr.Head {
-		d.miss(KindAttestation, "task %s: step %d of task %s has no attestation at %s", task, attester.Place, attester.Task, d.head10())
+		d.miss(KindAttestation, "task %s: %s has no attestation record at %s", task, step, d.head10())
 		return
 	}
 	if newest.Verdict != workflowstore.VerdictPass {
-		d.miss(KindAttestation, "task %s: step %d of task %s attested %s", task, attester.Place, attester.Task, newest.Verdict)
+		d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, newest.Verdict, d.head10())
 		return
 	}
 	source := "step " + newest.Step
@@ -340,7 +349,7 @@ func (d *decider) attestation(plan *workflowstore.Plan, steps []workflowstore.St
 		source = "session " + session + " (step " + newest.Step + ")"
 	}
 	d.count(Record{Kind: KindAttestation, ID: id, Commit: attestedHead(newest), Source: source,
-		Detail: fmt.Sprintf("task %s, step %d of task %s, %s", task, attester.Place, attester.Task, newest.Verdict)})
+		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict)})
 }
 
 func (d *decider) countsFor(steps []workflowstore.StepRead, a *workflowstore.Attestation) bool {
@@ -366,37 +375,7 @@ func newerAttestation(a, b *workflowstore.Attestation) bool {
 	return cmp.Or(a.WrittenAt.Compare(b.WrittenAt), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Entry, b.Entry)) > 0
 }
 
-func (d *decider) taskEvidence() error {
-	evidence, err := d.r.TaskEvidence(d.ctx, d.issue, d.pr)
-	if err != nil {
-		return err
-	}
-	for _, report := range evidence.Reports {
-		if !report.Pass {
-			continue
-		}
-		d.count(Record{Kind: KindAttestation, ID: report.Receipt, Commit: report.Commit,
-			Source: "task " + report.Task + " attempt " + report.Attempt, Detail: "a standing pass of task " + report.Task})
-	}
-	for _, item := range workflowstore.ValidMissingEvidence(evidence.Missing) {
-		d.miss(KindAttestation, "%s: expected %s, found %s", item.FailingName(), orNone(short(item.Expected)), orNone(short(item.Found)))
-	}
-	if !evidence.Accepted {
-		d.miss(KindAcceptance, "the plan's acceptance of #%d does not stand at %s", d.pr.Number, d.head10())
-	}
-	return nil
-}
-
 func (d *decider) acceptance() error {
-	if d.decision.LegionPR {
-		plan, err := d.readPlan()
-		if err != nil {
-			return err
-		}
-		if plan != nil && plan.TaskForm() {
-			return nil
-		}
-	}
 	step, found, err := d.r.Acceptance(d.ctx, d.issue, d.pr)
 	if err != nil {
 		return err

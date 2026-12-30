@@ -112,37 +112,6 @@ func (v *VerificationReader) Plan(ctx context.Context, issueKey string) (*workfl
 	return workflowstore.NewestPlan(ctx, v.gate.s.Deps.Store.Pool, issueKey)
 }
 
-// TaskEvidence answers the merge gate's decision on a task-form plan's evidence for pr at pr.Head,
-// where a report at another commit carries nothing.
-func (v *VerificationReader) TaskEvidence(ctx context.Context, issueKey string, pr verification.PR) (verification.TaskEvidence, error) {
-	snapshot, err := v.gate.s.readIssueWorkflow(ctx, issueKey)
-	if err != nil {
-		return verification.TaskEvidence{}, err
-	}
-	if snapshot.TaskWorkflow == nil {
-		return verification.TaskEvidence{}, fmt.Errorf("read the task workflow of %s: the issue holds none", issueKey)
-	}
-	evidence, err := snapshot.TaskWorkflow.MergeEvidence(ctx, headOnlyReads{}, pr.Head, pr.Repo, "", pr.Number)
-	if err != nil {
-		return verification.TaskEvidence{}, err
-	}
-	return verification.TaskEvidence{Accepted: evidence.Accepted, Reports: evidence.Basis.Reports, Missing: evidence.Missing}, nil
-}
-
-type headOnlyReads struct{}
-
-func (headOnlyReads) Carries(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
-func (headOnlyReads) JoinedContains(context.Context, string, string, string) (bool, error) {
-	return false, nil
-}
-
-func (headOnlyReads) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
-	return "", nil
-}
-
 // Steps answers the issue's step records.
 func (v *VerificationReader) Steps(ctx context.Context, issueKey string) ([]workflowstore.StepRead, error) {
 	return workflowstore.IssueSteps(ctx, v.gate.s.Deps.Store.Pool, issueKey)
