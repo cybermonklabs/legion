@@ -1,0 +1,34 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
+	"time"
+)
+
+func init() {
+	dir := "/work/follower-evidence/prof"
+	if os.Getenv("LEGION_FOLLOWER_EVIDENCE") == "" && os.Getenv("ZZ_PROF") == "" {
+		if _, err := os.Stat(dir); err != nil {
+			return
+		}
+	}
+	name := filepath.Base(os.Args[0])
+	go func() {
+		for {
+			began := time.Now().UTC()
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("%s-%d-%s.pprof", name, os.Getpid(), began.Format("150405.000"))))
+			if err != nil {
+				return
+			}
+			if pprof.StartCPUProfile(f) != nil {
+				return
+			}
+			time.Sleep(3 * time.Second)
+			pprof.StopCPUProfile()
+			_ = f.Close()
+		}
+	}()
+}

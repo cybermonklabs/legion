@@ -1,0 +1,37 @@
+//go:build unix
+
+package main
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestProbeATypeScriptHostIsBackSoonAfterItsAuthServiceWasAway(t *testing.T) {
+	const awayFor = 4 * time.Minute
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	session := s.session(t, "ses_probe")
+	away := s.brokers[1]
+	host := session.startHost(t, away, false)
+	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
+	first, _ := host.admittedOn(t, "legacy", -1)
+
+	stopBroker(t, away)
+	if status, answer := s.ask(t, session.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}); status != http.StatusOK || answer["path"] != "native" {
+		t.Fatalf("the move = %d %v, want 200 with native", status, answer)
+	}
+	time.Sleep(awayFor)
+	back := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, []string{offersNative, "BROKER_LISTEN_ADDR=" + away.Addr})})
+	back.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+	returned := time.Now()
+	host.admittedOn(t, "native", first)
+	took := time.Since(returned)
+	t.Logf("PROBE the host was back %s after its auth service", took.Round(time.Second))
+	if took > time.Minute {
+		t.Errorf("the host was back %s after its auth service, want one minute at most", took)
+	}
+	host.end(t)
+}
