@@ -1401,7 +1401,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (`envoy-infra barrier-read` and `step-read`).
+`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -2006,13 +2006,15 @@ queue of each level that it offers, and keeps the one that the hub accepts.
 
 **Before you raise the level,** check these:
 
-- The pin of `envoy-infra` holds the record of the new level. The component refuses a level that its own
-  release has no record of.
-- `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
-  that serves clients.
-- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
-  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
-  hub never goes back to level 0.
+- The pin of `envoy-infra` holds the record of the new level.
+  The component refuses a level that its own release has no record of.
+
+- `envoy-infra barrier-read` and the census parser read the level in that release, and the deployed census prints `census-files-v1`.
+  A stack without the census or that line cannot pass the deployed-grant check.
+
+- You can stay at the new level.
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
+  That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
 
 **To raise the level:**
 

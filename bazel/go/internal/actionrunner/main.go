@@ -54,8 +54,16 @@ func run(args []string) (err error) {
 		"GOTOOLCHAIN=local",
 		"GOSUMDB=off",
 		"HOME=" + tmp,
+		"XDG_CONFIG_HOME=" + filepath.Join(tmp, ".config"),
 		"TMPDIR=" + tmp,
 		"TMP=" + tmp,
+	}
+	telemetry := filepath.Join(tmp, ".config", "go", "telemetry")
+	if err := os.MkdirAll(telemetry, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(telemetry, "mode"), []byte("off\n"), 0o644); err != nil {
+		return err
 	}
 	if args[0] == "sdk" {
 		cmd := goCommand(goBin, tmp, append(env, "GOWORK=off", "GOPROXY=off"), "build", "-trimpath", "-o", out, args[4])

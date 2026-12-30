@@ -36,6 +36,9 @@ type Options struct {
 	Stderr          io.Writer
 	RoleState       string
 	PrivateCopyBase string
+	// FreshVisibility asks Visibility at every check and keeps no answer. Set it where Visibility
+	// returns answers that have already aged, since a kept answer counts from when it is kept.
+	FreshVisibility bool
 }
 
 type Guard struct {

@@ -126,7 +126,27 @@ func (err *ResponseTooLargeError) Error() string {
 	if err.Endpoint != "" {
 		return fmt.Sprintf("GitHub response body of %s exceeds the %d-byte limit", err.Endpoint, err.Limit)
 	}
+	return err.LimitText()
+}
+
+// LimitText is the error's text without the endpoint: the words a refusal gives its caller for a
+// body past the limit, since the endpoint names Dispatch's own request to GitHub.
+func (err *ResponseTooLargeError) LimitText() string {
 	return fmt.Sprintf("GitHub response body exceeds the %d-byte limit", err.Limit)
+}
+
+type mintRefusedError struct {
+	status int
+	text   string
+}
+
+func (err *mintRefusedError) Error() string {
+	return err.text
+}
+
+// RefusalLogFields is the status GitHub answered the token mint with, and never GitHub's body.
+func (err *mintRefusedError) RefusalLogFields() []any {
+	return []any{"upstream_status", err.status}
 }
 
 const defaultBase = "https://api.github.com"
@@ -1472,7 +1492,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), &mintRefusedError{status: status, text: StatusText(status, body)})
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
