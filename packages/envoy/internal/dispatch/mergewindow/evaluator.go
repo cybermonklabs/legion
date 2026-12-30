@@ -445,6 +445,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
 	groupPositions   map[string]int
@@ -1293,8 +1294,19 @@ func installationOrder(pubs []*publication) []publicationPost {
 
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
-		if !x.publication.stopped {
-			e.post(x.publication, x.create)
+		p := x.publication
+		if p.stopped {
+			continue
+		}
+		e.post(p, x.create)
+		if !p.capped {
+			continue
+		}
+		for _, other := range pubs {
+			if !other.stopped {
+				other.cost.deferred += other.left
+				other.stop(p.due)
+			}
 		}
 	}
 }
@@ -1379,6 +1391,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
 			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
+		p.capped = true
 		p.stop(due)
 		return
 	}
