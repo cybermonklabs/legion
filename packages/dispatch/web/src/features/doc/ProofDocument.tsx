@@ -1479,7 +1479,7 @@ export function ProofDocument({
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
-        data-read-only={isClosed || schemaReadOnly}
+        data-read-only={editorAccess(page, isClosed, schemaReadOnly) !== "edit"}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
