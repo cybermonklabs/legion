@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -2461,11 +2460,7 @@ func storedNothing(err error) bool {
 	if CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
 		return true
 	}
-	state := ReadSQLState(err)
-	refused := state.PgError()
-	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
-			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
+	return ReadSQLState(err).PgError() != nil
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
