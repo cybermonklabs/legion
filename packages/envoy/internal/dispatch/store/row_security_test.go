@@ -19,6 +19,23 @@ type catalogRelation struct {
 func requireInstalledRowSecurity(t *testing.T, database *Store) {
 	t.Helper()
 	catalog := readCatalogRelations(t, database)
+	rows, err := database.Pool.Query(t.Context(), `select c.relname::text from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relrowsecurity
+			and exists (select from pg_policy p where p.polrelid = c.oid
+				and (select oid from pg_roles where rolname = 'dispatch_app') = any(p.polroles))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range installed {
+		entry, found := RowSecurityClasses[name]
+		if !found || entry.Keyed() && !entry.Activated {
+			t.Errorf("installed row-security relation %s has no activated canonical class", name)
+		}
+	}
 	for name, entry := range RowSecurityClasses {
 		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
@@ -36,6 +53,9 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
 			continue
 		}
+		if !slices.Contains(installed, name) {
+			t.Errorf("installed row-security relation %s has no enabled request policy", name)
+		}
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
 		if err != nil {
 			t.Errorf("installed row-security metadata for %s: %v", name, err)
@@ -45,6 +65,15 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			if !slices.Contains(relation.Columns, column.Name) {
 				t.Errorf("installed row-security relation %s lacks key column %s", name, column.Name)
 			}
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			differences, err := contentPolicyDifferences(t.Context(), tx, name, metadata.Policies)
+			for _, difference := range differences {
+				t.Error(difference)
+			}
+			return err
+		}); err != nil {
+			t.Errorf("installed row-security policies for %s: %v", name, err)
 		}
 	}
 }
@@ -76,6 +105,7 @@ func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelat
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	closeTheLaterTables(t, database)
 	catalog := readCatalogRelations(t, database)
 	requireInstalledRowSecurity(t, database)
 

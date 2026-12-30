@@ -17,6 +17,8 @@ const meaningVectorProjectHasPartition = `exists (
 		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
 		    and c.relname=public.meaning_vectors_partition_name(p.key))`
 
+// EnsureMeaningVectorPartitions gives each project a partition of meaning_vectors, and each partition of every
+// partitioned table the row security of its table (protectPartitions).
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
@@ -55,7 +57,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			}
 		}
 	}
-	return ctx.Err()
+	return s.protectPartitions(ctx)
 }
 
 func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table string) error {
@@ -64,16 +66,23 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key, table str
 	})
 }
 
+// holdMeaningVectorPartitions reports whether this transaction is the one that may change the partitions. Another
+// server's change makes it answer false at once, and the next pass does what is left.
+func holdMeaningVectorPartitions(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+		return false, err
+	}
+	var held bool
+	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&held)
+	return held, err
+}
+
 func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table string) error {
 	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 		return err
 	}
-	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
+	if held, err := holdMeaningVectorPartitions(ctx, tx); err != nil || !held {
 		return err
-	}
-	if !locked {
-		return nil
 	}
 	var attached bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
@@ -94,6 +103,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	child := pgx.Identifier{"public", table}.Sanitize()
 	constraint := pgx.Identifier{table + "_project_check"}.Sanitize()
 	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
+		return err
+	}
+	if err := protectPartition(ctx, tx, "meaning_vectors", table); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {

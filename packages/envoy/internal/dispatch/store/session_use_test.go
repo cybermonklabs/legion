@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -344,6 +345,70 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 				t.Fatalf("the next use once nothing names the session: %v", err)
 			}
 		})
+	}
+}
+
+func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	conn, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const channel = "dispatch_session_access_changed"
+	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+		t.Fatal(err)
+	}
+	next := func() string {
+		t.Helper()
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		note, err := conn.WaitForNotification(bounded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return note.Payload
+	}
+	marker := func(q Queryer) {
+		t.Helper()
+		var sent bool
+		if err := q.QueryRow(ctx, `select true from pg_notify($1, 'marker')`, channel).Scan(&sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	use := SessionUse{Session: "announced", Person: "carol"}
+	if _, err := RecordSessionUse(ctx, tx, use); err != nil {
+		t.Fatal(err)
+	}
+	marker(database.Pool)
+	if got := next(); got != "marker" {
+		t.Fatalf("uncommitted session change announced %q before the marker", got)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != "" {
+		t.Fatalf("committed session change announced %q, want empty payload", got)
+	}
+	if _, err := RecordSessionUse(ctx, database.Pool, use); err != nil {
+		t.Fatal(err)
+	}
+	marker(database.Pool)
+	if got := next(); got != "marker" {
+		t.Fatalf("unchanged session use announced %q, want no change before marker", got)
+	}
+	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = 'announced'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != "" {
+		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
 	}
 }
 

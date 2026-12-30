@@ -2573,6 +2573,7 @@ func (r *workerAloneRig) seedKeyFill() {
 }
 
 func (r *workerAloneRig) seedSessionTuples() {
+	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
 }
 

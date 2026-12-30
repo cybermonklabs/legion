@@ -48,6 +48,17 @@ func requireRecipientMessage(t *testing.T, database *Store, id, want string) {
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1::uuid`, id), want)
 }
 
+func requireRecipientReads(t *testing.T, request *Pool, viewer Viewer, table, id string, want bool) {
+	t.Helper()
+	var role string
+	var reads bool
+	err := request.QueryRow(WithViewer(t.Context(), viewer), `select current_user::text,
+		exists (select from public.`+table+` where id::text = $1)`, id).Scan(&role, &reads)
+	if err != nil || role != RequestRole || reads != want {
+		t.Errorf("viewer %+v reads %s/%s: role=%q reads=%t (%v), want %s/%t", viewer, table, id, role, reads, err, RequestRole, want)
+	}
+}
+
 func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
@@ -199,6 +210,72 @@ func TestBroadcastRecipientDecisionKeepsItsWriterRead(t *testing.T) {
 			`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"target_project_keys":[],"target_owner_required":true,"target_parties":["person:carol"]}`)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"messages", "broadcasts"})
+}
+
+func TestMessageRecipientDecisionSurvivesKeyFillAndDetectsWrongKeys(t *testing.T) {
+	t.Parallel()
+	database, request := openMessageRecipientStore(t)
+	id := sendMessage(t, request, Viewer{Person: "carol"}, `{"kind":"user","id":"carol"}`, "session:recipient-hidden", nil)
+	metadata := rowSecurityMetadataOf(t, "messages")
+	wantWrong := func(after string, want int) {
+		t.Helper()
+		if got := countRowSecurityRows(t, database, "messages", rowSecurityExpectedKeyDifferenceSQL(metadata)); got != want {
+			t.Errorf("after %s, %d messages hold other keys than the expected ones, want %d", after, got, want)
+		}
+	}
+	wantWrong("the send", 0)
+	replica := func(assignment string) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(t.Context(), `update messages set `+assignment+` where id = $1::uuid`, id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, assignment := range []string{
+		`project_key = 'RECPRIV', owner = null, parties = null`,
+		`parties = '{person:bob,person:carol}'`,
+		`target_project_keys = '{RECPRIV}'`,
+	} {
+		replica(assignment)
+		wantWrong(assignment, 1)
+		replica(`project_key = null, owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}'`)
+		wantWrong("the repair of "+assignment, 0)
+	}
+	replica(`project_key = null, owner = null, parties = null, target_project_keys = null`)
+	fillMessageKeys := func() {
+		t.Helper()
+		changeRow(t, database, `delete from public.key_fills`)
+		keyRows(t, database, RowSecurityClasses, "messages")
+	}
+	fillMessageKeys()
+	requireRecipientMessage(t, database, id, `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`)
+	wantWrong("the fill", 0)
+
+	const filled, restamped = "a1000000-0000-4000-8000-000000000001", "a1000000-0000-4000-8000-000000000002"
+	const legacy = `{"project_key":"RECPRIV","owner":null,"parties":null,"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"seen"}`
+	for _, row := range []string{filled, restamped} {
+		plant(t, database, "messages", map[string]any{"id": row, "target": "session:recipient-hidden", "body": "written before decisions were stored",
+			"author": map[string]any{"kind": "user", "id": "carol"}})
+		requireRecipientMessage(t, database, row, `{"project_key":null,"owner":null,"recipient_decided":null}`)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if err := SetViewer(t.Context(), tx, Viewer{Person: "dave", Sees: []string{"RECPUB"}}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `update messages set edited_at = now() where id = $1::uuid`, restamped)
+		return err
+	}); err != nil {
+		t.Fatalf("restamp a row that holds no decision during another person's request: %v", err)
+	}
+	requireRecipientMessage(t, database, restamped, legacy)
+	fillMessageKeys()
+	requireRecipientMessage(t, database, filled, legacy)
+	requireRowSecurityExpectedKeys(t, database, []string{"messages"})
 }
 
 func TestMessageRecipientHelpersRetainTheirPrivilegeBoundary(t *testing.T) {

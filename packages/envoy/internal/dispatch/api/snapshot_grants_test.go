@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const snapshotReader = "bob@example.com"
@@ -71,6 +72,9 @@ func takeProject(database *store.Store, broker *events.Broker, project string) e
 		return fmt.Errorf("begin the visibility write: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockRestriction(ctx, tx); err != nil {
+		return err
+	}
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, brokerTestPerson, by); err != nil {
 		return fmt.Errorf("give %s to %s: %w", project, brokerTestPerson, err)
@@ -86,6 +90,7 @@ func takeProject(database *store.Store, broker *events.Broker, project string) e
 
 func seedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	seedExec(t, database, "the snapshot reader, a full member", `
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind

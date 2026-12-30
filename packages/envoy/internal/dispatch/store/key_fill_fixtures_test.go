@@ -254,6 +254,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 4
 	case "check_result_retractions":
 		fixture.row = map[string]string{"result_id": keyFillSource("check_results", "n")}
+	case "check_result_supersessions":
+		fixture.row = map[string]string{"later_result_id": keyFillSource("check_results", "n"), "earlier_result_id": keyFillSource("check_results", "case n when 1 then 2 else 1 end")}
+		fixture.sources = 2
 	case "write_suggestions":
 		fixture.dearest = map[string]string{
 			"source_kind":           `'ask'`,
