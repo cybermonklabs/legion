@@ -67,6 +67,7 @@ const schedules: readonly Schedule[] = [
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "records-silent", placement: ["local"] },
   { case: "outage", name: "records-damaged", placement: ["local"] },
+  { case: "outage", name: "records-removed", placement: ["local"] },
   { case: "outage", name: "line-stops-nothing", placement: ["local"] },
   { case: "outage", name: "line-stops-nothing-by-bridge", placement: ["local"] },
   { case: "handled", name: "retry-with-its-own-key", placement: ["local"] },

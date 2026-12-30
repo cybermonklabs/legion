@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, until } from "./host-records-runtime";
 
@@ -257,4 +257,51 @@ export async function damagedRecords(session: RecordsHost): Promise<void> {
   const old = await session.handle("before");
   await withSomeWaiting(session, damaged, old, false);
   await withSomeWaiting(session, damaged, old, true);
+}
+
+/** The agent follows the notice of a damaged record file: it removes the named file while the session runs, and restarts the session. */
+export async function removedRecords(session: RecordsHost): Promise<void> {
+  const { recordsFile, relay } = session;
+  const old = await session.handle("before");
+  const waiting = ["first", "second"].map((each) => session.tag(`removed-${each}`));
+  const withheld = damaged(session, old);
+  const since = Date.now();
+  for (const words of waiting) {
+    await relay.publish(session.id, words);
+    await relay.delivery(session.id, words);
+  }
+  const toldAfterMs = await toldOnce(session, withheld, since, old, waiting);
+  assert(
+    (await session.rows()).some(
+      (text) => text.includes(BEGAN) && text.includes(basename(recordsFile))
+    ),
+    "The notice does not name the damaged file"
+  );
+  rmSync(recordsFile);
+  await Bun.sleep(STAYS_MS);
+  await nothingShown(session, old, waiting);
+  await session.capture("removed-while-running");
+  await session.stop();
+  const isGone = !existsSync(recordsFile);
+  await session.start();
+  await allShown(session, waiting);
+  await relay.done(await relay.redeliver(old.delivery));
+  await session.handle("removed-after");
+  await session.agentReads();
+  const rows = await session.rows();
+  record(join(session.dir, "removed-records.jsonl"), {
+    at: Date.now(),
+    toldAfterMs,
+    isGone,
+    began: holding(rows, BEGAN),
+    ended: holding(rows, ENDED),
+    records: readFileSync(recordsFile, "utf8").split("\n").length - 1,
+  });
+  assert(isGone, "The running session wrote its removed record file again before the restart");
+  assert.deepEqual(
+    { old: holding(rows, old.words), began: holding(rows, BEGAN) },
+    { old: 1, began: 1 },
+    "After the restart, the conversation does not hold the handled message and the notice once"
+  );
+  await session.capture("made-again");
 }

@@ -102,7 +102,12 @@ import {
   rollback,
   stopRetry,
 } from "./host-records-transitions";
-import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
+import {
+  damagedRecords,
+  type RecordsHost,
+  removedRecords,
+  silentRecords,
+} from "./host-records-unanswered-records";
 import { unreadLosses } from "./host-records-unread-losses";
 import { type BaseMessage, firstHalf } from "./host-records-upgrade-boundary";
 
@@ -1051,6 +1056,7 @@ export class Scenarios {
             "retry-in-the-other-mode",
             "records-silent",
             "records-damaged",
+            "records-removed",
           ].includes(schedule.name)));
     const from = this.hosts.length;
     const host = this.host(dir, terminal);
@@ -1092,6 +1098,9 @@ export class Scenarios {
           break;
         case "records-damaged":
           await damagedRecords(this.recordsOf(host));
+          break;
+        case "records-removed":
+          await removedRecords(this.recordsOf(host));
           break;
         case "line-stops-nothing":
         case `line-stops-nothing${BY_BRIDGE}`:

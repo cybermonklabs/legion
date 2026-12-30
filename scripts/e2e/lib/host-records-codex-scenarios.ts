@@ -93,7 +93,12 @@ import {
   saveFinal,
   until,
 } from "./host-records-runtime";
-import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
+import {
+  damagedRecords,
+  type RecordsHost,
+  removedRecords,
+  silentRecords,
+} from "./host-records-unanswered-records";
 
 export type CodexContext = {
   rig: Rig;
@@ -906,6 +911,9 @@ export class CodexScenarios {
           break;
         case "outage/records-damaged":
           await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/records-removed":
+          await removedRecords(this.recordsOf(await this.started(dir)));
           break;
         case "outage/notice-without-a-tool":
           await noticeWithoutATool(this, await this.started(dir));
