@@ -33,7 +33,6 @@ from incremental_watch._places import (
     answer_of_names,
     is_told,
     kind_of,
-    lstat_of,
     may,
     names_of_modules,
     normal,
@@ -1758,7 +1757,7 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             continue
         what = found.pop()
         try:
-            now = lstat_of(path)
+            now = posix.lstat(path)
         except FileNotFoundError:
             now = None
         except OSError:  # such as a path through a file, where nothing is there for another reason

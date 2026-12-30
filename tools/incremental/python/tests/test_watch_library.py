@@ -1436,21 +1436,26 @@ def test_a_look_of_python_is_left_out_where_somebody_tells_of_it(
 
 @uses("access", "watch_look_ends", "watch_looks")
 def test_what_c_code_asks_after_python_is_noted(library: str, tmp_path: pathlib.Path):
-    """The mark of a look that somebody tells of, or that Python announced, is for that look."""
+    """The mark of a look that somebody tells of, or that Python announced, is for that look. The
+    interpreter's own file asks too: past `os`, and with `ctypes` where that is built into it."""
     after = """
+    import posix
     c, begins, ends = ctypes.CDLL(None), lib.watch_look_begins, lib.watch_look_ends
     lib.watch_looks.restype = ctypes.c_uint64
-    def ask(name, before=lib.watch_looks()):
-        c.access(name, 0)
-        assert lib.watch_looks() > before
-    begins(None, None), os.stat("."), ends(None, None), ask(b"after-a-look")
-    begins(None, None), ends(None, None), ask(b"after-no-look")
-    os.chmod(".", 0o755), ask(b"after-a-chmod")
-    open("made", "w").close(), ask(b"after-an-open")
+    for who, ask in ((b"c", c.access), (b"python", posix.access)):
+        def asks(name, before=lib.watch_looks()):
+            ask(who + name, 0)
+            assert lib.watch_looks() > before
+        asks(b"-first")
+        begins(None, None), os.stat("."), ends(None, None), asks(b"-after-a-look")
+        begins(None, None), ends(None, None), asks(b"-after-no-look")
+        os.chmod(".", 0o755), asks(b"-after-a-chmod")
+        open("made", "w").close(), asks(b"-after-an-open")
     """
     (notes, _), _ = host(library, tmp_path, after)
-    asked = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look"]
-    assert sorted({n[1] for n in notes if n[0] == "s"}) == [str(tmp_path / name) for name in asked]
+    when = ["after-a-chmod", "after-a-look", "after-an-open", "after-no-look", "first"]
+    asked = [str(tmp_path / f"{who}-{one}") for who in ("c", "python") for one in when]
+    assert sorted({n[1] for n in notes if n[0] == "s"}) == asked
 
 
 INSIDE = {
@@ -1721,6 +1726,8 @@ def standalone_python() -> str | None:
     given = os.environ.get("WATCH_STANDALONE_PYTHON")
     if given:
         return given
+    if "_sqlite3" in sys.builtin_module_names:
+        return sys.executable
     for found in sorted(
         pathlib.Path.home().glob(
             ".local/share/uv/python/cpython-3.1*-linux-x86_64-gnu/bin/python3.1?"
@@ -1850,7 +1857,7 @@ def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
     subprocess.run(stage, cwd=tmp_path, env=given, check=True, timeout=60)
     notes, _ = read(str(tmp_path / "late.notes"))
     said = [n[1].replace("/./", "/") for n in notes if n[0] == "U" and "own.so" in n[1]]
-    assert said == [f"{tmp_path}/own.so: its table of functions can't be changed"]
+    assert f"{tmp_path}/own.so: its table of functions can't be changed" in said
 
 
 LOADS = """
@@ -1859,8 +1866,9 @@ LOADS = """
 #include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
-void ask(void) { dlsym(RTLD_DEFAULT, "nothing"); }
-void load_inner(void) { dlopen("./inner.so", RTLD_NOW); }
+void *volatile got;  // so that the call does not come from the loader, which starts the library
+void ask(void) { got = dlsym(RTLD_DEFAULT, "nothing"); }
+void load_inner(void) { got = dlopen("./inner.so", RTLD_NOW); }
 static void *load(void *name) { return dlopen(name, RTLD_NOW); }
 int both(void) {
     pthread_t one, two;

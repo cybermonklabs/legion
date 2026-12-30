@@ -84,6 +84,21 @@ CASES = {
         "",
         C,
     ),
+    "a look past `os` after one that failed": Case(
+        "posix",
+        "os.path.exists('none'), posix.access('words.txt', 0)",
+        ["none", "words.txt"],
+        "",
+        "import posix",
+    ),
+    "a path with dots": Case("posix", "os.path.exists('notes/../words.txt')", ["words.txt"]),
+    "a look by the host": Case(
+        "posix",
+        "looks.looks()",
+        [],
+        "",
+        "import looks",
+    ),
     "C after a look": Case(
         "_ctypes", "os.lstat('led'), c.access(b'words.txt', 0)", ["led", "words.txt"], "", C
     ),
@@ -320,6 +335,15 @@ WITHOUT_A_FILE = {
     **{"chroot": "only for root", "sethostname": "only for root"},
     **{"gethostname": "the kernel's name", "getlogin_r": "/run/utmp and /etc"},
 }
+HOST = """
+import os
+
+def looks():
+    for entry in os.scandir("."):
+        entry.is_dir(), entry.is_file(), entry.is_symlink()
+        entry.stat(follow_symlinks=False)
+    os.chmod("notes", 0o755)
+"""
 STAGE = """
 import json, os, pathlib, sys
 import incremental_watch as watch
@@ -332,7 +356,7 @@ def tried(work):
 
 root = pathlib.Path.cwd()
 watch.install([sys.argv[1], str(root.parent / "host")], library=sys.argv[2])
-sys.path.insert(0, str(root))
+sys.path[:0] = [str(root), str(root.parent / "host")]
 import lib
 watch.begin(str(root), str(root.parent / "scratch"))
 lib.stage(tried)
@@ -360,6 +384,8 @@ def record_of(case: Case, root: pathlib.Path, library: str) -> watch.Record:
     given = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
     given |= {"TMPDIR": str(root.parent), "TERM": "dumb", "LANG": "C.UTF-8"}
     given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
+    (root.parent / "host").mkdir()
+    (root.parent / "host/looks.py").write_text(HOST)
     if case.before:
         script = f"import os, shutil\n{case.before}"
         subprocess.run([sys.executable, "-c", script], cwd=root, env=given, check=True)

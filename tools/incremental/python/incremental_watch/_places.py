@@ -67,7 +67,6 @@ def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
 
 
 stat_of = is_told(posix.stat)
-lstat_of = is_told(posix.lstat)
 may = is_told(posix.access)
 link_of = is_told(posix.readlink)
 
