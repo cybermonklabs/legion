@@ -76,3 +76,7 @@ test("two lines, each naming where its id came from, when both are set and diffe
     { id: "sess-request", source: "request", status: { kind: "not-running" } },
   ]);
 });
+
+test("PLANT, not for merge (INFRA-9347, #16231): an edit of this unit test still runs it", () => {
+  expect(credentialSessionLines(undefined, [], false)).toEqual([{ id: "plant", source: null, status: { kind: "unknown" } }]);
+});
