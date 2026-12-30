@@ -2,18 +2,384 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestCreateWaitsForRankWithoutHoldingOwnersOrAnXID(t *testing.T) {
+	t.Parallel()
+	r := newCrossRankRig(t, nil)
+	r.issue("QQ", "M", 1)
+	rankHolder := r.holdRankKey("QQ")
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	create := r.send(ctx, "create", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "QQ", "title": "New ranked issue", "spec": "# Specification\n\nA paragraph.", "force": true,
+	})
+	pid := r.rankKeyWaiter("QQ", "create", create)
+	var hasXID, holdsProject bool
+	if err := r.db.Pool.QueryRow(ctx, `select backend_xid is not null, exists (
+		select from pg_locks where pid = $1 and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $2::int::oid and objid = hashtext('project:QQ')::oid)
+		from pg_stat_activity where pid = $1`, pid, store.OwnerLockNamespace).Scan(&hasXID, &holdsProject); err != nil {
+		t.Fatal(err)
+	}
+	if hasXID || holdsProject {
+		t.Errorf("create backend %d waiting for rank: has xid = %v, holds project owner = %v, want false, false", pid, hasXID, holdsProject)
+	}
+	if err := rankHolder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	createdIssue(t, "create", requireCrossRank(t, "create", create, http.StatusCreated))
+	statements := r.trace.of("create")
+	rankAt, numberAt := -1, -1
+	for i, statement := range statements {
+		if strings.Contains(statement.SQL, "pg_try_advisory_xact_lock") {
+			rankAt = i
+		}
+		if strings.Contains(statement.SQL, "set next_number = next_number + 1") {
+			numberAt = i
+			break
+		}
+	}
+	if rankAt < 0 || numberAt <= rankAt {
+		t.Fatalf("rank statement index %d, next_number statement index %d", rankAt, numberAt)
+	}
+	if rankAt+1 != numberAt {
+		t.Errorf("SQL between taking the rank lock and writing next_number: %v", statements[rankAt+1:numberAt])
+	}
+	t.Logf("create backend %d held project owner=%v and xid=%v while waiting; rank SQL %d, number SQL %d", pid, holdsProject, hasXID, rankAt, numberAt)
+}
+
+func TestConcurrentCreatesPublishOneIssueAndEventForEachNumber(t *testing.T) {
+	t.Parallel()
+	trace := newCrossRankTrace(func(statement crossRankStatement) bool {
+		return statement.Request == "first create" && strings.Contains(statement.SQL, "set next_number = next_number + 1")
+	})
+	defer trace.Release()
+	r := newCrossRankRig(t, trace)
+	r.issue("QQ", "M", 1)
+	before := r.snapshot()
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	create := func(name string) <-chan *httptest.ResponseRecorder {
+		return r.send(ctx, name, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "QQ", "title": name, "force": true,
+		})
+	}
+	first := create("first create")
+	number := testwait.Receive(t, "the first create to take its number", trace.arrived)
+	second := create("second create")
+	r.awaitBackendBehind(number.PID, "second create", second)
+	trace.Release()
+	firstIssue := createdIssue(t, "first create", requireCrossRank(t, "first create", first, http.StatusCreated))
+	secondIssue := createdIssue(t, "second create", requireCrossRank(t, "second create", second, http.StatusCreated))
+	var issueEvents int
+	if err := r.db.Pool.QueryRow(ctx, `select count(*) from events where id > $1
+		and type = 'issue.created' and issue_key = any($2)`, before.cursor, []string{firstIssue.Key, secondIssue.Key}).Scan(&issueEvents); err != nil {
+		t.Fatal(err)
+	}
+	if firstIssue.Key != "QQ-2" || secondIssue.Key != "QQ-3" || len(r.snapshot().cards) != len(before.cards)+2 || issueEvents != 2 {
+		t.Fatalf("concurrent creates: issue keys %s and %s, %d create events; want QQ-2 and QQ-3 with one row and event each",
+			firstIssue.Key, secondIssue.Key, issueEvents)
+	}
+	r.between(secondIssue.Key, firstIssue.Key, "", true)
+	t.Logf("both creates answered 201, two issue rows and two issue.created events")
+}
+
+func TestBoardWaiterDoesNotCountTheHoldersPreviouslyTracedBackend(t *testing.T) {
+	t.Parallel()
+	r := newCrossRankRig(t, nil)
+	key := r.issue("QQ", "M", 1)
+	holder := r.holdOwners(key)
+	pid := holder.Conn().PgConn().PID()
+	const request = "previous request on a reused backend"
+	if _, err := holder.Exec(crossRankMark(t.Context(), request), `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.trace.backends(request), int32(pid)) {
+		t.Fatalf("the request trace missed the fixture holder PID %d", pid)
+	}
+	if got := r.backendBehind(pid, request); got != 0 {
+		t.Fatalf("backend %d has an unrelated historical trace but no blocker; probe reported waiter %d", pid, got)
+	}
+	requireReadOnlyIssueHold(t, holder, key)
+}
+
+func TestCreateReleasesAnOwnerAliasedByARankFirstMove(t *testing.T) {
+	t.Parallel()
+	r := newCrossRankRig(t, nil)
+	moved := r.issue("QQ", "M", 1)
+	r.issue("PP", "A", 2)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	var fresh string
+	if err := r.db.Pool.QueryRow(ctx, `select 'QQ-' || n from (
+		select n from generate_series(2, 500000) n
+		where hashtext('issue:QQ-' || n) in (
+			select hashtext('issue:PP-' || j) from generate_series(2, 500000) j
+		)
+		order by n limit 1
+	) pair`).Scan(&fresh); err != nil {
+		t.Fatalf("find two physical issue-owner aliases: %v", err)
+	}
+	var collided string
+	if err := r.db.Pool.QueryRow(ctx, `select 'PP-' || n from generate_series(2, 500000) n
+		where hashtext('issue:PP-' || n) = hashtext('issue:' || $1) order by n limit 1`, fresh).Scan(&collided); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, r.db, "number the new issue under the colliding owner", `
+		update projects set next_number = split_part($1, '-', 2)::int where key = 'QQ'`, fresh)
+	seedExec(t, r.db, "number the old move's neighbour under its alias", `
+		update projects set next_number = split_part($1, '-', 2)::int where key = 'PP'`, collided)
+	if neighbour := r.issue("PP", "P", 3); neighbour != collided {
+		t.Fatalf("old move's neighbour = %s, want %s", neighbour, collided)
+	}
+	t.Logf("%s and %s share an issue owner lock", fresh, collided)
+	// The fixture takes the two advisory locks used by the old move, in the old order.
+	// A blocking create that keeps its fresh owner's lock would make that order cycle.
+	old := r.holdRankKey("QQ")
+	control, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = control.Rollback(context.Background()) })
+	if err := store.LockOwners(ctx, control, store.IssueOwner(fresh)); err != nil {
+		t.Fatal(err)
+	}
+	oldPID, controlPID := old.Conn().PgConn().PID(), control.Conn().PgConn().PID()
+	waiting := make(chan error, 1)
+	go func() {
+		err := boardrank.Lock(ctx, control, "QQ")
+		_ = control.Rollback(context.Background())
+		waiting <- err
+	}()
+	testwait.Until(t, "the blocking create control to wait for the old move", func() (bool, bool) {
+		var blocked bool
+		if err := r.db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2::int))`,
+			oldPID, controlPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	oldErr := store.LockOwners(ctx, old, store.IssueOwner(moved), store.IssueOwner(collided))
+	_ = old.Rollback(ctx)
+	newErr := testwait.Receive(t, "the blocking create control", waiting)
+	if !store.ReadSQLState(errors.Join(oldErr, newErr)).Is(pgerrcode.DeadlockDetected) {
+		t.Fatalf("reversed-owner control: old move %v, blocking create %v, want SQLSTATE 40P01", oldErr, newErr)
+	}
+	t.Logf("reversed-owner control found SQLSTATE 40P01: old move error=%v, blocking create error=%v", oldErr, newErr)
+
+	old = r.holdRankKey("QQ")
+	before := r.snapshot()
+	create := r.send(ctx, "aliased create", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "QQ", "title": "Create with a colliding owner", "force": true,
+	})
+	pid := r.rankKeyWaiter("QQ", "aliased create", create)
+	var hasXID bool
+	var owners int
+	if err := r.db.Pool.QueryRow(ctx, `select backend_xid is not null, (
+		select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $2::int::oid)
+		from pg_stat_activity where pid = $1`, pid, store.OwnerLockNamespace).Scan(&hasXID, &owners); err != nil {
+		t.Fatal(err)
+	}
+	if hasXID || owners != 0 {
+		t.Fatalf("create’s isolated wait held %d owners and xid=%v", owners, hasXID)
+	}
+	taken, err := store.TryLockOwners(ctx, old, store.IssueOwner(moved), store.IssueOwner(collided))
+	if err != nil || len(taken) != 2 {
+		t.Fatalf("the rank-first move could not take its issue owners: %v, %v", taken, err)
+	}
+	if err := old.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	created := createdIssue(t, "aliased create", requireCrossRank(t, "aliased create", create, http.StatusCreated))
+	after := r.snapshot()
+	var events int
+	if err := r.db.Pool.QueryRow(ctx, `select count(*) from events
+		where issue_key = $1 and type = 'issue.created' and id > $2`, fresh, before.cursor).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if created.Key != fresh || len(after.cards) != len(before.cards)+1 || events != 1 {
+		t.Fatalf("created %s, %d new issue rows, %d create events, want %s and one of each",
+			created.Key, len(after.cards)-len(before.cards), events, fresh)
+	}
+	t.Logf("rank-first fixture committed, create answered 201 for %s, one issue row and one create event", fresh)
+}
+
+func TestCloseHoldsEligibilityRecipientBeforeProjectOwner(t *testing.T) {
+	t.Parallel()
+	r := newCrossRankRig(t, nil)
+	blocker := r.issue("CORE", "M", 1)
+	dependent := r.issue("CORE", "N", 2)
+	patchRankOrderIssue(t, r.h, dependent, map[string]any{"needs_add": []string{blocker}})
+	holder := r.holdOwners(dependent)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	closed := r.send(ctx, "close", http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"})
+	pid := r.awaitBehind(holder, "close", closed)
+	var hasXID, holdsProject bool
+	if err := r.db.Pool.QueryRow(ctx, `select backend_xid is not null, exists (
+		select from pg_locks where pid = $1 and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $2::int::oid and objid = hashtext('project:CORE')::oid)
+		from pg_stat_activity where pid = $1`, pid, store.OwnerLockNamespace).Scan(&hasXID, &holdsProject); err != nil {
+		t.Fatal(err)
+	}
+	if hasXID || holdsProject {
+		t.Errorf("close backend %d waiting for the dependent owner: has xid = %v, holds project owner = %v, want false, false", pid, hasXID, holdsProject)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireCrossRank(t, "close", closed, http.StatusOK)
+	var count int
+	if err := r.db.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = $2`,
+		dependent, model.IssueEligibilityChangedEventType).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("eligibility events for %s: %d, %v; want 1", dependent, count, err)
+	}
+	t.Logf("close backend %d held project owner=%v and xid=%v while waiting for %s; %d eligibility event", pid, holdsProject, hasXID, dependent, count)
+}
+
+func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) {
+	t.Parallel()
+	for _, move := range []struct {
+		name, status string
+		waitingOn    int
+	}{
+		{"a close", "done", 2},
+		{"a reopen that changes its own eligibility", "todo", 2},
+		{"a reopen that reopens its parent", "todo", 1},
+		{"a reopen that reopens its grandparent", "todo", 0},
+	} {
+		t.Run(move.name, func(t *testing.T) {
+			rig := newRuleRig(t, true)
+			root := rig.file(t, "Root", "in_progress", "")
+			parent := rig.file(t, "Parent", "in_progress", root)
+			blocker := rig.file(t, "Blocker", "in_progress", parent)
+			chain := []string{root, parent, blocker}
+			waiting := rig.file(t, "Waits for "+chain[move.waitingOn], "todo", "")
+			writeStatus := func(key, status string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
+					map[string]any{"status": status}, "alice")
+			}
+			requireTaken(t, "link "+waiting, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+waiting,
+				map[string]any{"blocked_by": []string{chain[move.waitingOn]}}, "alice"), http.StatusOK)
+			if move.status == "todo" {
+				for i := len(chain) - 1; i >= 0; i-- {
+					requireTaken(t, "close "+chain[i], writeStatus(chain[i], "done"), http.StatusOK)
+				}
+			}
+			var previous int64
+			if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&previous); err != nil {
+				t.Fatal(err)
+			}
+			held, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = held.Rollback(context.Background()) })
+			if err := store.LockOwners(t.Context(), held, store.IssueOwner(waiting)); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- writeStatus(blocker, move.status) }()
+			awaitLockWaiters(t, rig.database, 1)
+			if _, err := held.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.LockOwners(t.Context(), held, store.ProjectOwner(ruleProject)); err != nil {
+				t.Errorf("%s holds the project while it waits for %s: %v", move.name, waiting, err)
+			}
+			if err := held.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requireTaken(t, move.name, awaitAnswer(t, answered, move.name), http.StatusOK)
+			var count int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
+				where id > $1 and issue_key = $2 and type = $3`, previous, waiting,
+				model.IssueEligibilityChangedEventType).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("eligibility events after %s by alice: %d, %v, want exactly one for %s", move.name, count, err, waiting)
+			}
+			if move.status == "todo" {
+				rig.requireIssue(t, root, "in_progress", "")
+				rig.requireIssue(t, parent, "in_progress", root)
+			}
+			rig.requireIssue(t, blocker, move.status, parent)
+			t.Logf("alice changed %s to %s, with one eligibility event for %s", blocker, move.status, waiting)
+		})
+	}
+}
+
+func TestAnUnauthorizedPatchCannotCloseABlockerOrPublishEligibility(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	tree := rig.managedTree(t, workingChild)
+	waiting := rig.issue(t, nil, "", "todo")
+	requireTaken(t, "link the waiting issue", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+waiting,
+		map[string]any{"blocked_by": []string{tree.child}}), http.StatusOK)
+	keys := []string{tree.root, tree.child, waiting}
+	before := childStatusSnapshotOf(t, rig, keys...)
+	architect := rig.provenSession(t, childStatusArchitect)
+	reply := architect.send(t, http.MethodPatch, "/api/v2/issues/"+tree.child, map[string]any{"status": "done"})
+	requireChildStatusRefusal(t, reply, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
+	requireChildStatusUnchanged(t, rig, before, keys...)
+	t.Logf("proven managing architect %s received %d STATUS_WRITE_NOT_PERMITTED on %s; zero issue or event changes on %v",
+		childStatusArchitect, reply.Code, tree.child, keys)
+}
+
+func TestRestoringRankRetriesWithoutHoldingItsOwners(t *testing.T) {
+	t.Parallel()
+	r := newCrossRankRig(t, nil)
+	key := r.issue("QQ", "M", 1)
+	holder := r.holdRankKey("QQ")
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	var sequence int
+	if err := r.db.Pool.QueryRow(ctx, `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	restore := context.WithValue(ctx, goingMutationKey{}, &goingRouteMutation{
+		item: key, rank: new("N"), sequence: &sequence,
+		keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { return nil },
+	})
+	answer := r.send(restore, "restore", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{})
+	r.rankKeyWaiter("QQ", "restore", answer)
+	if !slices.ContainsFunc(r.trace.of("restore"), func(s crossRankStatement) bool {
+		return strings.Contains(s.SQL, "pg_try_advisory_xact_lock")
+	}) {
+		t.Error("the restored rank waited without first trying the lock in its write transaction")
+	}
+	owners := []store.Owner{store.IssueOwner(key), store.ProjectOwner("QQ")}
+	if got, err := store.TryLockOwners(ctx, r.db.Pool, owners...); err != nil || len(got) != len(owners) {
+		t.Fatalf("owner locks during the separate rank wait: got %v, %v, want both available", got, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireCrossRank(t, "restore", answer, http.StatusOK)
+	var rank string
+	var events int
+	if err := r.db.Pool.QueryRow(ctx, `select rank, (select count(*) from events where issue_key = $1
+		and type = 'issue.updated' and seq > $2) from issues where key = $1`, key, sequence).Scan(&rank, &events); err != nil || rank != "N" || events != 1 {
+		t.Fatalf("restored issue %s: rank=%q, events=%d, error=%v, want N and one event", key, rank, events, err)
+	}
+}
 
 func testCrossRankRestarts(t *testing.T) {
 	t.Run("two-runs", func(t *testing.T) {
@@ -85,12 +451,7 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	create := r.send(ctx, "Q create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "New in Q", "force": true})
 	testwait.Receive(t, "the create to read Q's last rank", trace.arrived)
 	move := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
-	r.rankKeyWaiter("QQ", "equal move", move)
-	select {
-	case response := <-move:
-		t.Fatalf("the move finished without waiting for Q's rank key: %d %s", response.Code, response.Body)
-	default:
-	}
+	r.awaitBackendBehind(trace.txBackend("Q create"), "equal move", move)
 	trace.Release()
 	created := createdIssue(t, "Q create", requireCrossRank(t, "Q create", create, http.StatusCreated))
 	requireCrossRank(t, "equal move", move, http.StatusOK)
@@ -231,7 +592,7 @@ func testCrossRankContention(t *testing.T) {
 
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
+		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_try_advisory_xact_lock")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
@@ -243,7 +604,7 @@ func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	ordinary := r.send(ctx, "same-project move", http.MethodPatch, "/api/v1/issues/"+q3, crossRankPlace(q1, q2))
 	testwait.Receive(t, "the same-project move to take Q's rank lock", trace.arrived)
 	equal := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
-	r.rankKeyWaiter("QQ", "equal move", equal)
+	r.awaitBackendBehind(trace.txBackend("same-project move"), "equal move", equal)
 	trace.Release()
 	requireCrossRank(t, "same-project move", ordinary, http.StatusOK)
 	requireCrossRank(t, "equal move", equal, http.StatusOK)

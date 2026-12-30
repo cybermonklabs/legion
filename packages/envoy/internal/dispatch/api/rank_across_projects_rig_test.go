@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,7 +151,23 @@ func (r *crossRankTrace) txBackend(name string) uint32 {
 	return pid
 }
 
+func (r *crossRankTrace) backends(name string) []int32 {
+	var pids []int32
+	for _, statement := range r.of(name) {
+		pid := int32(statement.PID)
+		if !slices.Contains(pids, pid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
+	r.t.Helper()
+	return r.awaitBackendBehind(holder.Conn().PgConn().PID(), name, answer)
+}
+
+func (r *crossRankRig) awaitBackendBehind(holder uint32, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	return testwait.Until(r.t, name+" to queue behind the held lock", func() (uint32, bool) {
 		select {
@@ -160,16 +175,37 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 			r.t.Fatalf("%s answered %d %s before it queued behind the held lock", name, early.Code, early.Body)
 		default:
 		}
-		pid := r.trace.txBackend(name)
-		if pid == 0 {
-			return 0, false
-		}
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		return pid, queued
+		pid := r.backendBehind(holder, name)
+		return pid, pid != 0
 	})
+}
+
+func (r *crossRankRig) backendBehind(holder uint32, name string) uint32 {
+	r.t.Helper()
+	var pid uint32
+	err := r.db.Pool.QueryRow(context.Background(), `with recursive blockers(request_pid, pid) as (
+		select request_pid, unnest(pg_blocking_pids(request_pid))
+		from unnest($2::int[]) p(request_pid) where request_pid <> $1
+		union
+		select request_pid, unnest(pg_blocking_pids(blockers.pid)) from blockers
+	) select coalesce((select request_pid from blockers where pid = $1 order by request_pid limit 1), 0)`,
+		holder, r.trace.backends(name)).Scan(&pid)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return pid
+}
+
+func requireReadOnlyIssueHold(t *testing.T, tx pgx.Tx, key string) {
+	t.Helper()
+	var hasXID, holdsOwner bool
+	err := tx.QueryRow(t.Context(), `select pg_current_xact_id_if_assigned() is not null, exists (
+		select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $1::int::oid and objid = hashtext('issue:' || $2)::oid
+	)`, store.OwnerLockNamespace, key).Scan(&hasXID, &holdsOwner)
+	if err != nil || hasXID || !holdsOwner {
+		t.Fatalf("owner control on %s has xid=%v, holds owner=%v, error=%v; want false, true", key, hasXID, holdsOwner, err)
+	}
 }
 
 func (r *crossRankRig) issue(project, rank string, ordinal int) string {
@@ -402,13 +438,13 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 			r.t.Fatalf("%s answered %d %s before it waited for the board rank key of %s", name, early.Code, early.Body, project)
 		default:
 		}
-		pid := r.trace.txBackend(name)
-		var waiting bool
-		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $2 and `+crossRankKeyLock+`)`,
-			key, pid).Scan(&waiting); err != nil {
+		var pid uint32
+		if err := r.db.Pool.QueryRow(context.Background(), `select coalesce((select pid from pg_locks
+			where not granted and pid = any($2::int[]) and `+crossRankKeyLock+` order by pid limit 1), 0)`,
+			key, r.trace.backends(name)).Scan(&pid); err != nil {
 			r.t.Fatal(err)
 		}
-		return pid, pid != 0 && waiting
+		return pid, pid != 0
 	})
 }
 

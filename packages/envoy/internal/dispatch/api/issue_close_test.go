@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -300,10 +302,17 @@ func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T)
 	t.Parallel()
 	rig := newCloseRig(t, "VCLR")
 	rig.protectedMerge(t, 70)
+	waiting := createOutcomeIssue(t, rig.handler, rig.project, "Waits on the verified close")
+	requireTaken(t, "link the waiting issue", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+waiting,
+		map[string]any{"blocked_by": []string{rig.issue}}, "alice"), http.StatusOK)
 	request := "AEBD2CAD-B6EA-45C4-82A3-64B37BABEDC7"
 	current := rig.revision(t)
 	wantCloseError(t, rig.close(t, rig.daemon, "not-a-uuid", current), apicode.CloseInput)
-	first := rig.close(t, rig.daemon, request, current-1)
+	route := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+	stale := rig.request(t, route, tourRequest{As: rig.daemon, Body: map[string]any{
+		"request_id": request, "expected_revision": current - 1,
+	}}, "")
+	first := answeredWhileHeld(t, rig.served.deps, waiting, stale, "the stale verified close")
 	wantCloseRefused(t, first, apicode.CloseRevisionStale, "revision is "+strconv.Itoa(current))
 	if records := rig.closeRecords(t); records != 1 || rig.status(t) == "done" {
 		t.Fatalf("the stale close left %d records and status %s, want its one record and the issue open", records, rig.status(t))
@@ -349,6 +358,112 @@ func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
 	if state := rig.closeState(t, tourPerson("alice")); state.Disposition == nil || *state.Disposition != model.IssueCloseOrdinary {
 		t.Fatalf("the close state of a PATCH close is %+v, want ordinary", state)
 	}
+}
+
+func newExactVerifiedCloseRig(t *testing.T) (closeRig, *atomic.Int32) {
+	t.Helper()
+	fixture := newBranchNewestRig(t)
+	rig := closeRig{routeTour: &routeTour{
+		handler: fixture.rig.handler, database: fixture.rig.database, served: fixture.rig.served,
+	}, issue: fixture.issue, project: afterMergeProject}
+	writeKnownMergeOnBase(t, rig.database, closeRepo, 31, branchNewestH, rig.issue, "main", branchNewestC)
+	verifyFixturePullRepository(t, rig.database, closeRepo, 31)
+	earlier := recordBranchResultAsPerson(t, rig.handler, rig.issue, "bob", resultBody("c9", "fail", branchNewestX,
+		map[string]any{"run_branch": "main", "failed": 1}))
+	later := recordBranchResultAsPerson(t, rig.handler, rig.issue, "bob", resultBody("c9", "pass", branchNewestX,
+		map[string]any{"run_branch": "main"}))
+	annotateTestResult(t, rig.handler, later.ID, earlier.ID)
+	recordBranchResultAsPerson(t, rig.handler, rig.issue, "bob", resultBody("d9", "pass", branchNewestC,
+		map[string]any{"run_branch": "main"}))
+	read, err := rig.served.readVerifiedCloseChecks(t.Context(), rig.issue)
+	if err != nil || !read.readsExactBranches() {
+		t.Fatalf("the close must sample an exact branch before it takes locks: %+v, %v", read, err)
+	}
+	branchReads := new(atomic.Int32)
+	fixture.rig.github.mu.Lock()
+	fixture.rig.github.beforeExactBranch = func() { branchReads.Add(1) }
+	fixture.rig.github.mu.Unlock()
+	return rig, branchReads
+}
+
+func TestAnExactVerifiedCloseRecordsAnOpenChildRefusalWhileItsRecipientIsHeld(t *testing.T) {
+	t.Parallel()
+	rig, branchReads := newExactVerifiedCloseRig(t)
+	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "An open child\n")
+	waiting := createOutcomeIssue(t, rig.handler, rig.project, "Waits on the issue that has an open child")
+	requireTaken(t, "link the waiting issue", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+waiting,
+		map[string]any{"blocked_by": []string{rig.issue}}, "alice"), http.StatusOK)
+
+	requestID, revision := uuid.NewString(), rig.revision(t)
+	eventsBefore := rig.eventsBesideReceipts(t)
+	recipientBefore := countRows(t, rig.database, `select count(*) from events where issue_key = $1`, waiting)
+	route := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+	request := rig.request(t, route, tourRequest{As: tourPerson("alice"), Body: map[string]any{
+		"request_id": requestID, "expected_revision": revision,
+	}}, "")
+	handler, pid := oneConnectionHandler(t, rig.served.deps)
+	hold := holdKeyOwner(t, rig.database, waiting)
+	defer hold.Release()
+	reply := answeredAtOnce(t, hold, handler, pid, request, "the exact verified close with an open child")
+	refusal := wantCloseRefused(t, reply, apicode.CloseChildOpen, child.Key)
+	if refusal.RequestID != requestID || rig.closeRecords(t) != 1 || rig.revision(t) != revision || rig.status(t) == "done" {
+		t.Fatalf("the refusal did not leave one receipt for %s and keep the issue at revision %d: %+v", requestID, revision, refusal)
+	}
+	if got := branchReads.Load(); got < 2 {
+		t.Fatalf("the close read the exact branch %d times, want a sample and a confirmation", got)
+	}
+	if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1`, waiting); got != recipientBefore || rig.eventsBesideReceipts(t) != eventsBefore {
+		t.Fatal("the refused close published an issue event")
+	}
+	requireReadOnlyIssueHold(t, hold.Tx, waiting)
+	t.Logf("alice received 409 CLOSE_CHILD_OPEN with one recorded receipt, %d exact branch reads and no new events while %s's owner stayed held", branchReads.Load(), waiting)
+}
+
+func TestAnExactVerifiedCloseSamplesAgainAfterWaitingForAProjectOwner(t *testing.T) {
+	t.Parallel()
+	rig, branchReads := newExactVerifiedCloseRig(t)
+	pool := rig.database.Pool
+	held, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(t.Context())
+	if err := store.LockOwners(t.Context(), held, store.ProjectOwner(rig.project)); err != nil {
+		t.Fatal(err)
+	}
+	handler, pid := oneConnectionHandler(t, rig.served.deps)
+	route := apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+	request := rig.request(t, route, tourRequest{As: tourPerson("alice"), Body: map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": rig.revision(t),
+	}}, "")
+	done := startResultRequest(handler, request)
+	if reply, early := storetest.WaitForQueuedBehind(t, held, pid, done); early {
+		t.Fatalf("close answered %d %s before it queued for the held project", reply.Code, reply.Body)
+	}
+	var hasXID bool
+	var heldOwners int
+	if err := pool.QueryRow(t.Context(), `select backend_xid is not null, (
+		select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $2::int::oid)
+		from pg_stat_activity where pid = $1`, pid, store.OwnerLockNamespace).Scan(&hasXID, &heldOwners); err != nil {
+		t.Fatal(err)
+	}
+	if hasXID || heldOwners != 0 {
+		t.Errorf("the close waited for the project with xid=%v and %d owners; want false and zero", hasXID, heldOwners)
+	}
+	readsBefore := branchReads.Load()
+	waitPastOnTheDatabasesClock(t, rig.database, closeLockRetryWindow)
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantClosed(t, awaitAnswer(t, done, "the close after the project owner releases"), closeOutcomeClosed)
+	if got := branchReads.Load() - readsBefore; got < 2 {
+		t.Fatalf("after the project wait the close made %d exact branch reads, want a fresh sample and confirmation", got)
+	}
+	if rig.closeRecords(t) != 1 || rig.events(t, "issue.closed") != 1 {
+		t.Fatal("the close retry did not leave exactly one receipt and close event")
+	}
+	t.Logf("alice received 200 after a project wait longer than %s, with a new exact branch sample, one close event and one receipt", closeLockRetryWindow)
 }
 
 // The daemon's close_root asks this close and refuses nothing on its own children, so this is the one

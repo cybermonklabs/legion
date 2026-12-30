@@ -85,6 +85,102 @@ func newTaskWorkflowRig(t *testing.T) taskWorkflowRig {
 	return taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
 }
 
+func TestWorkflowMutationRefusesUnbornIssueWithoutItsOwnerLock(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	unborn := nextIssueKey(t, rig.database, legionProjectOf(rig.issue.Key))
+	missing := rig
+	missing.issue.Key = unborn
+	take := takeTaskBody(uuid.NewString(), uuid.NewString(), 1)
+	teamTake := takeTaskBody(uuid.NewString(), uuid.NewString(), 1)
+	teamTake["team_issue"] = unborn
+	for _, call := range []struct {
+		name, method, path string
+		rig                taskWorkflowRig
+		body               any
+		status             int
+		code               string
+	}{
+		{"take path issue", http.MethodPost, "/tasks/@plan/take", missing, take, http.StatusForbidden, "PROJECT_SCOPE"},
+		{"take team issue", http.MethodPost, "/tasks/@plan/take", rig, teamTake, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+		{"close path issue", http.MethodPost, "/tasks/@plan/release/close", missing,
+			map[string]any{"team_run": uuid.NewString(), "attempt": uuid.NewString()}, http.StatusForbidden, "PROJECT_SCOPE"},
+		{"open path issue", http.MethodPost, "/tasks/@plan/release/open", missing,
+			map[string]any{"team_run": uuid.NewString(), "release_id": uuid.NewString(), "ended": []any{}}, http.StatusForbidden, "PROJECT_SCOPE"},
+		{"import path issue", http.MethodPut, "/workflow/import", missing,
+			map[string]any{"import_id": uuid.NewString(), "attempts": []any{}}, http.StatusForbidden, "PROJECT_SCOPE"},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			request := call.rig.requestFor(t, call.method, call.path, call.rig.daemon, call.body)
+			before := readWindowState(t, rig.database)
+			proof, carried := dpopProofOf(t, request)
+			answer := answeredWhileHeld(t, rig.served.deps, unborn, request, call.name)
+			if answer.Code != call.status || !strings.Contains(answer.Body.String(), `"`+call.code+`"`) {
+				t.Fatalf("%s answered %d %s, want %d %s", call.name, answer.Code, answer.Body, call.status, call.code)
+			}
+			after := readWindowState(t, rig.database)
+			if problems := refusedWriteProblems(before.tables, after.tables, before.proofs, after.proofs,
+				before.owners, after.owners, proof, carried, rig.expectedTie(call.rig.daemon.Token)); len(problems) != 0 {
+				t.Fatalf("%s changed Dispatch data while refusing %s: %s", call.name, unborn, strings.Join(problems, "; "))
+			}
+		})
+	}
+	for _, release := range []struct {
+		action string
+		body   any
+	}{
+		{"close", map[string]any{"team_run": uuid.NewString(), "attempt": uuid.NewString()}},
+		{"open", map[string]any{"team_run": uuid.NewString(), "release_id": uuid.NewString(), "ended": []any{}}},
+	} {
+		t.Run("person "+release.action+" path issue", func(t *testing.T) {
+			request := missing.requestFor(t, http.MethodPost, "/tasks/@plan/release/"+release.action,
+				tourPerson("alice"), release.body)
+			before := readWindowState(t, rig.database)
+			answer := answeredWhileHeld(t, rig.served.deps, unborn, request, "alice's "+release.action)
+			requireRefused(t, answer, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			if after := readWindowState(t, rig.database); !reflect.DeepEqual(before, after) {
+				t.Fatalf("alice's %s changed Dispatch data while refusing unborn issue %s", release.action, unborn)
+			}
+		})
+	}
+}
+
+func TestWorkflowMutationRechecksAnIssueRemovedWhileItWaitsForItsOwner(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	project := legionProjectOf(rig.issue.Key)
+	key := nextIssueKey(t, rig.database, project)
+	seedExec(t, rig.database, "an issue without workflow rows", `
+		insert into issues (key, project_key, number, title, status, rank, created_by, assignee)
+		values ($1, $2, split_part($1, '-', 2)::int, 'Unplanned issue', 'todo', 'M', '{"kind":"user","id":"alice"}', 'alice')`, key, project)
+	held, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(t.Context())
+	if err := store.LockOwners(t.Context(), held, store.IssueOwner(key)); err != nil {
+		t.Fatal(err)
+	}
+	rig.issue.Key = key
+	request := rig.requestFor(t, http.MethodPost, "/tasks/@plan/take", rig.daemon,
+		takeTaskBody(uuid.NewString(), uuid.NewString(), 1))
+	answer := startResultRequest(rig.handler, request)
+	waitForDatabaseLocks(t, held, 1)
+	if deleted, err := held.Exec(t.Context(), `delete from issues where key = $1`, key); err != nil || deleted.RowsAffected() != 1 {
+		t.Fatalf("delete the issue after the daemon reached its owner lock: %v, %v", deleted, err)
+	}
+	if err := held.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireRefused(t, awaitAnswer(t, answer, "take after path issue deletion"), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	var attempts, events int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from workflow_task_attempts where issue_key = $1),
+		(select count(*) from events where issue_key = $1)`, key).Scan(&attempts, &events); err != nil || attempts != 0 || events != 0 {
+		t.Fatalf("take on removed issue %s: attempts=%d, events=%d, error=%v", key, attempts, events, err)
+	}
+}
+
 func (rig taskWorkflowRig) serveTaskPullIdentity(repo string, number int) {
 	repositoryID, pullID := testPullIDs(repo, number)
 	rig.serveRepositoryRead(repo)

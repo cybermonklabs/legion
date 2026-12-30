@@ -511,14 +511,14 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, gate, 2)
+	if response := awaitResponse(t, responses); response.Code != http.StatusCreated {
+		t.Fatalf("the create while the board move waits for an issue owner: %d %s", response.Code, response.Body)
+	}
 	if err := gate.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if response := awaitResponse(t, responses); response.Code != http.StatusOK && response.Code != http.StatusCreated {
-			t.Errorf("a create beside a board move of its project: %d %s", response.Code, response.Body.String())
-		}
+	if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+		t.Fatalf("the board move after its issue owner is released: %d %s", response.Code, response.Body)
 	}
 	requirePublishedOrder(t, handler, database, "the board move of "+moving+" above "+anchor, "CORE", 1, moving, anchor)
 }

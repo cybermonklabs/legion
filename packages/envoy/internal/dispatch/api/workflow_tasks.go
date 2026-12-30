@@ -218,6 +218,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
 	}
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "issue not found")
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := refuseMissingTaskTeam(ctx, tx, key, teamIssue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
 		lock = lockDeploymentIssueDependencies
@@ -232,6 +243,10 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	err = taskSourceScope(ctx, tx, writer, key)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := refuseMissingTaskTeam(ctx, tx, key, teamIssue); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -278,6 +293,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	s.publish(ctx, appending...)
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func refuseMissingTaskTeam(ctx context.Context, tx pgx.Tx, issue, team string) error {
+	if team == "" || team == issue {
+		return nil
+	}
+	err := refuseMissingIssue(ctx, tx, team)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+	}
+	return err
 }
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {

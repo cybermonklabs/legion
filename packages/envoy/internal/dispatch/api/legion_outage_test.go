@@ -212,6 +212,41 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
+func TestSavedOutageEndReplaysUnderAFreshKeyWhileItsIssueOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "open the outage",
+		r.send(t, "open", outageJoin(1, 1, "A/x", "no pod")), http.StatusOK))
+	end := map[string]any{"action": "end", "item": 1, "effect": 2}
+	first := wantStatus(t, "end the outage", r.send(t, "first-end", end), http.StatusOK)
+	firstRecord := decodeBody[legionOutageRecord](t, first)
+	if !firstRecord.Ended || firstRecord.Issue != opened.Issue {
+		t.Fatalf("end outcome %+v, want the closed outage %s", firstRecord, opened.Issue)
+	}
+	handler, pid := oneConnectionHandler(t, r.deps)
+	hold := holdKeyOwner(t, r.database, opened.Issue)
+	defer hold.Release()
+	const replayKey = "fresh-end-key"
+	request := r.caller.presenting(t, http.MethodPost, r.path, "daemon", end)
+	request.Header.Set(contracts.IdempotencyKeyHeader, replayKey)
+	rowEvents := countRows(t, r.database, `select count(*) from events where issue_key = $1`, opened.Issue)
+	reply := answeredAtOnce(t, hold, handler, pid, request, "the saved outage end under a fresh HTTP key")
+	if reply.Code != http.StatusOK || reply.Body.String() != first.Body.String() {
+		t.Fatalf("replayed end answered %d %s, want 200 %s", reply.Code, reply.Body, first.Body)
+	}
+	if got := countRows(t, r.database, `select count(*) from request_keys where idempotency_key = $1 and status = 200`, replayKey); got != 1 {
+		t.Fatalf("the fresh HTTP key has %d successful receipts, want one", got)
+	}
+	if got := countRows(t, r.database, `select count(*) from events where issue_key = $1`, opened.Issue); got != rowEvents {
+		t.Fatalf("replay left %d issue events, want the original %d", got, rowEvents)
+	}
+	if got := countRows(t, r.database, `select count(*) from core_outage_effects where project = $1 and item = 1 and operation = 'end'`, brokerTestProject); got != 1 {
+		t.Fatalf("saved outage end has %d effects, want one", got)
+	}
+	requireReadOnlyIssueHold(t, hold.Tx, opened.Issue)
+	t.Logf("the daemon received 200 on the fresh HTTP key with one saved end effect and no additional event while %s's owner stayed held", opened.Issue)
+}
+
 // A private project's daemon opens the project's outage although the token's person is not on the
 // project's list: the token names the project, so the project check takes the write by its list
 // (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate

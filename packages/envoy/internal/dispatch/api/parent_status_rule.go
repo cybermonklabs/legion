@@ -522,6 +522,7 @@ type reopenMove struct {
 	private  bool
 	restore  restoration
 	restored []*model.Event
+	comment  func() (*model.Event, string, error)
 }
 
 type reopenedIssue struct {
@@ -595,7 +596,13 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		above.moves = append(above.moves, reopenMove{before: before, private: row.private, restore: restore, restored: restored})
+		comment, err := s.planIssueComment(documentCtx, tx, ledger, issueOwner(key), parentStatusRuleActor, fmt.Sprintf(
+			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
+			before.Status, issueBelowForComment(before.Project, cause), statusChangeRuleSentence))
+		if err != nil {
+			return reopenAbove{}, err
+		}
+		above.moves = append(above.moves, reopenMove{before: before, private: row.private, restore: restore, restored: restored, comment: comment})
 	}
 	return above, nil
 }
@@ -652,9 +659,7 @@ func (s *server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, fmt.Sprintf(
-			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
+		commented, stored, err := move.comment()
 		if err != nil {
 			return nil, nil, nil, err
 		}

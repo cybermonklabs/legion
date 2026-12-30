@@ -200,89 +200,118 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if external.reference != "" {
-		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	ctx := r.Context()
+	var tx pgx.Tx
+	var ledger *docs.Ledger
+	defer func() {
+		if ledger != nil {
+			ledger.Discard()
 		}
-		referenceRepo, referenceNumber, _ := strings.Cut(external.reference, "#")
-		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(referenceRepo, referenceNumber)}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if tx != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 		}
-		_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
-		switch {
-		case err == nil:
-			s.answerExternalCreateRace(w, r, tx, input, external, actor)
-			return
-		case !errors.Is(err, pgx.ErrNoRows):
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
-		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	var parentProject string
+	}()
+	var parentProject, artifactID, key string
 	var parentAssignee *string
-	boardParent := ""
-	if parentKey != "" {
-		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
+	var number int
+	var rankProjects []string
+retry:
+	for {
+		tx, err = s.begin(ctx)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if rule := s.deps.ParentStatusRule; rule.On() {
-			chain, err := readRuleChain(r.Context(), tx, parentKey)
+		if external.reference != "" {
+			if err := lockExternalIssueCreation(ctx, tx, external.reference); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			referenceRepo, referenceNumber, _ := strings.Cut(external.reference, "#")
+			if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(referenceRepo, referenceNumber)}); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			_, err := externalIssueForImport(ctx, tx, input.External, input.Project, referenceRepo, referenceNumber)
+			switch {
+			case err == nil:
+				s.answerExternalCreateRace(w, r, tx, input, external, actor)
+				return
+			case !errors.Is(err, pgx.ErrNoRows):
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		if len(blockers) > 0 || parentKey != "" {
+			if err := lockIssueDependencyWrite(ctx, tx, input.Project, callerProject, waits, parentKey); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		if parentKey != "" {
+			parentProject, parentAssignee, err = readCreateParent(ctx, tx, callerProject, parentKey)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if conflict := createParentConflict(chain, rule); conflict != nil {
-				s.writeHandlerError(w, r, conflict)
-				return
+			if rule := s.deps.ParentStatusRule; rule.On() {
+				chain, err := readRuleChain(ctx, tx, parentKey)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if conflict := createParentConflict(chain, rule); conflict != nil {
+					s.writeHandlerError(w, r, conflict)
+					return
+				}
 			}
 		}
+		rankProjects, err = rankOrderProjects(ctx, tx, blockers)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		projectOwners := projectOwnersOf(rankProjects, input.Project)
+		if err := store.LockOwnersAndRead(ctx, tx, projectOwners, `
+			select next_number, gen_random_uuid()::text from projects where key = $1
+		`, []any{input.Project}, &number, &artifactID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		currentProjects, err := rankOrderProjects(ctx, tx, blockers)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !holdsRankOrderProjects(projectOwners, currentProjects) {
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			continue
+		}
+		key = fmt.Sprintf("%s-%d", input.Project, number)
+		owner := store.IssueOwner(key)
+		held, err := store.TryLockOwners(ctx, tx, owner)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if len(held) != 0 {
+			rankProjects = currentProjects
+			break
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := store.LockOwner(ctx, s.deps.Store.Pool, owner); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
-	for _, project := range rankProjects {
-		projectOwners = append(projectOwners, store.ProjectOwner(project))
-	}
-	// Board moves take this lock before the project owners whose order they publish.
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
-	var number int
-	var artifactID string
-	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
+	boardParent := ""
+	rankOrdersBefore, err := readRankOrders(ctx, tx, rankProjects)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -343,7 +372,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The spec's writes are queued here with its version, its task count and its index,
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
-	key := fmt.Sprintf("%s-%d", input.Project, number)
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -362,8 +390,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	var documentCtx context.Context
+	documentCtx, ledger = s.deps.Docs.Join(ctx, tx)
 	// The issue's row and its spec's artifacts row are both written below, after the document
 	// work, so what they will hold is recorded for the reads of this transaction that need it.
 	// The address is the key the spec's insert names - the issue's key and the 'spec' slug -
@@ -406,6 +434,26 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	)
 
 	// The write phase: the statements from here on run back to back.
+	if err := boardrank.TryRankKeys(ctx, tx, []string{input.Project}); err != nil {
+		var contended *boardrank.Contended
+		if errors.As(err, &contended) {
+			ledger.Discard()
+			ledger = nil
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			// A rank-first move can wait on an owner whose advisory key collides with
+			// an owner of this create. Release every owner before waiting for rank.
+			if err := boardrank.WaitKey(ctx, s.deps.Store.Pool, contended); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			goto retry
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `
@@ -551,10 +599,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, issueOwner(key), actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

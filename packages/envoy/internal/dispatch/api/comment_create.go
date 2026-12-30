@@ -932,12 +932,22 @@ type issueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, queue writeQueue, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
+	commit, err := s.planIssueComment(ctx, tx, queue, owner, author, body)
+	if err != nil {
+		return nil, "", err
+	}
+	return commit()
+}
+
+func (s *server) planIssueComment(
+	ctx context.Context, tx pgx.Tx, queue writeQueue, owner owner, author model.Actor, body string,
+) (func() (*model.Event, string, error), error) {
 	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, deref(owner.IssueKey), deref(owner.ArtifactID))
+		return nil, fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, deref(owner.IssueKey), deref(owner.ArtifactID))
 	}
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	id := commentRowID()
 	comment := model.Comment{
@@ -946,18 +956,25 @@ func (s *server) queueIssueComment(
 	}
 	reads, err := readNewComment(ctx, tx, comment)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	stored, err := queueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", reads)
+	source := refs.PendingSource{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID}
+	references, writeReferences, err := s.planPendingItem(queue.ReadContext(ctx), tx, author, refs.ItemComment,
+		id, body, source, reads.createdAt, true, &reads.item)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	references, err := s.queueCommentReferences(ctx, tx, queue, comment, reads)
-	if err != nil {
-		return nil, "", err
-	}
-	created, err := s.queueCommentCreated(ctx, tx, queue, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
-	return created, body, err
+	return func() (*model.Event, string, error) {
+		stored, err := queueCommentRow(ctx, tx, queue, &comment, graphstore.VisibilityProject, "", reads)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := queue.Queue(writeReferences); err != nil {
+			return nil, "", err
+		}
+		created, err := s.queueCommentCreated(ctx, tx, queue, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
+		return created, body, err
+	}, nil
 }
 
 func commentRowID() string {
