@@ -1239,7 +1239,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed, legacyUntil: legacyUntil})
 	if err != nil {
 		return nil, "", err
 	}

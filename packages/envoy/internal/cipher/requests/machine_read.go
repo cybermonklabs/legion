@@ -614,7 +614,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if m.legacyOwnerEnded(legacyUntil) {
 		return Release{}, ErrGrantNotLive
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing, legacyUntil: legacyUntil})
 	if err != nil {
 		return Release{}, err
 	}

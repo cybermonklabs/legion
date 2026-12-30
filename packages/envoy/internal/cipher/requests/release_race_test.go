@@ -3,14 +3,21 @@ package requests
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -167,6 +174,92 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer = "https://central.issuer.example"
+		roster = "engineering@example.com"
+		first  = "FIRST_LOGIN"
+		second = "SECOND_LOGIN"
+	)
+	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss"} {
+		t.Run(route, func(t *testing.T) {
+			start := time.Now()
+			hardEnd := start.Add(time.Second)
+			cutoff := hardEnd.Add(-7 * 24 * time.Hour)
+			fixed := clocktest.New(start)
+			var rules proxyrules.Rules
+			if route != "direct" {
+				rules = bound(rule(first, "example"), rule(second, "example"))
+			}
+			m, _, _, _ := newPlaceholderFixture(t, rules)
+			m.Clock = fixed
+			m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+			directory := groupstest.New()
+			directory.Set(roster, fixtureOperator)
+			m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+			m.Persons.Persons = &podperson.Persons{
+				Issuer: "central", Rosters: map[string]string{"engineering": roster},
+				Domain: "example.com", Groups: directory, Now: fixed.Now,
+				Workers: map[string]podperson.ManagedWorker{"central": {
+					Settings: podperson.ManagedSettings{
+						Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutoff,
+					},
+				}},
+			}
+			pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+			enrollment, key := pod.enrollAs(t, m.Store, "legacy-pod", issuer)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`,
+				enrollment, cutoff.Add(-time.Hour)); err != nil {
+				t.Fatalf("seed a verified pre-cutoff creation time: %v", err)
+			}
+			for _, name := range []string{first, second} {
+				retag(t, m, policytest.TypeSecret(name, fixtureOperator, policy.TierAgent,
+					policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+			}
+			_, grant := grantOf(t, m, enrollment, key, "read two logins", first, second)
+			var calls []string
+			m.Minters[policy.TypeGoogleLogin] = TypeMinter{
+				Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					calls = append(calls, "mint "+req.Name)
+					if req.Name == first {
+						fixed.Set(hardEnd)
+					}
+					return secrets.Minted{Value: "fixture-access-token"}, nil
+				},
+				Metadata: func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+					calls = append(calls, "check "+req.Name)
+					return secrets.Metadata{CheckMints: true}, nil
+				},
+			}
+			var err error
+			var released int
+			if route == "proxy cache miss" {
+				var values map[string]AirlockSecret
+				values, _, err = m.AirlockValues(t.Context(), grant)
+				released = len(values)
+			} else {
+				var release Release
+				release, err = m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+				released = len(release.Values)
+				if release.Airlock != nil {
+					released += len(release.Airlock.Names)
+				}
+			}
+			want := []string{"mint FIRST_LOGIN"}
+			if route == "session Airlock check" {
+				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
+			}
+			if !slices.Equal(calls, want) {
+				t.Fatalf("provider calls at the hard end = %q, want %q (release error %v)", calls, want, err)
+			}
+			if !errors.Is(err, ErrGrantNotLive) || released != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
+				t.Fatalf("release at the hard end returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", released, err)
+			}
+		})
 	}
 }
 

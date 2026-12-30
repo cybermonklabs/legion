@@ -237,7 +237,8 @@ type releaseRead struct {
 	// handed is the values a session's release minted for its check and handed this pod's proxy,
 	// nil for none: the proxy's read of that generation takes each of them in place of a mint of
 	// its own (HandedValues.take).
-	handed *HandedValues
+	handed      *HandedValues
+	legacyUntil time.Time
 }
 
 // releasedName is one granted name as a release read it.
@@ -354,6 +355,9 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if entry != nil && !want.airlockOnly {
+			if m.legacyOwnerEnded(want.legacyUntil) {
+				return nil, ErrGrantNotLive
+			}
 			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way, person)
 			if handled {
 				// Held for the give-back first: a check's value whose split failed is answered
@@ -364,6 +368,9 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				}
 				continue
 			}
+		}
+		if m.legacyOwnerEnded(want.legacyUntil) {
+			return nil, ErrGrantNotLive
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {
