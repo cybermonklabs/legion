@@ -227,17 +227,36 @@ export const ConversationTab = memo(function ConversationTab({
     if (loading) return;
     revealed.current = { issueKey, ids: new Set(reached.map((conversation) => conversation.id)) };
   }, [issueKey, loading, reached]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+  const commentActions = useCommentActionQueue({
+    comments: commentRows,
+    issue: issueKey,
+    onError: () => void rereadComments(),
+    onSuccess: ({ id, kind }) => {
+      const read = rereadComments();
+      if (
+        kind !== "reopen" &&
+        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
+    },
+  });
+  const { actionFailure } = commentActions;
   const shown = useMemo(
     () =>
       reached.filter(
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
-            (openThreads.has(conversation.root.id) ||
+            (conversation.root.id === actionFailure?.id ||
+              openThreads.has(conversation.root.id) ||
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
       ),
-    [filter, heldCardReplies, openThreads, phone.holds, reached]
+    [actionFailure, filter, heldCardReplies, openThreads, phone.holds, reached]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
   const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
@@ -273,24 +292,6 @@ export const ConversationTab = memo(function ConversationTab({
     if (back !== null && !back.disabled) return back;
     return phoneThreadList.current;
   }, threadComposerClosed);
-  const rereadComments = () =>
-    void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-  const commentActions = useCommentActionQueue({
-    comments: commentRows,
-    issue: issueKey,
-    onError: rereadComments,
-    onSuccess: ({ id, kind }) => {
-      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (
-        kind !== "reopen" &&
-        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
-      ) {
-        setThreadOpen(id, false);
-        if (phone.id === id) phone.hide();
-      }
-      return read;
-    },
-  });
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
@@ -331,7 +332,6 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const { actionFailure } = commentActions;
   const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
   const commentsFailure = commentsFailed ? (
     <QueryError

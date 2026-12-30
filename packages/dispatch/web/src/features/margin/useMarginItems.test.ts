@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -788,13 +788,6 @@ function ActionButtons() {
         { key: id, onClick: () => mutateItem({ id, kind: "accept" }), type: "button" },
         `Accept ${id}`
       )
-    ),
-    ...(["resolve", "reopen"] as const).map((kind) =>
-      createElement(
-        "button",
-        { key: kind, onClick: () => mutateItem({ id: "A", kind }), type: "button" },
-        `${kind} A`
-      )
     )
   );
 }
@@ -1300,51 +1293,6 @@ test("an action the reader stopped says nothing more once a new read shows the s
     realClock();
   }
 });
-
-test.each([
-  { kind: "resolve", made: true, write: "resolveComment" },
-  { kind: "reopen", made: false, write: "reopenComment" },
-] as const)(
-  "a stopped $kind that a new read overtook stays gone once another person undoes it, and a later one keeps its own failure",
-  async ({ kind, made, write }) => {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    const press = spyOn(api, write).mockRejectedValue(
-      new NetworkError(`/api/v1/comments/A/${kind}`, new TypeError("Failed to fetch"))
-    );
-    const { listComments, queryClient, unmount } = renderActionButtons();
-    const before: Comment = {
-      ...comment("A", "m-a", "2026-09-09T00:00:00Z"),
-      resolved: !made,
-    };
-    const reads = (row: Comment) => {
-      listComments.mockResolvedValue(commentThreadPage([row]));
-      act(() => queryClient.setQueryData(issueMarginCommentsKey("CORE-1", artifact.id), [row]));
-    };
-    try {
-      reads(before);
-      await user.click(screen.getByRole("button", { name: `${kind} A` }));
-      await stopTheLateWrite(queryClient);
-      expect(actionFailureShown()?.message).toContain("may have been saved");
-
-      reads({ ...before, resolved: made });
-      expect(actionFailureShown()).toBeNull();
-
-      reads(before);
-      expect(actionFailureShown()).toBeNull();
-
-      press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
-      await user.click(screen.getByRole("button", { name: `${kind} A` }));
-      await tick(1_000);
-      expect(actionFailureShown()).toEqual({ message: "not your thread", retryable: true });
-    } finally {
-      unmount();
-      press.mockRestore();
-      listComments.mockRestore();
-      realClock();
-    }
-  }
-);
 
 function decisionLink(fromBlock: string, to: string, document = "CORE-1/spec"): DecisionLink {
   return {

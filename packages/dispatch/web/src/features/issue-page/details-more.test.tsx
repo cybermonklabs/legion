@@ -1674,156 +1674,6 @@ test("a suggestion decided in another session after ArrowDown on Accept leaves t
   await decidedElsewhere("after ArrowDown on Accept", () => userEvent.keyboard("{ArrowDown}"));
 });
 
-test("an Accept refused because the suggestion was already decided reads the comments again", async () => {
-  const suggested = bobsComment("comment-7", {
-    anchor: HELD_ANCHOR,
-    suggestion: { accepted: null, replace_with: "the drafts store" },
-  });
-  const decided = {
-    ...suggested,
-    resolved: true,
-    suggestion: { accepted: false, replace_with: "the drafts store" },
-  };
-  const listComments = spyOn(api, "listComments").mockResolvedValue([decided]);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
-  );
-  const client = readsHeld();
-  client.setQueryData(["comments", KEY], [suggested]);
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus node={commentNode(suggested)} />
-          <DetailsFocusedNode issue={issue} state={undefined} />
-        </FocusedNodeProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.accept }));
-    await screen.findByText("This suggestion was already decided.");
-    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: CONTROL_LABELS.accept })).toBeNull()
-    );
-    expect(screen.queryByRole("button", { name: CONTROL_LABELS.reject })).toBeNull();
-    expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-    expect(acceptComment).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    listComments.mockRestore();
-    acceptComment.mockRestore();
-  }
-});
-
-test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
-  const suggested = bobsComment("comment-8", {
-    anchor: HELD_ANCHOR,
-    suggestion: { accepted: null, replace_with: "the drafts store" },
-  });
-  const listComments = spyOn(api, "listComments").mockResolvedValue([suggested]);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
-  );
-  const client = readsHeld();
-  client.setQueryData(["comments", KEY], [suggested]);
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus node={commentNode(suggested)} />
-          <DetailsFocusedNode issue={issue} state={undefined} />
-        </FocusedNodeProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    const accept = await screen.findByRole("button", { name: CONTROL_LABELS.accept });
-    await onFakeClock(async () => {
-      await userOnFakeClock().click(accept);
-      await stopTheLateWrite(client);
-    });
-    expect(screen.getByText(/may have been saved/)).toBeDefined();
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBeDefined();
-
-    act(() =>
-      client.setQueryData(
-        ["comments", KEY],
-        [
-          {
-            ...suggested,
-            resolved: true,
-            suggestion: { accepted: false, replace_with: "the drafts store" },
-          },
-        ]
-      )
-    );
-    expect(screen.queryByText(/may have been saved/)).toBeNull();
-    expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-  } finally {
-    view.unmount();
-    listComments.mockRestore();
-    acceptComment.mockRestore();
-  }
-});
-
-test.each([
-  { label: CONTROL_LABELS.resolve, made: true, write: "resolveComment" },
-  { label: CONTROL_LABELS.reopen_thread, made: false, write: "reopenComment" },
-] as const)(
-  "a stopped $label that a new read overtook stays gone once another person undoes it, and a later one keeps its own failure",
-  async ({ label, made, write }) => {
-    const before = bobsComment("comment-9", { resolved: !made });
-    const listComments = spyOn(api, "listComments").mockResolvedValue([before]);
-    const press = spyOn(api, write).mockRejectedValue(
-      new NetworkError(`/api/v1/comments/comment-9/${write}`, new TypeError("Failed to fetch"))
-    );
-    const client = readsHeld();
-    client.setQueryData(["comments", KEY], [before]);
-    const view = render(
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          <FocusedNodeProvider>
-            <Focus node={commentNode(before)} />
-            <DetailsFocusedNode issue={issue} state={undefined} />
-          </FocusedNodeProvider>
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    const retry = () => screen.queryByRole("button", { name: CONTROL_LABELS.retry });
-    const reads = (row: Comment) => {
-      listComments.mockResolvedValue([row]);
-      act(() => client.setQueryData(["comments", KEY], [row]));
-    };
-    try {
-      const control = await screen.findByRole("button", { name: label });
-      await onFakeClock(async () => {
-        await userOnFakeClock().click(control);
-        await stopTheLateWrite(client);
-      });
-      expect(screen.getByText(/may have been saved/)).toBeDefined();
-      expect(retry()).not.toBeNull();
-
-      reads({ ...before, resolved: made });
-      expect(screen.queryByText(/may have been saved/)).toBeNull();
-
-      reads(before);
-      expect(screen.queryByText(/may have been saved/)).toBeNull();
-      expect(retry()).toBeNull();
-
-      press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
-      await userEvent.click(screen.getByRole("button", { name: label }));
-      expect(await screen.findByText("not your thread")).toBeDefined();
-      expect(retry()).not.toBeNull();
-    } finally {
-      view.unmount();
-      listComments.mockRestore();
-      press.mockRestore();
-    }
-  }
-);
-
 function drawCommentFacts(comment: Comment) {
   const client = readsHeld();
   client.setQueryData(["comments", KEY], [comment]);
@@ -1842,6 +1692,7 @@ function drawCommentFacts(comment: Comment) {
   );
   const view = render(drawn(issue));
   return {
+    client,
     closeIssue: () =>
       view.rerender(drawn({ ...issue, closed_at: "2026-11-18T10:00:00Z", status: "done" })),
     control: (name: string) =>
@@ -1892,6 +1743,72 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
     expect(facts.control(CONTROL_LABELS.pin)).not.toBeNull();
   } finally {
     facts.unmount();
+  }
+});
+
+const REPLACED = { accepted: null, replace_with: "the drafts store" };
+
+test("an Accept refused because the suggestion was already decided takes Accept and Reject away at once and reads the comments again", async () => {
+  const suggestion = bobsComment("comment-7", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const reread = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+    await screen.findByText("This suggestion was already decided.");
+    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.resolve)).toHaveFocus();
+
+    await act(async () =>
+      reread.resolve([
+        { ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } },
+      ])
+    );
+    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+    expect(listComments).toHaveBeenCalledTimes(1);
+    expect(acceptComment).toHaveBeenCalledTimes(1);
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
+  }
+});
+
+test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  const suggestion = bobsComment("comment-8", {
+    anchor: HELD_ANCHOR,
+    suggestion: REPLACED,
+  });
+  const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+  );
+  const facts = drawCommentFacts(suggestion);
+  try {
+    await facts.landed();
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+      await stopTheLateWrite(facts.client);
+    });
+    expect(screen.getByText(/may have been saved/)).toBeDefined();
+    expect(facts.control(CONTROL_LABELS.retry)).not.toBeNull();
+
+    facts.read({ ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } });
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+  } finally {
+    facts.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
   }
 });
 

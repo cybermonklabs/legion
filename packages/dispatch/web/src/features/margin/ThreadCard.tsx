@@ -440,6 +440,7 @@ export function ThreadCard({
     !isClosed &&
     rootSuggestion !== null &&
     rootSuggestion.accepted === null &&
+    actionFailure?.decided !== true &&
     !thread.resolved &&
     root.anchor?.orphaned !== true;
   const resolutionLabel =

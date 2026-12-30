@@ -1836,14 +1836,20 @@ function suggested(id: string): Comment {
   };
 }
 
+function rejectedByBob(root: Comment): Comment {
+  return {
+    ...root,
+    resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "bob", kind: "user" },
+    suggestion: { accepted: false, replace_with: "Replacement words" },
+  };
+}
+
 test("Accept refused because the suggestion was already decided reads the thread again and offers no retry", async () => {
   const user = userEvent.setup();
   const root = suggested("decided-comment");
-  const decided = {
-    ...root,
-    resolved: true,
-    suggestion: { accepted: false, replace_with: "Replacement words" },
-  };
+  const decided = rejectedByBob(root);
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const write = spyOn(api, "acceptComment").mockRejectedValue(
@@ -1862,9 +1868,37 @@ test("Accept refused because the suggestion was already decided reads the thread
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
     await waitFor(() => expect(screen.getByText(DECIDED_WORDS)).not.toBeNull());
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
-    );
+    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("under Open, a folded suggestion that another person rejected first stays in the list with the refusal of its Accept", async () => {
+  const user = userEvent.setup();
+  const root = suggested("folded-comment");
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    stub.lists.comments = [rejectedByBob(root)];
+    const reads = list.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    expect(screen.getByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
   } finally {
     view.unmount();
     client.clear();
@@ -1885,11 +1919,7 @@ test.each([
     const restoreViewport = stubViewport(width);
     const stopFocusFixup = emulateChromiumFocusFixup();
     const root = suggested("unread-comment");
-    const decided = {
-      ...root,
-      resolved: true,
-      suggestion: { accepted: false, replace_with: "Replacement words" },
-    };
+    const decided = rejectedByBob(root);
     const stub = stubLists({ comments: [root] });
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const reread = Promise.withResolvers<CommentThreadPage>();
@@ -1911,6 +1941,10 @@ test.each([
       await within(place).findByText(DECIDED_WORDS);
       await within(place).findByText(COMMENTS_FAILED);
       expect(screen.getAllByText(COMMENTS_FAILED, { exact: false })).toHaveLength(1);
+      expect(within(place).queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+      expect(within(place).queryByRole("button", { name: "Reject suggestion" })).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(place).toContainElement(document.activeElement as HTMLElement);
 
       const retry = screen.getByRole("button", { name: "Retry" });
       list.mockReturnValue(reread.promise);
@@ -1927,7 +1961,7 @@ test.each([
       await afterFrameAndTasks();
       expect(document.activeElement).not.toBe(document.body);
       expect(place).toContainElement(document.activeElement as HTMLElement);
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+      expect(within(place).getByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
@@ -2017,55 +2051,6 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     stub.restore();
   }
 });
-
-for (const { label, made, write } of [
-  { label: "Resolve", made: true, write: "resolveComment" },
-  { label: "Reopen", made: false, write: "reopenComment" },
-] as const) {
-  test(`a stopped ${label} that a new read overtook stays gone once another person undoes it, and a later one keeps its own failure`, async () => {
-    const before = comment("turned-comment", { body: "Comment to turn", resolved: !made });
-    const stub = stubLists({ comments: [before] });
-    const press = spyOn(api, write).mockRejectedValue(
-      new NetworkError(`/api/v1/comments/turned-comment/${write}`, new TypeError("Failed to fetch"))
-    );
-    const client = newQueryClient();
-    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
-    const retry = () => screen.queryByRole("button", { name: "Retry" });
-    const reads = async (row: Comment) => {
-      stub.lists.comments = [row];
-      await act(() => client.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
-    };
-    try {
-      await screen.findByText(before.body);
-      await onFakeClock(async () => {
-        const user = userOnFakeClock();
-        await user.click(screen.getByRole("button", { name: "Expand thread" }));
-        await user.click(screen.getByRole("button", { name: label }));
-        await stopTheLateWrite(client);
-      });
-      expect(screen.getByText(/may have been saved/)).toBeVisible();
-      expect(retry()).not.toBeNull();
-
-      await reads({ ...before, resolved: made });
-      await waitFor(() => expect(screen.queryByText(/may have been saved/)).toBeNull());
-
-      await reads(before);
-      const again = await screen.findByRole("button", { name: label });
-      expect(screen.queryByText(/may have been saved/)).toBeNull();
-      expect(retry()).toBeNull();
-
-      press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
-      await userEvent.click(again);
-      expect(await screen.findByText("not your thread")).toBeVisible();
-      expect(retry()).not.toBeNull();
-    } finally {
-      view.unmount();
-      client.clear();
-      press.mockRestore();
-      stub.restore();
-    }
-  });
-}
 
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();

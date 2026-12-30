@@ -290,12 +290,13 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const [reading, setReading] = useState<readonly string[]>([]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
     comments: comments.data,
-    onError: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+    onError: () => void rereadComments(),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void rereadComments().finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -325,9 +326,12 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
-  const { actionFailure } = actions;
+  const actionFailure = actions.actionFailure?.id === item.id ? actions.actionFailure : undefined;
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
-  const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
+  const undecided =
+    comment?.suggestion !== null &&
+    comment?.suggestion?.accepted === null &&
+    actionFailure?.decided !== true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
@@ -510,14 +514,14 @@ function ItemControls({
           })}
         </ul>
       )}
-      {actionFailure?.id === item.id ? (
+      {actionFailure === undefined ? null : (
         <div {...authorText}>
           <DetailsErrorLine
             message={actionFailure.message}
             onRetry={actionFailure.retryable ? actions.retryItem : undefined}
           />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

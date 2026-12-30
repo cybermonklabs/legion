@@ -274,13 +274,18 @@ test("Accept of a suggestion another reader decided says so, reads the thread ag
     await rejectSuggestion(suggestion.id, { login: "bob" });
 
     await accept.click();
-    await expect(
-      card.getByRole("button", { name: "Accept suggestion" }),
-      "the card draws the decision the thread's new read holds"
-    ).toHaveCount(0);
-    await expect(card.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await expect(card).toContainText("This suggestion was already decided.");
+    await expect(accept).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(
+      card.getByText(/^Rejected by bob/),
+      "the card draws the decision the thread's new read holds"
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -323,9 +328,8 @@ test("a decided suggestion whose thread could not be read again says so once, an
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });
-    const accept = threadCard(page, suggestion.id).getByRole("button", {
-      name: "Accept suggestion",
-    });
+    const card = threadCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
     await expect(accept).toBeVisible();
     await rejectSuggestion(suggestion.id, { login: "bob" });
     reads = "refused";
@@ -333,6 +337,11 @@ test("a decided suggestion whose thread could not be read again says so once, an
     const failed = page.getByText("Could not load the comments.");
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(failed, "one failed read is said once").toHaveCount(1);
+    await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
+    await expect(
+      conversation.locator(":focus"),
+      "the focus stays in the Conversation once Accept goes"
+    ).toHaveCount(1);
 
     reads = "held";
     const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
@@ -341,11 +350,15 @@ test("a decided suggestion whose thread could not be read again says so once, an
     await expect(retry).toBeFocused();
     gate.resolve();
     await expect(failed).toHaveCount(0);
-    await expect(accept).toHaveCount(0);
     await expect(
       conversation.locator(":focus"),
       "the focus stays in the Conversation once Retry goes"
     ).toHaveCount(1);
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
+    await expect(card.getByText(/^Rejected by bob/)).toBeVisible();
   } finally {
     await alice.close();
   }
