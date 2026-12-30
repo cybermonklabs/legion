@@ -49,6 +49,52 @@ func TestRepositoryCachePolicyUncachedRoleWhileGitHubLags(t *testing.T) {
 	}
 }
 
+func TestRepositoryCachePolicyWarmRoleContentsAfterNotice(t *testing.T) {
+	t.Parallel()
+	for _, lagging := range []bool{false, true} {
+		name := "current"
+		if lagging {
+			name = "lagging"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
+			github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: "old", path + "@" + movedHead: "new"})
+			origin := time.Now()
+			var seconds atomic.Int64
+			files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+			files.now = func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
+			publish := publishRepositoryCacheEvents(t, &workflowRuntime{roleFiles: files})
+			repo := ghrepo.MustParse("acme/widgets")
+			lookup := func(want string, heads, contents int) {
+				t.Helper()
+				got, err := files.read(t.Context(), repo, "main", claim.RoleTester)
+				if err != nil || got.Text != want || len(github.branchReads()) != heads || len(github.contentsReads()) != contents {
+					t.Fatalf("role = %q, %v with %d ref and %d contents GETs, want %q with %d and %d",
+						got.Text, err, len(github.branchReads()), len(github.contentsReads()), want, heads, contents)
+				}
+			}
+			lookup("old", 1, 1)
+			if !lagging {
+				github.moveBranch("main", movedHead)
+			}
+			lookup("old", 1, 1)
+			publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`))
+			wantHeads := 2
+			if lagging {
+				lookup("old", 2, 1)
+				seconds.Store(4)
+				github.moveBranch("main", movedHead)
+				wantHeads++
+			}
+			lookup("new", wantHeads, 2)
+			seconds.Store(5)
+			lookup("new", wantHeads, 2)
+			t.Logf("warm role after live notice: %d ref GETs and 1 contents GET after warm-up", wantHeads-1)
+		})
+	}
+}
+
 type repositoryCachePolicyFixture struct {
 	publish func(*nats.Msg)
 	read    func() (string, error)

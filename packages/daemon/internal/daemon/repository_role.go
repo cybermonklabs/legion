@@ -60,10 +60,21 @@ type repositoryRoleBranch struct {
 type repositoryRoleHead struct {
 	done            chan struct{}
 	commit          string
+	previous        string
 	expires         time.Time
 	err             error
 	provisional     bool
 	recoveryRecheck repositoryCacheRecoveryRecheck
+}
+
+func (h *repositoryRoleHead) lastKnownCommit() string {
+	if h == nil {
+		return ""
+	}
+	if h.commit != "" {
+		return h.commit
+	}
+	return h.previous
 }
 
 type roleListing struct {
@@ -104,10 +115,10 @@ func (b repositoryRoleBranch) fileKey(role claim.Role) string {
 }
 
 func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key repositoryRoleBranch) (string, error) {
-	r.replay.Load().wait(ctx)
-	r.mu.Lock()
+	r.replay.Load().lockLookup(ctx, &r.mu)
 	started := r.now()
 	kept := r.heads[key]
+	recheckDue := kept != nil && kept.recoveryRecheck.due(started)
 	if kept != nil {
 		if kept.done != nil && kept.expires.IsZero() {
 			r.mu.Unlock()
@@ -118,19 +129,27 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 				return "", ctx.Err()
 			}
 		}
-		if started.Before(kept.expires) && !kept.recoveryRecheck.due(started) {
+		if started.Before(kept.expires) && !recheckDue {
 			r.mu.Unlock()
-			return kept.commit, nil
+			return kept.commit, kept.err
+		}
+		if err := ctx.Err(); recheckDue && err != nil {
+			r.mu.Unlock()
+			return "", err
 		}
 	}
 	event := r.pushes[key]
-	loading := &repositoryRoleHead{done: make(chan struct{})}
+	loading := &repositoryRoleHead{done: make(chan struct{}), previous: kept.lastKnownCommit()}
 	r.heads[key] = loading
 	r.mu.Unlock()
 
 	github, err := r.readClient(ctx, repo)
+	if err == nil && recheckDue {
+		err = ctx.Err()
+	}
+	attempted := err == nil
 	var commit string
-	if err == nil {
+	if attempted {
 		commit, err = readHead(ctx, github, repo, key.branch)
 	}
 	r.mu.Lock()
@@ -150,7 +169,14 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		delete(r.pushes, key)
 	}
 	if err != nil && r.heads[key] == loading {
-		delete(r.heads, key)
+		switch {
+		case recheckDue && !attempted && ctx.Err() != nil:
+			r.heads[key] = kept
+		case recheckDue:
+			loading.expires = kept.recoveryRecheck.until
+		default:
+			r.expireHead(key, loading.previous)
+		}
 	}
 	close(loading.done)
 	r.mu.Unlock()
@@ -167,14 +193,25 @@ func (r *repositoryRoles) markHead(repo ghrepo.Repository, branch string, recove
 	now := r.now()
 	pruneRepositoryCacheEvents(r.pushes, now)
 	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow), recovery: recovery}
-	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && (recovery || !kept.provisional) {
+	kept := r.heads[key]
+	if recovery {
+		event.previous = kept.lastKnownCommit()
+	} else if kept != nil && !kept.expires.IsZero() && !kept.provisional {
 		event.previous = kept.commit
-	} else if previous := r.pushes[key]; recovery && now.Before(previous.until) {
-		event.previous = previous.previous
 	}
 	r.pushes[key] = event
-	delete(r.heads, key)
+	r.expireHead(key, kept.lastKnownCommit())
 	r.mu.Unlock()
+}
+
+// expireHead runs with r.mu held. Keep the last read commit for recovery and
+// replace the entry so a lookup already in progress cannot publish to it.
+func (r *repositoryRoles) expireHead(key repositoryRoleBranch, previous string) {
+	if previous == "" {
+		delete(r.heads, key)
+		return
+	}
+	r.heads[key] = &repositoryRoleHead{previous: previous}
 }
 
 func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
