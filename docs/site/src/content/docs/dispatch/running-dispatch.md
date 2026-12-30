@@ -513,13 +513,7 @@ To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/
 The maintenance sweep removes a conversation seven days after its newest run starts.
 It stops a run whose worker lease and remaining working time have expired.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
-
-A server in the `api` role takes each queued run.
-For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
-A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
-The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
-`GET /api/v1/going/capability` answers `can_change: true` when both are set; without either one, new runs stay queued.
-One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
+A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.
@@ -861,6 +855,7 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 Before you roll the image back on a stream that allows fast batches, set it to `1` on each running server that runs the `worker` role, and wait until `/healthz` reports `outbox_one_at_a_time` `true` on each, so that no fast batch goes while two builds take turns at the outbox.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+So does a copy for one session on Dispatch's own form of its subject (`DISPATCH_SESSION_COPY_FORM=on`): it carries the message id of the agent subject, which a fast batch cannot give it.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.

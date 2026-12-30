@@ -476,8 +476,6 @@ var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
-const GoingActionsPathForTest = goingActionsPath
-
 const GoingCataloguePathForTest = GoingCataloguePath
 
 type GoingEventForTest = GoingEvent
@@ -1240,8 +1238,6 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
-
-var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -159,7 +159,11 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			return "must be a string"
 		}
 		if field.Min != nil || field.Max != nil {
-			size = float64(text.Units16(argumentText(value)))
+			units := 0
+			for _, r := range argumentText(value) {
+				units += utf16.RuneLen(r)
+			}
+			size = float64(units)
 		}
 	case toolspec.ToolFieldNumber:
 		if kind != jsontext.KindNumber {

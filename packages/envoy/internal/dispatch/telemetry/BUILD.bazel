@@ -35,7 +35,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/telemetry/reader",
-        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -793,8 +792,6 @@ go_test(
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
-        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",

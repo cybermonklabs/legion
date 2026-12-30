@@ -53,7 +53,6 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
-	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
@@ -81,7 +80,6 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
-			pieces[index] = name.Piece
 			continue
 		}
 		if target.Kind == "block" {
@@ -102,7 +100,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
-	referenceTargetNameTrees(answers, pieces, trees != nil)
+	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
 }
 
@@ -129,20 +127,19 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, WithoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
+	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
 
 var nameTreeKinds = []string{
-	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.FirstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
+				reader.TextIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
 			}
 		}
 	})
@@ -213,7 +210,7 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	var placing []refs.DocumentBlock
+	var placing, held []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string
 	for _, target := range blocks {
@@ -222,21 +219,26 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			continue
 		}
 		placing, targets, wholes = append(placing, block), append(targets, target), append(wholes, texts[target])
+		if strings.Contains(texts[target], "\n") {
+			held = append(held, block)
+		}
 	}
-	placements, err := s.DocumentBlockPlacements(ctx, placing, wholes)
+	outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, held)
 	if err != nil {
 		return err
 	}
+	left := placementWorkMax
+	placements := containerPlacements(outermost, placing, wholes, &left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]DrawnText
 	for at, target := range targets {
 		placement, whole := placements[at], wholes[at]
-		prefixes[target] = placement.Prefix
-		if placement.Ambiguous || placement.Unplaced || strings.Contains(whole, "[^") {
+		prefixes[target] = placement.prefix
+		if placement.ambiguous || placement.unplaced || strings.Contains(whole, "[^") {
 			if drawn == nil {
 				drawn = map[refs.Target]DrawnText{}
 			}
-			drawn[target] = DrawnText{Block: placing[at], Text: whole, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced}
+			drawn[target] = DrawnText{Block: placing[at], Text: whole, ambiguous: placement.ambiguous, unplaced: placement.unplaced}
 		}
 	}
 	var budget FootnoteDocuments
@@ -257,7 +259,7 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			source := called[target]
-			source.Piece = blockTextIsAPiece(target)
+			source.piece = blockTextIsAPiece(target)
 			RegisterBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
 		}
 	}
@@ -280,7 +282,7 @@ func blockTextIsAPiece(target refs.Target) bool {
 }
 
 func blockTextContent(whole string, document bool, prefix string) string {
-	whole = WithoutPrefix(whole, prefix)
+	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0
 	if !document {
@@ -318,7 +320,7 @@ func columnsOff(lines string, columns int) string {
 	var written strings.Builder
 	written.Grow(len(lines))
 	for line := range strings.Lines(lines) {
-		at, column := BlankRun(line, 0, 0)
+		at, column := blankRun(line, 0, 0)
 		writeSpaces(&written, column-columns)
 		quote := column-columns <= 3
 		for {
@@ -329,7 +331,7 @@ func columnsOff(lines string, columns int) string {
 			quote = quote && line[at] == '>'
 			written.WriteString(line[at : at+marker])
 			at, column = at+marker, column+marker
-			end, reached := BlankRun(line, at, column)
+			end, reached := blankRun(line, at, column)
 			if !quote && (end == len(line) || line[end] == '\n' || line[end] == '\r') {
 				break
 			}
@@ -342,7 +344,7 @@ func columnsOff(lines string, columns int) string {
 	return written.String()
 }
 
-func BlankRun(line string, at, column int) (end, reached int) {
+func blankRun(line string, at, column int) (end, reached int) {
 	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
 		if line[at] == '\t' {
 			column += 4 - column%4

@@ -41,89 +41,29 @@ func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 	return events[0].Trees
 }
 
-type eventTextVisit = func(path, text string, mode pmdoc.DisplayMode)
-
-func eventPayloadTexts(event model.Event, visit eventTextVisit) {
-	read := eventTextsReader(event.Type)
-	if read == nil {
+func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode)) {
+	ask := strings.HasPrefix(event.Type, "ask.")
+	if !ask && !eventTypeHoldsBody(event.Type) {
 		return
 	}
-	if payload := eventPayloadJSON(event); payload != nil {
-		read(payload, visit)
-	}
-}
-
-func eventTextsReader(eventType string) func(raw json.RawMessage, visit eventTextVisit) {
-	switch eventType {
-	case "artifact.approved", "artifact.changes_requested":
-		return reviewEventPayloadTexts
-	case "artifact.renamed":
-		return renameEventPayloadTexts
-	case "issue.created", "issue.updated", "issue.closed":
-		return issueEventPayloadTexts
-	}
-	switch family, _, _ := strings.Cut(eventType, "."); family {
-	case "ask":
-		return askEventPayloadTexts
-	case "comment", "suggestion":
-		return commentEventPayloadTexts
-	case "message":
-		return messageEventPayloadTexts
-	}
-	return nil
-}
-
-func reviewEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	var payload model.ArtifactReviewEventPayload
-	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "reason", Deref(payload.Reason))
-}
-
-func renameEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	var payload struct {
-		Artifact struct {
-			Approval model.ArtifactApproval `json:"approval"`
-		} `json:"artifact"`
-	}
-	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".artifact.approval", "reason", Deref(payload.Artifact.Approval.Reason))
-}
-
-func issueEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	var payload struct {
-		Components model.IssueComponents `json:"components"`
-		Reason     string                `json:"reason"`
-	}
-	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", payload.Reason)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".components", "reason", Deref(payload.Components.Reason))
-}
-
-func commentEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	texts := eventPostTextsOf(raw, true)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", texts.body)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", texts.askQuestion)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix+".suggestion", "replace_with", texts.suggestion.ReplaceWith)
-	visitReplyBlockText(visit, texts.replyBlock)
-}
-
-func messageEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
-	texts := eventPostTextsOf(raw, false)
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", texts.body)
-	quoted := texts.replyBody
-	if texts.replyBlock != nil {
-		quoted = pmdoc.PieceMarkdown(quoted)
-	}
-	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reply_body", quoted)
-	visitReplyBlockText(visit, texts.replyBlock)
-}
-
-func visitReplyBlockText(visit eventTextVisit, block *model.ReplyBlock) {
-	if block == nil {
+	payload := eventPayloadJSON(event)
+	if payload == nil {
 		return
 	}
-	excerpt, mode := texttrees.ReplyBlockMarkdown(*block)
-	visitText(visit, mode, eventPayloadPrefix+".reply_block", "text", excerpt)
+	if ask {
+		askEventPayloadTexts(payload, visit)
+		return
+	}
+	question := !strings.HasPrefix(event.Type, "message.")
+	body, askQuestion := eventBodyTexts(payload, question)
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", body)
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", askQuestion)
+}
+
+func eventTypeHoldsBody(eventType string) bool {
+	return strings.HasPrefix(eventType, "comment.") ||
+		strings.HasPrefix(eventType, "message.") ||
+		strings.HasPrefix(eventType, "suggestion.")
 }
 
 type askEventTexts struct {
@@ -133,14 +73,11 @@ type askEventTexts struct {
 	PreviousAnswer *model.AskAnswer       `json:"previous_answer"`
 }
 
-func askEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
+func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
 	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
-	if payload.Answer != nil {
-		visitSelectedLabels(visit, eventPayloadPrefix+".answer", payload.Answer.Selected)
-	}
 	if rewrite := payload.Rewrite; rewrite != nil {
 		const original = eventPayloadPrefix + ".rewrite.original"
 		visitText(visit, pmdoc.DisplayLatest, original, "body", rewrite.Original.Body)
@@ -155,21 +92,17 @@ func askEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 		if previous.Text != nil {
 			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
 		}
-		visitSelectedLabels(visit, eventPayloadPrefix+".previous_answer", previous.Selected)
+		for index, label := range previous.Selected {
+			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
+		}
 	}
 }
 
-func visitSelectedLabels(visit eventTextVisit, path string, selected []string) {
-	for index, label := range selected {
-		visitText(visit, pmdoc.DisplayLatest, path+".selected", strconv.Itoa(index), label)
-	}
-}
-
-func visitAskContentTexts(visit eventTextVisit, path string, content texttrees.AskContent) {
+func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
 }
 
-func visitText(visit eventTextVisit, mode pmdoc.DisplayMode, path, name, text string) {
+func visitText(visit func(path, text string, mode pmdoc.DisplayMode), mode pmdoc.DisplayMode, path, name, text string) {
 	if text == "" {
 		return
 	}
@@ -191,19 +124,9 @@ func eventPayloadJSON(event model.Event) json.RawMessage {
 const (
 	quotedBodyName        = `"body"`
 	quotedAskQuestionName = `"ask_question"`
-	quotedSuggestionName  = `"suggestion"`
-	quotedReplyBodyName   = `"reply_body"`
-	quotedReplyBlockName  = `"reply_block"`
 )
 
-type eventPostTexts struct {
-	body, askQuestion, replyBody string
-	suggestion                   model.Suggestion
-	replyBlock                   *model.ReplyBlock
-}
-
-func eventPostTextsOf(raw json.RawMessage, comment bool) eventPostTexts {
-	var texts eventPostTexts
+func eventBodyTexts(raw json.RawMessage, question bool) (body, askQuestion string) {
 	scanner, held := eventPayloadScanners.Get().(*eventPayloadScanner)
 	if !held {
 		scanner = &eventPayloadScanner{}
@@ -213,44 +136,36 @@ func eventPostTextsOf(raw json.RawMessage, comment bool) eventPostTexts {
 	scanner.reader.Reset(raw)
 	scanner.decoder.Reset(&scanner.reader)
 	if scanner.decoder.PeekKind() != '{' {
-		return texts
+		return "", ""
 	}
 	if _, err := scanner.decoder.ReadToken(); err != nil {
-		return texts
+		return "", ""
 	}
-	foundBody, foundReplyBlock, foundReplyBody := false, false, comment
-	foundQuestion, foundSuggestion := !comment, !comment
-	for scanner.decoder.PeekKind() == '"' &&
-		(!foundBody || !foundReplyBlock || !foundReplyBody || !foundQuestion || !foundSuggestion) {
+	foundBody, foundQuestion := false, !question
+	for scanner.decoder.PeekKind() == '"' && !(foundBody && foundQuestion) {
 		name, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return texts
+			return body, askQuestion
 		}
-		var into any
+		var into *string
 		switch {
 		case string(name) == quotedBodyName:
-			into, foundBody = &texts.body, true
-		case comment && string(name) == quotedAskQuestionName:
-			into, foundQuestion = &texts.askQuestion, true
-		case comment && string(name) == quotedSuggestionName:
-			into, foundSuggestion = &texts.suggestion, true
-		case string(name) == quotedReplyBlockName:
-			into, foundReplyBlock = &texts.replyBlock, true
-		case !comment && string(name) == quotedReplyBodyName:
-			into, foundReplyBody = &texts.replyBody, true
+			into, foundBody = &body, true
+		case question && string(name) == quotedAskQuestionName:
+			into, foundQuestion = &askQuestion, true
 		default:
 			if err := scanner.decoder.SkipValue(); err != nil {
-				return texts
+				return body, askQuestion
 			}
 			continue
 		}
 		value, err := scanner.decoder.ReadValue()
 		if err != nil {
-			return texts
+			return body, askQuestion
 		}
 		_ = json.Unmarshal(value, into)
 	}
-	return texts
+	return body, askQuestion
 }
 
 type eventPayloadScanner struct {

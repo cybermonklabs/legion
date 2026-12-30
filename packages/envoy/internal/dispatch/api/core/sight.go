@@ -105,13 +105,6 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-func StatusProjectSeen(ctx context.Context) func(project string) bool {
-	if !ViewerHidesRows(ctx) {
-		return nil
-	}
-	return ProjectSeen(ctx)
-}
-
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {

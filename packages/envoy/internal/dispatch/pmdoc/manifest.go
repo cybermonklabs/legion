@@ -109,13 +109,10 @@ type compiledManifest struct {
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
-	json   []byte
-	source []byte
-	serial uint64
-	digest string
-	// defaultsMoved is the serial of the last manifest installed, up to this one, that no longer writes
-	// a default the manifest before it wrote, by its value or at all; 0 when there is none
-	// (KeptDefaultsSince).
+	json          []byte
+	source        []byte
+	serial        uint64
+	digest        string
 	defaultsMoved uint64
 }
 
@@ -144,7 +141,6 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
-// succeed installs m, compiled from a schema other than the served one, in the served one's place.
 func (m *compiledManifest) succeed() {
 	served := active.Load()
 	m.defaultsMoved = served.defaultsMoved
@@ -154,8 +150,6 @@ func (m *compiledManifest) succeed() {
 	m.install()
 }
 
-// writesDefault reports whether m's writer gives a block of type block that holds no value for attr
-// the attribute's default.
 func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
 	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
 }

@@ -11,9 +11,6 @@ type GoingDeps struct {
 	// operator compares deployments; "" where no model is configured.
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.
-	Decider *Decider
-	// ChangeWriter writes the words of a planned change that the person did not give. A server
-	// with it and a Decider turns command-bar requests into plans.
-	ChangeWriter   ChangeWriter
+	Decider        *Decider
 	GoingRunEvents *GoingRunEventSignal
 }

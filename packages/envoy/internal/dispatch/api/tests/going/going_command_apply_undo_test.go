@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -222,12 +221,5 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments})
 		apitest.RequireAgentCode(t, err, agentwire.CodeRowSkipped)
 		w.Unchanged(t, before)
-		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
-		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
-		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
-			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
-			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
-		}
 	})
 }

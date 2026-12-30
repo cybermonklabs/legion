@@ -38,11 +38,6 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 		}
 	}
 	refstest.HoldBlockTextReads(t, database, documents, func(latest int) []refstest.BlockTextRead {
-		if _, err := database.Pool.Exec(t.Context(), `
-			insert into document_block_versions (artifact_id, version, store_version) values ($1, $2, 1)
-			on conflict (artifact_id) do update set version = excluded.version`, document.ID, latest); err != nil {
-			t.Fatalf("index the document at version %d: %v", latest, err)
-		}
 		var tree, words, takes []string
 		for _, n := range items {
 			said := document.Item(n, latest)

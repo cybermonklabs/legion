@@ -43,7 +43,7 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	var keys []int
 	var texts map[int]DrawnText
 	hold := func(key int, text DrawnText) {
-		if !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
+		if !text.ambiguous && !text.unplaced && !strings.Contains(text.Text, "[^") {
 			return
 		}
 		if texts == nil {
@@ -54,7 +54,7 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	block, ofDocument := GraphDocumentBlock(node, "")
 	if ofDocument {
-		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, Ambiguous: prefixes.nodeAmbiguous, Unplaced: prefixes.nodeUnplaced})
+		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
 	}
 	for index, edge := range edges {
 		if edge.Excerpt == nil {
@@ -77,7 +77,7 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		}
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
-		pinText := DrawnText{Block: block, Text: pin.Text, Ambiguous: prefixes.pinAmbiguous, Unplaced: prefixes.pinUnplaced}
+		pinText := DrawnText{Block: block, Text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
 		pinned, placed, err := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
 		if err != nil {
 			return graphFootnotes{}, err
@@ -103,14 +103,14 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
-	left := PlacementWorkMax
+	left := placementWorkMax
 	if strings.Contains(node.Text, "\n") {
 		outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, []refs.DocumentBlock{block})
 		if err != nil {
 			return graphPrefixes{}, err
 		}
 		placed := documentBlockPrefix(heldContainer(outermost.Of(block)), node.Text, &left)
-		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.Prefix, placed.Ambiguous, placed.Unplaced
+		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
 	}
 	pin := node.Pin
 	if pin == nil || !strings.Contains(pin.Text, "\n") {
@@ -122,7 +122,7 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	if stated {
 		placed := documentBlockPrefix(heldContainer(outer, held), pin.Text, &left)
-		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.Prefix, placed.Ambiguous, placed.Unplaced
+		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
 		return prefixes, nil
 	}
 	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true

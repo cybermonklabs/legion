@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -259,65 +258,6 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	}})
 	if want := pmdoc.DisplayJSON(question, pmdoc.DisplayLatest); !bytes.Equal(frame["payload.ask_question"], want) {
 		t.Errorf("a live frame's trees[payload.ask_question] = %s, want %s", frame["payload.ask_question"], want)
-	}
-}
-
-func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
-	t.Parallel()
-	reason := "The **rollback** step is missing." + apitest.AgentFooter
-	quoted := "\uFEFF_a_ b" + apitest.AgentFooter
-	const item = "/11111111-1111-4111-8111-111111111111#b1"
-	latest := func(text string) json.RawMessage { return pmdoc.DisplayJSON(text, pmdoc.DisplayLatest) }
-	body := func(text string) json.RawMessage { return pmdoc.DisplayJSON(text, pmdoc.DisplayBody) }
-	review := model.ArtifactReviewEventPayload{Reason: &reason}
-	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
-	moved := model.IssueEventPayload{Reason: &quoted}
-	for _, event := range []struct {
-		what, kind string
-		payload    any
-		want       map[string]json.RawMessage
-	}{
-		{"an approval", "artifact.approved", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
-		{"a request for changes", "artifact.changes_requested", review, map[string]json.RawMessage{"payload.reason": latest(reason)}},
-		{"a rename of a reviewed document", "artifact.renamed",
-			map[string]any{"artifact": model.Artifact{Approval: &model.ArtifactApproval{State: "approved", Reason: &reason}}},
-			map[string]json.RawMessage{"payload.artifact.approval.reason": latest(reason)}},
-		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
-		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
-		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
-		{"an issue moved with a reason", "issue.updated", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
-		{"an issue closed with a reason", "issue.closed", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
-		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
-		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
-			map[string]json.RawMessage{"payload.reply_body": body(quoted)}},
-		{"a reply to one block of a message", "message.answered",
-			model.MessageEventPayload{
-				Message:   model.Message{ReplyBlock: &model.ReplyBlock{Node: "message" + item, Text: quoted}},
-				ReplyBody: quoted,
-			},
-			map[string]json.RawMessage{
-				"payload.reply_body":       body(pmdoc.PieceMarkdown(quoted)),
-				"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted)),
-			}},
-		{"a reply to one block of a comment", "comment.created",
-			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "comment" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": body(pmdoc.PieceMarkdown(quoted))}},
-		{"a comment on one block of an ask", "comment.edited",
-			model.CommentEventPayload{Comment: model.Comment{ReplyBlock: &model.ReplyBlock{Node: "ask" + item, Text: quoted}}},
-			map[string]json.RawMessage{"payload.reply_block.text": latest(quoted)}},
-		{"an answer that chose labels", "ask.answered",
-			model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{
-				Answer: &model.AskAnswer{Selected: []string{"Yes, `keep it`", "", "**No**"}},
-			}}},
-			map[string]json.RawMessage{
-				"payload.answer.selected.0": latest("Yes, `keep it`"),
-				"payload.answer.selected.2": latest("**No**"),
-			}},
-	} {
-		trees := core.EventDisplayTreesForTest(model.Event{Type: event.kind, Payload: event.payload})
-		if !maps.EqualFunc(trees, event.want, func(got, want json.RawMessage) bool { return bytes.Equal(got, want) }) {
-			t.Errorf("%s (%s) carries the trees\n\t%s\nwant\n\t%s", event.what, event.kind, trees, event.want)
-		}
 	}
 }
 

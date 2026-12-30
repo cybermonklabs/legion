@@ -258,6 +258,8 @@ type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
+
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
 func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
@@ -363,6 +365,8 @@ const SearchFallbackNoEmbedderForTest = SearchFallbackNoEmbedder
 var SearchFallbackReasonForTest = searchFallbackReason
 
 const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeysInForTest = searchKeysIn
 

@@ -21,8 +21,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // Version is the version of what Keys, TrailerLines, TrailerKeys and CitedIssues read. A change to
@@ -30,7 +28,7 @@ import (
 // envelope carries (BodyInputs) or Dispatch stores, read as none.
 const Version = 1
 
-var issueKey = regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
+var issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 

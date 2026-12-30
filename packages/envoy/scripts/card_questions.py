@@ -303,11 +303,7 @@ def load_plan(args):
     """The plan that loads the corpus in one transaction: one JSON object a line, a statement
     ({"sql": ...}) or a document version ({"version": ...}). `envoy-dispatch load-card-corpus`
     writes it where the database has the version accessor, each version through it; plan-sql
-    turns it into SQL for a database that has none. The loaded documents hold no Yjs state, so a
-    re-index deletes their blocks. A delete from refs_forms_owed relays its row into
-    refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
-    or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none."""
+    turns it into SQL for a database that has none."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -425,11 +421,6 @@ def load_plan(args):
             out.append("delete from %s where id = any(%s);" % (queue, ids))
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
-        for queue in ("refs_one_source_owed", "refs_one_source_seed_owed"):
-            if queue in args.one_source_tables:
-                out.append("delete from %s where kind = 'artifact' and id = any(%s);" % (queue, ids))
-        if "refs_one_source_seed_cursor" in args.one_source_tables:
-            out.append("update refs_one_source_seed_cursor set done_at = coalesce(done_at, now()) where kind = 'artifact';")
     out += stated
     for step in out:
         sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
@@ -876,7 +867,6 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
-    loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

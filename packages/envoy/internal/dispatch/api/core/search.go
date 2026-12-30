@@ -39,7 +39,6 @@ import (
 
 const (
 	SearchDefaultLimit = 20
-	SearchMaxLimit     = 50
 
 	searchFusionK       = 60
 	searchKeywordWeight = 1.0

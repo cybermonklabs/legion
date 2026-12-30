@@ -105,7 +105,7 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
 			continue
 		}
-		if slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
+		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
 			return strings.HasPrefix(link.To.ID, prefix)
 		}) {
 			answer.Entries = append(answer.Entries, entry)

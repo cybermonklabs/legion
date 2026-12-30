@@ -11,8 +11,6 @@ type GoingDepsInput struct {
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string
 	// Decider serves typed decisions; see Deps.Decider.
-	Decider *core.Decider
-	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
-	ChangeWriter   core.ChangeWriter
+	Decider        *core.Decider
 	GoingRunEvents *core.GoingRunEventSignal
 }

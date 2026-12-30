@@ -496,9 +496,6 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 					if reasoned != sees || caused != sees || !sees && strings.Contains(string(event.Payload), named) {
 						t.Errorf("%s reads %s with the reason %t and its issue %t, want both %t: %s", reader, event.Type, reasoned, caused, sees, event.Payload)
 					}
-					if _, drawn := event.Trees["payload.reason"]; drawn != sees {
-						t.Errorf("%s reads %s with the tree of the reason %t, want %t: %s", reader, event.Type, drawn, sees, event.Trees)
-					}
 				}
 			}
 			var live []apitest.FeedEvent
@@ -521,10 +518,8 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 					}
 					return slices.DeleteFunc(rows, func(event apitest.FeedEvent) bool { return !moved(event) })
 				}
-				check("a reader of both issues on "+version, read(apitest.TreesRequest(t, rig.Handler, path, true)), true)
-				scoped := rig.Caller.Presenting(t, http.MethodGet, path, apitest.ScopedToken, nil)
-				scoped.Header.Set("Dispatch-Trees", "1")
-				check("a reader of the relative on "+version, read(rig.Serve(scoped)), visible)
+				check("a reader of both issues on "+version, read(rig.AsPerson(t, http.MethodGet, path, nil)), true)
+				check("a reader of the relative on "+version, read(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)), visible)
 			}
 		})
 	}

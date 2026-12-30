@@ -25,8 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
-			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
-			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. A plan_needs tuple runs from a task, or its issue " +
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +

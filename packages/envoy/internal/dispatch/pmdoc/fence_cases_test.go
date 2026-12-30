@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -20,9 +19,6 @@ func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 		lines := c.Lines
 		line := lines[c.Line]
 		tree, err := Parse(c.Text)
-		if errors.Is(err, ErrBlockHTML) {
-			tree, err = ReadForDisplay(c.Text, DisplayLatest), nil
-		}
 		if err != nil {
 			t.Errorf("%s: Parse(%q) = %v, want it read", c.Name, c.Text, err)
 			continue
@@ -107,11 +103,7 @@ func fenceCaseReading(tree *Node, line string) (code, prose bool, blocks int) {
 			}
 			return
 		}
-		shown := node.Text
-		if html, ok := node.Attrs.Core.(HTMLAttrs); ok {
-			shown = html.Value.Value()
-		}
-		if content != "" && strings.Contains(shown, content) {
+		if node.Type == "text" && content != "" && strings.Contains(node.Text, content) {
 			prose = true
 		}
 		for _, child := range node.Children {

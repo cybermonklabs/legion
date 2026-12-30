@@ -57,7 +57,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "Decision.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
-  "GraphNodeWithTrees.text",
   "IssueMessageResponse.body",
   "ItemBlock.text",
   "LensFinding.text",
@@ -89,7 +88,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "SessionAnswer.selected",
   "SessionAnswer.text",
   "SessionAnswerAsk.question",
-  "SuggestionWithTrees.replace_with",
   "TextAsk.answer",
   "TextAsk.selected",
   "TextWordingWithTrees.body",
@@ -108,9 +106,7 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "ConstraintRead.taken_where",
   "ConstraintRead.value",
   "DecisionEntry.answer",
-  "DecisionEntry.selected",
   "DecisionEntry.text",
-  "DecisionReading.text",
   "GraphExcerpt.text",
   "InboxRow.question",
   "IssueAskRow.question",
@@ -137,14 +133,10 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AskWriteV2.question",
   "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "CheckV2.text",
-  "CommentBodyBlockV2.text",
-  "CommentBodyV2.body",
   "CommentReadV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
   "GoingRequest.words",
-  "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
-  "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
   "MeInboxAsk.question",
@@ -162,17 +154,7 @@ const TREE_PAIRS = {
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
-  "ReferenceTarget.name": [
-    "ask",
-    "comment",
-    "constraint",
-    "interaction",
-    "lens",
-    "lens_kind",
-    "message",
-    "result",
-    "risk",
-  ],
+  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
 };
 
 const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {

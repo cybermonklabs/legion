@@ -251,11 +251,18 @@ func questionPrefix(questions map[string]text.Ref, value string) (text.Ref, bool
 }
 
 func keyAt(body string, start int) (end int, ok bool) {
-	length := text.IssueKeyPrefix(body[start:])
-	if length == 0 {
+	end = start + 1
+	for end < len(body) && (body[end] >= 'A' && body[end] <= 'Z' || text.IsDigitByte(body[end])) {
+		end++
+	}
+	if end-start < 2 || end-start > 10 || end+1 >= len(body) || body[end] != '-' ||
+		body[end+1] < '1' || body[end+1] > '9' {
 		return 0, false
 	}
-	end = start + length
+	end += 2
+	for end < len(body) && text.IsDigitByte(body[end]) {
+		end++
+	}
 	return end, keyEnds(body, end)
 }
 

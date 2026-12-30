@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -3258,7 +3259,7 @@ func withoutDroppedEdgeSpace(find, with string, at pmdoc.TextblockAt, r pmdoc.Ra
 }
 
 func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
-	var matched strings.Builder
+	var text strings.Builder
 	pos := at.Content.From
 	for _, child := range at.Node.Children {
 		if pos >= r.To {
@@ -3266,7 +3267,7 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 		}
 		if child.Type != "text" {
 			if pos >= r.From {
-				matched.WriteRune('\uFFFC')
+				text.WriteRune('\uFFFC')
 			}
 			pos++
 			continue
@@ -3276,12 +3277,12 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 				break
 			}
 			if pos >= r.From {
-				matched.WriteRune(char)
+				text.WriteRune(char)
 			}
-			pos += text.RuneUnits16(char)
+			pos += utf16.RuneLen(char)
 		}
 	}
-	return matched.String()
+	return text.String()
 }
 
 func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {

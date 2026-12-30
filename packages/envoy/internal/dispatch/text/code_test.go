@@ -2,7 +2,6 @@ package text
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -137,49 +136,22 @@ func codeTexts(body string) []string {
 	return texts
 }
 
-func TestCodeRangesReadWhatStaysOpenInLinearTime(t *testing.T) {
+func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
 	const size = 1 << 20
-	fill := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
-	grow := func(size int, unit func(int) string) string {
-		var b strings.Builder
-		for index := 1; b.Len() < size; index++ {
-			b.WriteString(unit(index))
-		}
-		return b.String()
-	}
-	inside := "\n" + fill(" ") + "x"
-	for _, test := range []struct{ name, body string }{
-		{"comments", fill("<!-- ") + "\n\n-->"},
-		{"processing instructions", fill("<? ") + "\n\n?>"},
-		{"CDATA sections", fill("<![CDATA[ ") + "\n\n]]>"},
-		{"declarations", fill("<!a ") + "\n\nb>"},
-		{"declarations on quoted lines", fill("> <!a\n") + "\nb>"},
-		{"open tags", fill("<a b='") + "\n\n'>"},
-		{"HTML blocks in list items", fill("- <div>\n")},
-		{"footnotes above blank lines", fill("[^a]: ") + fill("\n")},
-		{"footnotes above a line inside them all", fill("[^a]:") + inside},
-		{"footnotes with a space in the label above a line inside them all", fill("[^a b]:") + inside},
-		{"footnotes in quotes above a line inside them all", fill("> [^a]:") + inside},
-		{"footnotes in list items above a line inside them all", fill("- [^a]:") + inside},
-		{"footnotes above quoted lines", fill("[^a]:") + "\n" + fill(">\n")},
-		{"footnote labels", fill("[^")},
-		{"list markers", fill("- ") + inside},
-		{"quote markers", fill(">") + "\n" + fill(">")},
-		{"tables", fill("|a") + "\n" + fill("|-") + "\n" + fill("|`")},
-		{"table rows", "|a|\n|-|\n" + fill("|-|\n")},
-		{"front matter that nothing closes", "---\n" + fill("- a\n")},
-		{"typed blocks", fill(":::note{#n}\n") + inside},
-		{"classes on one block's opener", ":::note{" + fill(".x ") + "}\n"},
-		{"named attributes on one block's opener", ":::note{" + grow(size, func(index int) string { return fmt.Sprintf(`a%d="b" `, index) }) + "}\n"},
-		{"names written alone on one block's opener", ":::note{" + grow(size, func(index int) string { return fmt.Sprintf("a%d ", index) }) + "}\n"},
-		{"one long id on a block's opener", ":::note{#" + fill("a") + "}\n"},
-		{"backtick runs of growing width", grow(4*size, func(width int) string { return strings.Repeat("`", width) + " " })},
+	for _, test := range []struct{ name, unit, tail string }{
+		{"comments", "<!-- ", "\n\n-->"},
+		{"processing instructions", "<? ", "\n\n?>"},
+		{"CDATA sections", "<![CDATA[ ", "\n\n]]>"},
+		{"declarations", "<!a ", "\n\nb>"},
+		{"declarations on quoted lines", "> <!a\n", "\nb>"},
+		{"open tags", "<a b='", "\n\n'>"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			body := strings.Repeat(test.unit, size/len(test.unit)) + test.tail
 			start := time.Now()
-			codeRanges(test.body)
+			codeRanges(body)
 			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("codeRanges() took %s on a %d-byte body; want one pass", elapsed, len(test.body))
+				t.Errorf("codeRanges() took %s on a %d-byte body; want one pass", elapsed, len(body))
 			}
 		})
 	}

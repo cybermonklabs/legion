@@ -9,7 +9,7 @@
 ["TestCodeRangesAreOrderedAndDisjoint"]	300
 ["TestCodeRangesBesideLinksReadsPastTheTailsItsReaderAnswers"]	300
 ["TestCodeRangesMatchTheSharedCodeTable"]	300
-["TestCodeRangesReadWhatStaysOpenInLinearTime"]	300
+["TestCodeRangesReadUnclosedInlineHTMLInLinearTime"]	300
 ["TestCodeRangesTellABlockFromASpan"]	300
 ["TestDispatchSpansAreTheTrimmedAddresses"]	300
 ["TestDocumentPagesAreThePagesTheDashboardDrawsTheDocumentOn"]	300

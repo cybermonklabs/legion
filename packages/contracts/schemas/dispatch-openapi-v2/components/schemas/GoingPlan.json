@@ -35,12 +35,6 @@
     "summary": {
       "type": "string"
     },
-    "titles": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "type": "object"
-    },
     "version": {
       "type": "string"
     },

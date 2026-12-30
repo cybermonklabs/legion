@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,9 +15,8 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
-	Plan      *goingplan.Plan          `json:"plan,omitempty"`
-	Undoable  bool                     `json:"undoable"`
+	Plan     *goingplan.Plan `json:"plan,omitempty"`
+	Undoable bool            `json:"undoable"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -58,9 +56,6 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		reader, err := s.GoingPlanReader(ctx, pool, caller)
 		if err == nil {
 			err = reader.ReleaseForAPI(ctx, plan)
-		}
-		if err == nil {
-			err = reader.TellForAPI(ctx, plan)
 		}
 		var refused goingplan.Refusal
 		switch {

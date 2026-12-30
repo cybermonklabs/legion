@@ -4,6 +4,7 @@ package graph_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 type privateReference struct {
@@ -82,7 +84,7 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 			if hidden.Code != http.StatusOK {
 				continue
 			}
-			for index, member := range apitest.ReferenceTargetMembers(t, hidden) {
+			for index, member := range referenceTargetMembers(t, hidden) {
 				if carried := apitest.CarriedBeyondGone(t, member); carried != "" {
 					t.Errorf("GET %s, %s: %s (%s) is answered %s, want only its reference, its kind and gone",
 						path, caller.Name, references[index].name, member.Ref, carried)
@@ -92,7 +94,7 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 		for _, caller := range members {
 			read := rig.Answer(caller, http.MethodGet, path+"?"+privateQuery, "", "")
 			apitest.RequireTaken(t, "GET "+path+", "+caller.Name, read, http.StatusOK)
-			answered := apitest.ReferenceTargetMembers(t, read)
+			answered := referenceTargetMembers(t, read)
 			if len(answered) != len(references) {
 				t.Fatalf("GET %s, %s: %d members for %d references: %s", path, caller.Name, len(answered), len(references), read.Body.String())
 			}
@@ -110,4 +112,13 @@ func TestAReferenceTargetOfAPrivateProjectAnswersAsAMissingOne(t *testing.T) {
 			}
 		}
 	}
+}
+
+func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+	t.Helper()
+	answer := apitest.DecodeBody[struct {
+		Targets []displaymodel.ReferenceTarget `json:"targets"`
+		Items   []displaymodel.ReferenceTarget `json:"items"`
+	}](t, response)
+	return append(answer.Targets, answer.Items...)
 }

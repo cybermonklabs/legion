@@ -98,7 +98,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 }
 
 func (st *settlement) stageVersionReadAgain(ctx context.Context) (stagedVersion, error) {
-	st.ledger.tookSchema(st.room, pmdoc.ServedSchema())
 	if err := st.readVersion(ctx); err != nil {
 		return stagedVersion{}, err
 	}

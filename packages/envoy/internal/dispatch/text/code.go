@@ -14,31 +14,10 @@ type CodeRange struct {
 
 type container struct {
 	quote    bool
-	colons   int
-	offset   int
+	content  int
 	listType byte
-	empty    bool
 	nest     int
-	quotes   int
-	last     childKind
 }
-
-type childKind uint8
-
-const (
-	noChild childKind = iota
-	otherChild
-	quoteChild
-	listChild
-)
-
-type rowKind uint8
-
-const (
-	blankRow rowKind = iota
-	quoteRow
-	textRow
-)
 
 const tabWidth = 4
 
@@ -50,7 +29,6 @@ const (
 	noLeaf leafKind = iota
 	fencedLeaf
 	indentedLeaf
-	htmlLeaf
 )
 
 func codeRanges(body string) []CodeRange {
@@ -67,28 +45,22 @@ func readCodeRanges(text string, tail LinkTail) []CodeRange {
 	at := 0
 	for _, block := range blocks {
 		ranges = appendCodeSpans(ranges, &html, at, block.Start, breaks, tail)
-		if block.Block {
-			ranges = append(ranges, block)
-		}
+		block.Block = true
+		ranges = append(ranges, block)
 		at = block.End
 	}
 	return appendCodeSpans(ranges, &html, at, len(text), breaks, tail)
 }
 
-func CodeBlockLines(body string) (code, opens []bool) {
+func CodeBlockLines(body string) []bool {
 	unmarked, _ := WithoutLeadingMark(body)
 	blocks, _, _ := codeBlocks(unmarked)
-	blocks = slices.DeleteFunc(blocks, func(block CodeRange) bool { return !block.Block })
-	lines := strings.Count(unmarked, "\n") + 1
-	code, opens = make([]bool, 0, lines), make([]bool, 0, lines)
+	code := make([]bool, 0, strings.Count(unmarked, "\n")+1)
 	for start := 0; ; {
-		_, first := slices.BinarySearchFunc(blocks, start, func(block CodeRange, line int) int {
-			return cmp.Compare(block.Start, line)
-		})
-		code, opens = append(code, InCode(blocks, start)), append(opens, first)
+		code = append(code, InCode(blocks, start))
 		end := strings.IndexByte(unmarked[start:], '\n')
 		if end < 0 {
-			return code, opens
+			return code
 		}
 		start += end + 1
 	}
@@ -139,55 +111,23 @@ func InCode(ranges []CodeRange, offset int) bool {
 	return found
 }
 
-type blockReader struct {
-	stack          []container
-	last           childKind
-	paragraph      bool
-	table          ParagraphTable
-	emptyThenBlank bool
-	row, before    rowKind
-	code           struct {
-		live, holdsLists bool
-		depth            int
-		since            rowKind
-	}
-}
-
 func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
-	var reader blockReader
+	var stack []container
+	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
-	var html HTMLBlockKind
-	from, unclosed := frontMatterEnd(body)
-	if from > 0 {
-		breaks = append(breaks, from)
-	}
 
-	for at := from; at < len(body); {
+	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
-		reader.before, reader.row = reader.row, readRow(body, at, end)
-		line := lineCursor{body: body, end: end, at: at}
-		matched, sameList := reader.match(&line)
-		open := matched == len(reader.stack)
-		width, indent, column := line.indent()
+		matched, content, col := matchContainers(body, at, end, stack)
+		indent, column := indentEnd(body, content, end, col)
 
 		switch leaf {
 		case fencedLeaf:
-			if open {
-				if width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
-					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
-					leaf = noLeaf
-				}
-				at = next
-				continue
-			}
-			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
-			leaf = noLeaf
-		case htmlLeaf:
-			if open {
-				if ClosesHTMLBlock(html, body[line.at:end]) {
+			if matched == len(stack) {
+				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
 					blocks = append(blocks, CodeRange{Start: start, End: next})
 					leaf = noLeaf
 				}
@@ -197,52 +137,43 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			blocks = append(blocks, CodeRange{Start: start, End: at})
 			leaf = noLeaf
 		case indentedLeaf:
-			if open {
+			if matched == len(stack) {
 				if indent >= end {
-					reader.code.since = max(reader.code.since, reader.row)
 					at = next
 					continue
 				}
-				if width >= 4 {
-					reader.code.since = blankRow
+				if column-col >= 4 {
 					last, at = next, next
 					continue
 				}
 			}
-			blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
+			blocks = append(blocks, CodeRange{Start: start, End: last})
 			leaf = noLeaf
 		}
 
 		depth := matched
 		around := 0
 		if matched > 0 {
-			around = reader.stack[matched-1].nest
+			around = stack[matched-1].nest
 		}
-		continues := reader.paragraph
 		thematic := false
-		alone := false
-		for indent < end && width <= 3 {
-			if continues && open && depth == matched && isSetextUnderline(body, indent, end) {
-				heading, ends := reader.table.Underlined(body[indent:end])
-				if heading {
-					alone = true
-					break
-				}
-				if ends {
-					continues, reader.paragraph = false, false
-				}
+		setext := false
+		for indent < end && column-col <= 3 {
+			if paragraph && depth == matched && matched == len(stack) &&
+				isSetextUnderline(body, indent, end) {
+				setext = true
+				break
 			}
-			held := unclosed && depth == 0
 			if body[indent] == '>' {
-				if held || around+1 > maxBlockNesting {
+				if around+1 > maxBlockNesting {
 					break
 				}
 				around++
-				reader.open(depth, quoteChild, container{quote: true, nest: around})
+				stack = append(stack[:depth], container{quote: true, nest: around})
 				depth++
-				line.takeQuoteMarker(indent, column)
-				continues = false
-				width, indent, column = line.indent()
+				content, col = quoteContent(body, indent, end, column)
+				paragraph = false
+				indent, column = indentEnd(body, content, end, col)
 				continue
 			}
 			if isThematicBreak(body, indent, end) {
@@ -250,86 +181,55 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				break
 			}
 			if past, ok := footnoteDefinition(body, indent, end); ok {
-				if held {
-					break
-				}
-				note := container{offset: 4}
+				note := container{content: col + 4}
 				if depth > 0 {
-					note.nest = reader.stack[depth-1].nest
+					note.nest = stack[depth-1].nest
 				}
-				reader.open(depth, otherChild, note)
+				stack = append(stack[:depth], note)
 				around = 0
 				depth++
-				line.moveTo(past)
-				continues = false
-				width, indent, column = line.indent()
+				content, col = past, column+(past-indent)
+				paragraph = false
+				indent, column = indentEnd(body, content, end, col)
 				continue
 			}
-			if _, _, ok := ParseDirectiveOpen(body[indent:end], nil); ok {
-				if held || around+1 > maxBlockNesting {
-					break
-				}
-				alone = true
-				reader.open(depth, otherChild, container{colons: ColonRun(body[indent:end]), offset: width, nest: around + 1})
-				depth++
-				line.moveTo(end)
-				width, indent, _ = line.indent()
-				break
-			}
-			marker, ok := readListMarker(body, indent, end)
-			sibling := sameList && depth == matched
-			if !ok || held || !sibling && !marker.interrupts && reader.refusesList(matched, depth, open) {
+			itemContent, itemColumn, itemIndent, listType, ok := listMarker(
+				body, indent, end, column, paragraph && matched == len(stack),
+			)
+			if !ok {
 				break
 			}
 			nest := around + 2
-			if sibling {
-				nest = reader.stack[depth].nest
+			if depth == matched && depth < len(stack) && stack[depth].listType == listType {
+				nest = stack[depth].nest
 			} else if nest > maxBlockNesting {
 				break
 			}
 			around = nest
-			outer := line.column
-			line.moveTo(marker.end)
-			spacing, _, _ := line.indent()
-			if marker.empty || spacing > 4 {
-				spacing = 1
-			}
-			reader.open(depth, listChild, container{
-				offset: line.column - outer + spacing, listType: body[marker.end-1], empty: marker.empty, nest: nest,
-			})
-			reader.emptyThenBlank = false
+			stack = append(stack[:depth], container{content: itemIndent, listType: listType, nest: nest})
 			depth++
-			if !marker.empty {
-				line.skip(spacing)
-			}
-			continues = false
-			width, indent, column = line.indent()
+			content, col = itemContent, itemColumn
+			paragraph = false
+			indent, column = indentEnd(body, content, end, col)
 		}
 
 		ends := depth > matched
 		heading := false
 		prose := false
 		switch {
-		case alone:
+		case setext:
 			ends, heading = true, true
 		case indent >= end || thematic:
 			ends = true
-		case width >= 4 && !continues:
+		case column-col >= 4 && !paragraph:
 			leaf, start, last = indentedLeaf, at, next
-		case width <= 3:
-			char, run, ok := fenceOpener(body, indent, end)
-			html = line.opensHTML(indent, continues)
+		case column-col <= 3:
+			char, width, ok := fenceOpener(body, indent, end)
 			switch {
 			case ok:
-				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, run
+				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, width
 			case isATXHeading(body, indent, end):
 				ends, heading = true, true
-			case html != NoHTMLBlock:
-				leaf, start = htmlLeaf, at
-				if ClosesHTMLBlock(html, body[indent:end]) {
-					blocks = append(blocks, CodeRange{Start: start, End: next})
-					leaf = noLeaf
-				}
 			default:
 				prose = true
 			}
@@ -342,278 +242,98 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		if heading {
 			breaks = append(breaks, next)
 		}
-		lazy := prose && continues
-		if lazy && strings.IndexByte(body[at:line.at], '>') >= 0 {
-			quoted = append(quoted, quotedLine{start: at, text: line.at})
+		if prose && paragraph && depth == matched && strings.IndexByte(body[at:content], '>') >= 0 {
+			quoted = append(quoted, quotedLine{start: at, text: content})
 		}
-		if !lazy {
-			reader.stack = reader.stack[:depth]
+		if !prose || !paragraph || depth > matched {
+			stack = stack[:depth]
 		}
-		switch {
-		case indent >= end:
-			reader.code.live = reader.code.live && depth == matched && depth >= reader.code.depth
-			reader.code.since = max(reader.code.since, reader.row)
-		case leaf == indentedLeaf:
-			before := reader.childAt(depth)
-			reader.code.live, reader.code.depth, reader.code.since = true, depth, blankRow
-			reader.code.holdsLists = before == listChild || before == quoteChild && reader.before != blankRow
-			reader.hold(depth, otherChild)
-		case !lazy:
-			reader.code.live = false
-			reader.hold(depth, otherChild)
-		}
-		if prose {
-			row := body[indent:end]
-			if width > 3 {
-				row = ""
-			}
-			reader.table.Read(row, !lazy, open)
-		}
-		reader.paragraph = prose
+		paragraph = prose
 		at = next
 	}
 
 	switch leaf {
-	case htmlLeaf:
-		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case fencedLeaf:
-		blocks = append(blocks, CodeRange{Start: start, End: len(body), Block: true})
+		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case indentedLeaf:
-		blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
+		blocks = append(blocks, CodeRange{Start: start, End: last})
 	}
 	return blocks, breaks, quoted
 }
 
-// FrontMatterEnd is where the text after body's front matter starts, and 0 for a body that opens with
-// none, one whose opening `---` nothing closes among them.
-func FrontMatterEnd(body string) int {
-	unmarked, mark := WithoutLeadingMark(body)
-	past, _ := frontMatterEnd(unmarked)
-	if past == 0 {
-		return 0
-	}
-	return mark + past
-}
-
-func frontMatterEnd(body string) (past int, unclosed bool) {
-	for at := 0; at < len(body); {
-		end, next := lineBounds(body, at)
-		if strings.TrimRight(body[at:end], " \t") == "---" {
-			if at > 0 {
-				return next, false
+func matchContainers(body string, at, end int, stack []container) (matched, content, col int) {
+	content = at
+	for matched < len(stack) {
+		if stack[matched].quote {
+			marker, column := indentEnd(body, content, end, col)
+			if marker >= end || column-col > 3 || body[marker] != '>' {
+				return
 			}
-			unclosed = true
-		} else if at == 0 {
-			return 0, false
+			content, col = quoteContent(body, marker, end, column)
+			matched++
+			continue
 		}
-		at = next
-	}
-	return 0, unclosed
-}
-
-func readRow(body string, at, end int) rowKind {
-	switch {
-	case isBlank(body, at, end):
-		return blankRow
-	case strings.Trim(body[at:end], " \t>") == "":
-		return quoteRow
-	}
-	return textRow
-}
-
-func (r *blockReader) childAt(depth int) childKind {
-	if depth == 0 {
-		return r.last
-	}
-	return r.stack[depth-1].last
-}
-
-func (r *blockReader) hold(depth int, child childKind) {
-	if depth == 0 {
-		r.last = child
-		return
-	}
-	r.stack[depth-1].last, r.stack[depth-1].empty = child, false
-}
-
-func (r *blockReader) open(depth int, child childKind, opened container) {
-	r.stack = r.stack[:depth]
-	r.hold(depth, child)
-	opened.quotes = r.quotesWithin(depth)
-	if opened.quote {
-		opened.quotes++
-	}
-	r.stack = append(r.stack, opened)
-}
-
-func (r *blockReader) quotesWithin(depth int) int {
-	if depth == 0 {
-		return 0
-	}
-	return r.stack[depth-1].quotes
-}
-
-func (r *blockReader) refusesList(matched, depth int, open bool) bool {
-	if !open {
-		return false
-	}
-	if r.paragraph {
-		return depth == matched || !r.table.Found
-	}
-	if !r.code.live || r.code.depth != matched || r.code.holdsLists {
-		return false
-	}
-	return r.code.since == blankRow || depth == matched && r.code.since == quoteRow
-}
-
-func (r *blockReader) match(line *lineCursor) (matched int, sameList bool) {
-	for matched < len(r.stack) {
-		open := &r.stack[matched]
-		width, at, column := line.indent()
-		blank := at >= line.end
-		if blank && r.quotesWithin(matched) == r.quotesWithin(len(r.stack)) {
-			r.emptyThenBlank = r.emptyThenBlank || r.stack[len(r.stack)-1].empty
-			return len(r.stack), false
+		if isBlank(body, content, end) {
+			matched++
+			continue
 		}
-		switch {
-		case open.quote:
-			if width > 3 || blank || line.body[at] != '>' {
-				return matched, false
-			}
-			line.takeQuoteMarker(at, column)
-		case open.colons > 0:
-			if width <= 3 && ClosingColons(line.body[at:line.end]) >= open.colons {
-				line.moveTo(line.end)
-				return matched, false
-			}
-			if !blank {
-				line.skip(min(width, open.offset))
-			}
-		case blank:
-			if open.listType != 0 {
-				r.emptyThenBlank = r.emptyThenBlank || open.empty
-				line.skip(min(width, open.offset))
-			}
-		case open.listType == 0:
-			if width < open.offset {
-				return matched, false
-			}
-			line.skip(open.offset)
-		default:
-			var marker listMarker
-			marked := false
-			if width <= 3 {
-				marker, marked = readListMarker(line.body, at, line.end)
-			}
-			short := width < open.offset
-			var continues bool
-			switch {
-			case marked && (short || open.empty):
-				continues = line.body[marker.end-1] == open.listType && !isThematicBreak(line.body, at, line.end)
-			case !short:
-				continues = !r.emptyThenBlank
-			}
-			if !continues && (short || !open.empty || r.before != textRow) {
-				return matched, false
-			}
-			if marked && (short || open.empty && r.emptyThenBlank) {
-				return matched, true
-			}
-			line.skip(min(width, open.offset))
-		}
-		matched++
-	}
-	return matched, false
-}
-
-type lineCursor struct {
-	body              string
-	end               int
-	at, start, column int
-	text, textColumn  int
-}
-
-func nextColumn(column int, char byte) int {
-	if char == '\t' {
-		return column + tabWidth - column%tabWidth
-	}
-	return column + 1
-}
-
-func (c *lineCursor) indent() (width, at, column int) {
-	if c.at >= c.text {
-		c.text, c.textColumn = c.at, c.start
-		for c.text < c.end && (c.body[c.text] == ' ' || c.body[c.text] == '\t') {
-			c.textColumn = nextColumn(c.textColumn, c.body[c.text])
-			c.text++
-		}
-	}
-	return c.textColumn - c.column, c.text, c.textColumn
-}
-
-func (c *lineCursor) opensHTML(at int, inParagraph bool) HTMLBlockKind {
-	from := c.at
-	if c.column > c.start {
-		from++
-	}
-	if c.body[at] != '<' || strings.IndexByte(c.body[from:max(from, at)], '\t') >= 0 {
-		return NoHTMLBlock
-	}
-	return OpensHTMLBlock(c.body[at:c.end], inParagraph)
-}
-
-func (c *lineCursor) skip(columns int) {
-	c.column += columns
-	for c.at < c.end {
-		next := nextColumn(c.start, c.body[c.at])
-		if next > c.column {
+		past, column := indentTo(body, content, end, col, stack[matched].content)
+		if column < stack[matched].content {
 			return
 		}
-		c.at, c.start = c.at+1, next
+		content, col = past, column
+		matched++
 	}
+	return
 }
 
-func (c *lineCursor) moveTo(at int) {
-	for c.at < at {
-		c.start = nextColumn(c.start, c.body[c.at])
-		c.at++
+func quoteContent(body string, marker, end, col int) (int, int) {
+	past, column := marker+1, col+1
+	if past < end {
+		switch body[past] {
+		case ' ':
+			return past + 1, column + 1
+		case '\t':
+			return past + 1, column + tabWidth - column%tabWidth
+		}
 	}
-	c.column = c.start
+	return past, column
 }
 
-func (c *lineCursor) takeQuoteMarker(at, column int) {
-	c.at, c.start, c.column = at+1, column+1, column+1
-	if c.at < c.end && (c.body[c.at] == ' ' || c.body[c.at] == '\t') {
-		c.skip(1)
-	}
-}
-
-type listMarker struct {
-	end        int
-	empty      bool
-	interrupts bool
-}
-
-func readListMarker(body string, at, end int) (listMarker, bool) {
-	past := at
-	one := true
-	switch body[at] {
+func listMarker(body string, marker, end, col int, paragraph bool) (content, column, indent int, listType byte, ok bool) {
+	past := marker
+	switch body[marker] {
 	case '-', '+', '*':
+		past++
 	default:
-		for past < end && IsDigitByte(body[past]) {
+		digits := past
+		for past < end && body[past] >= '0' && body[past] <= '9' {
 			past++
 		}
-		if past == at || past-at > 9 || past >= end || body[past] != '.' && body[past] != ')' {
-			return listMarker{}, false
+		if past == digits || past-digits > 9 || past >= end || (body[past] != '.' && body[past] != ')') {
+			return 0, 0, 0, 0, false
 		}
-		one = past-at == 1 && body[at] == '1'
+		if paragraph && (past-digits != 1 || body[digits] != '1') {
+			return 0, 0, 0, 0, false
+		}
+		past++
 	}
-	past++
-	if past < end && body[past] != ' ' && body[past] != '\t' {
-		return listMarker{}, false
+	listType = body[past-1]
+	width := col + past - marker
+	spaces, spacesColumn := indentEnd(body, past, end, width)
+	if spaces >= end {
+		if paragraph {
+			return 0, 0, 0, 0, false
+		}
+		return past, width, width + 1, listType, true
 	}
-	empty := isBlank(body, past, end)
-	return listMarker{end: past, empty: empty, interrupts: one && !empty}, true
+	if spaces == past {
+		return 0, 0, 0, 0, false
+	}
+	if spacesColumn-width > 4 && body[past] == ' ' {
+		return past + 1, width + 1, width + 1, listType, true
+	}
+	return spaces, spacesColumn, spacesColumn, listType, true
 }
 
 func isThematicBreak(body string, from, end int) bool {
@@ -657,32 +377,55 @@ func isSetextUnderline(body string, from, end int) bool {
 }
 
 func footnoteDefinition(body string, from, end int) (int, bool) {
-	if !strings.HasPrefix(body[from:end], "[^") {
+	if from+1 >= end || body[from] != '[' || body[from+1] != '^' {
 		return from, false
 	}
 	at := from + 2
-	for ; at < end && body[at] != ']'; at++ {
-		if body[at] == '[' {
+	for at < end && body[at] != ']' {
+		char := body[at]
+		if char == '[' || char == ' ' || char == '\t' {
 			return from, false
 		}
-		if body[at] == '\\' && at+1 < end && isASCIIPunctuation(body[at+1]) {
-			at++
-		}
+		at++
 	}
-	if label, past := trimMarkdownSpace(body, from+2, at); label == past || at+1 >= end || body[at+1] != ':' {
+	if at >= end || at == from+2 || at+1 >= end || body[at+1] != ':' {
 		return from, false
 	}
 	at += 2
-	for past := at; past < end; past++ {
-		if body[past] != ' ' && body[past] != '\t' {
-			return past, true
-		}
+	if at < end && (body[at] == ' ' || body[at] == '\t') {
+		at++
 	}
 	return at, true
 }
 
-func isASCIIPunctuation(char byte) bool {
-	return char > ' ' && char < 0x7f && !isASCIIAlphanumeric(char)
+func indentEnd(body string, at, end, col int) (int, int) {
+	for at < end {
+		switch body[at] {
+		case ' ':
+			col++
+		case '\t':
+			col += tabWidth - col%tabWidth
+		default:
+			return at, col
+		}
+		at++
+	}
+	return at, col
+}
+
+func indentTo(body string, at, end, col, want int) (int, int) {
+	for at < end && col < want {
+		switch body[at] {
+		case ' ':
+			col++
+		case '\t':
+			col += tabWidth - col%tabWidth
+		default:
+			return at, col
+		}
+		at++
+	}
+	return at, col
 }
 
 func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks []int, tail LinkTail) []CodeRange {
@@ -698,7 +441,6 @@ func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks [
 func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int, tail LinkTail) []CodeRange {
 	body := html.body
 	var opens []int
-	var runs backtickRuns
 	for at := from; at < to; {
 		switch body[at] {
 		case '\\':
@@ -733,7 +475,7 @@ func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int, tai
 		}
 		opener := BacktickRunEnd(body, at, to)
 		width := opener - at
-		closer := runs.next(body, opener, to, width)
+		closer := nextBacktickRun(body, opener, to, width)
 		if closer < 0 {
 			at = opener
 			continue
@@ -749,30 +491,6 @@ func BacktickRunEnd(text string, offset, to int) int {
 		offset++
 	}
 	return offset
-}
-
-type backtickRuns struct {
-	last map[int]int
-}
-
-func (r *backtickRuns) next(text string, from, to, width int) int {
-	if r.last != nil && r.last[width] < from {
-		return -1
-	}
-	found := nextBacktickRun(text, from, to, width)
-	if found < 0 {
-		r.last = map[int]int{}
-		for at := from; at < to; {
-			start := strings.IndexByte(text[at:to], '`')
-			if start < 0 {
-				break
-			}
-			end := BacktickRunEnd(text, at+start, to)
-			r.last[end-at-start] = at + start
-			at = end
-		}
-	}
-	return found
 }
 
 func nextBacktickRun(text string, from, to, width int) int {

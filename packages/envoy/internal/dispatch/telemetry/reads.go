@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Reader reads the views whose numbers Dispatch shows, as the read login (Config.Read), a user of
@@ -319,8 +318,7 @@ func scopeIssuesClause(scope Scope, issues []string) (string, error) {
 	}
 	quoted := make([]string, len(issues))
 	for i, issue := range issues {
-		project, _, _ := strings.Cut(issue, "-")
-		if !text.IsIssueKey(issue) || project != scope.Project {
+		if project, ok := contracts.IssueProject(issue); !ok || project != scope.Project {
 			return "", fmt.Errorf("read the event store: %q is not an issue key of project %s", issue, scope.Project)
 		}
 		quoted[i] = quote(issue)

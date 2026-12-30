@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
@@ -791,59 +790,21 @@ func escapeTableHTMLPipes(value string, escapePipes bool) string {
 func escapeFootnoteLabel(label string) string {
 	var written strings.Builder
 	written.Grow(len(label))
-	left := int(^uint(0) >> 1)
-	if !writeEscapedFootnoteLabel(&written, label, &left) {
-		panic("pmdoc: escaped footnote label exceeds addressable memory")
-	}
-	return written.String()
-}
-
-func writeEscapedFootnoteLabel(out *strings.Builder, label string, left *int) bool {
-	take := func(size int) bool {
-		if size > *left {
-			return false
-		}
-		*left -= size
-		return true
-	}
 	for index, char := range label {
-		escape := false
 		switch {
 		case char == '[' || char == ']' || char == '|':
-			escape = true
+			written.WriteByte('\\')
 		case char == '\\' && (index+1 == len(label) || isASCIIPunctuation(label[index+1]) || unicode.IsSpace(firstRune(label[index+1:]))):
-			escape = true
+			written.WriteByte('\\')
 		case char == '&' && characterReferenceLength(label, index) > 0:
-			escape = true
+			written.WriteByte('\\')
 		case unicode.IsSpace(char):
-			var digits [16]byte
-			number := strconv.AppendInt(digits[:0], int64(char), 10)
-			if !take(len(number) + len("&#;")) {
-				return false
-			}
-			if out != nil {
-				out.WriteString("&#")
-				out.Write(number)
-				out.WriteByte(';')
-			}
+			written.WriteString("&#" + strconv.Itoa(int(char)) + ";")
 			continue
 		}
-		if escape {
-			if !take(1) {
-				return false
-			}
-			if out != nil {
-				out.WriteByte('\\')
-			}
-		}
-		if !take(utf8.RuneLen(char)) {
-			return false
-		}
-		if out != nil {
-			out.WriteRune(char)
-		}
+		written.WriteRune(char)
 	}
-	return true
+	return written.String()
 }
 
 func holdsHardBreak(nodes []*Node) bool {

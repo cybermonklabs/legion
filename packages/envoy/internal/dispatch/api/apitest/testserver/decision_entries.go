@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -47,7 +46,7 @@ func ShapedTargets(entry api.DecisionEntryForTest) []string {
 	return targets
 }
 
-func ShapedLink(t *testing.T, entry api.DecisionEntryForTest, target string) displaymodel.DecisionLink {
+func ShapedLink(t *testing.T, entry api.DecisionEntryForTest, target string) model.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -55,7 +54,7 @@ func ShapedLink(t *testing.T, entry api.DecisionEntryForTest, target string) dis
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", EntryKey(entry), target, ShapedTargets(entry))
-	return displaymodel.DecisionLink{}
+	return model.DecisionLink{}
 }
 
 type StaleFixture struct {

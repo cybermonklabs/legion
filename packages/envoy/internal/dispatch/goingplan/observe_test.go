@@ -165,15 +165,15 @@ func TestE3ObservePlainCreateUsesReturnedKey(t *testing.T) {
 	}
 	checkE3ObservedItem(t, shown, "DSP", "", []string{"issue"})
 	checkE3JSON(t, "before", shown.Before, `null`)
-	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent","assignee":"owner@example.test"}`)
+	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent"}`)
 	row.Observation = shown
-	answer := Response{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage", Assignee: new("owner@example.test")})}
+	answer := Response{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage"})}
 	landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &answer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkE3ObservedItem(t, landed, "DSP-106", "DSP-106", []string{"issue"})
-	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage","assignee":"owner@example.test"}`)
+	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage"}`)
 }
 
 func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {

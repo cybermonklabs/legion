@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,7 +42,7 @@ type defectsEntry struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"node"`
-	Shaped []displaymodel.DecisionLink `json:"shaped"`
+	Shaped []model.DecisionLink `json:"shaped"`
 	raw    string
 }
 
@@ -67,7 +66,7 @@ func (entry defectsEntry) shaped() string {
 }
 
 func (entry defectsEntry) shapes(target string) bool {
-	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
+	return slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
 		return link.To.Kind+":"+link.To.ID == target
 	})
 }
