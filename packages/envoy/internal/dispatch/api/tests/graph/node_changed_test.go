@@ -185,6 +185,7 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	source := rig.source()
+	place := strings.Replace(source, "/message/", "/comment/", 1)
 	other := rig.comment("alice", map[string]any{"body": "And the retries?"})
 	last := func(name string) []string {
 		t.Helper()
@@ -202,12 +203,12 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 	}
 
 	requirement := rig.requirement("alice", source)
-	want("alice writes a requirement", "accepted requirement none->settled under "+source)
+	want("alice writes a requirement", "accepted requirement none->settled under "+place)
 	check := rig.check("alice", requirement.Address)
 	want("alice writes a check", "accepted check none->settled under "+requirement.Address)
 
 	words := rig.write("alice edits the requirement's words", "alice", nodeOp("text", requirement, "text", "Writes keep the order they were sent in."))[0]
-	want("alice's edit", "edited requirement settled->settled under "+source)
+	want("alice's edit", "edited requirement settled->settled under "+place)
 	if node := nodeChangedEvents(t, rig.database, rig.issue); node[len(node)-1].payload.Nodes[0].Text != "Writes keep the order they were sent in." {
 		t.Fatalf("the edit carries %q, want the new words", node[len(node)-1].payload.Nodes[0].Text)
 	}
@@ -225,11 +226,11 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 
 	agent := testserver.PersonalTokenOwnedBy(t, rig.database, "alice")
 	own := rig.requirement(agent, source)
-	want("an agent's proposal", "proposed requirement none->proposed under "+source)
+	want("an agent's proposal", "proposed requirement none->proposed under "+place)
 	edited := rig.write("the agent edits its proposal", agent, nodeOp("text", own, "text", "Writes keep their order, always."))[0]
-	want("the agent's edit", "edited requirement proposed->proposed under "+source)
+	want("the agent's edit", "edited requirement proposed->proposed under "+place)
 	rig.write("bob rejects the agent's proposal", "bob", nodeOp("delete", edited))
-	want("bob's delete of the agent's proposal", "rejected requirement proposed->gone under "+source)
+	want("bob's delete of the agent's proposal", "rejected requirement proposed->gone under "+place)
 }
 
 // The v1 settle and state routes on a requirement or a check queue their node.changed through the
@@ -282,7 +283,7 @@ func TestAStateWriteOfARequirementQueuesOneNodeChanged(t *testing.T) {
 	if len(logged) != 3 {
 		t.Fatalf("the issue holds %d node.changed events, want the agent's, the settle's and the delete's", len(logged))
 	}
-	if got, want := describeChanged(logged[1].payload.Nodes[0]), "accepted requirement proposed->settled under "+source; got != want {
+	if got, want := describeChanged(logged[1].payload.Nodes[0]), "accepted requirement proposed->settled under "+strings.Replace(source, "/message/", "/comment/", 1); got != want {
 		t.Fatalf("the settle names %q, want %q", got, want)
 	}
 	if got := logged[2].payload.Nodes[0]; got.Act != model.NodeActRejected || got.StateBefore == nil || *got.StateBefore != graphstore.StateSettled {
