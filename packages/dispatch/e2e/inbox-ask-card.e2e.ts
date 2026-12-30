@@ -600,6 +600,30 @@ for (const { fits, urgency } of [
   });
 }
 
+// SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed under its focused control.
+test("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await patchIssue(key, { priority: null });
+  await sql(
+    `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
+    `UPDATE asks SET urgency = 'blocking' WHERE id = ${sqlLiteral(id)}`
+  );
+  const card = await openCard(page, 1920, id);
+  const head = card.locator("[data-ask-card-head]");
+  const more = head.locator("[data-ask-more]");
+  const name = { exact: true, name: `Assign ${key} to me` };
+  const inHead = head.getByRole("button", name);
+  await inHead.focus();
+  await expect(inHead, "the button on the head's second line").toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expect(inHead, "the head's second line has no room for the button").toHaveCount(0);
+  await expect(more, "the focus follows Assign to me to More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(head.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
+});
+
 // SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
 test("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
   page,
