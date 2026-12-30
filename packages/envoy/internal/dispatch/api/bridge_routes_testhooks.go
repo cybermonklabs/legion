@@ -271,6 +271,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
+const ConversationsOnPageSQLForTest = conversationsOnPageSQL
+
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
