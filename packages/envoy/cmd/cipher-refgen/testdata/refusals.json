@@ -1274,6 +1274,14 @@
       ]
     },
     "POST /v1/nats/ends": {
+      "DATABASE_UNAVAILABLE": [
+        "actor_binding",
+        "code",
+        "enrollments_ended",
+        "error",
+        "launcher_logins",
+        "pane_registrations"
+      ],
       "bad_request": [
         "current",
         "error",
