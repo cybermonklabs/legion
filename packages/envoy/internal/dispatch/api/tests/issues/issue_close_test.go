@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -674,7 +673,7 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 				if event.Type != delivery.FinalizedEventType {
 					continue
 				}
-				payload, ok := event.Payload.(delivery.PullRequestFinalizedEventPayload)
+				payload, ok := event.Payload.(model.PullRequestFinalizedEventPayload)
 				if !ok || payload.Number != pull.Number || payload.State != state || payload.Merge != pull.MergeCommitSHA ||
 					payload.Protected != (state == "merged") || event.IssueKey == nil || *event.IssueKey != rig.Issue {
 					t.Fatalf("published finalization %+v, want %s for %s#%d on %s", event, state, apitest.CloseRepo, pull.Number, rig.Issue)
@@ -854,9 +853,9 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 					}
 					defer tx.Rollback(t.Context())
 					if _, err := api.ServerDepsForTest(rig.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(rig.Issue),
-						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
-							"repository": apitest.CloseRepo, "number": 1360, "head": apitest.IntegrationCommit, "base": "main",
-							"merge": apitest.MergeCommit, "state": "merged", "protected": true,
+						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+							Repository: apitest.CloseRepo, Number: 1360, Head: apitest.IntegrationCommit, Base: "main",
+							Merge: apitest.MergeCommit, State: "merged", Protected: true,
 						})); err != nil {
 						t.Fatal(err)
 					}
@@ -1737,7 +1736,7 @@ func TestAVerifiedCloseConfirmsOnlyTheDeployProgramsItsChecksRead(t *testing.T) 
 			rig := testserver.NewCloseRig(t, "DEPLOYS")
 			record := func(program, commit string, at time.Time) {
 				t.Helper()
-				if _, created, err := delivery.RecordDeploy(t.Context(), rig.Database.Pool, (*api.ServerDepsForTest(rig.Served)).Events, displaymodel.Deploy{
+				if _, created, err := delivery.RecordDeploy(t.Context(), rig.Database.Pool, (*api.ServerDepsForTest(rig.Served)).Events, model.Deploy{
 					Repo: apitest.CloseRepo, Program: program, Commit: commit, DeployedAt: at,
 					Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 				}); err != nil || !created {

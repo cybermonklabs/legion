@@ -165,7 +165,7 @@ var CloseMissesStrictForTest = closeMisses.strict
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -283,7 +283,7 @@ type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
 
-func CurrentDeploysAnswerDeploysForTest(v *currentDeploysAnswer) []displaymodel.Deploy {
+func CurrentDeploysAnswerDeploysForTest(v *currentDeploysAnswer) []model.Deploy {
 	return v.deploys
 }
 
@@ -846,8 +846,6 @@ const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 var StoredDecisionAgreesForTest = storedDecision.agrees
 

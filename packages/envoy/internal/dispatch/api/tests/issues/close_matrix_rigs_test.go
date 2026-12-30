@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1179,7 +1178,7 @@ func closeScopedRoutingRig(t *testing.T, _ closePath) closeRig {
 
 func closeRecordDeploy(t *testing.T, database *store.Store, commit string, at time.Time) {
 	t.Helper()
-	if _, created, err := delivery.RecordDeploy(t.Context(), database.Pool, events.NewBroker(), displaymodel.Deploy{
+	if _, created, err := delivery.RecordDeploy(t.Context(), database.Pool, events.NewBroker(), model.Deploy{
 		Repo: apitest.CloseCheckRepo, Program: "worker", Commit: commit, DeployedAt: at,
 		Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {

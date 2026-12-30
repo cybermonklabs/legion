@@ -147,7 +147,7 @@ func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T
 		t.Fatalf("the deferred discovery left %d durable claim or answered rows, want none", got)
 	}
 	for issue, revision := range map[string]int{rig.Issue: expected, other: otherRevision} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 			t.Errorf("the deferred close appended %d attribution events to %s, want none", got, issue)
 		}
 		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
@@ -170,7 +170,7 @@ func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T
 		t.Fatalf("ordinary recovery stored %d checked rows with the new credit and head, want one", got)
 	}
 	for issue, revision := range map[string]int{rig.Issue: expected, other: otherRevision} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 			t.Fatalf("ordinary recovery appended %d attribution events to %s, want one", got, issue)
 		}
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from events
@@ -179,7 +179,7 @@ func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T
 			and payload->>'repo' = $4 and payload->>'number' = '91'
 			and payload->>'url' = $5 and payload->>'from' = $6 and payload->>'to' = $7
 			and payload->>'source' = 'title_body' and coalesce(payload->>'reason', '') <> ''`,
-			issue, delivery.AttributionEventType, revision+1, apitest.CloseRepo, "https://github.com/"+apitest.CloseRepo+"/pull/91", rig.Issue, other); got != 1 {
+			issue, model.IssuePullRequestAttributionChanged.Type(), revision+1, apitest.CloseRepo, "https://github.com/"+apitest.CloseRepo+"/pull/91", rig.Issue, other); got != 1 {
 			t.Fatalf("%s has %d ordinary move events with the complete payload at revision %d, want one", issue, got, revision+1)
 		}
 		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision+1 {
@@ -196,7 +196,7 @@ func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T
 		t.Fatalf("the fresh-revision close left %s %s with %d close records, want done once after two refusals", rig.Issue, rig.Status(t), rig.CloseRecords(t))
 	}
 	for _, issue := range []string{rig.Issue, other} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 			t.Errorf("closing after recovery left %d attribution events on %s, want the one ordinary move", got, issue)
 		}
 	}
@@ -257,7 +257,7 @@ func TestAVerifiedCloseLeavesAnIrrelevantMixedDiscoveryUnstored(t *testing.T) {
 		t.Errorf("the close fetched the irrelevant mixed answer %d times, want once", got)
 	}
 	for _, issue := range []string{rig.Issue, other} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 			t.Errorf("the irrelevant answer appended %d attribution events to %s, want none", got, issue)
 		}
 	}
@@ -411,7 +411,7 @@ func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testin
 			for len(published) > 0 {
 				sent[(<-published).Type]++
 			}
-			if sent[delivery.AttributionEventType] != 2 || sent[delivery.FinalizedEventType] != 1 {
+			if sent[model.IssuePullRequestAttributionChanged.Type()] != 2 || sent[delivery.FinalizedEventType] != 1 {
 				t.Errorf("the close published %v, want its two credit events and its finalization", sent)
 			}
 			if got := closeRequestGets(rig.Github, discovery) - before; got != 1 {
@@ -426,7 +426,7 @@ func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testin
 				t.Fatalf("the close stored %d checked merges credited to %s, want one", got, rig.Issue)
 			}
 			for issue, revision := range map[string]int{rig.Issue: expected, rig.other: otherRevision} {
-				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 					t.Fatalf("the close appended %d credit events to %s, want one", got, issue)
 				}
 				if got := apitest.CountRows(t, rig.Database, `select count(*) from events
@@ -434,7 +434,7 @@ func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testin
 					and actor->>'kind' = 'system' and actor->>'id' = 'delivery-attribution'
 					and payload->>'repo' = $4 and payload->>'number' = '91'
 					and payload->>'from' = $5 and payload->>'to' = $6`,
-					issue, delivery.AttributionEventType, revision+1, rig.repo, rig.other, rig.Issue); got != 1 {
+					issue, model.IssuePullRequestAttributionChanged.Type(), revision+1, rig.repo, rig.other, rig.Issue); got != 1 {
 					t.Fatalf("%s has %d credit events at revision %d, want one", issue, got, revision+1)
 				}
 			}
@@ -446,7 +446,7 @@ func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testin
 			}
 			closeEvidenceTimerPass(t, rig)
 			for _, issue := range []string{rig.Issue, rig.other} {
-				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 					t.Errorf("after a timer pass %s has %d credit events, want one", issue, got)
 				}
 			}
@@ -469,7 +469,7 @@ func TestAVerifiedCloseTakesANeverStoredClosedOnlyAnswer(t *testing.T) {
 		where repo = $1 and number = 91`, rig.repo); got != 0 {
 		t.Fatalf("the close stored %d irrelevant new closed rows, want none", got)
 	}
-	if got := rig.Events(t, delivery.AttributionEventType); got != 0 {
+	if got := rig.Events(t, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 		t.Errorf("the close appended %d attribution events to its own issue, want none", got)
 	}
 }
@@ -546,7 +546,7 @@ func TestAVerifiedCloseLeavesAnIrrelevantExistingClosedRowUnchanged(t *testing.T
 				t.Fatalf("the first POST answered %+v with %d records, want a close at the caller's revision", record, rig.CloseRecords(t))
 			}
 			for _, issue := range []string{rig.Issue, rig.other} {
-				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 					t.Errorf("the irrelevant fact appended %d attribution events to %s, want none", got, issue)
 				}
 			}
@@ -604,7 +604,7 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 						attempt, rig.Status(t), rig.Revision(t), rig.CloseRecords(t))
 				}
 				for _, issue := range []string{rig.Issue, rig.other} {
-					if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+					if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 						t.Errorf("failed request %d appended %d attribution events to %s, want none", attempt, got, issue)
 					}
 				}
@@ -733,7 +733,7 @@ func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T
 					if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
 						t.Fatalf("the refusal moved %s's revision from %d to %d", issue, revision, got)
 					}
-					if got := rig.EventCount(t, issue, delivery.AttributionEventType) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
+					if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
 						t.Fatalf("the refusal wrote %d pull request events on %s, want none", got, issue)
 					}
 				}
@@ -760,7 +760,7 @@ func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T
 				if tc.moves {
 					want = 1
 				}
-				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != want {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != want {
 					t.Fatalf("the timer wrote %d attribution events on %s, want %d", got, issue, want)
 				}
 			}
@@ -821,7 +821,7 @@ func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testin
 		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
 			t.Fatalf("the marked close changed %s's revision from %d to %d", issue, revision, got)
 		}
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
 			t.Fatalf("the marked close wrote %d evidence events on %s, want none", got, issue)
 		}
 	}
@@ -844,7 +844,7 @@ func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testin
 		t.Fatalf("the healthy read stored %d checked needed merged facts, want one", got)
 	}
 	for _, issue := range []string{rig.Issue, rig.other} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 			t.Fatalf("the healthy read wrote %d attribution events on %s, want one", got, issue)
 		}
 	}
@@ -1074,13 +1074,13 @@ func TestARefusedCreditMoveKeepsTheDonorIssuesOpenPullBlocker(t *testing.T) {
 		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
 			t.Fatalf("the refusal moved %s's revision from %d to %d", issue, revision, got)
 		}
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 			t.Fatalf("the refusal wrote %d attribution events on %s, want none", got, issue)
 		}
 	}
 	closeEvidenceTimerPass(t, rig)
 	for _, issue := range []string{rig.Issue, rig.other} {
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 1 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 			t.Fatalf("the timer wrote %d attribution events on %s, want one", got, issue)
 		}
 	}
@@ -1212,7 +1212,7 @@ func testNeededMixedDiscovery(t *testing.T, parent bool) {
 			t.Errorf("needed mixed discovery changed foreign %s#%d:\nbefore %s\nafter %s", row.repo, row.number, row.before, after)
 		}
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from events where type = $1
-			and payload->>'repo' = $2 and payload->>'number' = $3`, delivery.AttributionEventType, row.repo, fmt.Sprint(row.number)); got != 0 {
+			and payload->>'repo' = $2 and payload->>'number' = $3`, model.IssuePullRequestAttributionChanged.Type(), row.repo, fmt.Sprint(row.number)); got != 0 {
 			t.Errorf("needed mixed discovery appended %d attribution events for foreign %s#%d, want none", got, row.repo, row.number)
 		}
 	}
@@ -1225,12 +1225,12 @@ func testNeededMixedDiscovery(t *testing.T, parent bool) {
 	}
 	for _, issue := range []string{rig.Issue, rig.other} {
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2
-			and payload->>'number' = '91'`, issue, delivery.AttributionEventType); got != 1 {
+			and payload->>'number' = '91'`, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 			t.Fatalf("needed closed-row move wrote %d attribution events on %s, want one", got, issue)
 		}
 	}
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2
-		and payload->>'number' = '92'`, rig.other, delivery.AttributionEventType); got != 1 {
+		and payload->>'number' = '92'`, rig.other, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
 		t.Fatalf("neutral open evidence wrote %d attribution events, want one", got)
 	}
 }
@@ -1489,7 +1489,7 @@ func TestAVerifiedCloseAtAnotherRevisionWritesNoEvidence(t *testing.T) {
 				if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != want {
 					t.Errorf("the close moved %s from revision %d to %d", issue, want, got)
 				}
-				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+				if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 					t.Errorf("the close appended %d attribution events to %s, want none", got, issue)
 				}
 			}

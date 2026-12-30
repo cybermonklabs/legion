@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +50,7 @@ func (before closeCreditsBefore) wantKept(t *testing.T, rig closeEvidenceRig) {
 		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
 			t.Errorf("the close moved %s from revision %d to %d", issue, revision, got)
 		}
-		if got := rig.EventCount(t, issue, delivery.AttributionEventType) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
+		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
 			t.Errorf("the close left %d pull request events on %s, want none", got, issue)
 		}
 	}
@@ -62,7 +63,7 @@ func wantOneCreditOfEachIssue(t *testing.T, rig closeEvidenceRig, number string)
 	t.Helper()
 	for _, issue := range []string{rig.Issue, rig.other} {
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from events
-			where issue_key = $1 and type = $2 and payload->>'number' = $3`, issue, delivery.AttributionEventType, number); got != 1 {
+			where issue_key = $1 and type = $2 and payload->>'number' = $3`, issue, model.IssuePullRequestAttributionChanged.Type(), number); got != 1 {
 			t.Errorf("%s has %d credit events of pull request %s, want one", issue, got, number)
 		}
 	}

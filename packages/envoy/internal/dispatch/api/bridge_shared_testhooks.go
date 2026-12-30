@@ -60,6 +60,8 @@ type AttemptClaimFieldsForTest struct {
 	ClaimedAt time.Time
 }
 
+const AuthSecondsMetricForTest = authSecondsMetric
+
 type BlockSchemaReadForTest = blockSchemaRead
 
 const BodyNoneForTest = bodyNone
@@ -81,7 +83,11 @@ var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
 
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 
@@ -205,6 +211,8 @@ func DeliveryTargetSessionIDForTest(v *deliveryTarget) string { return v.session
 
 type DeploysResponseForTest = deploysResponse
 
+const DocumentProjectsByIDForTest = documentProjectsByID
+
 var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
@@ -256,6 +264,8 @@ func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 type GoingRunInputForTest = goingRunInput
 
 var GoingStepsForTest = goingSteps
+
+var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
 
@@ -332,10 +342,6 @@ type IssueDesignGatesForTest = issueDesignGates
 type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
-
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
 
@@ -537,6 +543,8 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
+const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
+
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
@@ -715,7 +723,7 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 
 var ServerCallerOfForTest = (*server).callerOf
 
-var ServerCallerStillResolvesForTest = (*server).callerStillResolves
+var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
 func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
@@ -825,7 +833,7 @@ func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveK
 
 var ServerLiveSocketHandlerForTest = (*server).liveSocketHandler
 
-func ServerLiveSocketHandlerFuncForTest(v *server) func(serve http.HandlerFunc) http.Handler {
+func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) http.Handler {
 	return v.liveSocketHandler
 }
 
@@ -888,6 +896,8 @@ func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
+
+var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
 
 var ServerRecordedActorForTest = (*server).RecordedActor
 
@@ -962,6 +972,8 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
+
+var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerUndecidableWritesForTest = (*server).undecidableWrites
 
@@ -1050,6 +1062,8 @@ const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
+
+type UnsubscribeRequestForTest = unsubscribeRequest
 
 var V1RouteForTest = v1Route
 

@@ -230,10 +230,10 @@ func TestAVerifiedCloseLeavesAnIrrelevantDiscoveryUnstored(t *testing.T) {
 		apitest.CloseRepo); got != 0 {
 		t.Errorf("the verified close stored %d rows of the irrelevant discovered pull request, want none", got)
 	}
-	if got := rig.EventCount(t, rig.Issue, delivery.AttributionEventType); got != 0 {
+	if got := rig.EventCount(t, rig.Issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 		t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, rig.Issue)
 	}
-	if got := rig.EventCount(t, other, delivery.AttributionEventType); got != 0 {
+	if got := rig.EventCount(t, other, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
 		t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, other)
 	}
 	if got := apitest.ReadMarkedIssueState(t, rig.Database, other).LastSeq; got != otherRevision {
