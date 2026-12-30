@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "natsdial",
+    srcs = ["natsdial.go"],
+    importpath = "github.com/sjawhar/envoy/natsdial",
+    visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natsurl",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "natsdial_test",
+    size = "small",
+    srcs = ["natsdial_test.go"],
+    deadline = 60,  # keep
+    tagged = "natslive",  # keep
+    deps = [
+        ":natsdial",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

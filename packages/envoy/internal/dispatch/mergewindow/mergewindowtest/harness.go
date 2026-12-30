@@ -542,9 +542,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	}
 }
 
-// CIRecords is the harness's fake of Dispatch's CI record (cievents.Reader). A head has no record
-// until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that record. Each
-// run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
+// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
+// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
 type CIRecords struct {
 	mu      sync.Mutex
 	heads   map[string]cievents.Head
@@ -639,6 +639,30 @@ func (c *CIRecords) Refuse(head string) {
 func (c *CIRecords) Read(_ context.Context, _, sha string) (cievents.Head, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.read(sha)
+}
+
+// ReadHeads answers the record of each of refs, in their order, as Read does, all from one view of
+// the records, as cievents.StoreReader reads them in one snapshot. Where the read of any head fails,
+// it answers no head and that failure, as a failed statement of the store's leaves every head unread.
+func (c *CIRecords) ReadHeads(_ context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := c.read(ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
+}
+
+func (c *CIRecords) read(sha string) (cievents.Head, error) {
 	switch {
 	case c.refused[sha]:
 		return cievents.Head{}, fmt.Errorf("the CI record of %s cannot be read", sha)
