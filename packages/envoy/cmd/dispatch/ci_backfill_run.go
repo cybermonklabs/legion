@@ -32,6 +32,7 @@ type backfillLane struct {
 	copyBoundary   func(ctx context.Context) (seq uint64, epoch int64, err error)
 	answerBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
 	publish        func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	fill           func(ctx context.Context) (lanerepair.StreamFill, error)
 	durable        string
 }
 
@@ -130,6 +131,9 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	var reads []backfillRead
 	for _, h := range heads {
 		inst := r.installations[h.owner()]
+		if !inst.refused && inst.stopped() == nil && r.streamRoom(ctx, inst) != nil {
+			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", inst.stopped(), inst.owner)
+		}
 		if inst.refused || inst.stopped() != nil {
 			inst.unread++
 			continue
@@ -245,6 +249,18 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h
 	return nil
 }
 
+func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) error {
+	fill, err := r.lane.fill(ctx)
+	switch {
+	case err != nil:
+		inst.halt(fmt.Errorf("ci-backfill: %s: %w", inst.owner, err))
+	case fill.Reached(backfillStreamCeiling):
+		inst.halt(fmt.Errorf("ci-backfill: %s: the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%",
+			inst.owner, fill.Bytes, fill.Limit, backfillStreamCeiling))
+	}
+	return inst.stopped()
+}
+
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
 	activation, err := laneStartOwed(ctx, r.pool, h)
@@ -296,7 +312,12 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		r.lastSeq, r.lastEpoch = max(r.lastSeq, last), answerEpoch
 		return nil
 	}
-	ready := func() error { return r.pace.ready(ctx, inst) }
+	ready := func() error {
+		if err := r.pace.ready(ctx, inst); err != nil {
+			return err
+		}
+		return r.streamRoom(ctx, inst)
+	}
 	if !r.statusesOnly {
 		for _, list := range backfillLists {
 			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,

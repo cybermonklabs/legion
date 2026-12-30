@@ -96,6 +96,12 @@ It waits for the reset while GitHub's remaining count is at or under 60 % of the
 It stops an installation whose answer carries no `X-RateLimit-Limit` or `X-RateLimit-Remaining`, with `ci-backfill: <owner>: GitHub's answer carried no X-RateLimit-<name>`.
 Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`.
 
+The run's answers go to the stream that webhooks come in on, `ENVOY_NOTIFICATIONS`, which refuses every new message at its byte limit.
+So before each head and each request the run asks NATS how many bytes that stream holds, and at 55% of the limit it stops every installation, with `ci-backfill: <owner>: the stream of the answers holds <bytes> of its <limit> bytes, and a backfill stops at 55 %`.
+That is below the 60% at which the repair of lost objects stops ([CI repair](/legion/dispatch/server/ci-repair/)), because nobody waits for a backfill.
+The run then exits 1 and records no full backfill.
+Run it again once the stream has room, which comes only as messages reach 72 hours: the next run reads the heads that are still not whole.
+
 ## The last line
 
 Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:

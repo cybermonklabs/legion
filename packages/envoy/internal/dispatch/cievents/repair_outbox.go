@@ -14,7 +14,9 @@ import (
 
 const outboxAnswersPerPass = 1000
 
-func (s *RepairStep) storeAndPublish(ctx context.Context, d receiptDebt, through int64, answer lanerepair.Read,
+const outboxAnswersPerCheck = 50
+
+func (s *RepairStep) storeAndPublish(ctx context.Context, stop *streamStop, d receiptDebt, through int64, answer lanerepair.Read,
 	fields lanerepair.Fields) error {
 	owner, repo, _ := strings.Cut(d.object.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
@@ -24,6 +26,9 @@ func (s *RepairStep) storeAndPublish(ctx context.Context, d receiptDebt, through
 	}
 	ids, err := s.storeAnswers(ctx, d, through, subject, inputs)
 	if err != nil || s.stopBeforePublish != nil && s.stopBeforePublish() {
+		return err
+	}
+	if err := s.streamRoom(ctx, stop); err != nil {
 		return err
 	}
 	return s.publishStored(ctx, subject, ids, inputs)
@@ -77,7 +82,7 @@ func (s *RepairStep) publishStored(ctx context.Context, subject string, ids []st
 	return err
 }
 
-func (s *RepairStep) publishOutbox(ctx context.Context) error {
+func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop) error {
 	type stored struct {
 		id, subject string
 		answer      []byte
@@ -88,7 +93,10 @@ func (s *RepairStep) publishOutbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range rows {
+	for i, r := range rows {
+		if i%outboxAnswersPerCheck == 0 && s.streamRoom(ctx, stop) != nil {
+			return ctx.Err()
+		}
 		var in contracts.RepairInput
 		if err := json.Unmarshal(r.answer, &in); err != nil {
 			s.log().Error("dispatch ci loss recovery: a stored answer does not decode and stays unpublished",

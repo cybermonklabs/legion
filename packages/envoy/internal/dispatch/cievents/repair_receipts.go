@@ -190,7 +190,7 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, stop func()) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, stream *streamStop, d receiptDebt, interior bool, stop func()) (bool, error) {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
@@ -238,8 +238,8 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	}
 	fields := lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed}
 	if a.Status < http.StatusInternalServerError {
-		err = s.storeAndPublish(ctx, d, claimedTo, answer, fields)
-	} else {
+		err = s.storeAndPublish(ctx, stream, d, claimedTo, answer, fields)
+	} else if err = s.streamRoom(ctx, stream); err == nil {
 		_, err = s.Publisher.PublishRead(ctx, answer, fields)
 	}
 	if a.Status != http.StatusOK || a.TooLarge {

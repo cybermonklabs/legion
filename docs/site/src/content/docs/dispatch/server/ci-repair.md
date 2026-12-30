@@ -5,6 +5,7 @@ title: CI repair
 Dispatch repairs its CI record by one GitHub read of each object that it knows to be missing or incomplete.
 Two things name such an object: the record itself, where a later event proves the object owed, and a retained receipt, where the broker no longer retains the object's copy.
 Dispatch publishes GitHub's answer on the CI lane for the intake to apply.
+The published answer is short: it holds only the members of GitHub's object that the CI record or the listener reads, and a check run's title and summary with at most 2,000 characters together.
 It never lists a commit's check runs or statuses, and it reads nothing of a head whose record is whole.
 
 ## What the record proves owed
@@ -52,6 +53,25 @@ A pass decides all this before it publishes the stored answers.
 
 An owed object has no claim and its answer is not stored in `ci_repair_outbox`.
 Where the process stops between the read and the publish, or the intake has not applied the answer when the next pass starts, the next pass reads the object again.
+
+## How full the stream of the answers may get
+
+The answers go to the stream that webhooks come in on, `ENVOY_NOTIFICATIONS`.
+It keeps every message for 72 hours, read or not, and at its byte limit it refuses every new one, webhooks included.
+So the pass asks NATS how many bytes the stream holds before each request, and before it publishes answers of lost objects:
+
+- At 60% of the limit (`CIRepairStreamCeiling`) it reads no lost object and publishes no answer of one, neither a new answer nor one from `ci_repair_outbox`.
+  Everything stays owed.
+  An answer whose read was out at that moment waits in `ci_repair_outbox`, and one that is a server error is dropped, so its object is read again after its claim.
+
+- At 65% (`CIRepairNeedsStreamCeiling`) it also reads nothing more of what the record proves owed.
+  Those reads go on for longer because open pull requests wait for them, and the stream gets emptier only by age.
+
+- Where NATS does not answer within 10 seconds, both stop.
+
+A stop holds until the end of the pass, and the next pass asks again.
+A stream without a limit has no stop.
+`dispatch ci-backfill` stops at 55% ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 
 ## What proves a loss
 
@@ -239,6 +259,11 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   A new process logs those of the last 24 hours again.
 
 - `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: list the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
+
+- `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARN): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
+  The gauge `envoy_dispatch_ci_repair_stream_stop` is 1 for each `reads` that the last pass stopped, else 0.
+
+- `dispatch ci repair: the pass cannot ask how full the stream of the answers is, so these reads stop` (ERROR): NATS gave no answer; the gauge is 1 here too.
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
 

@@ -34,6 +34,7 @@
 //     repair_receipts.go recover lost copies.
 //     repair_readers.go holds the reader of each object kind (Readers), and repair_budget.go each
 //     installation's allowance, workers and pace in a pass and the report of what it still owes.
+//     repair_stream.go stops the reads before the stream of the answers is full.
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.

@@ -49,6 +49,7 @@ type needsRig struct {
 	answers map[string][]needAnswer
 	asked   []string
 	used    int
+	during  func(key string)
 }
 
 func newNeedsRig(t *testing.T) *needsRig {
@@ -117,7 +118,11 @@ func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 	if queued := rig.answers[key]; len(queued) != 0 {
 		answer, rig.answers[key] = queued[0], queued[1:]
 	}
+	during := rig.during
 	rig.mu.Unlock()
+	if during != nil {
+		during(key)
+	}
 	if answer.cut {
 		<-r.Context().Done()
 		return

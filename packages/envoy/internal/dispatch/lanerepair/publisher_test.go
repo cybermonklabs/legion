@@ -399,9 +399,9 @@ func listing(n int) Read {
 	return read
 }
 
-// Every check run Publish puts on the lane is without its output.text, whoever read it: a read the
-// backfill made itself, handed to Publish as it stands, is stored without the text and with the
-// rest of GitHub's answer, and the read the caller holds is left as it was.
+// Every check run that Publish puts on the lane is without its output.text, whoever read it: a read the
+// backfill made itself, handed to Publish as it stands, is stored without the text, and the read the
+// caller holds is left as it was. Its acknowledgement gives the bytes that the stream grew by.
 func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	read := listing(1)
@@ -414,13 +414,17 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	if len(held) != 1 {
 		t.Fatalf("Publish stored %d messages, want one", len(held))
 	}
+	fill, err := rig.publisher.AnswersFill(testwait.Context(t))
+	if err != nil || fill != (StreamFill{Bytes: int64(acks[0].Bytes), Limit: 1 << 20}) {
+		t.Errorf("the stream holds %+v (%v), want the %d bytes of the acknowledgement and the limit of 1 MiB", fill, err, acks[0].Bytes)
+	}
 	body := member[map[string]json.RawMessage](t, held[0], "body")
 	output := map[string]json.RawMessage{}
 	if err := json.Unmarshal(body["output"], &output); err != nil {
 		t.Fatalf("decode the stored answer's output: %v", err)
 	}
 	if _, kept := output["text"]; kept || string(output["title"]) != `"Build passed"` || string(body["id"]) != "1" {
-		t.Fatalf("the stored answer is %s, want GitHub's answer without output.text", held[0].payload["body"])
+		t.Fatalf("the stored answer is %s, want the short answer without output.text", held[0].payload["body"])
 	}
 	if string(read.Answers[0].Body) != checkRunAnswer(1) {
 		t.Fatalf("Publish changed the caller's read to %s", read.Answers[0].Body)

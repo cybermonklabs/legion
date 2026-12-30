@@ -94,6 +94,7 @@ type RepairStep struct {
 	primed            bool
 	gaveUp            []metrics.GaugeSample
 	owed              owedReport
+	streamStops       streamStops
 	lastPass          time.Time
 	staleHolds        staleHolds
 	searches          map[answerSearchKey]answerSearch
@@ -107,12 +108,15 @@ type RepairStep struct {
 // keeps its gauges and counts a listing that no intake can count, as its publish failed: the objects
 // that gave up (envoy_dispatch_ci_repair_gave_up_objects), and, from the last pass for up to twice that
 // pass's interval, what each installation owes in proven loss ranges and how long that takes to read
-// (envoy_dispatch_ci_repair_owed_objects, envoy_dispatch_ci_repair_drain_seconds_estimate).
+// (envoy_dispatch_ci_repair_owed_objects, envoy_dispatch_ci_repair_drain_seconds_estimate), and which
+// reads the last pass stopped for the fill of the answers' stream
+// (envoy_dispatch_ci_repair_stream_stop).
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, waits Waits, logger *slog.Logger,
 	registry *metrics.Registry) *RepairStep {
 	s := &RepairStep{Pool: pool, Publisher: publisher, Waits: waits, Logger: logger, answers: RepairAnswers(registry)}
 	s.registerGaveUp(registry)
 	s.registerOwed(registry)
+	s.registerStreamStops(registry)
 	return s
 }
 
@@ -147,6 +151,14 @@ func (s *RepairStep) log() *slog.Logger {
 // be read while the recovery's answer has just left the table. An answer is published on the lane at
 // once and not stored in ci_repair_outbox: a read whose answer is not published or not usable leaves its
 // object owed.
+//
+// The answers go to the stream that webhooks come in on, and that stream refuses every message once
+// it is full. So the pass asks how full it is before each request, a page, a query, a lookup and a
+// token included, and before it publishes answers of lost objects. At CIRepairStreamCeiling it reads
+// and publishes nothing more for lost objects: answers already read stay in ci_repair_outbox, and an
+// answer that is a server error is dropped, so that its object is read again after its claim. At
+// CIRepairNeedsStreamCeiling it reads nothing more for the objects that the record proves incomplete.
+// Where NATS does not say, both stop. A stop holds for the rest of the pass, which logs it once.
 //
 // Each installation's reads run apart from the others'. A request goes to GitHub only where
 // repairRoom leaves room for it: at most CIRepairReadsPerPass a pass for the installation, REST and
@@ -233,13 +245,14 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err != nil {
 		s.log().Error("dispatch ci repair: list the owed objects", "error", err)
 	}
-	if err := s.publishOutbox(ctx); err != nil {
+	pass := newRepairPass(start, deadline.Sub(start))
+	defer s.noteStreamStops(pass)
+	if err := s.publishOutbox(ctx, &pass.lostStop); err != nil {
 		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
 	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
-	pass := newRepairPass(start, deadline.Sub(start))
 	if err := s.noteGaveUp(ctx, s.now()); err != nil {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}

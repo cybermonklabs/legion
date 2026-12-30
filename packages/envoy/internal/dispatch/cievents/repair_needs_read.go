@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
@@ -33,7 +32,7 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 	if err != nil {
 		return nil, err
 	}
-	answersThrough, _, err := s.appliedThrough(ctx, cievidence.NotificationsDurable, pending, now)
+	answersThrough, _, err := s.appliedThrough(ctx, lanerepair.AnswersDurable, pending, now)
 	if err != nil {
 		return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
 	}
@@ -48,6 +47,9 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 }
 
 func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass, due []owed) {
+	if len(due) == 0 || s.streamRoom(ctx, &p.needsStop) != nil {
+		return
+	}
 	accounts := map[string][]owed{}
 	for _, n := range choose(due) {
 		account, _, _ := strings.Cut(strings.ToLower(n.object.Repo), "/")
@@ -55,7 +57,7 @@ func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass, due []owed) {
 	}
 	var wg sync.WaitGroup
 	for account, needs := range accounts {
-		r := s.readsOf(ctx, p, account, min(NeedReadsPerPass, s.readsPerPass()))
+		r := s.readsOf(ctx, p, account, min(NeedReadsPerPass, s.readsPerPass()), &p.needsStop)
 		r.needs = true
 		p.needs[account] = r
 		wg.Go(func() { s.readAccountNeeds(ctx, p, r, needs) })

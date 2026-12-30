@@ -446,6 +446,9 @@ func (s *RepairStep) recoverLoss(ctx context.Context, p *repairPass) error {
 	if err != nil || len(cursors) == 0 && len(interior) == 0 {
 		return err
 	}
+	if s.streamRoom(ctx, &p.lostStop) != nil {
+		return ctx.Err()
+	}
 	if stream.Epoch <= 0 {
 		stream, err = s.Publisher.Bus.CIStreamInfo(ctx, copyStream)
 		if err != nil {
@@ -520,10 +523,15 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, p *repairPass, cursors
 				!coveredAt.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
 		}
 		next := scan.next
-		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
-			checked_at=case when $9 then checked_at else now() end, phase=case when $5 then 'finished' else 'ready' end
-			where id=$1 and phase='ready' and (after_raw,after_receipt,after_guid)=($6,$7,$8)`,
-			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, scan.blocked); err != nil {
+		if err := s.Pool.QueryRow(ctx, `update ci_loss_recovery l set after_raw=$2, after_receipt=$3, after_guid=$4,
+			checked_at=case when $9 then checked_at else now() end,
+			phase=case when $5 and not exists (select 1 from ci_receipt_debts u where u.raw_stream=$10 and u.stream_epoch=l.stream_epoch
+				and u.raw_seq between l.first_seq and l.last_seq and u.claimed_through >= u.raw_seq
+				and u.claimed_through > u.answered_through and u.claimed_at is distinct from 'infinity') then 'finished' else 'ready' end
+			where id=$1 and phase='ready' and (after_raw,after_receipt,after_guid)=($6,$7,$8)
+			returning phase='finished'`,
+			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, scan.blocked,
+			s.Publisher.CopyStream()).Scan(&finished); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if scan.complete || next != c.after {

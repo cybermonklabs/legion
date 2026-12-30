@@ -130,6 +130,7 @@ type installationReads struct {
 	counts       *passCounts
 	last         time.Time
 	readQuota    func(id int64) (quotaReading, error)
+	streamRoom   func(ctx context.Context) error
 	holds        *staleHolds
 	pass         *repairPass
 	log          *slog.Logger
@@ -238,6 +239,11 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	if r.streamRoom != nil {
+		if err := r.streamRoom(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 	now := time.Now()
 	if !now.Before(r.deadline) {
@@ -369,6 +375,8 @@ type repairPass struct {
 	counts   map[int64]*passCounts
 	needs    map[string]*installationReads
 
+	lostStop, needsStop streamStop
+
 	beginOnce   sync.Once
 	passesBegun int
 	sends       bool
@@ -382,7 +390,9 @@ type passQuota struct {
 
 func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{},
-		counts: map[int64]*passCounts{}, needs: map[string]*installationReads{}}
+		counts: map[int64]*passCounts{}, needs: map[string]*installationReads{},
+		lostStop:  streamStop{reads: "lost", percent: CIRepairStreamCeiling},
+		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}}
 }
 
 func (p *repairPass) quota(id int64, read func() (quotaReading, error)) (quotaReading, error) {
@@ -440,7 +450,7 @@ func (s *RepairStep) installationOf(ctx context.Context, p *repairPass, account 
 	if needs := p.needs[account]; needs != nil {
 		taken, last = needs.admitted, needs.last
 	}
-	r := s.readsOf(ctx, p, account, s.readsPerPass()-taken)
+	r := s.readsOf(ctx, p, account, s.readsPerPass()-taken, &p.lostStop)
 	r.before, r.last = taken, last
 	p.reads[account] = r
 	return r
@@ -453,10 +463,11 @@ func (s *RepairStep) readsPerPass() int {
 	return CIRepairReadsPerPass
 }
 
-func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string, allowance int) *installationReads {
+func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string, allowance int, stop *streamStop) *installationReads {
 	r := &installationReads{account: account, allowance: allowance, deadline: p.start.Add(p.interval),
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
 		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
+		streamRoom: func(ctx context.Context) error { return s.streamRoom(ctx, stop) },
 		readQuota: func(id int64) (quotaReading, error) {
 			return p.quota(id, func() (quotaReading, error) { return s.readCount(ctx, id) })
 		}}
@@ -492,7 +503,7 @@ func (r *installationReads) deferred(err error) bool {
 		return false
 	case errors.Is(err, errPastDeadline):
 		r.pastDeadline = true
-	case limited, errors.Is(err, errNoWindow), errors.Is(err, errStaleCount):
+	case limited, errors.Is(err, errNoWindow), errors.Is(err, errStaleCount), errors.Is(err, errStreamFull):
 		r.stopped.Store(true)
 	case errors.Is(err, errInstallationStopped), errors.Is(err, errPassSpent), errors.Is(err, errAtCeiling),
 		errors.Is(err, githubreads.ErrBudgetSpent), r.ctx.Err() != nil:
@@ -706,14 +717,15 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 					continue
 				}
 				j.started = true
-				sent, err := s.readExpiredReceipt(j.ctx, j.debt, j.interior, func() { sc.reads.stopped.Store(true) })
+				sent, err := s.readExpiredReceipt(j.ctx, &sc.reads.pass.lostStop, j.debt, j.interior, func() { sc.reads.stopped.Store(true) })
 				j.sent, j.err = sent, err
 				if sent {
 					sc.reads.sent.Add(1)
 				}
 				_, limited := githubapp.AsRateLimit(err)
 				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errPassSpent) ||
-					errors.Is(err, errNoWindow) || errors.Is(err, errStaleCount) || errors.Is(err, errInstallationStopped)
+					errors.Is(err, errNoWindow) || errors.Is(err, errStaleCount) || errors.Is(err, errInstallationStopped) ||
+					errors.Is(err, errStreamFull)
 				full := errors.Is(err, errAtCeiling)
 				j.retry = halted || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 				sc.finish(j)
