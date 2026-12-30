@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/docs/lostedit.go b/packages/envoy/internal/dispatch/docs/lostedit.go
+index b3cdea0..72f241f 100644
+--- a/packages/envoy/internal/dispatch/docs/lostedit.go
++++ b/packages/envoy/internal/dispatch/docs/lostedit.go
+@@ -94,7 +94,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
+ 		}
+ 	}
+ 	var answers []roomAnswer
+-	if !write.serverSilent {
++	if !write.serverSilent || write.artifactID != "" {
+ 		var unanswered []string
+ 		if answers, _, unanswered, err = s.roomQueries.askMembers(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
+ 			return err
+diff --git a/packages/envoy/internal/dispatch/docs/upload_rebuild.go b/packages/envoy/internal/dispatch/docs/upload_rebuild.go
+index 1958101..9db5de4 100644
+--- a/packages/envoy/internal/dispatch/docs/upload_rebuild.go
++++ b/packages/envoy/internal/dispatch/docs/upload_rebuild.go
+@@ -21,7 +21,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
+ 	if !op.write.cold {
+ 		return nil, 0, op.rebuildRefused(roomOpenHere)
+ 	}
+-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true, op.capRebuild == capRebuildEdit && op.write.serverSilent)
++	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true, false)
+ 	if errors.Is(err, ErrDocumentLive) {
+ 		return nil, 0, op.rebuildRefused(roomRebuilding)
+ 	}

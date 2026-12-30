@@ -1,0 +1,280 @@
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+index 2b202edade..d3c90f9a19 100644
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -49,7 +49,8 @@ type liveWrite struct {
+ 	renamedAskBlockIDs map[string]struct{}
+ 	carriedAskAuthors  map[string]model.Actor
+ 	loss               *lossCheck
+-	serverSilent       bool
++	sharedBeforeGuard  bool
++	shared             []roomAnswer
+ 	lost               []int
+ 	lostVerdict        bool
+ 	done               chan struct{}
+@@ -85,9 +86,10 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID
+ 	if write := ledger.liveWriteFor(artifactID); write != nil {
+ 		return write, nil
+ 	}
+-	silent, err := s.flushOtherRooms(ctx, ledger, artifactID)
+-	if err != nil {
+-		return nil, err
++	if edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit); !ok || edit.artifactID != artifactID {
++		if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
++			return nil, err
++		}
+ 	}
+ 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
+ 	if err != nil {
+@@ -103,7 +105,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	write.ownerClosed, write.serverSilent = !open, silent
++	write.ownerClosed = !open
+ 	return write, nil
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/docs/lostedit.go b/packages/envoy/internal/dispatch/docs/lostedit.go
+index b3cdea077b..d6d541d5f7 100644
+--- a/packages/envoy/internal/dispatch/docs/lostedit.go
++++ b/packages/envoy/internal/dispatch/docs/lostedit.go
+@@ -79,6 +79,50 @@ func recordInsertedText(
+ 	return nil
+ }
+ 
++func (s *Service) recheckEditPrecondition(ctx context.Context, room string, ops []model.EditOp, precondition *model.EditPrecondition) error {
++	edit, prepared := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
++	if !prepared || edit.artifactID != room {
++		return nil
++	}
++	write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), room)
++	if err != nil {
++		return err
++	}
++	fork, err := s.forkLive(ctx, write)
++	if err != nil {
++		return err
++	}
++	answers, _, err := s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
++	if err != nil {
++		return err
++	}
++	write.shared, write.sharedBeforeGuard = answers, true
++	merged, err := s.mergedSinceRead(write)
++	if err != nil {
++		return err
++	}
++	base := merged
++	if base == nil {
++		base = fork
++	}
++	shared, err := withSharedUpdates(s.logger, room, base, answers)
++	if err != nil {
++		return err
++	}
++	if shared == nil {
++		shared = merged
++	}
++	if shared == nil {
++		return nil
++	}
++	tree, err := treeOf(shared)
++	if err != nil {
++		return err
++	}
++	_, err = checkEditPrecondition(tree, *precondition)
++	return adviseRemovedPreconditionBlock(newBatchTree(tree), ops, err)
++}
++
+ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {
+ 	if write.loss == nil {
+ 		return nil
+@@ -93,13 +137,12 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
+ 			return err
+ 		}
+ 	}
+-	var answers []roomAnswer
+-	if !write.serverSilent {
+-		var unanswered []string
+-		if answers, _, unanswered, err = s.roomQueries.askMembers(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
++	answers := write.shared
++	if !write.sharedBeforeGuard {
++		answers, _, err = s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
++		if err != nil {
+ 			return err
+ 		}
+-		write.serverSilent = len(unanswered) > 0
+ 	}
+ 	if len(lost) == 0 {
+ 		judged := merged
+@@ -126,6 +169,14 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
+ }
+ 
+ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
++	scratch, err := withSharedUpdates(logger, room, base, answers)
++	if err != nil || scratch == nil {
++		return nil, err
++	}
++	return check.lost(scratch)
++}
++
++func withSharedUpdates(logger *slog.Logger, room string, base *crdt.Doc, answers []roomAnswer) (*crdt.Doc, error) {
+ 	var scratch *crdt.Doc
+ 	for _, answer := range answers {
+ 		if len(answer.updates) == 0 {
+@@ -142,10 +193,7 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
+ 				"room", room, "process", answer.process, "error", err)
+ 		}
+ 	}
+-	if scratch == nil {
+-		return nil, nil
+-	}
+-	return check.lost(scratch)
++	return scratch, nil
+ }
+ 
+ func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+index cab480fc10..8fea2603bf 100644
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -1769,6 +1769,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
+ 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+ 		return EditOutcome{}, err
+ 	}
++	if err := s.recheckEditPrecondition(ctx, artifactID, ops, precondition); err != nil {
++		return EditOutcome{}, err
++	}
+ 	if len(ops) == 0 {
+ 		tree, err := s.docTree(ctx, artifactID)
+ 		if err != nil {
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+index a098dff069..2a65f9ae88 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -37,15 +37,15 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
+ 		return nil, nil, err
+ 	}
+ 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
++	edit := &preloadedEdit{artifactID: artifactID}
+ 	if s.srv.GetDoc(artifactID) == nil {
+ 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+ 		if err != nil {
+ 			return nil, nil, editLoadError(err)
+ 		}
+-		if loaded.Doc != nil {
+-			ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded})
+-		}
++		edit.loaded = loaded
+ 	}
++	ctx = context.WithValue(ctx, preloadedEditKey{}, edit)
+ 	callerOwns = true
+ 	return ctx, release, nil
+ }
+diff --git a/packages/envoy/internal/dispatch/docs/rebuild.go b/packages/envoy/internal/dispatch/docs/rebuild.go
+index c47e10b1c9..5252ccf1c8 100644
+--- a/packages/envoy/internal/dispatch/docs/rebuild.go
++++ b/packages/envoy/internal/dispatch/docs/rebuild.go
+@@ -35,7 +35,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
+ 	if !joined {
+ 		return RebuildReport{}, VersionResult{}, errUnjoined
+ 	}
+-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false, false)
++	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+ 	if err != nil {
+ 		return RebuildReport{}, VersionResult{}, err
+ 	}
+@@ -210,7 +210,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
+ 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
+ }
+ 
+-func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every, serverSilent bool) (string, error) {
++func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
+ 	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
+ 		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
+ 	}
+@@ -218,9 +218,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID
+ 	if open(artifactID) {
+ 		return roomOpenHere, nil
+ 	}
+-	if serverSilent {
+-		return roomUnanswered, nil
+-	}
+ 	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
+ 	if err != nil {
+ 		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
+diff --git a/packages/envoy/internal/dispatch/docs/stored_head.go b/packages/envoy/internal/dispatch/docs/stored_head.go
+index 6889538be4..a3fc12d364 100644
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -12,37 +12,34 @@ import (
+ )
+ 
+ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
+-	var read roomMembersRead
+-	if err := loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the read of the processes to ask before an edit", func(ctx context.Context) error {
+-		rooms, err := s.store.Pool.Rooms()
+-		if err != nil {
+-			return editLoadError(err)
+-		}
+-		conn, err := rooms.Acquire(ctx)
+-		if err != nil {
+-			return editLoadError(err)
+-		}
++	rooms, err := s.store.Pool.Rooms()
++	if err != nil {
++		return editLoadError(err)
++	}
++	conn, err := rooms.Acquire(ctx)
++	if err != nil {
++		return editLoadError(err)
++	}
++	read, err := func() (roomMembersRead, error) {
+ 		defer conn.Release()
+-		read, err = readRoomQueryMembers(ctx, conn, artifactID, true)
+-		return err
+-	})); err != nil {
++		return readRoomQueryMembers(ctx, conn, artifactID, true)
++	}()
++	if err != nil {
+ 		return err
+ 	}
+-	_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
++	_, _, _, err = s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+ 	return err
+ }
+ 
+-func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) (silent bool, err error) {
++func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
+ 	// kept for one release: roll-window-attributes
+ 	// kept for one release: stored-ask-state
+-	read, ahead := ledger.takeMembersAhead(artifactID)
+-	if !ahead {
+-		if read, err = readRoomQueryMembers(ctx, ledger.tx, artifactID, true); err != nil {
+-			return false, err
+-		}
++	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
++		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
++		return err
+ 	}
+-	_, _, unanswered, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+-	return len(unanswered) > 0 && !read.locked, err
++	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
++	return err
+ }
+ 
+ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
+diff --git a/packages/envoy/internal/dispatch/docs/upload_rebuild.go b/packages/envoy/internal/dispatch/docs/upload_rebuild.go
+index 195810159d..dba0eb7562 100644
+--- a/packages/envoy/internal/dispatch/docs/upload_rebuild.go
++++ b/packages/envoy/internal/dispatch/docs/upload_rebuild.go
+@@ -21,7 +21,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
+ 	if !op.write.cold {
+ 		return nil, 0, op.rebuildRefused(roomOpenHere)
+ 	}
+-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true, op.capRebuild == capRebuildEdit && op.write.serverSilent)
++	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
+ 	if errors.Is(err, ErrDocumentLive) {
+ 		return nil, 0, op.rebuildRefused(roomRebuilding)
+ 	}
