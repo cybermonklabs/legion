@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -21,6 +22,17 @@ type DeciderFieldsForTest struct {
 	Model   agentloop.Model
 	Timeout time.Duration
 }
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
 
 var GoingCLIOnlyForTest = GoingCLIOnly
 
@@ -55,5 +67,11 @@ const HiddenAncestorForTest = hiddenAncestor
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask
 
 var ReadIssuePriorityStandingForTest = readIssuePriorityStanding

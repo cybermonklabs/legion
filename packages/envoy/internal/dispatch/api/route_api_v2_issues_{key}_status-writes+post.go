@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:    "status-writes", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueStatusWriteInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: core.WriteAdvice{},
+			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},

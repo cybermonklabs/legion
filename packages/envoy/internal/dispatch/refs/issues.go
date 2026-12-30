@@ -44,6 +44,30 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// TopIssueOf selects the topmost issue above the issue with the key, which is the issue itself where
+// it has no parent. For a reader who may not see every issue (hidesRows), it is the topmost one that
+// they reach through issues that they see.
+func TopIssueOf(issue string, hidesRows bool) string {
+	top := `select key from ancestors where parent_key is null`
+	if hidesRows {
+		top = `select top.key from ancestors top where not exists (select 1 from ancestors above where above.key = top.parent_key)`
+	}
+	return `(with recursive ancestors as (
+  select named.key, named.parent_key from (select ` + issue + ` as key offset 0) asked
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = asked.key limit 1) named
+  union select parent.key, parent.parent_key from ancestors child
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = child.parent_key limit 1) parent
+ ) ` + top + `)`
+}
+
+// IssuesUnder selects the keys of the issue with the key root and of every issue under it.
+func IssuesUnder(root string) string {
+	return `(with recursive subtree as (
+   select key from issues where key = ` + root + `
+   union select child.key from issues child join subtree parent on child.parent_key = parent.key
+  ) select key from subtree)`
+}
+
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {

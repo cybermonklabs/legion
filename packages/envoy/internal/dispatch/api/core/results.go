@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -28,10 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -80,7 +83,7 @@ type ResultsView struct {
 	NoComparisons bool   `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
@@ -93,7 +96,7 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -366,7 +369,7 @@ func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string
 		return err
 	}
 	listed := AdmittedIssueWriteProject(ctx)
-	if listed == "" || HidesIssue(ctx, issueKey) {
+	if listed == "" || access.HidesIssue(ctx, issueKey) {
 		err = read(s.Deps.Store.Pool)
 	} else {
 		var project string

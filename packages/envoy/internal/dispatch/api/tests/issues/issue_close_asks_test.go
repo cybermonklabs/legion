@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -774,7 +775,7 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	swept := make(chan error, 1)
 	go func() {
 		call := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
-		swept <- api.ServerSweepClosedIssueAsksTxForTest(served, call, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- api.ServerAskUsesForTest(served).SweepClosed(call, asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

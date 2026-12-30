@@ -16,13 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var key string
 		if err := json.Unmarshal(raw, &key); err != nil {
 			return nil, Errorf(apicode.ParentInput, "parent must be an issue key or null")
@@ -609,7 +610,7 @@ func mergeNeeds(seen []string, named IssueWaitsInput, removes []string) (IssueNe
 	}
 	count := len(seen) + len(change.Added) - len(change.Removed)
 	if len(change.Added) > 0 && count > contracts.MaxIssueBlockers {
-		return IssueNeedsChange{}, CountExceededError(named.code(), named.field, count, contracts.MaxIssueBlockers)
+		return IssueNeedsChange{}, apiform.CountExceeded(named.code(), named.field, count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }

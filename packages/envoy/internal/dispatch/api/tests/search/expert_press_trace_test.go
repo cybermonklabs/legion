@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,15 +66,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		coldLoadStatements           = 2
 	)
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             17 + timeoutBookkeepingStatements + 3*viewerStatement,
-		"bearer-get-ask":             15 + timeoutBookkeepingStatements + 2*viewerStatement,
+		"cookie-get-ask":             19 + timeoutBookkeepingStatements + 3*viewerStatement,
+		"bearer-get-ask":             17 + timeoutBookkeepingStatements + 2*viewerStatement,
 		expertPressColdComments:      6 + 4*viewerStatement,
 		expertPressKeptComments:      9 + 2*viewerStatement + snapshotViewerStatements,
-		"cookie-post-answer":         37 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 3*viewerStatement,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + 4*viewerStatement + coldLoadStatements,
+		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressBlockAnswerChange: 55 + 6*timeoutBookkeepingStatements + 4*viewerStatement + coldLoadStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		meInboxCookieList:            9 + 2*snapshotViewerStatements,
 		meInboxCookieListNoTrees:     9 + 2*snapshotViewerStatements,
@@ -412,7 +413,7 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	} else {
 		request.AddCookie(rig.cookie)
 		if !tc.withoutTrees {
-			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, apitest.SignedInLogin)

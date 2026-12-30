@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,6 +76,6 @@ var routePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 	WritesContent:      true,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonArtifactUpload{}, Multipart: true, Advice: core.WriteAdvice{},
+		Request: core.JsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
 	},
 })

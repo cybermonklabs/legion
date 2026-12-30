@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -93,8 +94,8 @@ func priorityReadQueryOf(advances string) string {
 		) m
 		left join (
 			select a.issue_key, count(*) as total
-			from asks a
-			where a.state = 'open'
+			from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
+			where a.row_open
 			group by a.issue_key
 		) open_asks on open_asks.issue_key = m.issue_key
 		group by p.id, m.status

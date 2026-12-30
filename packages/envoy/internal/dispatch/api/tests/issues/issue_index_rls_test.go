@@ -81,8 +81,8 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 		{"the related-item check's keyword search", core.RelatedKeywordQueryForTest, related},
 		{"the workflow changes of a day", api.WorkflowChangesStatementForTest, []any{day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer)}},
 		{"the project of a workflow record", api.WorkflowRecordVisibilitySQLForTest("$2") + `select ` + api.WorkflowRecordVisibleSQLForTest + ` from events e where e.id = $1`, []any{int64(1), access.VisibilityArgument(viewer)}},
-		{"the root of an ask's issue", `select ` + api.HistoryRootForTest("coalesce(a.issue_key, ar.issue_key)", false) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
-		{"the last seen ancestor of an ask's issue", `select ` + api.HistoryRootForTest("coalesce(a.issue_key, ar.issue_key)", true) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
+		{"the root of an ask's issue", `select ` + refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)", false) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
+		{"the last seen ancestor of an ask's issue", `select ` + refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)", true) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},
 		{"the issues that the rows of a list name", api.IssueKeysSeenQueryForTest, []any{[]string{"SRCH-1", "SRCH-2"}}},
 		{"an issue at a past time", `select ` + asof.IssueAtCut("(entry.kept->>'issue_key')", "now()") + ` from (select $1::jsonb as kept offset 0) entry`, []any{`{"issue_key":"SRCH-1"}`}},
 	} {

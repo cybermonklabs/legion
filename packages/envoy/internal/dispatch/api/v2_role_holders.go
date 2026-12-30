@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+
 	"net/http"
 	"slices"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -54,7 +56,7 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if err != nil {
 		return false, zero, err
 	}
-	if !core.PutChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), core.NoSetterRecorded, "") {
+	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
 	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {

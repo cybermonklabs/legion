@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).editCommentV2,
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editCommentInput{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ShapedComment{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {

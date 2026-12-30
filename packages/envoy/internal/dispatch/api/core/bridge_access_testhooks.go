@@ -94,8 +94,6 @@ type ForeignChildOpenForTest = foreignChildOpen
 
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
-var HidesPathTargetForTest = HidesPathTarget
-
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
 
 type IssueWaitsInputFieldsForTest struct {
@@ -146,10 +144,6 @@ var NewLensForTest = NewLens
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewLoneCRWarnerForTest(f LoneCRWarnerFieldsForTest) *LoneCRWarner {
-	return &LoneCRWarner{Callers: f.Callers, Clock: f.Clock}
 }
 
 func NewMountForTest(f MountFieldsForTest) *Mount {
@@ -256,8 +250,6 @@ var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
-
-var WantsDisplayTreesForTest = WantsDisplayTrees
 
 var WriteBlockedByForTest = writeBlockedBy
 

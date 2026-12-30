@@ -28,6 +28,14 @@ const (
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
 )
 
+var DuplicateEqualLexemesQueryForTest = duplicateEqualLexemesQuery
+
+func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
+
+func SearchParametersProjectForTest(v *SearchParameters) *string { return &v.Project }
+
+var SearchParametersStatementsForTest = SearchParameters.statements
+
 var (
 	ChooseRelatedTermsForTest                = chooseRelatedTerms
 	DuplicateGateResultNudgeForTest          = duplicateGateResult.nudge
@@ -68,13 +76,9 @@ var (
 
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
-var AskSearchTextOfForTest = askSearchTextOf
-
 const CrossProjectGraceForTest = crossProjectGrace
 
 type CrossProjectOutcomeForTest = crossProjectOutcome
-
-type DecisionBlockCheckForTest = decisionBlockCheck
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
 
@@ -180,8 +184,6 @@ func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
 	return pageItemsOf(results).asks
 }
 
-type PastAnswerKeyForTest = pastAnswerKey
-
 var PlanMessageNodeForTest = PlanMessageNode
 
 var ProjectKeyProblemForTest = ProjectKeyProblem
@@ -259,7 +261,7 @@ var ScanBM25ReadForTest = scanBM25Read
 
 const SearchAccessTestMarkerForTest = searchAccessTestMarker
 
-const SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
+var SearchAsOfAsksOfProjectForTest = searchAsOfAsksOfProject
 
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
 
@@ -649,7 +651,7 @@ const SearchStepPostMarksForTest = searchStepPostMarks
 
 const SearchStepStatementForTest = searchStepStatement
 
-const SearchTermItemsSQLForTest = searchTermItemsSQL
+var SearchTermItemsSQLForTest = searchTermItemsSQL
 
 const SearchTermModeFullForTest = SearchTermModeFull
 

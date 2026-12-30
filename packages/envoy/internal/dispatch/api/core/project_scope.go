@@ -13,9 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -109,35 +108,11 @@ func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string
 	return project, private, err
 }
 
-func PostgresUUID(value string) (string, bool) {
-	if strings.HasPrefix(value, "{") {
-		if !strings.HasSuffix(value, "}") {
-			return "", false
-		}
-		value = value[1 : len(value)-1]
-	}
-	digits := make([]byte, 0, 32)
-	for index := range len(value) {
-		c := value[index]
-		switch {
-		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
-		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
-			digits = append(digits, c|0x20)
-		default:
-			return "", false
-		}
-	}
-	if len(digits) != 32 || strings.HasSuffix(value, "-") {
-		return "", false
-	}
-	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
-}
-
 // isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
 // also takes a URN and any two characters around an id, and PostgreSQL refuses both.
 func isRowID(value string) bool {
 	_, err := uuid.Parse(value)
-	_, stored := PostgresUUID(value)
+	_, stored := access.CanonicalID(value)
 	return err == nil && stored
 }
 
@@ -186,7 +161,7 @@ func Unaddressed(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
-func OutsideProjectScopeError(covers string) *ApiError {
+func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }

@@ -127,6 +127,8 @@ var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
 const PremortemConvertRouteForTest = premortemConvertRoute
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
@@ -175,6 +177,8 @@ type RouteLayerForTest = routeLayer
 
 var ServeAtCutForTest = serveAtCut
 
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
+
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
 }
@@ -186,8 +190,6 @@ var ServerDeleteLegionSettingForTest = (*server).deleteLegionSetting
 var ServerGateCallerRuleForTest = (*server).gateCallerRule
 
 var ServerGateControllerRuleForTest = (*server).gateControllerRule
-
-func ServerGetAskFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.getAsk }
 
 func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.getMeV2
@@ -264,3 +266,7 @@ const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+func ServerGetAskFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.askRoutes().Get
+}

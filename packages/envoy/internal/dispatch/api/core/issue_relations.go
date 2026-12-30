@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const (
@@ -122,7 +123,7 @@ func resolveIssueWaits(input IssueWaitsInput, seenBlockers ...string) (IssueWait
 func boundedIssueKeys(code apicode.Code, field string, keys, seenBlockers []string) ([]string, error) {
 	unseen := func(key string) bool { return !slices.Contains(seenBlockers, key) }
 	if len(keys) > contracts.MaxIssueBlockers && slices.ContainsFunc(keys, unseen) {
-		return nil, CountExceededError(code, field, len(keys), contracts.MaxIssueBlockers)
+		return nil, apiform.CountExceeded(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
 	keys = slices.Clone(keys)
 	slices.Sort(keys)

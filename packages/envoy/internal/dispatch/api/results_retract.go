@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -163,7 +164,7 @@ func retractionUnchangedBy(body retractResultStateInput, actor model.Actor) func
 	return func(standing model.CheckResultRetracted) bool {
 		present := body
 		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return core.PutChangesNothing(body, present, core.SetBy(core.ActorIdentity(standing.Actor)), core.ActorIdentity(actor))
+		return apiform.ChangesNothing(body, present, apiform.SetBy(apiform.IdentityOf(standing.Actor)), apiform.IdentityOf(actor))
 	}
 }
 
@@ -242,7 +243,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 }
 
 func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
-	id, ok := core.PostgresUUID(path.PathValue("id"))
+	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil
 	}

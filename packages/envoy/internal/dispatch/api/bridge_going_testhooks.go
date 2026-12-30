@@ -87,6 +87,8 @@ var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
+var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
+
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }

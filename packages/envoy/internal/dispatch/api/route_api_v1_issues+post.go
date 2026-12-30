@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,7 +73,7 @@ var routePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		return (&server{Server: apiMoveServer}).authorizeStoredIssueCreate(arg0, arg1, arg2)
 	},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.IssueDuplicateError{}},

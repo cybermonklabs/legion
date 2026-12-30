@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,8 +146,8 @@ func (step RuleStep) MemberSent(member string) bool {
 	return sent
 }
 
-func (step RuleStep) LeftOutRefusal(err error) *ApiError {
-	var refusal *ApiError
+func (step RuleStep) LeftOutRefusal(err error) *apicode.Refused {
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) || refusal.Input == "" || step.Decoded == nil || step.Decoded.Body == nil || step.MemberSent(refusal.Input) {
 		return nil
 	}

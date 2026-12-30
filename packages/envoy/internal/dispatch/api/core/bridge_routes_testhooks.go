@@ -140,8 +140,6 @@ var DeclaresMemberForTest = DeclaresMember
 
 var DeliverWriteAnswerForTest = deliverWriteAnswer
 
-func DisplayTreeReaderTextsForTest(v *DisplayTreeReader) []readDisplayText { return v.texts }
-
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
 const DownloadCacheControlForTest = downloadCacheControl
@@ -198,8 +196,6 @@ type LazyViewerFieldsForTest struct {
 
 func LazyViewerViewerForTest(v *LazyViewer) model.Viewer { return v.Viewer }
 
-var LeaveOutForTest = LeaveOut
-
 var MarkCISupersessionForTest = markCISupersession
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
@@ -224,11 +220,17 @@ func NewLazyViewerForTest(f LazyViewerFieldsForTest) *LazyViewer {
 	return &LazyViewer{Caller: f.Caller, held: f.Held, Viewer: f.Viewer}
 }
 
+func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
+	return NewPage[T](items, total, query)
+}
+
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
+
+var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
@@ -286,6 +288,8 @@ var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
+var SnapshotViewerOfForTest = SnapshotViewerOf
+
 var SocketMountsForTest = SocketMounts
 
 const StoredSuccessorValueForTest = StoredSuccessorValue
@@ -303,6 +307,8 @@ func SuccessorValuesValuesForTest(v *SuccessorValues) map[string][]string { retu
 type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
+
+var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 

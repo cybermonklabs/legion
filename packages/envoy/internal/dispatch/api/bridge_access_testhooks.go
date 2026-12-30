@@ -58,11 +58,7 @@ func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenP
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 
-var ServerDecideBrokerTokenForTest = (*server).decideBrokerToken
-
 var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
-
-var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
 
@@ -107,7 +103,5 @@ const StoredFilePickerUploadForTest = storedFilePickerUpload
 const TextNotFoundMessageForTest = textNotFoundMessage
 
 var TokenScopesForTest = tokenScopes
-
-var VaryOnDisplayTreesForTest = varyOnDisplayTrees
 
 var WithDocumentSocketCallerForTest = withDocumentSocketCaller

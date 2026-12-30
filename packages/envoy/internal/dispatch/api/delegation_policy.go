@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,8 +25,8 @@ import (
 )
 
 func bodyNamesDeliveredParty(body []text.Located) bool {
-	var parties core.CommentParties
-	_, unroutable := core.ReadBodyParties(&parties, map[string]struct{}{}, body)
+	var parties threads.Parties
+	_, unroutable := threads.ReadParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.Targets) > 0
 }
 
@@ -264,7 +266,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	if core.Unaddressed(err) {
 		return outside
 	}
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) && refusal.Code == apicode.InvalidAnchor {
 		return outside
 	}
@@ -289,7 +291,7 @@ func delegatedTargetOutside(ctx context.Context, q core.Queryer, lookup func(con
 }
 
 func (s *server) delegatedReplyRefusal(ctx context.Context, q core.Queryer, covers, subject, messageID string, attempt int) (*delegatedDelivery, error) {
-	id, ok := core.PostgresUUID(messageID)
+	id, ok := access.CanonicalID(messageID)
 	if !ok {
 		return nil, core.DelegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
 	}

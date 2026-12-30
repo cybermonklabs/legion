@@ -16,9 +16,9 @@ func MadeUpV2Route(row core.RouteRowForTest) core.ApiRouteForTest {
 }
 
 func RefusalCodeOf(err error) string {
-	var refusal *core.ApiErrorForTest
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) {
-		return core.ApiErrorCodeForTest(refusal).Name()
+		return refusal.Code.Name()
 	}
 	var unknown *api.QueryKeyUnknownErrorForTest
 	if errors.As(err, &unknown) {

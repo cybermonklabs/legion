@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
 func requireTreeSnapshotViewerReads(t *testing.T, census *apitest.RouteViewerCensus, attempts int) {
@@ -101,7 +102,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 		{name: "comment branch", query: url.Values{"branch": {comment.ID}}, want: reply.ID},
 		{name: "ask branch", query: url.Values{"branch": {ask.ID}}, want: askComment.ID},
 		{name: "conversation branch", query: url.Values{"branch": {message.ID}}, want: messageReply.ID},
-		{name: "older comments", query: url.Values{"comments_before": {marker.CreatedAt.UTC().Format(core.ThreadActivityTimeForTest) + "," + marker.ID}}, want: comment.ID},
+		{name: "older comments", query: url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadpage.ActivityTime) + "," + marker.ID}}, want: comment.ID},
 		{name: "plan", query: url.Values{"view": {"plan"}}, want: planTask},
 		{name: "child issues", query: url.Values{"kind": {"issue"}}, want: child},
 		{name: "child branch", query: url.Values{"kind": {"issue"}, "branch": {child}}, want: grandchild},
@@ -173,7 +174,7 @@ func TestEachFormOfAHiddenIssuesTreeAnswersAsAMissingIssues(t *testing.T) {
 		"a branch":               {"branch": {comment.ID}},
 		"its child issues":       {"kind": {"issue"}},
 		"the root as its branch": {"branch": {apitest.MissingIssue}},
-		"older comments":         {"comments_before": {comment.CreatedAt.UTC().Format(core.ThreadActivityTimeForTest) + "," + comment.ID}},
+		"older comments":         {"comments_before": {comment.CreatedAt.UTC().Format(threadpage.ActivityTime) + "," + comment.ID}},
 		"the plan":               {"view": {"plan"}},
 		"another issue's cursor": {"kind": {"issue"}, "branch": {child}, "cursor": {cursor}},
 	}
