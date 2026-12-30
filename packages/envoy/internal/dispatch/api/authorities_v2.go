@@ -2,33 +2,18 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
-	"maps"
+
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
-
-func bodyTypes(body requestBody) []reflect.Type {
-	var types []reflect.Type
-	for _, value := range append(slices.Collect(maps.Values(body.Arms)), body.Type) {
-		if value != nil {
-			types = append(types, reflect.TypeOf(value))
-		}
-	}
-	return types
-}
-
-func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
-}
 
 // sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
 func sessionsAddressedBy(body any, r *http.Request) []string {
@@ -40,36 +25,36 @@ func sessionsAddressedBy(body any, r *http.Request) []string {
 	return nil
 }
 
-func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if len(route.Authorities) == 0 && !addressesSessions(route.Body) {
+func (s *server) gateV2Authorities(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if len(route.Authorities) == 0 && !core.AddressesSessions(route.Body) {
 		return handler
 	}
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, _ := decodedV2(r)
-		caller, _, ok := s.admittedCaller(w, r)
+		decoded, _ := core.DecodedV2(r)
+		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
-		proved, _, err := s.callerSession(r)
+		proved, _, err := s.CallerSession(r)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		var q queryer
-		if s.deps.Store != nil {
-			q = s.deps.Store.Pool
+		var q core.Queryer
+		if s.Deps.Store != nil {
+			q = s.Deps.Store.Pool
 		}
 		admission, err := s.authorityRefusal(r.Context(), q, caller, proved, &mounted, r, decoded)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		handler(w, s.withControllerAdmission(r, admission))
 	}
 }
 
-func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.Actor, provedSession string, route *apiRoute, r *http.Request, decoded *v2Request) (*controllerAdmission, error) {
+func (s *server) authorityRefusal(ctx context.Context, q core.Queryer, caller model.Actor, provedSession string, route *core.ApiRoute, r *http.Request, decoded *core.V2Request) (*controllerAdmission, error) {
 	if decoded == nil {
 		return nil, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
 	}
@@ -82,7 +67,7 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 			if caller.Credential.Holds(scope) {
 				continue
 			}
-			if rule.Alternative == controllerRule {
+			if rule.Alternative == core.ControllerRuleForAPI {
 				if admission != nil {
 					continue
 				}
@@ -94,14 +79,14 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 					admission = &held
 					continue
 				}
-				return nil, missingScopeError(scope, controllerRuleRefusal(scope, rule.String()))
+				return nil, core.MissingScopeError(scope, controllerRuleRefusal(scope, rule.String()))
 			}
-			return nil, missingScopeError(scope, fmt.Sprintf(
+			return nil, core.MissingScopeError(scope, fmt.Sprintf(
 				"this request's credential does not hold the %s scope, which %s requires", scope, rule))
 		}
 	}
-	if addressesSessions(route.Body) {
-		for _, session := range sessionsAddressedBy(decoded.body, r) {
+	if core.AddressesSessions(route.Body) {
+		for _, session := range sessionsAddressedBy(decoded.Body, r) {
 			if err := otherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
 				return nil, err
 			}
@@ -110,50 +95,26 @@ func (s *server) authorityRefusal(ctx context.Context, q queryer, caller model.A
 	return admission, nil
 }
 
-func holdsFor(rule AuthorityRule, decoded *v2Request) bool {
-	if rule.Where.In == partQuery {
-		values, present := decoded.values[rule.Where.Name]
+func holdsFor(rule core.AuthorityRule, decoded *core.V2Request) bool {
+	if rule.Where.In == core.PartQueryForAPI {
+		values, present := decoded.Values[rule.Where.Name]
 		if rule.Absent {
 			return !slices.ContainsFunc(values, func(value string) bool { return value != "" })
 		}
 		return present && (rule.Value == "" || slices.Contains(values, rule.Value))
 	}
-	for name, raw := range decoded.members {
+	for name, raw := range decoded.Members {
 		if !strings.EqualFold(name, rule.Where.Name) {
 			continue
 		}
-		if rule.Value == "" || memberValue(raw) == rule.Value {
+		if rule.Value == "" || core.MemberValue(raw) == rule.Value {
 			return true
 		}
 	}
 	return false
 }
 
-func memberValue(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	return strings.TrimSpace(string(raw))
-}
-
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
-func (rule AuthorityRule) String() string {
-	switch {
-	case rule.Where.In == PartQuery && rule.Absent:
-		return "a read with no " + rule.Where.Name
-	case rule.Where.In == PartQuery && rule.Value != "":
-		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == PartQuery:
-		return "the query key " + rule.Where.Name
-	case rule.Value != "":
-		return rule.Where.Name + " " + rule.Value
-	}
-	return "the member " + rule.Where.Name
-}
-
-func (d *v2Decoder) authorityFaults(route apiRoute) []string {
+func (d *v2Decoder) authorityFaults(route core.ApiRoute) []string {
 	var faults []string
 	body := route.Body
 	for _, rule := range route.Authorities {
@@ -161,9 +122,9 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:
 			fault = "names no member or key, or no scope"
-		case rule.Absent && (rule.Where.In != partQuery || rule.Value != ""):
+		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
-		case rule.Where.In == partQuery:
+		case rule.Where.In == core.PartQueryForAPI:
 			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
@@ -171,9 +132,9 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
-		case rule.Where.In != partBody:
+		case rule.Where.In != core.PartBodyForAPI:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
-		case body.Kind != bodyJSON && body.Kind != bodyStateUnion && body.Kind != bodyKindUnion:
+		case body.Kind != core.BodyJSONForAPI && body.Kind != core.BodyStateUnionForAPI && body.Kind != core.BodyKindUnionForAPI:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !bodyDeclaresMember(body, rule.Where.Name):
 			fault = "reads a body member no type of the route's Body declares"
@@ -187,17 +148,17 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	return faults
 }
 
-func bodyDeclaresMember(body requestBody, member string) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool {
-		return declaresMember(membersDeclaredBy(typ), member)
+func bodyDeclaresMember(body core.RequestBodyForAPI, member string) bool {
+	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
+		return core.DeclaresMember(core.MembersDeclaredBy(typ), member)
 	})
 }
 
-func unionMember(body requestBody) string {
+func unionMember(body core.RequestBodyForAPI) string {
 	switch body.Kind {
-	case bodyStateUnion:
+	case core.BodyStateUnionForAPI:
 		return "state"
-	case bodyKindUnion:
+	case core.BodyKindUnionForAPI:
 		return "kind"
 	}
 	return ""

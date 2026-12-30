@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/dispatch/api/server.go
-+++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2880,9 +2880,6 @@
+--- a/packages/envoy/internal/dispatch/api/core/server.go
++++ b/packages/envoy/internal/dispatch/api/core/server.go
+@@ -1256,9 +1256,6 @@
  	if facts.refusesACut && !credential.Cut.IsZero() {
- 		return &apiError{code: apicode.AsOfTokenNotServed, message: "this token reads Dispatch as of " + cutText(credential.Cut) + "; " + facts.name + " holds no past answer"}
+ 		return &ApiError{Code: apicode.AsOfTokenNotServed, Message: "this token reads Dispatch as of " + CutText(credential.Cut) + "; " + facts.name + " holds no past answer"}
  	}
 -	if !facts.read || facts.refuseReadOnly {
--		return &apiError{code: apicode.ReadOnlyToken, message: messages.readOnly}
+-		return &ApiError{Code: apicode.ReadOnlyToken, Message: messages.readOnly}
 -	}
  	return nil
  }

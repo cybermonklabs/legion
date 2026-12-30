@@ -2,110 +2,52 @@ package api
 
 import (
 	"context"
+	apiMoveContext "context"
 	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
-	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/messages", (*server).judgeIssueMessage)
-	_ = declareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", (*server).judgeAgentMessage)
-	_ = declareCapabilityJudge("POST /api/v2/messages/{id}/replies", (*server).judgeMessageReply, judgeReadsTargets)
-	_ = declareCapabilityJudge("PATCH /api/v2/messages/{id}", (*server).judgeMessageEdit)
-	_ = declareCapabilityJudge("DELETE /api/v2/messages/{id}", (*server).judgeMessageDelete)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeAgentMessage(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("POST /api/v2/messages/{id}/replies", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeMessageReply(arg0, arg1, arg2, arg3)
+	}, core.JudgeReadsTargets)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/messages/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeMessageEdit(arg0, arg1, arg2, arg3)
+	})
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/messages/{id}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: apiMoveServer}).judgeMessageDelete(arg0, arg1, arg2, arg3)
+	})
 )
 
-func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(createMessageInput)
-	actor := caller.actor
-	if !caller.human {
-		var err error
-		if actor, err = sessionActorOf(ctx, q, caller.actor, input.Actor); err != nil {
-			return nil, err
-		}
-	}
-	key := step.path.PathValue("key")
-	return s.judgeMessageCreate(ctx, q, caller, actor, &key, input, step.memberSent("body"))
-}
-
-func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
+func (s *server) judgeAgentMessage(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	actor, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
-	input := step.decoded.body.(createAgentMessageInput)
-	return s.judgeMessageCreate(ctx, q, caller, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
+	input := step.Decoded.Body.(createAgentMessageInput)
+	return s.JudgeMessageCreate(ctx, q, caller, actor, nil, input.messageTo(step.Path.PathValue("session_id")), step.MemberSent("body"))
 }
 
-func (s *server) judgeMessageCreate(ctx context.Context, q queryer, caller ruleCaller, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
-	if bodySent {
-		body, err := messageBody(input.Body, apicode.InvalidMessage)
-		if err != nil {
-			return nil, err
-		}
-		input.Body = body
-	}
-	if _, err := validateMessageRouting(&input); err != nil {
-		return nil, err
-	}
-	parent, err := loadMessageReplyParent(ctx, q, issueKey, input.Target, input.InReplyTo)
-	if err != nil {
-		return nil, err
-	}
-	if parent.ID != "" {
-		if err := originalReferenceReadable(ctx, q, caller, projectPathMessage, stepPath{"id": parent.ID}); err != nil {
-			return nil, err
-		}
-	}
-	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
-		return nil, err
-	}
-	if input.InReplyToBlock != nil {
-		if _, _, err := s.planReplyBlock(ctx, q, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
-			return nil, err
-		}
-	}
-	if bodySent {
-		if issueKey == nil && input.InReplyTo == nil {
-			if _, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil); err != nil {
-				return nil, err
-			}
-		} else if err := messageIndexRefusal(input.Body, s.deps.Origins); err != nil {
-			return nil, err
-		}
-	}
-	if issueKey != nil {
-		held, err := issueHeld(ctx, q, *issueKey)
-		if err != nil {
-			return nil, err
-		}
-		if !held {
-			return nil, errStepTargetUnreadable
-		}
-		if _, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: issueKey}, bodyPersonMentions(input.Body, s.deps.Origins), nil); err != nil {
-			return nil, err
-		}
-	}
-	return nil, nil
+func laterPostAtCall() *core.RuleAtCall {
+	return core.RuleAtCallOf(apicode.RecoveryUnreadable, "this server does not read the message: only the call says whether a server that reads it answers")
 }
 
-func laterPostAtCall() *ruleAtCall {
-	return ruleAtCallOf(apicode.RecoveryUnreadable, "this server does not read the message: only the call says whether a server that reads it answers")
-}
-
-func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(messageReplyInput)
+func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(messageReplyInput)
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
-		if _, unnamed := sessionActorOf(ctx, q, caller.actor, input.Actor); caller.human || unnamed != nil || !errors.Is(err, errStepTargetUnreadable) {
+		if _, unnamed := core.SessionActorOf(ctx, q, caller.Actor, input.Actor); caller.Human || unnamed != nil || !errors.Is(err, core.ErrStepTargetUnreadable) {
 			return nil, err
 		}
-		refusal, err := missingMessageRefusal(ctx, q, step.path.PathValue("id"), err)
-		if errors.Is(refusal, errLaterPost) {
+		refusal, err := core.MissingMessageRefusal(ctx, q, step.Path.PathValue("id"), err)
+		if errors.Is(refusal, core.ErrLaterPost) {
 			return laterPostAtCall(), nil
 		}
 		if err == nil {
@@ -113,40 +55,40 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 		}
 		return nil, err
 	}
-	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
+	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
-	actor := writer.actor
-	body := input.Body != nil || !step.memberSent("body")
+	actor := writer.Actor
+	body := input.Body != nil || !step.MemberSent("body")
 	if err := deliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}
 	if input.Body != nil {
-		if _, err := messageBody(*input.Body, apicode.MessageInput); err != nil {
+		if _, err := core.MessageBody(*input.Body, apicode.MessageInput); err != nil {
 			return nil, err
 		}
 	}
 	if err := replyInputRefusal(input, body); err != nil {
 		return nil, err
 	}
-	message, err := s.deliveredMessage(ctx, q, step.path.PathValue("id"))
+	message, err := s.deliveredMessage(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	if err := withdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
+	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		return nil, err
 	}
 	var planned error
 	if input.Body != nil {
 		if input.InReplyToBlock != nil {
-			_, _, err := s.planReplyBlock(ctx, q, actor, refs.ItemMessage, message.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
+			_, _, err := s.PlanReplyBlock(ctx, q, actor, refs.ItemMessage, message.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
 			if planned, err = deferredRefusal(err); err != nil {
 				return nil, err
 			}
 		}
 		if planned == nil {
-			if err := messageIndexRefusal(*input.Body, s.deps.Origins); err != nil {
+			if err := core.MessageIndexRefusal(*input.Body, s.Deps.Origins); err != nil {
 				return nil, err
 			}
 		}
@@ -160,10 +102,10 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor {
-		return ruleAtCallOf(apicode.ReplyForbidden,
+		return core.RuleAtCallOf(apicode.ReplyForbidden,
 			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}
-	if err := replierRefusal(attempt, actor, roleHolderReply{}, messageTarget(message.Target), intentNamesActor); err != nil {
+	if err := replierRefusal(attempt, actor, roleHolderReply{}, core.MessageTarget(message.Target), intentNamesActor); err != nil {
 		return nil, err
 	}
 	if intentNamesActor {
@@ -172,13 +114,13 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	if err := commandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		return nil, err
 	}
-	query, _ := step.decoded.query.(messageRepliesV2Query)
+	query, _ := step.Decoded.Query.(messageRepliesV2Query)
 	switch {
 	case attempt.ReplyID != nil:
 		if err := followUpBlockRefusal(query.FollowUp, input.InReplyToBlock, message.ID); err != nil {
 			return nil, err
 		}
-		answer, err := s.loadMessage(ctx, q, messageIssueKey(message), *attempt.ReplyID)
+		answer, err := s.LoadMessage(ctx, q, messageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +128,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 			return nil, err
 		}
 		if body && query.FollowUp {
-			return nil, withdrawnMessageRefusal(answer.DeletedAt != nil)
+			return nil, core.WithdrawnMessageRefusal(answer.DeletedAt != nil)
 		}
 	case input.Error != nil:
 	default:
@@ -195,19 +137,19 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	return nil, nil
 }
 
-func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input := step.decoded.body.(editMessageInput)
-	actor, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
+func (s *server) judgeMessageEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input := step.Decoded.Body.(editMessageInput)
+	actor, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, step.Decoded.SessionSent())
 	if err != nil {
 		return nil, err
 	}
-	bodySent := step.memberSent("body")
+	bodySent := step.MemberSent("body")
 	if bodySent {
-		if input.Body, err = messageBody(input.Body, apicode.InvalidMessage); err != nil {
+		if input.Body, err = core.MessageBody(input.Body, apicode.InvalidMessage); err != nil {
 			return nil, err
 		}
 	}
-	message, err := s.loadMessage(ctx, q, "", step.path.PathValue("id"))
+	message, err := s.LoadMessage(ctx, q, "", step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
@@ -218,24 +160,19 @@ func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCal
 	if err != nil {
 		return nil, err
 	}
-	_, err = refs.PlanItemIndex(index.Edited(), refs.ItemMessage, message.ID, input.Body, s.deps.Origins, time.Time{}, nil, nil)
+	_, err = refs.PlanItemIndex(index.Edited(), refs.ItemMessage, message.ID, input.Body, s.Deps.Origins, time.Time{}, nil, nil)
 	return nil, err
 }
 
-func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	input, _ := step.decoded.body.(actorInput)
-	actor, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
+func (s *server) judgeMessageDelete(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	input, _ := step.Decoded.Body.(core.ActorInput)
+	actor, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, step.Decoded.SessionSent())
 	if err != nil {
 		return nil, err
 	}
-	message, err := s.loadMessage(ctx, q, "", step.path.PathValue("id"))
+	message, err := s.LoadMessage(ctx, q, "", step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
 	return nil, messageCorrectionRefusal(message, actor, "delete", "deleted")
-}
-
-func messageIndexRefusal(body string, origins text.Origins) error {
-	_, err := refs.PlanItemIndex(refs.ItemIndex{}, refs.ItemMessage, "", body, origins, time.Time{}, nil, nil)
-	return err
 }

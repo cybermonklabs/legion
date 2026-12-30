@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,72 +15,72 @@ type askAskedOfInput struct {
 }
 
 func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	askID, err := parseAskID(r)
+	askID, err := core.ParseAskID(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var input askAskedOfInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer, ok := s.handAskOn(w, r, actor, askID, input.AskedOf, nil)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
+	core.WriteJSON(w, http.StatusOK, core.NewShapedAsk(answer, core.WantsDisplayTrees(r)))
 }
 
-func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack core.AskReadBack) (model.Ask, bool) {
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
 	if err := askedOfRefusal(named); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {
-		if hidesID(r.Context(), askID) {
+	askedOf, err := core.AllowedProjectLogin(r.Context(), s.Deps.Store.Pool, named, func() (string, error) {
+		if core.HidesID(r.Context(), askID) {
 			return "", nil
 		}
-		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		project, _, err := askProject(r.Context(), s.Deps.Store.Pool, askID)
 		return project, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	defer tx.Rollback(r.Context())
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, askID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := s.requireOpenOwner(r.Context(), tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.RequireOpenOwner(r.Context(), tx, core.OwnerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	ask, _, scope, err := s.readAskForTransition(r.Context(), tx, askID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if err := handOnRefusal(ask); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	var waitedOn string
@@ -89,7 +90,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, ask.ID).Scan(&waitedOn, &assignee); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	stored := &askedOf
@@ -104,7 +105,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		where id = $1
 		returning asked_of_at
 	`, ask.ID, stored, handedOnBy).Scan(&handedOnAt); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	ask.AskedOf = stored
@@ -112,43 +113,43 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	ask.AskedOfAt = &handedOnAt
 
 	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope)
-	payload.ThreadLogins = movedLogins(nil, waitedOn, askedOf)
-	event, err := s.appendEvent(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
+	payload.ThreadLogins = core.MovedLogins(nil, waitedOn, askedOf)
+	event, err := s.AppendEvent(r.Context(), tx, core.OwnerOf(ask.IssueKey, ask.ArtifactID).Event(
 		"ask.asked_of", actor, payload,
 	))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	var answer model.Ask
 	if readBack == nil {
 		answer, err = s.loadAsk(r.Context(), tx, ask.ID)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return model.Ask{}, false
 		}
-	} else if err := readBack.read(r.Context(), tx, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+	} else if err := readBack.Read(r.Context(), tx, ask.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	return answer, true
 }
 
 func askedOfRefusal(named string) error {
 	if named == "" {
-		return errorf(apicode.InvalidAsk, "asked_of must be a person's email")
+		return core.Errorf(apicode.InvalidAsk, "asked_of must be a person's email")
 	}
 	return nil
 }
 
 func handOnRefusal(ask model.Ask) error {
 	if ask.State != "open" {
-		return errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
+		return core.Errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
 	}
 	return nil
 }

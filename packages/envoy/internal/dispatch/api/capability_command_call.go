@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -31,35 +31,10 @@ import (
 type commandCall struct {
 	arguments map[string]any
 	ignored   []string
-	standIns  []standIn
+	standIns  []core.StandIn
 	linked    refs.Scope
-	closing   *capabilityStepAnswer
+	closing   *core.CapabilityStepAnswer
 	file      bool
-}
-
-// standIn is what the check knows of an argument it has no value for: the answer of a step that
-// needs the value, and the row the argument names, nil where only the command finds the value. Its
-// id is random, so no caller can send it, and of version 8, which no row's id has.
-type standIn struct {
-	id      string
-	pending capabilityStepAnswer
-	names   *namedTarget
-}
-
-// namedTarget is a row named by something other than its id alone: an issue by a GitHub reference,
-// or a document by its id, slug or file name on its owner, or by the role it plays there. One with
-// no owner is a document by its id, which stands for itself unless an issue holds it: the command
-// then calls that issue's route, on an owner that the request leaves out.
-//
-// The holder of a comment is a row of this kind too: the issue or the document that a reply to the
-// comment goes on. holder is the argument that names it, "issue" or "artifact".
-type namedTarget struct {
-	issueRef string
-	owner    artifactTarget
-	document string
-	role     string
-	comment  string
-	holder   string
 }
 
 const primaryDocument = "spec"
@@ -87,7 +62,7 @@ func commandCallsOf(command string, given map[string]any) []commandCall {
 	calls := make([]commandCall, len(holders))
 	for index, holder := range holders {
 		calls[index] = commandCallOf(command, given)
-		calls[index].arguments[holder] = calls[index].named(namedTarget{comment: comment, holder: holder})
+		calls[index].arguments[holder] = calls[index].named(core.NamedTarget{Comment: comment, Holder: holder})
 	}
 	return calls
 }
@@ -105,7 +80,7 @@ func bareReply(command string, given map[string]any) (string, bool) {
 		}
 	}
 	comment, _ := given["reply_to"].(string)
-	return commandUUID(comment)
+	return core.CommandUUID(comment)
 }
 
 func commandCallOf(command string, given map[string]any) commandCall {
@@ -143,7 +118,7 @@ func commandCallOf(command string, given map[string]any) commandCall {
 		call.splitReply("reply_to", "comment", "reply_to_block")
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
 		ask := call.text("reply_to_ask")
-		if id, whole := commandUUID(ask); whole {
+		if id, whole := core.CommandUUID(ask); whole {
 			call.arguments["reply_to_ask"] = id
 		} else if mentions.IsIDPrefix(ask) {
 			call.arguments["reply_to_ask"] = call.unresolved("reply_to_ask",
@@ -154,7 +129,7 @@ func commandCallOf(command string, given map[string]any) commandCall {
 		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
 			call.arguments["in_reply_to"] = link.ID
 		}
-		if id, whole := commandUUID(call.text("in_reply_to")); whole {
+		if id, whole := core.CommandUUID(call.text("in_reply_to")); whole {
 			call.arguments["in_reply_to"] = id
 		}
 	case "dispatch_result":
@@ -172,7 +147,7 @@ func commandCallOf(command string, given map[string]any) commandCall {
 
 func (call *commandCall) nameTargets(command string) {
 	if ref := call.text("issue"); strings.Contains(ref, "#") {
-		call.arguments["issue"] = call.named(namedTarget{issueRef: ref})
+		call.arguments["issue"] = call.named(core.NamedTarget{IssueRef: ref})
 	}
 	name := call.text("artifact")
 	role, acts := actsOnADocument[command]
@@ -198,18 +173,18 @@ func (call *commandCall) nameTargets(command string) {
 }
 
 func (call *commandCall) document(argument, name, role string, acts bool) string {
-	if slices.ContainsFunc(call.standIns, func(held standIn) bool { return held.id == name }) {
+	if slices.ContainsFunc(call.standIns, func(held core.StandIn) bool { return held.Id == name }) {
 		return name
 	}
-	target := namedTarget{document: name, role: role, owner: artifactTarget{Project: call.text("project")}}
+	target := core.NamedTarget{Document: name, Role: role, Owner: core.ArtifactTarget{Project: call.text("project")}}
 	switch issue := call.text("issue"); {
 	case issue != "":
-		target.owner = artifactTarget{IssueKey: &issue}
-	case target.owner.Project != "":
-	case isDocumentID(name) && acts:
+		target.Owner = core.ArtifactTarget{IssueKey: &issue}
+	case target.Owner.Project != "":
+	case core.IsDocumentID(name) && acts:
 		return name
-	case isDocumentID(name):
-		return call.standIn(standIn{pending: ownerNotNamedStep(), names: &target})
+	case core.IsDocumentID(name):
+		return call.standIn(core.StandIn{Pending: ownerNotNamedStep(), Names: &target})
 	default:
 		return call.unresolved(argument,
 			"the command looks for the name on the issue or project of the call, and this call names neither: name one, or give the document's id")
@@ -228,7 +203,7 @@ func (call *commandCall) takeOwner(command string) {
 		return
 	}
 	if command == "dispatch_artifact" || command == "dispatch_message" && strings.HasPrefix(call.text("in_reply_to"), "dispatch://") {
-		call.arguments["issue"] = call.standIn(standIn{pending: ownerNotNamedStep()})
+		call.arguments["issue"] = call.standIn(core.StandIn{Pending: ownerNotNamedStep()})
 		return
 	}
 	if ref == "" {
@@ -248,7 +223,7 @@ func (call *commandCall) takeOwner(command string) {
 		"the command reads the issue, the project and the document of the call from ref: name them themselves")
 }
 
-func ownerNotNamedStep() capabilityStepAnswer {
+func ownerNotNamedStep() core.CapabilityStepAnswer {
 	return inputNotResolvedStep("issue", "the command takes the issue or project of a call that names neither from the session it runs in: name one")
 }
 
@@ -306,25 +281,18 @@ func (call *commandCall) text(argument string) string {
 	return value
 }
 
-func (call *commandCall) standIn(held standIn) string {
-	held = newStandIn(held)
+func (call *commandCall) standIn(held core.StandIn) string {
+	held = core.NewStandIn(held)
 	call.standIns = append(call.standIns, held)
-	return held.id
+	return held.Id
 }
 
-func newStandIn(held standIn) standIn {
-	id := uuid.New()
-	id[6] = 0x80 | id[6]&0x0f
-	held.id = id.String()
-	return held
-}
-
-func (call *commandCall) named(target namedTarget) string {
-	return call.standIn(standIn{pending: unreadableTargetStep(), names: &target})
+func (call *commandCall) named(target core.NamedTarget) string {
+	return call.standIn(core.StandIn{Pending: unreadableTargetStep(), Names: &target})
 }
 
 func (call *commandCall) unresolved(argument, why string) string {
-	return call.standIn(standIn{pending: inputNotResolvedStep(argument, why)})
+	return call.standIn(core.StandIn{Pending: inputNotResolvedStep(argument, why)})
 }
 
 func eachAs(member string, values []any) []any {
@@ -347,42 +315,18 @@ func dispatchLink(value string) (text.Ref, bool) {
 	return link, held && strings.Contains(path, "/"+link.ID)
 }
 
-// commandUUID is the id that value spells whole, in the spelling the command sends, where the
-// command takes that spelling (normalizeUUID in packages/envoy-client).
-func commandUUID(value string) (string, bool) {
-	const urn = "urn:uuid:"
-	switch {
-	case len(value) > len(urn) && strings.EqualFold(value[:len(urn)], urn):
-		value = value[len(urn):]
-	case len(value) == 38 && value[0] == '{' && value[37] == '}':
-		value = value[1:37]
-	}
-	if len(value) != 36 && len(value) != 32 {
-		return "", false
-	}
-	id, err := uuid.Parse(value)
-	return id.String(), err == nil
-}
-
-// isDocumentID tells an id from a name. The command compares a document's reference with the ids
-// as Dispatch writes them, so any other spelling of an id is a name to it.
-func isDocumentID(reference string) bool {
-	id, whole := commandUUID(reference)
-	return whole && id == reference
-}
-
 // findNamedTargets fills in the stand-ins that name a row, each once its caller is known to read
 // the row's owner. A row that is hidden, one that is missing and a name that two rows hold leave
 // the stand-in, and say nothing of which it was.
-func (s *server) findNamedTargets(ctx context.Context, q queryer, viewer model.Viewer, step *ruleStep) error {
+func (s *server) findNamedTargets(ctx context.Context, q core.Queryer, viewer model.Viewer, step *core.RuleStep) error {
 	found := map[string]string{}
-	for _, held := range step.standIns {
-		if held.names == nil {
+	for _, held := range step.StandIns {
+		if held.Names == nil {
 			continue
 		}
-		target := *held.names
-		if key := target.owner.IssueKey; key != nil && found[*key] != "" {
-			target.owner.IssueKey = new(found[*key])
+		target := *held.Names
+		if key := target.Owner.IssueKey; key != nil && found[*key] != "" {
+			target.Owner.IssueKey = new(found[*key])
 		}
 		id, err := s.namedRow(ctx, q, viewer, target)
 		if errors.Is(err, errStepReadsStandIn) {
@@ -392,42 +336,42 @@ func (s *server) findNamedTargets(ctx context.Context, q queryer, viewer model.V
 			return err
 		}
 		if id != "" {
-			found[held.id] = id
-			step.send(held.id, id)
+			found[held.Id] = id
+			step.Send(held.Id, id)
 		}
 	}
 	return nil
 }
 
-func (s *server) namedRow(ctx context.Context, q queryer, viewer model.Viewer, target namedTarget) (string, error) {
-	if target.issueRef != "" {
-		return issueNamed(ctx, q, viewer, target.issueRef)
+func (s *server) namedRow(ctx context.Context, q core.Queryer, viewer model.Viewer, target core.NamedTarget) (string, error) {
+	if target.IssueRef != "" {
+		return issueNamed(ctx, q, viewer, target.IssueRef)
 	}
-	if target.comment != "" {
-		return holderOfComment(ctx, q, viewer, target.comment, target.holder)
+	if target.Comment != "" {
+		return holderOfComment(ctx, q, viewer, target.Comment, target.Holder)
 	}
-	owner := target.owner.refPrefix()
+	owner := target.Owner.RefPrefix()
 	if owner == "" {
-		return documentOfNoIssue(ctx, q, viewer, target.document)
+		return documentOfNoIssue(ctx, q, viewer, target.Document)
 	}
-	of := projectPathProject
-	if target.owner.IssueKey != nil {
-		of = projectPathIssue
+	of := core.ProjectPathProjectForAPI
+	if target.Owner.IssueKey != nil {
+		of = core.ProjectPathIssueForAPI
 	}
-	if _, sees, err := readCallerRow(ctx, q, of, stepPath{"key": owner}, viewer); err != nil || !sees {
+	if _, sees, err := core.ReadCallerRow(ctx, q, of, core.StepPath{"key": owner}, viewer); err != nil || !sees {
 		return "", err
 	}
 	return s.documentNamed(ctx, q, target)
 }
 
-func issueNamed(ctx context.Context, q queryer, viewer model.Viewer, ref string) (string, error) {
-	keys, err := issueRefKeysOn(ctx, q, ref)
+func issueNamed(ctx context.Context, q core.Queryer, viewer model.Viewer, ref string) (string, error) {
+	keys, err := core.IssueRefKeysOn(ctx, q, ref)
 	if err != nil {
 		return "", noneFor(err)
 	}
 	var read []string
 	for _, key := range keys {
-		_, sees, err := readCallerRow(ctx, q, projectPathIssue, stepPath{"key": key}, viewer)
+		_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathIssueForAPI, core.StepPath{"key": key}, viewer)
 		if err != nil {
 			return "", err
 		}
@@ -447,8 +391,8 @@ var errCallNotMade = errors.New("the comment that the call answers is held by a 
 // errCallNotMade where the other of the two holds it, and "" where the caller does not read the
 // comment or neither holds it, which leaves both calls at call: a check with every call ruled out
 // would have no step to deny or to wait for, and so answer allowed.
-func holderOfComment(ctx context.Context, q queryer, viewer model.Viewer, comment, holder string) (string, error) {
-	_, sees, err := readCallerRow(ctx, q, projectPathComment, stepPath{"id": comment}, viewer)
+func holderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, comment, holder string) (string, error) {
+	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathCommentForAPI, core.StepPath{"id": comment}, viewer)
 	if err != nil || !sees {
 		return "", err
 	}
@@ -470,8 +414,8 @@ func holderOfComment(ctx context.Context, q queryer, viewer model.Viewer, commen
 }
 
 // documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
-func documentOfNoIssue(ctx context.Context, q queryer, viewer model.Viewer, id string) (string, error) {
-	_, sees, err := readCallerRow(ctx, q, projectPathArtifact, stepPath{"id": id}, viewer)
+func documentOfNoIssue(ctx context.Context, q core.Queryer, viewer model.Viewer, id string) (string, error) {
+	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
 	if err != nil || !sees {
 		return id, err
 	}
@@ -483,23 +427,23 @@ func documentOfNoIssue(ctx context.Context, q queryer, viewer model.Viewer, id s
 	return id, nil
 }
 
-var planDocumentIDQuery = `select a.id::text` + roleDocumentFrom("a", "", "$1", model.ArtifactRolePlan) + roleHolderFirst
+var planDocumentIDQuery = `select a.id::text` + core.RoleDocumentFrom("a", "", "$1", model.ArtifactRolePlan) + core.RoleHolderFirst
 
-func (s *server) documentNamed(ctx context.Context, q queryer, target namedTarget) (string, error) {
-	owner, name := target.owner, target.document
+func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.NamedTarget) (string, error) {
+	owner, name := target.Owner, target.Document
 	var id string
 	var err error
 	switch {
-	case owner.IssueKey != nil && (name == primaryDocument || name == "" && target.role == primaryDocument):
+	case owner.IssueKey != nil && (name == primaryDocument || name == "" && target.Role == primaryDocument):
 		err = q.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, *owner.IssueKey).Scan(&id)
 	case name == "":
 		err = q.QueryRow(ctx, planDocumentIDQuery, *owner.IssueKey).Scan(&id)
-	case isDocumentID(name):
-		err = q.QueryRow(ctx, `select id::text from artifacts where `+artifactOwnerKey+` = $1 and id = $2::uuid`, owner.refPrefix(), name).Scan(&id)
+	case core.IsDocumentID(name):
+		err = q.QueryRow(ctx, `select id::text from artifacts where `+core.ArtifactOwnerKey+` = $1 and id = $2::uuid`, owner.RefPrefix(), name).Scan(&id)
 	default:
-		id, err = resolveDocumentReferenceMatch(ctx, s, q, owner, name,
+		id, err = core.ResolveDocumentReferenceMatch(ctx, s.Server, q, owner, name,
 			func(slug string) (string, error) {
-				document, err := loadArtifactRowAtSlug(ctx, q, owner, slug)
+				document, err := core.LoadArtifactRowAtSlug(ctx, q, owner, slug)
 				return document.ID, err
 			},
 			func(matched model.Artifact) (string, error) { return matched.ID, nil })
@@ -513,7 +457,7 @@ func (s *server) documentNamed(ctx context.Context, q queryer, target namedTarge
 // noneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
 // list the owner's documents, so no word of theirs goes into an answer.
 func noneFor(err error) error {
-	var refusal *apiError
+	var refusal *core.ApiError
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &refusal) {
 		return nil
 	}

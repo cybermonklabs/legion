@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -37,9 +38,9 @@ func routeNotChosenGap(wanted string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapRouteNotChosen, Message: wanted}
 }
 
-func (s *server) planCapabilitySteps(caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
+func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
 	if _, named := request.Targets["actor"]; named {
-		return nil, nil, errorf(apicode.InvalidBody, "actor is named in targets: the acting session is policy.actor, so name it there alone")
+		return nil, nil, core.Errorf(apicode.InvalidBody, "actor is named in targets: the acting session is policy.actor, so name it there alone")
 	}
 	arguments := make(map[string]any, len(request.Targets)+len(request.Policy))
 	for name, target := range request.Targets {
@@ -50,7 +51,7 @@ func (s *server) planCapabilitySteps(caller ruleCaller, request capabilityCheckR
 			continue
 		}
 		if _, named := request.Targets[name]; named {
-			return nil, nil, errorf(apicode.InvalidBody, "%s is named in both targets and policy: name each argument of the call once", name)
+			return nil, nil, core.Errorf(apicode.InvalidBody, "%s is named in both targets and policy: name each argument of the call once", name)
 		}
 		arguments[name] = request.Policy[name]
 	}
@@ -58,16 +59,16 @@ func (s *server) planCapabilitySteps(caller ruleCaller, request capabilityCheckR
 	var gaps []capabilityGapAnswer
 	if strings.Contains(request.Command, " ") {
 		var held bool
-		if steps, gaps, held = cliBindingSteps(s.capabilityRoutes, request.Command, arguments); !held {
+		if steps, gaps, held = cliBindingSteps(s.CapabilityRoutes, request.Command, arguments); !held {
 			return nil, []capabilityGapAnswer{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
 		}
 	} else {
-		entry, held := s.goingV2.Lookup(request.Command)
+		entry, held := s.GoingV2.Lookup(request.Command)
 		if !held {
 			return nil, []capabilityGapAnswer{noDeclarationGap(request.Command, noDeclarationReason(request.Command))}, nil
 		}
 		var err error
-		if steps, gaps, err = goingSteps(s.capabilityRoutes, entry, arguments, caller.session); err != nil {
+		if steps, gaps, err = goingSteps(s.CapabilityRoutes, entry, arguments, caller.Session); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -75,7 +76,7 @@ func (s *server) planCapabilitySteps(caller ruleCaller, request capabilityCheckR
 	judged := make([]plannedStep, 0, len(steps))
 	for _, step := range steps {
 		name := step.route.Method + " " + step.route.Pattern
-		if _, declared := judgedRoutes[name]; !declared {
+		if _, declared := core.JudgedRoutes[name]; !declared {
 			gaps = append(gaps, noDeclarationGap(name, "no judge of the capability route runs this route's rules yet, so no verdict here says whether its call would be refused"))
 			continue
 		}
@@ -106,7 +107,7 @@ func noDeclarationReason(command string) string {
 	return "no tool spec and no command binding of a mounted route is named " + strconv.Quote(command) + ", so no declaration covers it"
 }
 
-func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGapAnswer, error) {
+func goingSteps(routes []core.ApiRoute, entry core.GoingAction, arguments map[string]any, session string) ([]plannedStep, []capabilityGapAnswer, error) {
 	declared := make(map[string]toolspec.ToolField, len(entry.Request))
 	for _, field := range entry.Request {
 		declared[field.Name] = field
@@ -115,17 +116,17 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	called := make(map[string]any, len(arguments))
 	for _, name := range slices.Sorted(maps.Keys(arguments)) {
 		field, takes := declared[name]
-		if !takes || (entry.Action == goingCLIOnly.action && name == goingCLIOnly.argument) {
+		if !takes || (entry.Action == core.GoingCLIOnly.Action && name == core.GoingCLIOnly.Argument) {
 			gaps = append(gaps, inputNotDeclaredGap(name))
 			continue
 		}
-		if reason := checkGoingValue(field, arguments[name]); reason != "" {
-			return nil, nil, errorf(apicode.InvalidBody, "argument %q %s", name, reason)
+		if reason := core.CheckGoingValue(field, arguments[name]); reason != "" {
+			return nil, nil, core.Errorf(apicode.InvalidBody, "argument %q %s", name, reason)
 		}
 		called[name] = arguments[name]
 	}
-	if reason := checkGoingOneOf(entry.Action, called); reason != "" {
-		return nil, nil, errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
+	if reason := core.CheckGoingOneOf(entry.Action, called); reason != "" {
+		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
 	var steps []plannedStep
 	for _, call := range commandCallsOf(entry.Action, called) {
@@ -146,18 +147,18 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 }
 
 // goingStep is the step of one call, nil where the call's arguments fill no route of its action.
-func goingStep(routes []apiRoute, entry GoingAction, call commandCall, session string) (*plannedStep, []capabilityGapAnswer, error) {
+func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall, session string) (*plannedStep, []capabilityGapAnswer, error) {
 	var gaps []capabilityGapAnswer
 	called := call.arguments
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
 	}
-	route, path, chosen := chooseGoingRoute(entry, called, session)
+	route, path, chosen := core.ChooseGoingRoute(entry, called, session)
 	if !chosen {
-		return nil, append(gaps, routeNotChosenGap(goingNoRouteReason(entry))), nil
+		return nil, append(gaps, routeNotChosenGap(core.GoingNoRouteReason(entry))), nil
 	}
-	values := make(stepPath, len(route.path))
-	for placeholder, argument := range route.path {
+	values := make(core.StepPath, len(route.Path))
+	for placeholder, argument := range route.Path {
 		if argument == goingtools.CallerSession {
 			values[placeholder] = session
 			continue
@@ -165,12 +166,12 @@ func goingStep(routes []apiRoute, entry GoingAction, call commandCall, session s
 		values[placeholder] = called[argument].(string)
 	}
 	mounted := routeMountedAt(routes, route.Method, route.Pattern)
-	body := goingRequestBody(entry, route, called, apiV2)
+	body := core.GoingRequestBody(entry, route, called, core.ApiV2)
 	for _, name := range slices.Sorted(maps.Keys(called)) {
-		member := route.members[name]
-		if member.Unsent != "" || (member.Joins && !goingJoinStarted(body, member.To)) {
+		member := route.Members[name]
+		if member.Unsent != "" || (member.Joins && !core.GoingJoinStarted(body, member.To)) {
 			inPath := false
-			for _, argument := range route.path {
+			for _, argument := range route.Path {
 				if argument == name {
 					inPath = true
 					break
@@ -187,7 +188,7 @@ func goingStep(routes []apiRoute, entry GoingAction, call commandCall, session s
 	}
 	if members, read := stepBodyMembers(mounted, values, encoded); read {
 		for _, member := range slices.Sorted(maps.Keys(body)) {
-			if !declaresMember(members, member) {
+			if !core.DeclaresMember(members, member) {
 				gaps = append(gaps, inputNotDeclaredGap(member))
 			}
 		}
@@ -195,7 +196,7 @@ func goingStep(routes []apiRoute, entry GoingAction, call commandCall, session s
 	return &plannedStep{route: mounted, path: path, values: values, body: encoded, call: call}, gaps, nil
 }
 
-func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {
+func routeMountedAt(routes []core.ApiRoute, method, pattern string) *core.ApiRoute {
 	for index := range routes {
 		if routes[index].Method == method && routes[index].Pattern == pattern {
 			return &routes[index]
@@ -204,23 +205,23 @@ func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {
 	panic("api: no mounted route " + method + " " + pattern)
 }
 
-func stepBodyMembers(route *apiRoute, path pathValues, data []byte) (map[string]struct{}, bool) {
+func stepBodyMembers(route *core.ApiRoute, path core.PathValues, data []byte) (map[string]struct{}, bool) {
 	switch route.Body.Kind {
 	case bodyNone:
 		return nil, true
-	case bodyJSON, bodyUpload:
-		return membersDeclaredBy(reflect.TypeOf(route.Body.Type)), true
+	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+		return core.MembersDeclaredBy(reflect.TypeOf(route.Body.Type)), true
 	}
 	typ, err := mustV2Decoder(*route).armOf(path, data)
 	if err != nil {
 		return nil, false
 	}
-	return membersDeclaredBy(typ), true
+	return core.MembersDeclaredBy(typ), true
 }
 
 func withStepActor(step plannedStep, actor any) ([]byte, error) {
 	members, read := stepBodyMembers(step.route, step.values, step.body)
-	if !read || !declaresMember(members, "actor") {
+	if !read || !core.DeclaresMember(members, "actor") {
 		return step.body, nil
 	}
 	body := map[string]json.RawMessage{}
@@ -237,20 +238,20 @@ func withStepActor(step plannedStep, actor any) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGapAnswer, bool) {
+func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGapAnswer, bool) {
 	type binding struct {
-		route *apiRoute
-		cliBinding
+		route           *core.ApiRoute
+		core.CliBinding `dispatch:"private"`
 	}
 	var held []binding
 	for index := range routes {
 		route := &routes[index]
-		if route.Version != apiV2 {
+		if route.Version != core.ApiV2 {
 			continue
 		}
 		for _, declared := range route.CLI {
 			if declared.Path == command {
-				held = append(held, binding{route: route, cliBinding: declared})
+				held = append(held, binding{route: route, CliBinding: declared})
 			}
 		}
 	}
@@ -287,8 +288,8 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 	if taken.route.Method == http.MethodGet {
 		return nil, []capabilityGapAnswer{noDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
 	}
-	path, values, query, body := taken.route.Pattern, stepPath{}, url.Values{}, map[string]any{}
-	place := func(input CLIInput, value any) {
+	path, values, query, body := taken.route.Pattern, core.StepPath{}, url.Values{}, map[string]any{}
+	place := func(input core.CLIInput, value any) {
 		text, isText := value.(string)
 		if !isText {
 			text = fmt.Sprint(value)
@@ -297,9 +298,9 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 		case PartPath:
 			values[input.Name] = text
 			path = strings.ReplaceAll(path, "{"+input.Name+"}", url.PathEscape(text))
-		case PartQuery:
+		case core.PartQuery:
 			query.Set(input.Name, text)
-		case PartBody:
+		case core.PartBody:
 			body[input.Name] = value
 		}
 	}
@@ -319,7 +320,7 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 			gaps = append(gaps, inputNotDeclaredGap(name))
 		}
 	}
-	for _, wildcard := range PatternWildcards(taken.route.Pattern) {
+	for _, wildcard := range core.PatternWildcards(taken.route.Pattern) {
 		if _, filled := values[wildcard]; !filled {
 			return nil, append(gaps, routeNotChosenGap(command+" takes "+taken.route.Method+" "+taken.route.Pattern+", and no argument fills {"+wildcard+"}")), true
 		}
