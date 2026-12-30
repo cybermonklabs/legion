@@ -686,7 +686,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 		Domain: "example.com", Groups: groups, Now: fixed.Now,
 		Workers: map[string]podperson.ManagedWorker{"central": {
 			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
-			Worker:   &podperson.APIServer{URL: worker.URL, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
+			Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
 		}},
 	}
 	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: account}
@@ -739,4 +739,171 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 	if _, err := m.AirlockConnection(t.Context(), password); !errors.Is(err, ErrGrantNotLive) || reads.Load() != before {
 		t.Errorf("legacy connection without proof at the cutoff returned %v or performed a Pod lookup", err)
 	}
+
+	t.Run("audit wait", func(t *testing.T) {
+		const directName = "SESSION_LOGIN"
+		const token = "fixture-access-token"
+		fixed.Set(start)
+		state.Store(0)
+		retag(t, m,
+			policytest.TypeSecret(name, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret(directName, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+		)
+		_, grant := grantOf(t, m, enrollment, key, "read the session and proxy logins", name, directName)
+		type answer struct {
+			release Release
+			cache   map[string]AirlockSecret
+			version string
+			err     error
+		}
+		for _, route := range []string{"direct", "cache"} {
+			t.Run(route, func(t *testing.T) {
+				for _, tc := range []struct {
+					name        string
+					podState    int32
+					beforeAudit bool
+					proofless   bool
+					wantLive    bool
+				}{
+					{name: "original", wantLive: true},
+					{name: "replacement before audit", podState: 2, beforeAudit: true},
+					{name: "replacement during audit", podState: 2},
+					{name: "deletion during audit", podState: 3},
+					{name: "proofless cutoff during audit", proofless: true},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						fixed.Set(start)
+						state.Store(0)
+						lookups := reads.Load()
+						audited := len(grantUsedDetails(t, m, grant))
+						proof := podProof
+						if tc.proofless {
+							proof = ""
+						}
+						mintName := directName
+						if route == "cache" {
+							mintName = name
+						}
+						var minted, givenBack, wrongGiveBack atomic.Int32
+						m.Minters[policy.TypeGoogleLogin] = TypeMinter{
+							Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+								if req.Name != mintName {
+									return secrets.Minted{}, errors.New("mint reached the wrong secret for this release")
+								}
+								minted.Add(1)
+								if tc.beforeAudit {
+									state.Store(tc.podState)
+								}
+								return secrets.Minted{Value: token}, nil
+							},
+							Metadata: func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+								return secrets.Metadata{}, nil
+							},
+						}
+						m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, name, value, _ string) {
+							givenBack.Add(1)
+							if name != mintName || value != token {
+								wrongGiveBack.Add(1)
+							}
+						}}
+						run := func(ctx context.Context) answer {
+							if route == "cache" {
+								values, version, err := m.AirlockValues(WithAirlockPodToken(ctx, proof), grant)
+								return answer{cache: values, version: version, err: err}
+							}
+							release, err := m.Values(ctx, grant, enrollment, ReleaseCall{PodToken: proof})
+							return answer{release: release, err: err}
+						}
+						var got answer
+						if tc.beforeAudit {
+							got = run(t.Context())
+						} else {
+							tx, err := m.Store.Pool.Begin(t.Context())
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer tx.Rollback(context.Background())
+							if _, err := tx.Exec(t.Context(), `select 1 from grants where id=$1 for no key update`, grant); err != nil {
+								t.Fatalf("hold the grant row for the audit: %v", err)
+							}
+							pid := tx.Conn().PgConn().PID()
+							ctx, cancel := context.WithCancel(t.Context())
+							defer cancel()
+							done := make(chan answer, 1)
+							go func() { done <- run(ctx) }()
+							early := testwait.Until(t, "the release to wait for its audit grant lock or return", func() (*answer, bool) {
+								select {
+								case result := <-done:
+									return &result, true
+								default:
+								}
+								waiters := storetest.LockWaitersBehind(t, m.Store.Pool, pid)
+								if len(waiters) == 0 {
+									return nil, false
+								}
+								var inAudit bool
+								if err := m.Store.Pool.QueryRow(t.Context(), `select exists (
+									select 1 from pg_stat_activity where pid=any($1) and query=$2
+								)`, waiters, `select 1 from grants where id=$1 for share`).Scan(&inAudit); err != nil {
+									t.Fatalf("identify the release statement waiting for the grant: %v", err)
+								}
+								if !inAudit {
+									t.Fatal("the release waited for the grant row before reaching auditGrantUsed")
+								}
+								return nil, true
+							})
+							if early != nil {
+								t.Fatalf("the release returned before waiting in auditGrantUsed: %v", early.err)
+							}
+							if tc.proofless {
+								fixed.Set(hardEnd)
+							} else {
+								if reads.Load() == lookups {
+									t.Fatal("auditGrantUsed began before the worker observed the original Pod")
+								}
+								state.Store(tc.podState)
+							}
+							if err := tx.Commit(t.Context()); err != nil {
+								t.Fatalf("release the audit grant lock: %v", err)
+							}
+							got = testwait.Receive(t, "the release to return after its audit wait", done)
+						}
+						m.WaitGiveBacks()
+						rows := len(grantUsedDetails(t, m, grant)) - audited
+						if tc.wantLive {
+							if got.err != nil || rows != 1 {
+								t.Errorf("original Pod release returned %v and wrote %d grant.used rows; want success and one row", got.err, rows)
+							}
+							if route == "cache" {
+								if len(got.cache) != 1 || got.cache[name].Slots[SlotValue] != token || got.version == "" {
+									t.Error("original Pod did not receive the minted cache value and policy version")
+								}
+							} else {
+								airlock := got.release.Airlock
+								if len(got.release.Values) != 1 || got.release.Values[directName] != token || airlock == nil || airlock.ProxyPassword == "" || airlock.Names[name].Slots[SlotValue] == "" || airlock.Names[name].Slots[SlotValue] == token {
+									t.Error("original Pod did not receive the direct value and the Airlock placeholder")
+								}
+							}
+							if minted.Load() != 1 || givenBack.Load() != 0 {
+								t.Errorf("original Pod minted %d values and gave back %d; want one mint and no give-back", minted.Load(), givenBack.Load())
+							}
+							return
+						}
+						if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 || got.release.Airlock != nil || len(got.cache) != 0 || got.version != "" {
+							t.Errorf("release returned %v, %d direct values, placeholders=%t, %d cache values, version=%t; want ErrGrantNotLive and no release", got.err, len(got.release.Values), got.release.Airlock != nil, len(got.cache), got.version != "")
+						}
+						if minted.Load() != 1 || givenBack.Load() != 1 || wrongGiveBack.Load() != 0 {
+							t.Errorf("refused release minted %d values and gave back %d (%d unexpected); want its one mint given back", minted.Load(), givenBack.Load(), wrongGiveBack.Load())
+						}
+						if tc.beforeAudit && rows != 0 {
+							t.Errorf("release refused before audit wrote %d grant.used rows; want none", rows)
+						}
+						if tc.proofless && reads.Load() != lookups {
+							t.Error("proofless legacy release performed a Pod lookup")
+						}
+					})
+				}
+			})
+		}
+	})
 }

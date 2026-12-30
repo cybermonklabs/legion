@@ -1260,7 +1260,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		return nil, "", err
 	}
 	podToken := AirlockPodToken(ctx)
-	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken)
+	_, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1296,19 +1296,9 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if managed || !legacyUntil.IsZero() {
-		if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
-			m.giveBack(ctx, read)
-			return nil, "", err
-		}
-	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
+	if err := m.auditRelease(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read, podToken, legacyUntil); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
-	}
-	if m.legacyOwnerEnded(legacyUntil) {
-		m.giveBack(ctx, read)
-		return nil, "", ErrGrantNotLive
 	}
 	return values, checked.set.Version, nil
 }
