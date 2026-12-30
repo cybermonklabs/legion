@@ -850,7 +850,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, current, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt, o.BaseRef != repo.trunk)
+		moved, current, unsettled, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt, o.BaseRef != repo.trunk)
 		if err != nil {
 			return false, err
 		}
@@ -860,6 +860,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 				return true, tx.Commit(ctx)
 			}
 			return false, tx.Commit(ctx)
+		}
+		if unsettled && repo.staleCensusBase != nil {
+			*repo.staleCensusBase = true
 		}
 		if moved {
 			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {

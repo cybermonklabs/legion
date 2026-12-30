@@ -144,13 +144,16 @@ When ordinary reconciliation discovers a different default-branch tip, it schedu
 A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
 For another target branch, Dispatch keeps a known tip from a push for two five-minute retry windows while GitHub reports a different tip.
 A census that finds that disagreement leaves the branch owed for another census after five minutes.
+If a push to any target branch arrives before the push that made its parent commit, Dispatch does not know the branch's tip.
+A census in the next two five-minute retry windows records the tip that GitHub reports and leaves the branch owed for another census after five minutes.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
 The census worker checks deadlines in PostgreSQL at least every five minutes.
 Workers share the five-minute census retry deadline after a request fails.
 A finished listing that leaves a pull request uncovered waits five minutes before another census. The repair can still read that pull request by number.
 Each listing logs its start, end, and number of pull requests read.
-An empty listing reports `UNKNOWN`, leaves the coverage timestamp unchanged, and makes known open pull requests due for a by-number read if their evidence predates the listing.
+An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged.
+If the repository owes no census, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
 A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
