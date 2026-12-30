@@ -40,6 +40,7 @@ import {
   keepChoices,
   keepDraft,
   keepRun,
+  keptChoices,
   keptRun,
   keptRuns,
   type KeptRun as StoredRun,
@@ -571,10 +572,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         onRefused();
         return;
       }
+      const choices =
+        request.choices === undefined || ending === undefined
+          ? request.choices
+          : (keptChoices(ending) ?? request.choices);
       if (ending !== undefined && !keep) forgetRun(ending);
       start({
         lostEarlier: shown.lostEarlier,
         ...request,
+        choices,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
         typed: ticket.typed,

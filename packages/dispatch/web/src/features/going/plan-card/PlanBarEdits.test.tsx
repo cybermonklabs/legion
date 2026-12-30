@@ -252,3 +252,34 @@ test("a correction that drops an edited value names the value it did not keep", 
     bar.restore();
   }
 });
+
+test("a value changed while a correction ends the run is the value the corrected plan carries", async () => {
+  const bar = openBar();
+  const hold = Promise.withResolvers<void>();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Priority", "P0");
+    bar.answers.set("PUT /api/v2/going-runs/run-1/state", async () => {
+      await hold.promise;
+      return {};
+    });
+    await typeWords(bar, "and say why");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await pick(bar, 0, "Priority", "P2");
+    hold.resolve();
+    await flush();
+    await showPlan(bar, changePlan([raised], { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    expect(row(0).getByRole("combobox", { name: "Priority" }).textContent).toContain("P2");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { priority: 2 } }] }),
+    ]);
+  } finally {
+    hold.resolve();
+    bar.restore();
+  }
+});
