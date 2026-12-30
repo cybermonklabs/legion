@@ -277,6 +277,7 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
       sent: () => page.createMessageDelivery.mock.calls.length,
     });
     expect(retry).toBeEnabled();
+    expect(retry).toHaveAttribute("aria-busy", "true");
     await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {
