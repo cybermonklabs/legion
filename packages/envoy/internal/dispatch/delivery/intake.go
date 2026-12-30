@@ -415,7 +415,6 @@ const intakeAckLanding = time.Minute
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
-		DeliverSubject: natsgo.NewInbox(),
 		FilterSubjects: githubIntakeSubjects,
 		DeliverPolicy:  natsgo.DeliverNewPolicy,
 		AckPolicy:      natsgo.AckExplicitPolicy,
