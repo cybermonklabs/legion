@@ -304,6 +304,41 @@ describe("rule 11: a wait that a page names is never shortened", () => {
     expect(run.isReadDue()).toBe(true);
   });
 
+  test("a longer one that a page names after it counts", () => {
+    const run = new MailboxRun();
+    run.reads([], 1);
+    run.beats(2);
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(first, [], 1, { retry_after_ms: 1000 });
+    run.isAnswered(second, [], 1, { retry_after_ms: 20_000 });
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("RD13: it stands where a heartbeat makes that mailbox the first known one", () => {
+    const run = new MailboxRun();
+    const early = run.asks();
+    run.recovers();
+    run.isAnswered(early, [], 0, { retry_after_ms: 20_000 });
+    run.names("m1");
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("RD13: it ends with the first page that counts, where that one is of another mailbox", () => {
+    const run = new MailboxRun();
+    const early = run.asks();
+    run.recovers();
+    const read = run.asks();
+    run.isAnswered(early, [], 0, { retry_after_ms: 24 * 60 * 60_000 });
+    run.isAnswered(read, [copy(1, "a")], 1, { mailbox_id: "m2", more: true });
+    expect(run.isReadDue()).toBe(true);
+  });
+
   test("RD13: it ends at once where another mailbox turns out to be the first known one", () => {
     const run = new MailboxRun();
     const early = run.asks();
@@ -505,5 +540,97 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.reads([], 1);
     expect(run.state.store).toBe("m1");
     expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a page that goes on behind it does not go over it", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.hears({ ...copy(2, "a"), before: 1n })).toBe("give");
+    run.beats(3);
+    run.reads([copy(3, "c")], 3);
+    expect(run.sends()).toBeUndefined();
+    run.handles("a");
+    expect(run.sends()?.place).toBe(2n);
+  });
+
+  test("a page that ends below it does not go over it", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    expect(run.hears(copy(2, "b"))).toBe("read");
+    run.reads([copy(1, "a")], 1);
+    expect(run.hears({ ...copy(3, "c"), before: 1n })).toBe("give");
+    for (const id of ["a", "c"]) run.handles(id);
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.asks().after).toEqual(new Map());
+  });
+
+  test("a page that shows it under a higher number answers it, though it came while the read was out", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [copy(2, "b"), copy(3, "a")], 3);
+    run.handles("b");
+    expect(run.sends()?.place).toBe(2n);
+  });
+
+  test("two messages that had one number, the later one after a restore of the log, both hold it", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    for (const id of ["a", "b"]) expect(run.hears(copy(2, id))).toBe("read");
+    run.isAnswered(read, [copy(1, "x"), copy(2, "b")], 2);
+    for (const id of ["x", "b"]) run.handles(id);
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.asks().after).toEqual(new Map());
+  });
+
+  test("a word on it in another mailbox leaves the one on this mailbox", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.names("m2");
+    run.reads([], 0, { mailbox_id: "m2" });
+    for (const store of ["m1", "m2"]) expect(run.hears(copy(2, "a"), store)).toBe("read");
+    run.names("m1");
+    run.reads([], 0);
+    expect(run.hears({ ...copy(3, "c"), before: 0n })).toBe("give");
+    run.handles("c");
+    expect(run.sends()?.place).toBe(0n);
+    expect(run.asks().after).toEqual(new Map());
+  });
+
+  function twoMailboxes(): MailboxRun {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.names("m2");
+    run.reads([copy(1, "x"), copy(2, "y")], 2, { mailbox_id: "m2" });
+    for (const id of ["x", "y"]) run.handles(id);
+    return run;
+  }
+
+  test("the place of the present mailbox says nothing about a word on one that was left", () => {
+    const run = twoMailboxes();
+    run.isConfirmed(run.sends());
+    run.names("m1");
+    const read = run.asks();
+    run.hears(copy(1, "a"));
+    run.isAnswered(read, [], 1);
+    expect(run.state.store).toBe("m1");
+    expect(run.sends()).toBeUndefined();
+    expect(run.asks().after).toEqual(new Map());
+  });
+
+  test("a word on a mailbox that was left holds nothing in the present one, and no page of that one goes over it", () => {
+    const run = twoMailboxes();
+    run.hears(copy(1, "a"));
+    run.reads([], 2, { mailbox_id: "m2" });
+    expect(run.isReadDue()).toBe(false);
+    expect(run.sends()?.place).toBe(2n);
+    run.names("m1");
+    run.reads([], 0);
+    expect(run.hears({ ...copy(2, "b"), before: 0n })).toBe("give");
+    run.handles("b");
+    expect(run.sends()?.place).toBe(0n);
+    expect(run.asks().after).toEqual(new Map());
   });
 });
