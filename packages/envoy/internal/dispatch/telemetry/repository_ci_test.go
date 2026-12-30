@@ -1334,7 +1334,7 @@ func TestRepositoryCIDraftMarkedReadyWaitsFromItsFirstRun(t *testing.T) {
 		"d7\tnot measured\t2\t1\t2026-12-10 20:00:00.000\tnull\tmeasured")
 	arguments := repositoryCIHeadArguments(repository, "10", "11", "'ci'")
 	parts := "SELECT part, job, seconds FROM events.repository_ci_wait_parts" + arguments + " WHERE startsWith(head_sha, 'd1') ORDER BY part_index"
-	const wantParts = "later run\t\t3600\nrun queue\t\t5\nrunner wait\tci\t0\njob\tci\t595"
+	const wantParts = "later run\t\t3600\nrun queue\t\t5\nrunner wait\tci\t0\noutside steps\tci\t595"
 	if got := store.Query(t, telemetrytest.Admin, parts); got != wantParts {
 		t.Errorf("the critical path of d1:\n%s\nwant:\n%s", got, wantParts)
 	}
