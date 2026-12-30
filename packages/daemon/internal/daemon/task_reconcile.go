@@ -1091,7 +1091,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	sessionTodo := snapshot.Parent != nil && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
@@ -1265,6 +1265,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+	}
+	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
+		// No task binds the child. Admission holds the parent for a child it did not declare only where
+		// the parent's plan names no role, which a pass knows only once it has read the parent's workflow.
+		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})
 	}
 	source := "dispatch"
 	if hint.Event == 0 {
