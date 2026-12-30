@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 94,
+    "event_types": 95,
     "production_recordings": 249,
-    "additional_recordings": 173,
-    "total_recordings": 422
+    "additional_recordings": 176,
+    "total_recordings": 425
   },
   "copied_recordings": [
     {
@@ -1915,6 +1915,21 @@
       "source_symbol": "Service.reconcileAskBlocks"
     },
     {
+      "file": "ask.opened-writer-under.json",
+      "event_type": "ask.opened",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/asks/open.go",
+      "source_symbol": "Open",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "AskEventPayload"
+        }
+      ],
+      "notes": "ask.opened-writer.json with under, which the writer sets for an ask written under a node of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "c4bfd9386e6"
+    },
+    {
       "file": "ask.opened-writer.json",
       "event_type": "ask.opened",
       "construction": "manually_constructed_from_writer",
@@ -2169,6 +2184,21 @@
           "symbol": "CommentEventPayload"
         }
       ]
+    },
+    {
+      "file": "comment.created-writer-under.json",
+      "event_type": "comment.created",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/comment_create.go",
+      "source_symbol": "Server.QueueCommentCreated",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "CommentEventPayload"
+        }
+      ],
+      "notes": "comment.created-writer.json with under, which the writer sets for a comment written at the top of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "c4bfd9386e6"
     },
     {
       "file": "comment.created-writer.json",
@@ -3065,6 +3095,25 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/agent_interrupts.go",
       "source_symbol": "server.recordWithdrawals"
+    },
+    {
+      "file": "node.changed-writer.json",
+      "event_type": "node.changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/node_changed.go",
+      "source_symbol": "server.queueNodeChanged",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/conversation_model.go",
+          "symbol": "NodeChangedEventPayload"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/model/node_changed_payload_test.go",
+          "symbol": "TestNodeChangedEventPayloadGolden"
+        }
+      ],
+      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, and an edited check with cut text, fields and serves. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "source_commit": "f38974e0a60"
     },
     {
       "file": "plan.recorded-struct-attempts.json",
@@ -4166,6 +4215,7 @@
         "ask.opened-630415.json",
         "ask.opened-987.json",
         "ask.opened-writer-restored.json",
+        "ask.opened-writer-under.json",
         "ask.opened-writer.json"
       ],
       "payload_members": [
@@ -4199,6 +4249,7 @@
         "scope_artifact_id",
         "state",
         "thread_logins",
+        "under",
         "urgency"
       ]
     },
@@ -4526,6 +4577,7 @@
         "comment.created-778.json",
         "comment.created-78700.json",
         "comment.created-79508.json",
+        "comment.created-writer-under.json",
         "comment.created-writer.json"
       ],
       "payload_members": [
@@ -4567,7 +4619,8 @@
         "suppressed_route_session_id",
         "thread_logins",
         "thread_root_id",
-        "turn"
+        "turn",
+        "under"
       ]
     },
     {
@@ -5400,6 +5453,16 @@
       ]
     },
     {
+      "event_type": "node.changed",
+      "files": [
+        "node.changed-writer.json"
+      ],
+      "payload_members": [
+        "by_person",
+        "nodes"
+      ]
+    },
+    {
       "event_type": "plan.recorded",
       "files": [
         "plan.recorded-struct-attempts.json",
@@ -5961,7 +6024,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 160,
+    "manually_constructed_from_writer": 163,
     "retired_shape": 4,
     "manually_constructed_from_struct": 9
   }

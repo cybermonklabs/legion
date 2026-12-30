@@ -474,6 +474,8 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		return !nodeChangedByPerson(e.Payload)
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
@@ -544,6 +546,20 @@ func quietAskResolution(payload any) bool {
 	case map[string]any:
 		quiet, _ := resolution["quiet"].(bool)
 		return quiet
+	default:
+		return false
+	}
+}
+
+func nodeChangedByPerson(payload any) bool {
+	switch changed := payload.(type) {
+	case model.NodeChangedEventPayload:
+		return changed.ByPerson
+	case *model.NodeChangedEventPayload:
+		return changed != nil && changed.ByPerson
+	case map[string]any:
+		byPerson, _ := changed["by_person"].(bool)
+		return byPerson
 	default:
 		return false
 	}
