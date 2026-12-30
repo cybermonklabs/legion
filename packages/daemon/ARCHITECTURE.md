@@ -78,6 +78,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
+  A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
+  Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
+  These locks keep such a write apart from both.
+  One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
+  A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
+  Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+
+- A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
+  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
+  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.
@@ -543,9 +556,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A failed forward or receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
-  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
-  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
@@ -556,6 +568,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+  The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
+  The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
+  The first one owes again only what the daemon forgot for that catch-up, which its settlement records (`record.KeptForgottenSource`).
+  That a catch-up told a decision does not say so: the issue can move to another tree while the catch-up is on its way, and then a message of that tree tells the decision.
+  What the daemon did not forget for it is still owed, or another message told it.
+  A mark written with a new told mark says that this record is kept (`record.MarkKeptTold`).
+  Without it an older daemon told the catch-up, or a rollback came in between and its way back deleted the mark.
+  Then all that the catch-up told is owed again, with a warning in the log.
+  A kept approval can outlast the run of the tree that was told it.
+  A settlement of an earlier run forgets it only while its own row claims it.
+  An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
+  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  A late report of the listener about it queues no copy either.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
