@@ -715,8 +715,6 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 
 func (w *sqlWalker) plNodeReader(kind string) func(json.RawMessage) error {
 	switch kind {
-	case "PLpgSQL_stmt_dynexecute":
-		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", true) }
 	case "PLpgSQL_stmt_dynfors":
 		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", false) }
 	case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
