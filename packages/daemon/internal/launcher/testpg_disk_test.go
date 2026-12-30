@@ -1226,3 +1226,157 @@ func TestPGDiskUnixSocketStartsInAPathWithSpaces(t *testing.T) {
 		t.Errorf("the socket in %s served database %q (%v), want legion_test", r.dir, got, err)
 	}
 }
+
+func TestPGDiskStopStopsAForeignPostmasterOnTheDataInode(t *testing.T) {
+	requireUserNamespaces(t)
+	r := newStoppedPGDiskRig(t)
+	r.unpackCluster(t, r.dir)
+	r.port = 5432
+	r.dsn = r.databaseDSN("legion_test")
+	r.cfg.testPG.dsn = r.dsn
+	ctx, cancel := context.WithTimeout(testwait.Context(t), testPGBound)
+	ensure := exec.CommandContext(ctx, "unshare", "--map-current-user", "--mount", "--propagation", "private", r.link, "ensure")
+	ensure.WaitDelay = time.Second
+	ensure.Env = mergeEnv(os.Environ(), append(append([]string{}, r.cfg.testPG.env...),
+		TestPGVariable+"="+r.dsn, testPGDirVariable+"="+r.dir, testPGLogVariable+"="+testPGLog(r.cfg.RolesDir)))
+	out, err := ensure.CombinedOutput()
+	cancel()
+	if err != nil {
+		t.Fatalf("ensure in the child mount namespace: %v: %s", err, out)
+	}
+
+	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(data, "postmaster.pid")
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(first)
+	if err != nil || pid < 2 {
+		t.Fatalf("the original postmaster.pid names %q", first)
+	}
+	proc := fmt.Sprintf("/proc/%d", pid)
+	tick, err := pgDiskDirectStopStartTick(proc)
+	if err != nil || tick == "" {
+		t.Fatalf("the original postmaster pid=%d has no live start tick (%v)", pid, err)
+	}
+	originalDirectory, err := os.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer originalDirectory.Close()
+	original, err := originalDirectory.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwdPath := filepath.Join(proc, "cwd")
+	if held, err := os.Stat(cwdPath); err != nil || !os.SameFile(original, held) {
+		t.Fatalf("the original postmaster pid=%d does not hold the inode of %s (%v)", pid, data, err)
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		defer process.Release()
+		live, err := pgDiskDirectStopStartTick(proc)
+		if err != nil {
+			t.Errorf("read the original postmaster's start tick for cleanup: %v", err)
+			return
+		}
+		if live != tick {
+			return
+		}
+		if err := process.Signal(syscall.SIGQUIT); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("stop the original postmaster pid=%d start_tick=%s: %v", pid, tick, err)
+			return
+		}
+		testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the original postmaster to stop", func() bool {
+			live, err := pgDiskDirectStopStartTick(proc)
+			return err == nil && live != tick
+		})
+	})
+
+	parentNS, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	postmasterNS, err := os.Readlink(filepath.Join(proc, "ns", "mnt"))
+	if err != nil || parentNS == postmasterNS {
+		t.Fatalf("postmaster pid=%d mount namespace is %q (%v), want one distinct from %q", pid, postmasterNS, err, parentNS)
+	}
+	cwd, err := os.Readlink(cwdPath)
+	if err != nil || cwd != data {
+		t.Fatalf("postmaster pid=%d cwd is %q (%v), want %q", pid, cwd, err, data)
+	}
+	if reply, err := r.psql("select 1", r.dsn); err != nil || reply != "1" {
+		t.Fatalf("the original postmaster did not answer before stop: %q (%v)", reply, err)
+	}
+	const markerContents = "LC6 direct stop keeps the original cluster\n"
+	marker := filepath.Join(data, "lc6-stop-marker")
+	if err := os.WriteFile(marker, []byte(markerContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := original.Sys().(*syscall.Stat_t)
+	t.Logf("LC6 STOP before pid=%d start_tick=%s parent_ns=%s postmaster_ns=%s cwd=%q device=%d inode=%d marker=%q",
+		pid, tick, parentNS, postmasterNS, cwd, id.Dev, id.Ino, marker)
+
+	stopErr := runTestPG(testwait.Context(t), r.cfg, r.roleLog(), &pidGuard{}, testPGRun{command: "stop", bound: testPGBound})
+	live, err := pgDiskDirectStopStartTick(proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retained, err := os.Stat(data); err != nil || !os.SameFile(original, retained) {
+		t.Fatalf("stop changed the data directory %s (original device=%d inode=%d, stat error=%v)", data, id.Dev, id.Ino, err)
+	}
+	if contents, err := os.ReadFile(marker); err != nil || string(contents) != markerContents {
+		t.Fatalf("stop changed the data marker %s: %q (%v)", marker, contents, err)
+	}
+	if stopErr != nil {
+		var exit *exec.ExitError
+		afterCwd, cwdErr := os.Readlink(cwdPath)
+		diagnostic := "stop: cannot identify a server in " + data
+		if errors.As(stopErr, &exit) && exit.ExitCode() == 1 && live == tick && cwdErr == nil && afterCwd == cwd &&
+			strings.Contains(r.log.String(), testPGProgram+": "+diagnostic+"\n") {
+			t.Fatalf("LC6 STOP: parent stop refused the live foreign postmaster (pid=%d start_tick=%s after_tick=%s cwd=%q stop_exit=%d)\n%s",
+				pid, tick, live, afterCwd, exit.ExitCode(), r.log)
+		}
+		t.Fatalf("stop from the parent mount namespace: %v (pid=%d start_tick=%s after_tick=%s cwd=%q, %v)\n%s",
+			stopErr, pid, tick, live, afterCwd, cwdErr, r.log)
+	}
+	if live == tick {
+		t.Fatalf("stop returned success while the original postmaster pid=%d start_tick=%s was still running", pid, tick)
+	}
+	if pgDiskExists(t, pidFile) || r.listening() {
+		t.Fatalf("stop left a postmaster PID file or an answering socket for the retained cluster\n%s", r.log)
+	}
+	t.Logf("LC6 STOP stopped pid=%d start_tick=%s retained_device=%d retained_inode=%d marker=%q",
+		pid, tick, id.Dev, id.Ino, marker)
+}
+
+func pgDiskDirectStopStartTick(proc string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat := string(raw)
+	closing := strings.LastIndex(stat, ") ")
+	if closing < 0 {
+		return "", fmt.Errorf("%s/stat has no process state: %q", proc, stat)
+	}
+	fields := strings.Fields(stat[closing+2:])
+	if len(fields) < 20 {
+		return "", fmt.Errorf("%s/stat has no start tick: %q", proc, stat)
+	}
+	if fields[0] == "Z" || fields[0] == "X" {
+		return "", nil
+	}
+	return fields[19], nil
+}
