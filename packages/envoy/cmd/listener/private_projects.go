@@ -159,14 +159,23 @@ func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, held
 	if d.consumers != nil && !d.consumers.admissions.stands(sessionID, held.admission) {
 		return nil, true, nil
 	}
+	var left *session.TokenProjects
 	if err = held.err; err == nil {
-		kept, _, err = d.sessions.NarrowTokenProjectsWithin(ctx, sessionID, held.entry, token)
+		var narrows bool
+		if left, narrows, err = d.sessions.NarrowTokenProjectsWithin(ctx, sessionID, held.entry, token); narrows {
+			kept = left.Named
+		}
 	}
 	if errors.Is(err, session.ErrCredentialReplaced) {
 		return nil, true, nil
 	}
 	if d.consumers != nil {
-		superseded = !d.consumers.admissions.narrow(sessionID, held.admission, sessionScope{projects: token.Named, refused: token.Refused}.mail().receives)
+		superseded = !d.consumers.admissions.narrow(sessionID, held.admission, func(admitted []string) []string {
+			if left != nil {
+				return sessionScope{projects: left.Named, refused: left.Refused}.mail().receives
+			}
+			return session.KeptProjects(admitted, sessionScope{projects: token.Named, refused: token.Refused}.mail().receives)
+		})
 	}
 	return kept, superseded, err
 }

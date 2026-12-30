@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -53,7 +54,7 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 				if listener.edge {
 					c.rig = newEdgeRigServing(t, both)
 				} else {
-					c.private = newPrivateRig(t)
+					c.private = newPrivateRigWith(t, privateRigOptions{now: clocktest.New(time.Now()).Now})
 					c.rig = c.private.edgeRig
 					c.private.makePrivate(t, "INFRA")
 					c.private.makePrivate(t, "PRIV")

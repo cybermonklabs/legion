@@ -354,14 +354,14 @@ func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) boo
 	return !admitted || admission == held && !admission.unstored
 }
 
-func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, narrowed func(admitted []string) []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.standsLocked(sessionID, held) {
 		return false
 	}
 	if admission, admitted := a.admitted[sessionID]; admitted {
-		admission.projects = session.KeptProjects(admission.projects, named)
+		admission.projects = narrowed(admission.projects)
 	}
 	return true
 }

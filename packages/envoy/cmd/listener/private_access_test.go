@@ -89,7 +89,7 @@ func (c *accessCase) forgetScope(t *testing.T) {
 	narrowStoredProjects(t, c.rig.deps.sessions, accessSession)
 	testwait.Eventually(t, "the session's access to be one nothing recorded", func() bool {
 		entry, err := c.rig.deps.sessions.Get(accessSession)
-		return err == nil && !entryScope(entry).known
+		return err == nil && !entryScope(entry).known()
 	})
 }
 
@@ -99,7 +99,13 @@ func narrowStoredProjects(t *testing.T, sessions *session.SessionRegistry, sessi
 	if err != nil {
 		t.Fatalf("read %s's credential: %v", sessionID, err)
 	}
-	if _, narrowed, err := sessions.NarrowCredentialWithin(testwait.Context(t), sessionID, held, projects); err != nil || !narrowed {
+	entry, found, err := sessions.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil || !found {
+		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
+	}
+	token := entry.TokenProjects()
+	token.Named = projects
+	if _, narrowed, err := sessions.NarrowTokenProjectsWithin(testwait.Context(t), sessionID, held, token); err != nil || !narrowed {
 		t.Fatalf("narrow %s's stored projects to %v: %t, %v", sessionID, projects, narrowed, err)
 	}
 }
@@ -328,6 +334,19 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 			c.rig.repositories.failWith(http.StatusServiceUnavailable)
 			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA"), "notifications.github.acme.priv.>")...)
 			requireFrames(t, c.standIn.receive(t, 1), waiting[len(waiting)-1])
+		}},
+		{name: "another replica's refusal is followed by a refused registration that has it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
+			waiting := refusedElsewhere(t, c, "INFRA")
+			c.register(t, http.StatusForbidden, c.token(both...), c.topics("INFRA", "PRIV", "OSS")...)
+			requireFrames(t, c.standIn.receive(t, 1), waiting[0])
+		}},
+		{name: "a refused registration has a project that Dispatch refused the one before", start: both, action: framePass, unfollowed: true, change: func(t *testing.T, c *accessCase) {
+			refused := "access-token-of-" + accessSession + "-refused"
+			answer := sessionAnswer(accessSession, "outside@example.com", c.rig.caller.JKT())
+			answer.Projects, answer.IssuedProjects = own, both
+			c.rig.broker.Says(refused, answer)
+			c.register(t, http.StatusOK, refused, c.topics("INFRA")...)
+			c.register(t, http.StatusForbidden, c.token(both...), c.topics("INFRA", "OSS")...)
 		}},
 		{name: "the stored entry names the same projects in another order", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
 			entry, err := c.rig.deps.sessions.Get(accessSession)

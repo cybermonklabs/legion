@@ -372,7 +372,7 @@ func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
 	narrowStoredProjects(t, rig.deps.sessions, privOwner, "INFRA")
 	testwait.Eventually(t, "the session scope to become unknown", func() bool {
 		entry, err := rig.deps.sessions.Get(privOwner)
-		return err == nil && !entryScope(entry).known
+		return err == nil && !entryScope(entry).known()
 	})
 	before := consumerInfo(t, rig, privOwner)
 	waiting := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "unknown-scope")

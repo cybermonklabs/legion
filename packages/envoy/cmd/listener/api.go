@@ -3232,7 +3232,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		return renewal
 	}
-	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}, store.RoleRenewal) {
+	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, unchecked bool, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}, store.RoleRenewal) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
 		uncaptured := registered.uncaptured
 		if !registered.unchanged {
@@ -3252,12 +3252,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				warnings = append(warnings, listenerwire.UncapturedTopicWarning(topic, body.SessionID))
 			}
 		}
+		beforeDropped := len(warnings)
 		for _, topic := range registered.dropped {
 			warnings = append(warnings, hold.droppedWarning(topic))
 		}
 		if len(warnings) > 0 {
 			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
+		}
+		if unchecked && len(registered.dropped) > 0 {
+			warnings = append(slices.Clip(warnings[:beforeDropped]), hold.unnamedDropWarning())
 		}
 		for _, left := range registered.leftOut {
 			warnings = append(warnings, left.warning(body.SessionID))
@@ -3369,17 +3373,24 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
-		continues := func(held session.Admission) error {
-			return registrationContinuity(held, caller, keyThumbprint, presentedProof)
+		judge := func(ctx context.Context) (unnamedSince time.Time, err error) {
+			return registrationAuthority(ctx, r, d, hold, body.SessionID, presentedProof, func(beforeClear func(session.Admission) error) (time.Time, error) {
+				return d.known.JudgeRegistration(ctx, body.SessionID, principal, beforeClear)
+			})
 		}
 		var held recordedAccess
 		superseded := false
-		judged := sync.OnceValue(func() error {
-			held = readRecorded(ctx, d, body.SessionID)
-			unnamedSince, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues)
-			superseded = !unnamedSince.IsZero() && d.storedUnderWay(held.entry, unnamedSince)
-			return err
-		})
+		var judgeOnce sync.Once
+		var judgement error
+		judged := func(ctx context.Context) error {
+			judgeOnce.Do(func() {
+				held = readRecorded(ctx, d, body.SessionID)
+				var unnamedSince time.Time
+				unnamedSince, judgement = judge(ctx)
+				superseded = !unnamedSince.IsZero() && d.storedUnderWay(held.entry, unnamedSince)
+			})
+			return judgement
+		}
 		refuseUnproven := func(err error) {
 			if errors.Is(err, errRegistrationContinuity) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
@@ -3405,13 +3416,19 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			return kept, err == nil
 		}
-		if brokerToken && recordsBeyond(ctx, d, body.SessionID, projects.Named) {
-			err := judged()
+		if brokerToken {
+			readCtx, cancelRead := d.outageRead(ctx, budgetEnds)
+			beyond := recordsBeyond(readCtx, d, body.SessionID, projects.Named)
+			var err error
+			if beyond {
+				err = judged(readCtx)
+			}
+			cancelRead()
 			if errors.Is(err, errRegistrationContinuity) {
 				refuseUnproven(err)
 				return
 			}
-			if err == nil {
+			if beyond && err == nil {
 				if _, ok := narrow(); !ok {
 					return
 				}
@@ -3458,7 +3475,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if err != nil {
 			if hold.private != nil {
-				authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds)
+				readCtx, cancelRead := d.outageRead(ctx, budgetEnds)
+				_, authorityErr := judge(readCtx)
+				cancelRead()
 				if errors.Is(authorityErr, errRegistrationContinuity) {
 					refuseUnproven(authorityErr)
 					return
@@ -3482,10 +3501,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
 			}
-			err := judged()
-			if err == nil && hold.private != nil {
-				err = unboundRegistrationAuthority(ctx, r, d.sessions, body.SessionID)
-			}
+			err := judged(ctx)
 			tokenless := hold.private != nil && !brokerToken
 			if err != nil && (tokenless || !errors.Is(err, session.ErrKnownSessionsUnavailable)) {
 				refuseUnproven(err)
@@ -3525,26 +3541,23 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			defer unlock()
 		}
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
-			func(held session.Admission) error {
-				if err := continues(held); err != nil {
-					return err
-				}
-				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
-				return nil
-			})
+		admission, err := registrationAuthority(ctx, r, d, hold, body.SessionID, presentedProof, func(beforeClear func(session.Admission) error) (session.Admission, error) {
+			return d.known.AdmitRegistration(ctx, body.SessionID, principal,
+				sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
+				func(held session.Admission) error {
+					if err := beforeClear(held); err != nil {
+						return err
+					}
+					d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+					return nil
+				})
+		})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			refuseUnproven(err)
 			return
 		}
 		superseded = false
-		if err == nil && hold != nil && hold.private != nil && !brokerToken {
-			if authorityErr := unboundRegistrationAuthority(ctx, r, d.sessions, body.SessionID); authorityErr != nil {
-				refuseUnproven(authorityErr)
-				return
-			}
-		}
+		unchecked := err != nil && !brokerToken
 		recorded := admission.Holds(registeringProjects(r), brokerToken, keyThumbprint)
 		var unrecorded *store.InterestScope
 		if !recorded {
@@ -3620,7 +3633,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
-			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, unchecked, released, registered, stated, statedNames)
 			rolesRenewed = true
 			if len(renewal.Unjudged) > 0 {
 				answerOutage(unjudgedRoles(renewal))
@@ -3665,7 +3678,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
-		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, unchecked, released, registered, stated, statedNames)
 		rolesRenewed = true
 		if len(renewal.Unjudged) > 0 {
 			answerOutage(unjudgedRoles(renewal))

@@ -638,6 +638,10 @@ func (h *edgeTopicHold) droppedWarning(topic string) string {
 	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, h.followed())
 }
 
+func (h *edgeTopicHold) unnamedDropWarning() string {
+	return "topics were removed from the session's interests: " + h.followed()
+}
+
 func edgeShownTopics(repositories *edgeRepositories, projects []string, sessionID string, topics []string) []string {
 	var standing []string
 	if repositories != nil {

@@ -72,7 +72,7 @@ func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdic
 	switch {
 	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
 		return verdict
-	case verdict.action != framePass && !held.known:
+	case verdict.action != framePass && !held.known():
 		return frameGivesBack()
 	case verdict.action != framePass || m.private == nil:
 		return verdict

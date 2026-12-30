@@ -244,28 +244,34 @@ func stopKnownRecord(t *testing.T, rig *privateRig, sessionID string, read func(
 
 func failedKnownRead(context.Context, int) error { return errors.New("known leader read failed") }
 
+func unansweredKnownRead(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
+	t.Helper()
+	reads, fake := make(chan context.Context, 8), clocktest.New(time.Unix(0, 0))
+	stopKnownRecord(t, holder.privateRig, privIntruder, func(ctx context.Context, _ int) error {
+		reads <- ctx
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	holder.deps.clock = fake
+	return reads, fake
+}
+
 func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *testing.T) {
 	t.Parallel()
 	const another = "ses_outage_another_agent"
 	for _, row := range []struct {
-		name string
-		lose func(*testing.T, outageHolder) (reads <-chan context.Context, fake *clocktest.Fake)
+		name   string
+		copied []string
+		asks   int
+		lose   func(*testing.T, outageHolder) (reads <-chan context.Context, fake *clocktest.Fake)
 	}{
-		{"its record's read fails", func(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
+		{"its record's read fails", nil, 0, func(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
 			stopKnownRecord(t, holder.privateRig, privIntruder, failedKnownRead)
 			return nil, nil
 		}},
-		{"nobody answers its record's read", func(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
-			reads, fake := make(chan context.Context, 8), clocktest.New(time.Unix(0, 0))
-			stopKnownRecord(t, holder.privateRig, privIntruder, func(ctx context.Context, _ int) error {
-				reads <- ctx
-				<-ctx.Done()
-				return ctx.Err()
-			})
-			holder.deps.clock = fake
-			return reads, fake
-		}},
-		{"the bucket of the records is gone", func(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
+		{"nobody answers its record's read", nil, 1, unansweredKnownRead},
+		{"nobody answers its record's reads and the listener's copy of its entry names another project", []string{"INFRA", "PUB"}, 2, unansweredKnownRead},
+		{"the bucket of the records is gone", nil, 0, func(t *testing.T, holder outageHolder) (<-chan context.Context, *clocktest.Fake) {
 			mailAuthorizationKnownStore(t, holder.privateRig, knownStoreGone)
 			return nil, nil
 		}},
@@ -281,6 +287,16 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			if err != nil {
 				t.Fatal(err)
 			}
+			if row.copied != nil {
+				copied := entry
+				copied.Projects = row.copied
+				putRecord(t, holder.harness.client, privIntruder, copied)
+				testwait.Eventually(t, "the listener's copy of the agent's entry to name another project", func() bool {
+					held, err := holder.deps.sessions.Get(privIntruder)
+					return err == nil && slices.Equal(held.Projects, row.copied)
+				})
+				holder.deps.sessions.StopWatch()
+			}
 			entry.UpdatedAt = time.Now().Add(-2 * session.LiveWindow).UnixMilli()
 			putRecord(t, holder.harness.client, privIntruder, entry)
 			lapsed := epochLeaderClaim(t, holder.deps.registry, holder.own)
@@ -291,13 +307,15 @@ func TestAnAgentKeepsItsEntryAndRoleWhileNeitherTheListNorItsRecordCanBeRead(t *
 			go func() {
 				answered <- holder.register(t, holdingProcess, nil, []string{"notifications.dispatch.issue.PUB.PUB-1"})
 			}()
-			if fake != nil {
+			left := holder.deps.registrationBudgetOr()
+			for ask := range row.asks {
 				read := testwait.Receive(t, "the read of the agent's record to start", reads)
-				share := holder.deps.registrationBudgetOr() / outageReadShare
+				share := left / outageReadShare
 				fake.Advance(share)
-				if read.Err() == nil {
-					t.Errorf("the read of the agent's record still runs after %s, want it ended by then", share)
-					fake.Advance(holder.deps.registrationBudgetOr())
+				if left -= share; read.Err() == nil {
+					t.Errorf("read %d of the agent's record still runs after %s, want it ended by then", ask+1, share)
+					fake.Advance(left)
+					break
 				}
 			}
 			requirePrivateListOutage(t, testwait.Receive(t, "the answer to the heartbeat", answered), "the heartbeat")
@@ -743,11 +761,11 @@ func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t
 		}},
 		{"a repair wrote it again and its time is two hours old", func(t *testing.T, rig *privateRig, refused func()) {
 			registered := leaderEntry(t, rig, sessionID).UpdatedAt
+			clock := rig.harness.sessionClock
+			clock.StepWall(time.UnixMilli(registered).Add(session.BucketMaxAge - time.Millisecond).Sub(clock.Now()))
 			if _, outcome, err := rig.deps.sessions.RewriteUnchanged(testwait.Context(t), sessionID, nil); outcome != session.RewriteLanded || err != nil {
 				t.Fatalf("the repair's write of the entry: outcome %d, %v", outcome, err)
 			}
-			clock := rig.harness.sessionClock
-			clock.StepWall(time.UnixMilli(registered).Add(session.BucketMaxAge - time.Millisecond).Sub(clock.Now()))
 			refused()
 			clock.StepWall(time.Millisecond)
 			requireStatus(t, rig.claimAs(t, rig.namedToken(sessionID, "INFRA"), sessionID, "authorization-lead"), http.StatusServiceUnavailable, "the role claim without PRIV before a registration")
@@ -795,6 +813,49 @@ func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t
 			rig.storeEvent(t, privEvent)
 			marker, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, marker)
+		})
+	}
+}
+
+func TestARegistrationWithTheKnownStoreClosedNamesTheTopicsItRemovedOnlyToTheSessionsOwnToken(t *testing.T) {
+	t.Parallel()
+	for _, own := range []bool{false, true} {
+		t.Run(fmt.Sprintf("own token %t", own), func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			mailAuthorizationClaimant(t, rig, "PRIV")
+			rig.makePrivate(t, "PRIV")
+			mailAuthorizationKnownStore(t, rig, knownStoreNotOpen)
+			rig.harness.sessionClock.StepWall(session.BucketMaxAge)
+			body := consumerRegistration(privOwner, "epoch-1", "notifications.team.authorization")
+
+			var answer *httptest.ResponseRecorder
+			if own {
+				answer = rig.call(t, http.MethodPost, rig.namedToken(privOwner, "INFRA"), subscribeRoute, body)
+			} else {
+				answer = rig.callShared(t, http.MethodPost, subscribeRoute, body)
+			}
+
+			requireStatus(t, answer, http.StatusOK, "the registration of an entry two hours old")
+			var registered listenerwire.SubscribeResponse
+			if err := json.Unmarshal(answer.Body.Bytes(), &registered); err != nil {
+				t.Fatal(err)
+			}
+			warnings := strings.Join(registered.Warnings, "\n")
+			if !strings.Contains(warnings, "removed from the session's interests") || strings.Contains(warnings, privTopic) != own {
+				t.Errorf("the answer warns %q; want it to tell of the removed topics, and to name %s: %t", warnings, privTopic, own)
+			}
+			if !own && (strings.Contains(answer.Body.String(), "PRIV") || strings.Contains(answer.Body.String(), privRole)) {
+				t.Errorf("the answer to a caller nobody checked names a private project: %s", answer.Body.String())
+			}
+			row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), privOwner)
+			if err != nil || slices.Contains(row.Topics, privTopic) {
+				t.Errorf("the session follows %v, %v; want %s removed", row.Topics, err, privTopic)
+			}
+			lines := linesIn(rig.harness.logs.String(), "listener subscribe warned about private, uncaptured or edge-dropped topics of the registration", map[string]any{"level": "WARN", "session_id": privOwner})
+			if len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["warnings"]), privTopic) {
+				t.Errorf("the listener logged %v, want one line that names %s", lines, privTopic)
+			}
 		})
 	}
 }
@@ -1093,8 +1154,8 @@ func TestAPublicRoleClaimChecksAVisibleBoundCallersContinuity(t *testing.T) {
 
 func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *testing.T) {
 	t.Parallel()
-	for _, damaged := range []bool{false, true} {
-		t.Run(fmt.Sprintf("damaged=%t", damaged), func(t *testing.T) {
+	for _, record := range []string{"missing", "damaged", "names a principal and no key"} {
+		t.Run(record, func(t *testing.T) {
 			t.Parallel()
 			rig := newPrivateRig(t)
 			mailAuthorizationClaimant(t, rig, "PRIV")
@@ -1103,17 +1164,26 @@ func TestAPublicRegistrationCannotReplaceABrokerEntryWithoutItsKnownRecord(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			if damaged {
+			switch record {
+			case "missing":
+				if err := kv.Delete(privOwner); err != nil {
+					t.Fatal(err)
+				}
+			case "damaged":
 				if _, err := kv.Put(privOwner, []byte(`{"key_thumbprint":`)); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := kv.Delete(privOwner); err != nil {
-				t.Fatal(err)
+			default:
+				rewriteWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, privOwner, "key_thumbprint", "key_principal", "key_principal_thumbprint", "proof_hash")
+				held, found, err := rig.deps.known.Read(testwait.Context(t), privOwner)
+				if err != nil || !found || !held.PrincipalRecorded || held.Principal == "" || held.KeyThumbprint != "" {
+					t.Fatalf("precondition: the record is %+v, found %t, %v; want a principal and no key", held, found, err)
+				}
 			}
 			before := mailAuthorizationState(t, rig, privOwner)
 			filters := mailAuthorizationFilters(t, rig, privOwner)
 			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", "notifications.team.authorization"))
-			requireStatus(t, answer, http.StatusForbidden, "replace a broker entry whose known record is missing or damaged")
+			requireStatus(t, answer, http.StatusForbidden, "replace a broker entry whose known record does not prove the caller")
 			if after := mailAuthorizationState(t, rig, privOwner); !reflect.DeepEqual(after, before) {
 				t.Errorf("the public registration changed the broker session: before %+v, after %+v", before, after)
 			}

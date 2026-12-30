@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -84,30 +85,44 @@ func registrationContinuity(held session.Admission, caller ciphertoken.Caller, k
 	return nil
 }
 
-func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) (session.Admission, error) {
+func registrationAuthority[T any](ctx context.Context, r *http.Request, d *listenerDeps, hold *edgeTopicHold, sessionID, proof string, ask func(beforeClear func(session.Admission) error) (T, error)) (T, error) {
+	caller, bound := brokerCaller(r)
+	unbound := sync.OnceValue(func() error {
+		if bound || hold == nil || hold.private == nil {
+			return nil
+		}
+		entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+		if err == nil && found && entry.BrokerToken {
+			return errRegistrationContinuity
+		}
+		return err
+	})
+	answer, err := ask(func(held session.Admission) error {
+		if err := registrationContinuity(held, caller, caller.KeyThumbprint, proof); err != nil {
+			return err
+		}
+		return unbound()
+	})
+	if err == nil {
+		err = unbound()
+	}
+	return answer, err
+}
+
+func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID string, unavailable func() error) (session.Admission, bool, error) {
 	caller, _ := brokerCaller(r)
 	readOnly := errors.New("registration continuity checked")
 	var checked session.Admission
 	admission, err := known.AdmitRegistration(ctx, sessionID, requestPrincipal(r), nil, func(held session.Admission) error {
-		if err := registrationContinuity(held, caller, caller.KeyThumbprint, proof); err != nil {
+		if err := registrationContinuity(held, caller, caller.KeyThumbprint, ""); err != nil {
 			return err
 		}
 		checked = held
 		return readOnly
 	})
 	if errors.Is(err, readOnly) {
-		return checked, nil
+		return checked, false, nil
 	}
-	return admission, err
-}
-
-func registrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) error {
-	_, err := checkedRegistrationAuthority(ctx, r, known, sessionID, proof)
-	return err
-}
-
-func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID string, unavailable func() error) (session.Admission, bool, error) {
-	admission, err := checkedRegistrationAuthority(ctx, r, known, sessionID, "")
 	if !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		return admission, false, err
 	}
@@ -117,32 +132,6 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 		err = nil
 	}
 	return admission, true, err
-}
-
-func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string) error {
-	if err := registrationAuthority(ctx, r, d.known, sessionID, proof); err != nil {
-		return err
-	}
-	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
-}
-
-func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
-	ctx, cancel := d.outageRead(ctx, budgetEnds)
-	defer cancel()
-	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
-}
-
-func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {
-	if _, bound := brokerCaller(r); !bound {
-		entry, found, err := sessions.StoredByWriter(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if found && entry.BrokerToken {
-			return errRegistrationContinuity
-		}
-	}
-	return nil
 }
 
 var errPrivateScopeLoss = errors.New("the claim or registration would remove a stored private project while the known-session store is unavailable")

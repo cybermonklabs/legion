@@ -1340,12 +1340,6 @@ func (r *SessionRegistry) ReadCredential(ctx context.Context, sessionID string) 
 // ErrCredentialReplaced says a session's entry records another credential than the one read.
 var ErrCredentialReplaced = errors.New("the session's entry records a credential written since it was read")
 
-// NarrowCredentialWithin narrows as NarrowTokenProjectsWithin does, to the projects a token names,
-// and leaves the time of the check and what stays of the refused projects as held has them.
-func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID string, held EntryCredential, projects []string) ([]string, bool, error) {
-	return r.NarrowTokenProjectsWithin(ctx, sessionID, held, TokenProjects{Named: projects, Refused: held.projects.Refused, CheckedAt: held.projects.CheckedAt})
-}
-
 // NarrowTokenProjectsWithin narrows what sessionID's entry records of its token's projects to token,
 // the token of a registration (cmd/listener's narrowRecorded), so the relay of every listener
 // withholds a project that token does not name, or that Dispatch refused it, from the moment its
@@ -1361,8 +1355,10 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 // not dropped, until a registration, or a role claim that lands with a broker token, records a
 // scope. An entry that names no project, a service's, is left as it stands.
 //
-// It answers the projects the entry then names and true where it took one out, and false where it
-// took none out, also where it wrote the refused projects or the time of the check alone.
+// It answers what the entry then records of its token's projects, also where it wrote nothing, and
+// nil where it answers an error or the bucket holds no writer's record of the session. It answers
+// true where it took a project out, and false where it took none out, also where it wrote the refused
+// projects or the time of the check alone.
 //
 // It is fenced to held, the credential the caller read before it judged the registration: it writes
 // at the revision of a read of its own (rewriteStoredEntry), and only while the entry that read
@@ -1375,16 +1371,16 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 // the credential - a role claim's refresh, the gap mark's - leaves the narrowing to land. An entry
 // the bucket holds no writer's record for writes nothing and is no error, and a write every pass of
 // which lost is ErrWriteConflict.
-func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, sessionID string, held EntryCredential, token TokenProjects) ([]string, bool, error) {
+func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, sessionID string, held EntryCredential, token TokenProjects) (left *TokenProjects, narrows bool, err error) {
 	missing := errors.New("the bucket holds no entry of the session")
-	var left []string
-	var narrows, replaced bool
-	_, err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
+	var replaced bool
+	_, err = r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
 		left, narrows = nil, false
 		if replaced = !held.stands(*entry); replaced {
 			return false
 		}
 		recorded := entry.TokenProjects()
+		left = &recorded
 		if len(recorded.Named) == 0 {
 			return false
 		}
@@ -1397,9 +1393,7 @@ func (r *SessionRegistry) NarrowTokenProjectsWithin(ctx context.Context, session
 		if len(narrowed.Named) == 0 {
 			entry.CredentialAt = 0
 		}
-		if len(narrowed.Named) < len(recorded.Named) {
-			left, narrows = narrowed.Named, true
-		}
+		left, narrows = &narrowed, len(narrowed.Named) < len(recorded.Named)
 		return true
 	}, nil)
 	switch {

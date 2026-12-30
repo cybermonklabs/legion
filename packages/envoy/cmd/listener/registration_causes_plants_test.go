@@ -171,6 +171,23 @@ func plantPrincipalChanged(t *testing.T) {
 	}
 	s.caller = &wider
 	c.fullThenUnchanged(t, s, "a change of the token's projects")
+
+	b := c.second(t, causeRigConfig{})
+	testwait.Eventually(t, "the second listener's copy of the entry of "+s.id, func() bool {
+		_, state := b.harness.sessions.Lookup(s.id)
+		return state == session.Live
+	})
+	c.a.harness.registry.StopWatch()
+	claim := fmt.Sprintf(`{"session_id":%q,"role":"causes-lead"}`, s.id)
+	if recorder := b.send(http.MethodPost, "/v1/roles/set", claim, &other); recorder.Code != http.StatusOK {
+		t.Fatalf("the role claim with the token of fewer projects was answered %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	s.caller = &other
+	_, before := c.a.registrations(t)
+	c.register(t, s, "the registration with the token of a role claim that a second listener took", wantFullPath)
+	if _, after := c.a.registrations(t); after != before {
+		t.Errorf("that registration sent %d writes of the kept entry, whose token names other projects; want none", after-before)
+	}
 }
 
 func requireCausePrincipalCleared(t *testing.T, known *session.KnownSessions, s *causeSession) {

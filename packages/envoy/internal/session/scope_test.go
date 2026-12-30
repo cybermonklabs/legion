@@ -359,12 +359,12 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if row.between != nil {
 					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				}
-				wrote, narrows, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, row.token)
+				left, narrows, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, row.token)
 				if errors.Is(err, ErrCredentialReplaced) != row.replaced || err != nil && !row.replaced {
 					t.Fatalf("narrow %s's credential: %v; want it replaced: %t", sessionID, err, row.replaced)
 				}
 				if narrows != row.narrows {
-					t.Errorf("the narrowing answers that it took a project out: %t (%v), want %t", narrows, wrote, row.narrows)
+					t.Errorf("the narrowing answers that it took a project out: %t (%+v), want %t", narrows, left, row.narrows)
 				}
 				if row.after != nil {
 					row.after(t, other, now, sessionID, frozen)
@@ -373,8 +373,8 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if err != nil || !found {
 					t.Fatalf("read %s: found %t, %v", sessionID, found, err)
 				}
-				if narrows && row.after == nil && !slices.Equal(wrote, stored.Projects) {
-					t.Errorf("the narrowing answers that it wrote %v, and the entry reads %v", wrote, stored.Projects)
+				if (left == nil) != row.replaced || left != nil && row.after == nil && !left.sameCheck(stored.TokenProjects()) {
+					t.Errorf("the narrowing answers that the entry was left with %+v, and it reads %+v", left, stored.TokenProjects())
 				}
 				if !stored.TokenProjects().Same(row.want) || stored.ProjectsCheckedAt != row.want.CheckedAt || stored.AdmissionToken != row.admission || stored.CredentialRecorded() != row.recorded || stored.RepositoryGap != row.gap {
 					t.Errorf("the entry reads projects %+v under admission %q, recorded %t, gap mark %q; want %+v under %q, recorded %t, gap mark %q",
@@ -438,13 +438,13 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 	if err != nil || !held.StoredAt.IsZero() {
 		t.Fatalf("read the credential of a session with no entry: stored at %v, %v", held.StoredAt, err)
 	}
-	if _, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, held, []string{"INFRA"}); narrows || err != nil {
-		t.Fatalf("control: the narrowing of no entry wrote %t, %v", narrows, err)
+	if left, narrows, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, TokenProjects{Named: []string{"INFRA"}}); left != nil || narrows || err != nil {
+		t.Fatalf("control: the narrowing of no entry left %+v, wrote %t, %v", left, narrows, err)
 	}
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: "admission-a"}, nil); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if _, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, held, []string{"INFRA"}); narrows || !errors.Is(err, ErrCredentialReplaced) {
+	if _, narrows, err := r.NarrowTokenProjectsWithin(ctx, sessionID, held, TokenProjects{Named: []string{"INFRA"}}); narrows || !errors.Is(err, ErrCredentialReplaced) {
 		t.Fatalf("the narrowing wrote %t, %v; want the first registration's credential kept and answered as replaced", narrows, err)
 	}
 	stored, err := r.ReadCredential(ctx, sessionID)

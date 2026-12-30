@@ -312,8 +312,9 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 	if err := rig.deps.sessions.Put(narrowed, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
 		t.Fatal(err)
 	}
-	if left, narrows, err := rig.deps.sessions.NarrowCredentialWithin(testwait.Context(t), narrowed, session.TokenProjects{Named: []string{"INFRA"}}); err != nil || !narrows || len(left) != 0 {
-		t.Fatalf("narrow %s's entry to a token of INFRA: it names %v, narrowed %t, %v; want no project left", narrowed, left, narrows, err)
+	narrowStoredProjects(t, rig.deps.sessions, narrowed, "INFRA")
+	if left := leaderEntry(t, rig, narrowed).Projects; len(left) != 0 {
+		t.Fatalf("%s's entry narrowed to a token of INFRA names %v; want no project left", narrowed, left)
 	}
 	for _, id := range []string{identified, unheard, earlier, withToken, withoutToken, unmarked, unscoped, narrowed} {
 		putWakeFollower(t, rig.harness, id, issueWild, true)

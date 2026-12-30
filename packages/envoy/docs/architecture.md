@@ -3712,11 +3712,16 @@ admission, because the list of private projects or, at an edge listener, the rep
 projects could not be read, renews what the row of `/v1/interests/unsubscribe` says of that outage
 (`renewThroughOutage`, `cmd/listener/project_scope.go`). At an edge listener that renewal judges no
 principal; any other listener first checks from the same record whether the caller may register the
-session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`). The other two are first judged as the admission would judge them, by a read of the record that writes
-nothing (`session.KnownSessions.JudgeRegistration`), and change nothing of the session where that
-judgement refuses them or the read fails. One with a broker token that leaves out a project that
-the session's entry or an edge listener's own admission names narrows both to the projects the
-token names (`narrowRecorded`, `cmd/listener/private_projects.go`). One refused for a topic of a
+session. The other two are first judged from it too, and change nothing of the session where that
+judgement refuses them or the read fails. Each of these judgements reads the record and writes
+nothing (`session.KnownSessions.JudgeRegistration`), and asks what the admission asks before it
+clears a principal (`registrationAuthority`, `cmd/listener/mail_authorization.go`): the recorded key
+or proof and, on a listener that holds a list of private projects, whether a caller with no broker
+token would replace an entry that a broker token wrote. One with a broker token that leaves out a
+project that the session's entry or an edge listener's own admission names narrows both to the
+projects the token names (`narrowRecorded`, `cmd/listener/private_projects.go`). The reads for this
+have a quarter of the time the registration has left; where they end unanswered, the registration
+goes on as where the read failed (`outageRead`, `cmd/listener/api.go`). One refused for a topic of a
 private project its token does not name narrows them too, then takes from the session what the
 token may not hold (`dropRefusedStored`, `cmd/listener/private_projects.go`; the item
 `registration_repair_failed` above says what). Neither takes anything from a newer registration or
@@ -3748,7 +3753,9 @@ Until the bucket opens, the listener admits each registration, heartbeats includ
 principal recorded, answers it with a warning that says so, and logs that at most once a minute;
 it refuses every claim's handover.
 The exception is a registration that would remove a private project from the session's entry, which
-it answers `503` until the bucket opens or that entry expires.
+a listener that is not an edge answers `503` until the bucket opens or two hours have passed since
+the entry's `updated_at`. An admitted one that takes topics of private projects out of the session's
+interests names them in its warnings only to a caller with a broker token.
 A registration admitted while the bucket was not open writes no record even where the bucket
 opened since (`session.Admission`). The
 admission answers the revision it read or wrote (`session.Admission`), and the registration's
