@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "search_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "as_of_cost_test.go",
         "as_of_meaning_cost_test.go",
@@ -17,6 +18,7 @@ go_test(
         "expert_press_answer_bytes_test.go",
         "expert_press_trace_test.go",
         "going_incomplete_search_test.go",
+        "issue_create_schema_install_test.go",
         "main_test.go",
         "meaning_vectors_fill_integration_test.go",
         "meaning_vectors_fill_test.go",
@@ -153,6 +155,7 @@ go_test(
     deadline = 300,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 3,  # keep
@@ -197,6 +200,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",

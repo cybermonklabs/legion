@@ -364,6 +364,33 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       }
     }
   })
+
+  test("keeps each row's kind on its page, after a restart too", () => {
+    for (const read of [pages, restartedPages]) {
+      const paged = new Map(older(read).map((frame): [string, RowFrame] => [keyOf(frame), frame]))
+      const kindOf = (key: string) => {
+        const frame = paged.get(key)
+        return frame?.kind === "message" ? (frame.message.eventKind ?? null) : "missing"
+      }
+      expect(
+        [
+          "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
+          "e:user-bundle:1",
+          "e:local-image-unread-input:1",
+          "e:codex-line-65",
+          "e:idle-envoy",
+          "e:realtime-delegation",
+        ].map((key) => [key, kindOf(key)]),
+      ).toEqual([
+        ["e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", "notice"],
+        ["e:user-bundle:1", "notice"],
+        ["e:local-image-unread-input:1", "notice"],
+        ["e:codex-line-65", "compaction"],
+        ["e:idle-envoy", null],
+        ["e:realtime-delegation", null],
+      ])
+    }
+  })
 })
 
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
