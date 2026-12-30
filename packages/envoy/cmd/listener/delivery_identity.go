@@ -261,13 +261,13 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 		switch {
 		case create.StreamID == start.StreamID:
 			position.boundary = max(position.boundary, create.LastSeq)
-			position.priorDelivered = max(position.priorDelivered, create.PriorDelivered)
+			position.priorDelivered = max(position.priorDelivered, create.PriorDelivered, create.LostDelivered)
 		case kept:
 			position.boundary = max(position.boundary, start.LastSeq)
 		}
 	}
 	record.holdGaps(&start, made)
-	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
+	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered, start.LostDelivered)
 	record.positions[start.StreamID] = position
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
 	for i, recreation := range recreations {

@@ -366,6 +366,7 @@ type SessionConsumerStart struct {
 	PriorDelivered uint64
 	PriorCreated   time.Time
 	PriorSent      uint64
+	LostDelivered  uint64
 	Position       SessionPosition
 	Steps          []SessionConsumerStep
 }
@@ -623,14 +624,17 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
-	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	lost := deliveredPositions{}
+	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops, lost)
 	if errors.Is(err, errResumeRecordMoved) {
-		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops, lost)
 	}
 	return start, err
 }
 
-func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
+type deliveredPositions map[string]uint64
+
+func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops, lost deliveredPositions) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -655,11 +659,15 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if errors.Is(err, errConsumerMadeAgain) {
+				if read, readErr := stream.wait(ctx); readErr == nil {
+					lost[read.id] = max(lost[read.id], info.Delivered.Stream)
+				}
 				if madeAgain++; madeAgain <= consumernames.MaxConflicts {
 					continue
 				}
 			}
 			if err != nil || why == "" {
+				start.LostDelivered = lost[start.StreamID]
 				return start, err
 			}
 			cause, judged = why, past
@@ -713,7 +721,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd, lost: lost})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1491,6 +1499,7 @@ type consumerStart struct {
 	afterStop bool
 	judged    *judgedEnd
 	pastEnd   bool
+	lost      deliveredPositions
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1641,7 +1650,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		OptStartSeq:   startSeq,
 	}
 	s.applySettings(&config, filters)
-	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
+	answer := SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq, LostDelivered: start.lost[bound.id]}
 	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: answer}, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
