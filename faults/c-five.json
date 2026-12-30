@@ -1,0 +1,223 @@
+[
+ {
+  "case": "rule 7",
+  "build": "One whose lists go again and again without a pause where the whole list between them is stored",
+  "test": "rule 7: a wish to follow that hears no_list again and again waits longer each time, and the whole list goes at once",
+  "expects": "expect(rig.advance(now + pause - 1).calls(\"list\")).toHaveLength(count);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (result.status === \"stored\" && list.start) {",
+    "to": "  if (result.status === \"changed\" && list.start) {"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One whose pauses after no_list begin anew with each whole list",
+  "test": "rule 7: a sign-in that is stored between two tries does not begin their pauses anew",
+  "expects": "expect(one.rig.advance(14_999).calls(\"list\")).toHaveLength(lists);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (result.status === \"stored\" && attempt.list.changes.length > 0)\n    update(turn, { changedTries: 0, lostTries: 0 });\n",
+    "to": "  if (result.status === \"stored\") update(turn, { changedTries: 0, lostTries: 0 });\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One whose pauses after no_list go on once the change is stored",
+  "test": "rule 7: such pauses begin anew once a change is stored, also with another one still to send",
+  "expects": "expect(asked(rig)).toMatchObject({ add: [\"B\"], whole: false });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "update(turn, { changedTries: 0, lostTries: 0 });",
+    "to": "update(turn, { changedTries: 0 });"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that counts the whole list that hears no_list with the changes",
+  "test": "rule 7: a whole list that hears no_list itself does not lengthen the pause of the wish behind it",
+  "expects": "expect(asked(rig)).toMatchObject({ add: [\"A\"], whole: false });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (isLost && !list.start) update",
+    "to": "  if (isLost) update"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One whose pauses after no_list outlive the last wish",
+  "test": "rule 7: such pauses begin anew once a removal has ended the last wish and nothing is left to send",
+  "expects": "expect(asked(rig)).toMatchObject({ add: [\"B\"], whole: false });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    update(turn, { changedTries: 0, lostTries: 0 });",
+    "to": "    update(turn, { changedTries: 0 });"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose regular heartbeat cuts a named wait short",
+  "test": "rule 11: a wait that the service names for such a read holds the next one, where new mail shows with the regular heartbeat",
+  "expects": "expect(rig.advance(MINUTE + 4_999).calls(\"mail\")).toHaveLength(reads);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "  if (rest.wait === undefined) return opened(rest, now);",
+    "to": "  if (rest.wait === undefined) return rest;"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose third read in a row that hears no_list goes at once where the list was asked for already",
+  "test": "rule 11: a read that hears no_list the third time in a row waits its 20 seconds, where the list has heard it before it",
+  "expects": "expect(reads(rig)).toBe(count);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "(isOutdated ? readAtOnce(lanes.mail, turn.now) : undefined) ??",
+    "to": "(isOutdated ? readAtOnce({ ...lanes.mail, refused: 0 }, turn.now) : undefined) ??"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a receipt that the wait of a page holds past the bound",
+  "test": "rule 14: a stop does not wait for the first page where the wait of an older page outlasts the bound",
+  "expects": "expect(presences(waitsFor(60_000))).toBe(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(goes(lanes.mail) && (pageWait(mailbox) ?? 0) < (end?.last ?? Infinity))",
+    "to": "goes(lanes.mail)"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a receipt though its sign-in can go only after the bound",
+  "test": "rule 14: an end waits for no receipt whose sign-in can go only after the bound",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"end-presence\")).toHaveLength(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(!isSignInOwed(follows) || goes(lanes.list) || isOut(\"list\")) &&",
+    "to": "true &&"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that lets a late bad_request stop a sign-in that waits its turn",
+  "test": "rule 11: a late bad_request to a list whose sign-in still waits its turn counts for nothing",
+  "expects": "expect(rig.advance(65_000).calls(\"list\")).toHaveLength(lists + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "((isSignInOwed(follows) && !attempt.list.signIn) ||",
+    "to": "(false ||"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that lets a bad_request to an older try stop the list",
+  "test": "rule 11: a bad_request to an older try of a list counts for nothing while a newer one is out",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"tell\")).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "      attempts.some(({ kind, call }) => kind === \"list\" && call > attempt.call))",
+    "to": "      false)"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that keeps the waits of refusals that are over",
+  "test": "rule 11: the wait of a refusal whose mailbox has ended is kept no longer than it runs",
+  "expects": "expect(restore(state, \"m3\", 60_000).closed).toEqual(new Map());",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-refusals.ts",
+    "from": "new Map([...state.closed].filter(([, until]) => now < until))",
+    "to": "new Map(state.closed)"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One in which an older page ends the wait of another mailbox",
+  "test": "a wait that a page names > the page of an older read ends no wait of another mailbox",
+  "expects": "expect(pageWait(take({ state: late, call: older }, pageOf(\"m1\")).state)).toBe(LONG);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "next.waits.some((wait) => read.moment < wait.read)",
+    "to": "false"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One in which no page ends the wait of another mailbox",
+  "test": "a wait that a page names > the page of a newer read ends the wait of another mailbox, also where it is dropped",
+  "expects": "expect(pageWait(take({ state: late, call: newer }, pageOf(\"m1\")).state)).toBeUndefined();",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  if (ms === undefined) return isOfStore ? next : { ...next, waits: [] };",
+    "to": "  if (ms === undefined) return next;"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that forgets the wait of a dropped page once its mailbox is the present one",
+  "test": "a wait that a page names > a dropped page's wait stays once a live copy makes its mailbox the present one",
+  "expects": "expect(pageWait(otherMailbox(late.state, \"m2\"))).toBe(LONG);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    waits: waitsOf(state, store),\n    reach: 0n,",
+    "to": "    waits: [],\n    reach: 0n,"
+   }
+  ]
+ },
+ {
+  "case": "rule 9",
+  "build": "One that takes a page below the number of its read for the end of a recovery",
+  "test": "the end of a recovery: a page is past the gaps of the own mailbox > but not where it ends below the number that its read named",
+  "expects": "expect(short.isPastGaps).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "      !hasMore,\n",
+    "to": "      (!page.more && page.retry_after_ms === undefined),\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One that counts the silence of a wish whose answer is being saved",
+  "test": "rule 12: a wish to follow whose answer waits for its save alone has no alarm",
+  "expects": "expect(rig.at).toBeUndefined();",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "\n    .filter((id) => !isAnswerBeingSaved(follows, id));",
+    "to": ";"
+   }
+  ]
+ }
+]
