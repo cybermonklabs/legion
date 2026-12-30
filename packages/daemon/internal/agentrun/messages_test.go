@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -844,37 +845,68 @@ func commanded(t *testing.T) *rig {
 
 func TestACommandOfTheProgramIsSavedAtTheEndOfItsTurn(t *testing.T) {
 	for name, tc := range map[string]struct {
+		text string
 		play func(*agentruntest.Turn) agentruntest.Outcome
 		stop bool
 		want string
 	}{
-		"when it completed": {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
-		"when it failed":    {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }, want: "_failed"},
+		"also when the program does not name it": {text: "/plan the work", play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
+		"when it completed":                      {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }, want: "end_turn"},
+		"when it failed":                         {play: func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }, want: "_failed"},
 		"when a person stopped it": {play: func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }, stop: true,
 			want: "cancelled"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := commanded(t)
+				r, text := commanded(t), cmp.Or(tc.text, "/compact keep the plan")
 				r.agent.Play = tc.play
 				v := r.viewAs(ana, "write")
-				v.steer("m-81", "/compact keep the plan", free)
-				asked := v.prompt("m-81", "/compact keep the plan")
+				v.steer("m-81", text, free)
+				asked := v.prompt("m-81", text)
 				if tc.stop {
 					pass(time.Second)
-					v.saw("m-81: /compact keep the plan, by " + ana)
+					v.saw("m-81: " + text + ", by " + ana)
 					v.stop(r.running())
 				}
 				v.ended(asked, `{"stopReason":"`+tc.want+`"}`)
-				v.saw("m-81: /compact keep the plan, by "+ana, "m-81 is saved")
-				v.ended(v.prompt("m-81", "/compact keep the plan"), `{"stopReason":"`+tc.want+`"}`)
+				if tc.text != "" {
+					pass(time.Minute)
+				}
+				v.saw("m-81: "+text+", by "+ana, "m-81 is saved")
+				v.ended(v.prompt("m-81", text), `{"stopReason":"`+tc.want+`"}`)
 				r.dies()
 				v = r.viewAs(ana, "write")
-				v.steer("m-81", "/compact keep the plan", legionacp.OutcomeInjected)
+				v.steer("m-81", text, legionacp.OutcomeInjected)
 				v.saw("m-81 is saved")
-				if got := r.prompts(); got[0] != "/compact keep the plan" || slices.Contains(got[1:], got[0]) {
+				if got := r.prompts(); got[0] != text || slices.Contains(got[1:], got[0]) {
 					t.Fatalf("the program got the prompts %q, want the command once", got)
 				}
+			})
+		})
+	}
+}
+
+func TestTheMessageOfATurnIsSavedWhenASteeredOneIsShownFirst(t *testing.T) {
+	for name, first := range map[string]string{"a message": "Use main.", "a command": "/compact"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := commanded(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.ShowSteered(<-turn.Steers())
+					time.Sleep(time.Minute)
+					if turn.Text() != "/compact" {
+						turn.Show()
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.viewAs(ana, "write")
+				asked := v.prompt("m-81", first)
+				pass(time.Second)
+				v.steer("m-82", "Read the log.", legionacp.OutcomeInjected)
+				pass(2 * time.Minute)
+				v.ended(asked, `{"stopReason":"end_turn"}`)
+				v.saw("m-81: "+first+", by "+ana, "m-82: Read the log., by "+ana, "m-82 is saved", "m-81 is saved")
+				v.steer("m-81", first, legionacp.OutcomeInjected)
 			})
 		})
 	}

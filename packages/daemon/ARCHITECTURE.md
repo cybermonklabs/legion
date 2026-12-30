@@ -91,6 +91,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A message is saved when the program's own conversation on the disk shows it.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
+  A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
   When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it again while another turn runs.
   A prompt with it before that is refused and starts nothing.

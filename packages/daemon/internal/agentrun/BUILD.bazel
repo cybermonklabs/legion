@@ -66,6 +66,7 @@ go_test(
     embed = [":agentrun"],
     race = "on",  # keep: a turn, its proof, a stop and the socket meet in one runner
     deps = [
+        "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/claudecode",
         "//packages/daemon/internal/agentrun/codex",
