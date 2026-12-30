@@ -40,23 +40,28 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       stopped,
     };
   }
-  await retryWakeReports(state);
-  await runtime.reportActiveGrants?.(state);
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
-  let cursor: number | null;
-  let sources: WakeResult["sources"];
-  let fullSources: string[];
+  const reads = delivery ? undefined : startSourceReads(state);
+  const review =
+    delivery &&
+    source?.readGitHubEvent?.(delivery).then(
+      (item) => ({ item, at: (runtime.clock?.() ?? runtime.now).toISOString() }),
+      (error: unknown) => ({ error })
+    );
+  await retryWakeReports(state);
+  await runtime.reportActiveGrants?.(state);
+  const priorCursor = lastOf(state.records, "cursor")?.cursor;
+  let cursor = typeof priorCursor === "number" ? priorCursor : null;
+  let sources: WakeResult["sources"] = {};
+  let fullSources: string[] = [];
   if (delivery) {
-    const prior = lastOf(state.records, "cursor")?.cursor;
-    cursor = typeof prior === "number" ? prior : null;
-    sources = {};
-    fullSources = [];
-    if (source?.readGitHubEvent) {
+    if (source && review) {
       try {
-        const item = await source.readGitHubEvent(delivery);
-        const observedAt = (runtime.clock?.() ?? runtime.now).toISOString();
-        if (item) await state.discover(source, item, "event", undefined, observedAt);
+        const observed = await review;
+        if ("error" in observed) throw observed.error;
+        if (observed.item)
+          await state.discover(source, observed.item, "event", undefined, observed.at);
       } catch (error) {
         await state.report({
           kind: source.kind,
@@ -65,8 +70,8 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
         });
       }
     }
-  } else {
-    const reads = startSourceReads(state);
+  } else if (reads) {
+    reads.startDeferredReads();
     cursor = await replayEvents(state, reads.readGap, reads.firstSeen);
     ({ sources, fullSources } = await reads.collect());
     await runtime.beforeWork?.(state);

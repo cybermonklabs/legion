@@ -11,6 +11,11 @@ import {
 } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import { effectiveMode, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  runWake,
+  type WakeEntry,
+  type WakeRuntime,
+} from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
 const origin = "https://dispatch.example.org";
 const email = "owner@example.org";
@@ -147,49 +152,104 @@ test("v1 requires the declared origin", () => {
   expect(() => legacy([], "https://elsewhere.example.org")).toThrow("origin");
 });
 
-test("v1 replay recovers a native closure from the preceding microsecond", async () => {
-  const receipts: unknown[] = [];
-  const fallback = legacy(receipts, `${origin}/dispatch/`);
-  const closedAt = "2026-12-29T10:00:01.226276Z";
-  const cut = "2026-12-29T10:00:01.226275Z";
-  const proof = `/api/v1/asks/${id}?as_of=2026-12-29T10%3A00%3A01.226275Z`;
-  const answer = { at: closedAt, user: email, text: "The second check" };
-  const closed = {
-    ...opened,
-    id: 44,
-    type: "ask.answered",
-    created_at: closedAt,
-    actor: { kind: "user", id: email },
-    payload: { ...ask, state: "answered", answer },
-  };
-  const otherId = "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5";
-  const unproven = { ...closed, id: 45, payload: { ...closed.payload, id: otherId } };
-  const read = async (_config: ProxyConfig, route: string, asOf?: string) => {
-    if (route === page) return [opened, closed, unproven];
-    if (asOf === cut && (route === proof || route === proof.replace(id, otherId)))
-      return { ask: liveAsk };
-  };
-  const [, questions] = createDispatchKindSources(read);
-  const [opening, first, second] = await readDispatchEventIndex(config, 40, read, fallback);
-  if (!opening || !first || !second) throw new Error("Missing events");
-  const scope = { config, dispatchFallback: fallback };
-  expect(await questions.fromEvents?.(opening, scope)).toMatchObject({ id: 41, state: "waiting" });
-  expect(await questions.fromEvents?.(first, scope)).toMatchObject({
-    id: 44,
-    state: "closed",
-    ownerAnswer: answer,
-    answer: { receipt: `${origin}/dispatch${page}`, outcome: "answered" },
-    closureRead: {
-      event_url: `${origin}/dispatch${page}`,
-      event_id: 44,
-      pre_close_url: `${origin}/dispatch${proof}`,
-    },
-  });
-  expect(await questions.fromEvents?.(second, scope)).toBeNull();
-  expect(receipts).toHaveLength(4);
-  expect(receipts.at(-1)).toMatchObject({ state: "unknown", origin, event_id: 45 });
-  expect(JSON.stringify(receipts)).not.toContain(answer.text);
-});
+test.each(["missing cut", "different ask", "unknown turn"] as const)(
+  "v1 replay retries the closure after an unverifiable historical read (%s)",
+  async (fault) => {
+    const receipts: unknown[] = [];
+    const fallback = legacy(receipts, `${origin}/dispatch/`);
+    const closedAt = "2026-12-29T10:00:01.226276Z";
+    const cut = "2026-12-29T10:00:01.226275Z";
+    const proof = `/api/v1/asks/${id}?as_of=2026-12-29T10%3A00%3A01.226275Z`;
+    const answer = { at: closedAt, user: email, text: "The second check" };
+    const closed = {
+      ...opened,
+      id: 42,
+      type: "ask.answered",
+      created_at: closedAt,
+      actor: { kind: "user", id: email },
+      payload: { ...ask, state: "answered", answer },
+    };
+    const afterClosure = { id: 43, type: "issue.updated" };
+    const pageAfterOpening = "/api/v1/events/log?after=41&limit=1000";
+    let repair = false;
+    const read = async (_config: ProxyConfig, route: string, asOf?: string) => {
+      if (route === page) return [opened, closed, afterClosure];
+      if (route === pageAfterOpening) return [closed, afterClosure];
+      if (route === proof && asOf === cut) {
+        if (repair) return { ask: liveAsk };
+        if (fault === "different ask")
+          return { ask: { ...liveAsk, id: "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5" } };
+        if (fault === "unknown turn") return { ask: { ...liveAsk, waiting_on: null } };
+        return undefined;
+      }
+      throw new Error(`Unexpected route ${route}`);
+    };
+    const [, questions] = createDispatchKindSources(read);
+    const scope = { config, dispatchFallback: fallback };
+    const records: WakeEntry[] = [
+      { type: "start", kind: "proxy", id: "start", at, event_cursor: 40 },
+    ];
+    const empty = async () => ({ ok: true as const, count: 0, items: [] });
+    const now = new Date("2026-12-29T10:01:00Z");
+    const runtime: WakeRuntime = {
+      now,
+      records,
+      sources: [
+        {
+          kind: "questions",
+          mode: () => "shadow",
+          waiting: empty,
+          full: empty,
+          fromEvent: (event) => questions.fromEvents?.(event, scope) ?? Promise.resolve(null),
+        },
+      ],
+      dispatch: {
+        head: async () => 43,
+        events: (cursor) => readDispatchEventIndex(config, cursor, read, fallback),
+      },
+      append: async (fields) => {
+        const entry = { ...fields, at: now.toISOString(), id: String(records.length) };
+        records.push(entry);
+        return entry;
+      },
+      report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
+      alwaysAsk: [],
+    };
+
+    const first = await runWake(runtime);
+    expect(receipts.at(-1)).toMatchObject({ state: "unknown", origin, event_id: 42 });
+    expect(first.cursor).toBe(41);
+    expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+      cursor: 41,
+      verified: true,
+    });
+    expect(records.filter(({ event_id }) => event_id === 42)).toMatchObject([
+      { type: "event_wait" },
+    ]);
+    expect(first.reports).toContainEqual(
+      expect.objectContaining({ type: "source_unreadable", message: expect.stringContaining("42") })
+    );
+
+    repair = true;
+    expect((await runWake(runtime)).cursor).toBe(43);
+    expect(records.filter(({ event_id }) => event_id === 42).map(({ type }) => type)).toEqual([
+      "event_wait",
+      "owner_answer",
+      "handled",
+    ]);
+    expect(
+      records.find((entry) => entry.type === "handled" && entry.event_id === 42)
+    ).toMatchObject({
+      state: "closed",
+      closure_read: {
+        event_url: `${origin}/dispatch${pageAfterOpening}`,
+        event_id: 42,
+        pre_close_url: `${origin}/dispatch${proof}`,
+      },
+    });
+    expect(JSON.stringify(receipts)).not.toContain(answer.text);
+  }
+);
 
 test("scoped misses and payloads never select v1", async () => {
   const calls: string[] = [];

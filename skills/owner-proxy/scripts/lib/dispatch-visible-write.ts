@@ -22,6 +22,50 @@ const nonInboxCommands = new Set([
   "--help",
 ]);
 
+const directCommands = new Set(["dispatch", "git", "gh", "gh-app-token", "envoy", "omp", "ctx"]);
+const brokerWorkers = [
+  "./act-send.ts",
+  "./daily-review-repair-transport.ts",
+  "./datadog-monitoring.ts",
+  "../kinds/github/transport.ts",
+].map((path) => new URL(path, import.meta.url).pathname);
+const lockedWorkers = ["./act.ts", "./learning-command.ts", "./learning-file.ts"].map(
+  (path) => new URL(path, import.meta.url).pathname
+);
+
+function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean {
+  return cmd[0] === process.execPath && typeof cmd[1] === "string" && paths.includes(cmd[1]);
+}
+
+export function checkProcessCommand(cmd: readonly string[]): void {
+  const executable = basename(cmd[0] ?? "");
+  if (directCommands.has(executable)) return;
+  if (executable === "agent-secrets") {
+    const separator = cmd.indexOf("--");
+    if (separator < 0 && (cmd[1] === "self" || cmd[1] === "request")) return;
+    if (separator >= 0) {
+      const child = cmd.slice(separator + 1);
+      if (basename(child[0] ?? "") === "dispatch" || knownWorker(child, brokerWorkers)) return;
+    }
+  }
+  if (executable === "flock") {
+    const flags = cmd.slice(1, 5).join(" ");
+    if (flags === "-n -E 73 -F" && knownWorker(cmd.slice(6), lockedWorkers)) return;
+    if (
+      cmd[1] === "--exclusive" &&
+      cmd[2] === "--no-fork" &&
+      knownWorker(cmd.slice(4), lockedWorkers)
+    )
+      return;
+  }
+  throw new Error(`Unsupported owner proxy subprocess: ${executable}`);
+}
+
+export interface DispatchRefusal {
+  destination: string;
+  reason: string;
+}
+
 export function dispatchVisibleDestination(cmd: readonly string[]): string | undefined {
   const broker = basename(cmd[0] ?? "") === "agent-secrets";
   const separator = broker ? cmd.indexOf("--") : -1;
@@ -40,8 +84,25 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   );
 }
 
-export class DispatchDestinationRefused extends Error {}
+export class DispatchDestinationRefused extends Error {
+  constructor(readonly refusal: DispatchRefusal) {
+    super(refusal.reason);
+  }
+}
 export class DispatchPostOmitted extends Error {}
+
+export async function refuseDispatchDestination(
+  destination: string,
+  reason: string
+): Promise<never> {
+  await appendRunReport({
+    type: "destination_refused",
+    destination,
+    at: new Date().toISOString(),
+    error: reason,
+  });
+  throw new DispatchDestinationRefused({ destination, reason });
+}
 
 export async function withVisibleDispatchWrite<T>(
   destination: string,
@@ -51,13 +112,10 @@ export async function withVisibleDispatchWrite<T>(
   try {
     assertReportDestination({ report_to: destination }, env);
   } catch (error) {
-    await appendRunReport({
-      type: "destination_refused",
+    return refuseDispatchDestination(
       destination,
-      at: new Date().toISOString(),
-      error: String(error),
-    });
-    throw new DispatchDestinationRefused(String(error));
+      error instanceof Error ? error.message : String(error)
+    );
   }
   return run();
 }

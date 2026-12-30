@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const parent = "00000000-0000-0000-0000-000000000001";
@@ -43,8 +44,7 @@ cat >> "$log"
             OMP_SESSION_ID: session,
             PATH: `${directory}:${process.env.PATH}`,
             XDG_STATE_HOME: directory,
-            DISPATCH_URL: "http://127.0.0.1:32587",
-            OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: "http://127.0.0.1:32587",
+            ...attestDispatchFixture(directory, "http://127.0.0.1:32587"),
             PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
             PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
             PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",

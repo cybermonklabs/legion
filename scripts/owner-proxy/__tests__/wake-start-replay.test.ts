@@ -106,12 +106,47 @@ test("a wake reads and schedules only after a recorded start", async () => {
   expect(records).toEqual([]);
   expect(cold).toMatchObject({ wake: null, cursor: null, sources: {}, work: [], running: 0 });
 
-  records.push(start);
+  records.push({ ...start, event_cursor: 10 });
   const started = await runWake(runtime);
-  expect(calls).toEqual(["questions", "head", "full", "events:10", "beforeWork"]);
-  expect(records[1]).toMatchObject({ type: "cursor", cursor: 10, verified: false });
+  expect(calls[0]).toBe("questions");
+  expect(calls.slice(1, -1).sort()).toEqual(["events:10", "full"]);
+  expect(calls.at(-1)).toBe("beforeWork");
+  expect(records[1]).toMatchObject({ type: "cursor", cursor: 10, verified: true });
   expect(started.work).toMatchObject([{ item: question.item, slot: 0 }]);
 });
+
+test.each([{}, { event_cursor_error: "invalid event head" }])(
+  "a wake without a starting boundary leaves replay unavailable (%j)",
+  async (boundary) => {
+    const { runtime, records, calls, questions } = fixture();
+    records.push({ ...start, ...boundary });
+    const rows = [
+      { id: 11, type: "ask.opened", kind: "question" },
+      { id: 12, type: "ask.answered", kind: "question" },
+    ];
+    runtime.dispatch = {
+      head: async () => {
+        calls.push("head");
+        return 12;
+      },
+      events: async (after) => {
+        calls.push(`events:${after}`);
+        return rows.filter(({ id }) => id > after);
+      },
+    };
+    questions.fromEvent = async ({ id }) =>
+      id === closed.id ? closed : { id, at: arrived, item: question, state: "waiting" };
+
+    const result = await runWake(runtime);
+    expect(result.cursor).toBeNull();
+    expect(result.reports).toMatchObject([
+      { type: "source_unreadable", message: expect.stringContaining("start boundary") },
+    ]);
+    expect(result.sources).toMatchObject({ questions: { ok: true, count: 0 } });
+    expect(calls).toEqual(["questions", "full"]);
+    expect(records.some(({ type }) => type === "cursor" || type === "handled")).toBe(false);
+  }
+);
 
 test("stalled first replay starts at the saved start boundary", async () => {
   const { runtime, records, calls, questions } = fixture();
@@ -191,7 +226,7 @@ test.each(["waiting_read", "event"] as const)(
   "a blocked %s discovery append allows another waiting read",
   async (path) => {
     const { runtime, records, calls, questions } = fixture();
-    records.push(start, previousWake);
+    records.push({ ...start, event_cursor: 10 }, previousWake);
     const waiting = { ...question, revision: path === "event" ? 0 : question.revision };
     questions.waiting = async () => ({ ok: true, count: 1, items: [waiting] });
     if (path === "event" && runtime.dispatch) {

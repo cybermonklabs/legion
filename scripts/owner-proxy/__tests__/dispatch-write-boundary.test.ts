@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
@@ -10,7 +11,7 @@ const wakeLimit = new URL(
   import.meta.url
 ).pathname;
 
-async function fixture(isolated: boolean, capped = false, updateOrigin = false) {
+async function fixture(isolated: boolean, capped = false, updateOrigin = false, wrapped = false) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
   try {
     const log = join(dir, "dispatch.log");
@@ -41,6 +42,7 @@ for (const command of [
   ["dispatch", "comment", "--ref", "dispatch://PROBE-1"],
   ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "dispatch", "api", "--method=POST", "--path", "/api/v1/issues/PROBE-1/asks"],
   ["dispatch", "api", "--method", "GET", "--method", "POST", "--path", "/api/v1/issues/PROBE-1/comments"],
+  ${wrapped ? '["/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-4"], ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-5"],' : ""}
   ${capped ? '["dispatch", "comment", "--ref", "dispatch://PROBE-2"], ["dispatch", "comment", "--ref", "dispatch://PROBE-3"],' : ""}
 ]) results.push((await execute(command)).code);
 return results;
@@ -49,6 +51,7 @@ console.log(JSON.stringify(${capped ? "await withWakeReportLimit(run)" : "await 
 `
     );
     const origin = isolated ? "http://127.0.0.1:32111" : "https://dispatch.example.invalid";
+    const attestation = isolated ? attestDispatchFixture(dir, origin) : {};
     const child = Bun.spawnSync([process.execPath, script], {
       cwd: dir,
       env: {
@@ -56,8 +59,8 @@ console.log(JSON.stringify(${capped ? "await withWakeReportLimit(run)" : "await 
         XDG_STATE_HOME: state,
         FIXTURE_LOG: log,
         FIXTURE_ORIGINS: originsPath,
+        ...attestation,
         DISPATCH_URL: updateOrigin ? "https://dispatch.example.invalid" : origin,
-        OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: isolated ? origin : undefined,
       },
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
@@ -118,4 +121,10 @@ test("the subprocess uses the same updated origin that passed admission", async 
     "http://127.0.0.1:32111",
     "http://127.0.0.1:32111",
   ]);
+});
+
+test("an unsupported wrapper cannot start a visible write directly or through the broker", async () => {
+  const { calls, codes } = await fixture(false, false, false, true);
+  expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
+  expect(calls).toHaveLength(2);
 });

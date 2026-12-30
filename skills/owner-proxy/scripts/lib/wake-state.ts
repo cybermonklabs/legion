@@ -76,18 +76,6 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
   return records.findLast((entry) => entry.type === type);
 }
 
-export function sourceSnapshot(
-  entry: WakeEntry | undefined,
-  kind: string
-): Record<string, unknown> | undefined {
-  const sources = entry?.sources;
-  if (!sources || typeof sources !== "object") return undefined;
-  const value = (sources as Record<string, unknown>)[kind];
-  return value !== null && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 const ITEM_STATES = new Set([
   "found",
   "judging",
@@ -114,6 +102,11 @@ export class WakeState {
   readonly reports: ProxyFailure[] = [];
   readonly sourceFailures = new SourceReadFailures();
   readonly at: string;
+  firstSourceObservation?: (
+    kind: string,
+    item: SourceItem,
+    at: string
+  ) => { path: Discovery; at: string } | undefined;
 
   constructor(readonly runtime: WakeRuntime) {
     this.records = [];
@@ -205,6 +198,11 @@ export class WakeState {
       (arrived === null && !observation_source)
     )
       throw new Error(`Invalid arrival or observation time for ${item.item}`);
+    const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
+    const { path, at } = first ?? { path: foundBy, at: observedAt };
+    const prior = alreadyFound ? existing : undefined;
+    const hadObservation =
+      typeof prior?.found_at === "string" && typeof prior.found_by === "string";
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
@@ -212,8 +210,8 @@ export class WakeState {
         key: `missed_event:${noticeKey}`,
         kind: scope.kind,
         item: item.item,
-        at: observedAt,
-        message: `The ${foundBy} read found ${item.item} without a delivered event.`,
+        at,
+        message: `The ${path} read found ${item.item} without a delivered event.`,
       });
     }
     const fields = {
@@ -226,9 +224,9 @@ export class WakeState {
       observed_at,
       observation_source,
       free_at: null,
-      found_at: alreadyFound ? (existing.found_at ?? observedAt) : observedAt,
-      found_by: alreadyFound ? (existing.found_by ?? foundBy) : foundBy,
-      event_id: eventId,
+      found_at: hadObservation ? prior.found_at : at,
+      found_by: hadObservation ? prior.found_by : path,
+      event_id: prior?.event_id ?? eventId,
       reason,
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,

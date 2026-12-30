@@ -71,19 +71,16 @@ export async function runStart(args: string[], configPath?: string) {
     const live = [undefined, ...Object.keys(config.projects)].some(
       (project) => mode("approvals", project) !== "off" || mode("questions", project) !== "off"
     );
-    const resume = records.some(
-      ({ kind, type, event_cursor }) =>
+    const hasDispatchHistory = records.some(
+      ({ kind, type, dispatch_events_off }) =>
         kind === "proxy" &&
-        (type === "cursor" || (type === "start" && typeof event_cursor === "number"))
+        (type === "cursor" || (type === "start" && dispatch_events_off !== true))
     );
     const boundary = !live
       ? { dispatch_events_off: true }
-      : resume
+      : hasDispatchHistory
         ? {}
-        : await readDispatchEventHead(config).then(
-            (event_cursor) => ({ event_cursor }),
-            (error) => ({ event_cursor_error: String(error) })
-          );
+        : { event_cursor: await readDispatchEventHead(config) };
     const { owner, report_to, report_project } = config;
     start = await ledger.append(
       newEntry({

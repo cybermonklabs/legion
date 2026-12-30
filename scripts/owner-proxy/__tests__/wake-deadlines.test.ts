@@ -26,7 +26,9 @@ function fixture(overrides: Partial<WakeScope> = {}) {
     fromEvent: async () => null,
     ...overrides,
   };
-  const records: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at: at(-10) }];
+  const records: WakeEntry[] = [
+    { type: "start", kind: "proxy", id: "start", at: at(-10), event_cursor: 10 },
+  ];
   return {
     records,
     wake: (minute: number, options: Pick<WakeRuntime, "clock" | "dispatch"> = {}) =>

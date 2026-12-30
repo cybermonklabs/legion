@@ -121,6 +121,9 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
       if (boundary === "durable cursor" || boundary === "historical start") {
         await ledger.append(newEntry({ ...identity, type: "start", state: "running" }));
       }
+      if (boundary === "historical start") {
+        await ledger.append(newEntry({ ...identity, type: "start", event_cursor: 42 }));
+      }
       if (boundary === "durable cursor") {
         await ledger.append(newEntry({ ...identity, type: "cursor", cursor: 42, verified: true }));
       }
@@ -145,7 +148,7 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
           verified: false,
         });
       const record = records.find(({ id }) => id === start.started);
-      if (boundary === "durable cursor") {
+      if (boundary === "durable cursor" || boundary === "historical start") {
         expect(record).not.toHaveProperty("event_cursor");
         expect(existsSync(headReads)).toBe(false);
       } else {
@@ -159,16 +162,32 @@ test.each(["first start", "replacement start", "durable cursor", "historical sta
   30_000
 );
 
-test("an unsafe Dispatch head leaves explicit uncertainty on the start", async () => {
+test("a new Dispatch start fails if it cannot read a valid event head", async () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-unsafe-head-"));
   try {
     const { call, ledger } = fixture(dir);
-    const start = call("start", session, "9007199254740993");
-    const record = (await ledger.readDays()).find(({ id }) => id === start.started);
-    expect(record).toMatchObject({
-      event_cursor_error: expect.stringContaining("invalid event head"),
+    expect(() => call("start", session, "9007199254740993")).toThrow("invalid event head");
+    expect((await ledger.readDays()).some(({ type }) => type === "start")).toBe(false);
+    expect(call("start").started).toBeString();
+    expect((await ledger.readDays()).find(({ type }) => type === "start")).toMatchObject({
+      event_cursor: 42,
     });
-    expect(record).not.toHaveProperty("event_cursor");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a replacement start does not sample a new head after a legacy Dispatch start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-legacy-boundary-"));
+  try {
+    const { call, headReads, ledger } = fixture(dir);
+    await ledger.append(newEntry({ kind: "proxy", type: "start", session, actor: session }));
+    plantAnswer(dir);
+    const { started } = call("start", replacement);
+    expect((await ledger.readDays()).find(({ id }) => id === started)).not.toHaveProperty(
+      "event_cursor"
+    );
+    expect(existsSync(headReads)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

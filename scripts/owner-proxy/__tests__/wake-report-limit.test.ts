@@ -8,6 +8,7 @@ import {
   sendWakeReportPost,
   withWakeReportLimit,
 } from "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
@@ -132,8 +133,7 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
           ...process.env,
           PATH: `${dir}:/usr/bin:/bin`,
           XDG_STATE_HOME: dir,
-          DISPATCH_URL: "http://127.0.0.1:32579",
-          OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: "http://127.0.0.1:32579",
+          ...attestDispatchFixture(dir, "http://127.0.0.1:32579"),
           OWNER_PROXY_DOWNTIME_ISSUE: "FIXTURE-8",
           OMP_SESSION_ID: session,
           REPORT_LIMIT_INBOX: rowsPath,

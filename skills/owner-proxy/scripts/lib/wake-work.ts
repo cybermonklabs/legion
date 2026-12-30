@@ -1,7 +1,7 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
-import { type JudgeActivity, planQueue } from "./wake-queue.ts";
-import { itemKey, lastOf, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
+import { type JudgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
+import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 
 function workReason(
   entry: WakeEntry,
@@ -182,13 +182,8 @@ export async function listWork(
       cap: scope.cap,
     });
   }
-  const previous = lastOf(state.records, "wake")?.limit;
-  const plan = planQueue(
-    queue,
-    [...judges.values()],
-    now,
-    typeof previous === "number" ? previous : undefined
-  );
+  const limits = recordedJudgeLimits(state.records);
+  const plan = planQueue(queue, [...judges.values()], now, limits.at(-1)?.limit, limits);
   for (const { id, slot, freeAt } of plan.ready) {
     const item = work.get(id);
     if (!item) continue;

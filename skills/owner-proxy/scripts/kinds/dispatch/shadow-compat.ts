@@ -152,6 +152,10 @@ export async function shadowEventDetail(
   const cut = closed ? precedingDispatchCut(at) : at;
   const route = `/api/v1/asks/${id}?${new URLSearchParams({ as_of: cut })}`;
   const filters = [...shadowFilters(scope, kind), `${closed ? "before" : "at"} event:${event.id}`];
+  const unknown = async (reason: string) => {
+    await fallback.unknown(route, filters, event.id, reason);
+    throw new Error(`Cannot verify Dispatch event ${event.id}: ${reason}`);
+  };
   const historical = object(
     object(await fallback.request(read, scope.config, route, filters, cut))?.ask
   );
@@ -164,14 +168,11 @@ export async function shadowEventDetail(
     (historical.edited_at ?? null) !== (ask.edited_at ?? null) ||
     (!closed && object(historical.answer)?.at !== object(ask.answer)?.at)
   ) {
-    await fallback.unknown(route, filters, event.id, "ask at the cut does not match the event");
-    return undefined;
+    return unknown("ask at the cut does not match the event");
   }
   const eligible = waitingOnOwner(historical, scope.config);
-  if (eligible === null) {
-    await fallback.unknown(route, filters, event.id, "owner or turn unavailable at the cut");
-  }
-  if (eligible !== true) return;
+  if (eligible === null) return unknown("owner or turn unavailable at the cut");
+  if (!eligible) return;
   return {
     row,
     receipt: {

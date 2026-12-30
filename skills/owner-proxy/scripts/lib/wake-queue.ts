@@ -30,16 +30,23 @@ export interface CapacityChange {
   occupied?: number;
 }
 
-export function recordedJudgeLimits(records: readonly WakeEntry[]) {
+type JudgeLimit = { at: number; limit: number };
+
+export function recordedJudgeLimits(records: readonly WakeEntry[]): JudgeLimit[] {
+  let active = false;
   return records.flatMap(({ type, at, limit }) => {
-    if (type === "start") return [{ at: Date.parse(at), limit: DEFAULT_LIMIT }];
-    if (type === "stop") return [{ at: Date.parse(at), limit: 0 }];
-    return type === "wake" && typeof limit === "number" ? [{ at: Date.parse(at), limit }] : [];
+    if (type === "start" || type === "stop") {
+      active = type === "start";
+      return [{ at: Date.parse(at), limit: active ? DEFAULT_LIMIT : 0 }];
+    }
+    return active && type === "wake" && typeof limit === "number"
+      ? [{ at: Date.parse(at), limit }]
+      : [];
   });
 }
 
 export function capacityHistory(
-  limits: readonly { at: number; limit: number }[],
+  limits: readonly JudgeLimit[],
   activity: Iterable<JudgeActivity>
 ): CapacityChange[] {
   const changes: CapacityChange[] = [...limits];
@@ -74,6 +81,25 @@ export function firstFreeAt(
     if (change.kind === scope.kind) kindRunning += change.occupied ?? 0;
   }
   return running < limit && kindRunning < cap ? time : Infinity;
+}
+
+function firstEnabledSlotAt(
+  limits: readonly JudgeLimit[],
+  slot: number,
+  from: number,
+  now: number
+): number {
+  let time = from;
+  let enabled = false;
+  for (const { at, limit } of limits) {
+    if (at > now) break;
+    if (at > time) {
+      if (enabled) return time;
+      time = at;
+    }
+    enabled = slot < limit;
+  }
+  return enabled ? time : Math.max(from, now);
 }
 
 interface Slot {
@@ -143,7 +169,8 @@ export function planQueue(
   items: readonly QueueItem[],
   activity: readonly JudgeActivity[],
   now: number,
-  previousLimit = DEFAULT_LIMIT
+  previousLimit = DEFAULT_LIMIT,
+  recordedLimits: readonly JudgeLimit[] = []
 ) {
   const work = [...items].sort(
     (a, b) =>
@@ -169,10 +196,13 @@ export function planQueue(
     if (item.cap !== undefined && occupied >= item.cap) continue;
     const slot = available.shift();
     if (!slot) break;
+    const from = Math.max(item.arrived, slot.available);
     ready.push({
       id: item.id,
       slot: slot.slot,
-      freeAt: item.freeAt ?? Math.max(item.arrived, slot.available),
+      freeAt:
+        item.freeAt ??
+        (recordedLimits.length ? firstEnabledSlotAt(recordedLimits, slot.slot, from, now) : from),
     });
     perKind.set(item.kind, occupied + 1);
   }

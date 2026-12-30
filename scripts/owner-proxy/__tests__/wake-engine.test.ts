@@ -480,7 +480,10 @@ describe("one owner-proxy wake", () => {
     const error = "The configured owner credential was rejected";
     const failedAt = "2026-12-29T10:01:00.000Z";
     const run = fixture({
-      records: [start, { ...first, type: "found", kind: "questions", id: "found", at }],
+      records: [
+        { ...start, event_cursor: 10 },
+        { ...first, type: "found", kind: "questions", id: "found", at },
+      ],
       clock: () => new Date(failedAt),
       eventError: error,
       waiting: [{ ok: false, error }],
@@ -508,7 +511,7 @@ describe("one owner-proxy wake", () => {
     const error = "The configured owner credential was rejected";
     const other = "The stored waiting-source cursor is invalid";
     const run = fixture({
-      records: [start],
+      records: [{ ...start, event_cursor: 10 }],
       eventError: error,
       waiting: [{ ok: false, error }],
       full: { ok: false, error: other },
@@ -607,12 +610,13 @@ describe("one owner-proxy wake", () => {
   test("runs the full reconcile on startup and reports an item hidden from both faster paths", async () => {
     const late = { ...first, arrived: "2026-12-29T07:00:00.000Z" };
     const run = fixture({
-      records: [start],
+      records: [{ ...start, event_cursor: 10 }],
       waiting: [{ ok: false, error: "503" }],
       full: { ok: true, count: 1, items: [late] },
     });
     expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item]);
-    expect(run.calls).toEqual(["waiting", "head", "full", "events:10"]);
+    expect(run.calls[0]).toBe("waiting");
+    expect(run.calls.slice(1).sort()).toEqual(["events:10", "full"]);
     expect(run.notices).toEqual(["source_unreadable", "missed_event", "late_discovery"]);
     expect(run.records.find((entry) => entry.type === "found")?.found_by).toBe("reconcile");
   });

@@ -85,10 +85,12 @@ export async function replayEvents(
   }
   if (scopes.size === 0) return cursor;
   const start = state.records.find(
-    (entry) => entry.type === "start" && typeof entry.event_cursor === "number"
+    ({ kind, type, event_cursor }) =>
+      kind === "proxy" && type === "start" && typeof event_cursor === "number"
   );
   const firstDispatchStart = state.records.find(
-    (entry) => entry.type === "start" && entry.dispatch_events_off !== true
+    ({ kind, type, dispatch_events_off }) =>
+      kind === "proxy" && type === "start" && dispatch_events_off !== true
   );
   const verified =
     typeof recorded?.verified === "boolean"
@@ -98,9 +100,8 @@ export async function replayEvents(
   let observing: EventIndexRow | undefined;
   try {
     if (cursor === null) {
-      const boundary = checkedId(
-        start ? start.event_cursor : await readBeforeDeadline(deadline, () => dispatch.head())
-      );
+      if (!start) throw new Error("Dispatch event replay has no recorded start boundary");
+      const boundary = checkedId(start.event_cursor);
       await state.append({ kind: "proxy", type: "cursor", cursor: boundary, verified });
       cursor = boundary;
     }
