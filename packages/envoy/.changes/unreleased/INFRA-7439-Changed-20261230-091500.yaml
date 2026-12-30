@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch tool catalogue says when to use `dispatch_doc_edit` and when to use `dispatch_artifact`: change some words with the first, and save a kept file whole, with its document token and no `--force`, with the second.
+time: 2026-12-30T09:15:00Z
+custom:
+  Issue: INFRA-7439

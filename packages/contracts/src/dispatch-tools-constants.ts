@@ -52,7 +52,8 @@ export const PATH_KEEPS_BYTES =
   "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";
 
 export const ARTIFACT_NAME_EXISTS_RULE =
-  'Use dispatch doc-edit to edit an existing document. To replace it with a CLI upload, use --force and the token from dispatch doc-read: --precondition-json \'{"document":"sha256:…"}\'.';
+  'To save a file that you keep, upload it whole with the token of the version it came from: --precondition-json \'{"document":"sha256:…"}\'. ' +
+  "dispatch doc-read, dispatch doc-edit and an earlier upload print that token. To change a few words, use dispatch doc-edit.";
 
 function artifactKindWord(kind: string): string {
   return { doc: "document", file: "file", image: "picture" }[kind] ?? kind;
@@ -64,7 +65,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
   if (!statesToken) {
     return `${head} This version has no token. Read it again with dispatch doc-read, then use --force alone if it still has no token.`;
   }
-  return `${head} Use --force and pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, read the ${what} again before replacing it.`;
+  return `${head} Pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, read the ${what} again before replacing it.`;
 }
 
 export function artifactKindConflictRule(held: string, upload: string): string {

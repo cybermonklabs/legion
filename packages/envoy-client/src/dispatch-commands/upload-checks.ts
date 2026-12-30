@@ -21,6 +21,10 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
   return MARKDOWN_PATH.test(resolve(cwd, path));
 }
 
+export function uploadReplaces(args: Readonly<Record<string, unknown>>): boolean {
+  return args.force === true || args.precondition !== undefined;
+}
+
 export function artifactUnderName<T extends Pick<Artifact, "slug" | "name">>(
   artifacts: readonly T[],
   name: string
@@ -44,7 +48,10 @@ export async function uploadKindOf(
 
 const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
 
-function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]): boolean {
+export function convertsRoleArtifactToDocument(
+  held: Pick<Artifact, "kind" | "issue_key" | "slug">,
+  upload: Artifact["kind"]
+): boolean {
   return (
     upload === "doc" &&
     held.kind !== "doc" &&
@@ -57,6 +64,10 @@ function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]
 function roleDocumentConversionRule(held: Artifact): string {
   const what = held.kind === "image" ? "picture" : "file";
   return `An upload under the name of a ${what} the owner already holds is refused. This one is Markdown, and the ${what}'s slug, ${held.slug}, is that of one of the documents an issue holds beside its spec (its plan or Verification document), so Dispatch takes the upload as the ${what}'s next version and makes the ${what} that document, over the bytes it holds. To write that version, send the upload again with force (--force) alone: no document stands under the name yet, so Dispatch refuses a token on this upload 409 PRECONDITION_FAILED.`;
+}
+
+export function artifactNameUnheldProblem(name: string, owner: string): string {
+  return `${owner} holds no document, file or picture named ${JSON.stringify(name)}, so the token names no version to replace, and nothing was uploaded. Correct the name. To make a new one under this name, send the upload again without --precondition-json.`;
 }
 
 export function artifactNameExistsProblem(

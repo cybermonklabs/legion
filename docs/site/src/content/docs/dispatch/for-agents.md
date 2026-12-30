@@ -24,14 +24,15 @@ text, and refuses a text that Dispatch would store under another spelling.
 Differences in a typed block's attribute order or escaping do not cause a refusal if the attribute values stay the same.
 For a Markdown `--path` file, it asks Dispatch to check the file's bytes, and never refuses their spelling.
 In both cases it also refuses what an upload refuses for the text alone, such as a text that makes more elements than
-one write may, or that holds markdown the parser refuses. Without `--force` that includes what
-Dispatch refuses only of a new document, such as an ask block that breaks its content rule or a
-block id written twice. With `--force`, which may replace a document Dispatch judges by looser
+one write may, or that holds markdown the parser refuses. With neither a token nor `--force` that
+includes what Dispatch refuses only of a new document, such as an ask block that breaks its content
+rule or a block id written twice. With either, which may replace a document Dispatch judges by looser
 rules, the dry run asks for none of those, so it passes with no warning a text the call can then
-refuse for one of them: under a name the owner does not hold, because the call uploads a new
-document; under a name the owner holds, because a replacement holds those rules for the blocks it
-adds or changes, and refuses a rendering that grows past the bytes one document holds over the
-version it replaces. When Dispatch cannot answer, the dry run says so on stderr and passes; an
+refuse for one of them: with `--force` under a name the owner does not hold, because the call uploads
+a new document; under a name the owner holds, because a replacement holds those rules for the blocks
+it adds or changes, and refuses a rendering that grows past the bytes one document holds over the
+version it replaces. It does not check the name, so it also passes a token under a name the owner does
+not hold, which the call refuses. When Dispatch cannot answer, the dry run says so on stderr and passes; an
 empty text given inline, in `--content-file` or on stdin, which it asks Dispatch nothing about, it
 passes with no warning.
 `dispatch proxy --dry-run` checks the proxy's arguments and its environment instead. It prints the
@@ -333,13 +334,24 @@ option costs in its description.
 
 ## Documents
 
-Every issue has one spec, its main document. Read it with `dispatch doc-read` and change it in
-place with `dispatch doc-edit`. Do not upload a file named `spec.md` to change it: that replaces the
-whole spec with your text. Use `dispatch artifact` for real files, such as a report, an image, or a
-draft to send as-is.
+Every issue has one spec, its main document.
+Read it with `dispatch doc-read`.
+Use `dispatch artifact` for real files too, such as a report, an image, or a draft to send as-is.
 
-An upload that does replace a document the owner already holds under that name says which version it replaces.
-Read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload with `--force --precondition-json '{"document":"sha256:…"}'`: `--force` asks the command for the document's next version, which it otherwise refuses before it sends the upload, and Dispatch checks the token against the live document under the write's own lock.
+There are two ways to change a document:
+
+- To change some words, use `dispatch doc-edit`.
+
+- To save a file that you keep, upload the whole file under the document's name with the token of the version it came from: `dispatch artifact --issue KEY --name plan.md --path plan.md --precondition-json '{"document":"sha256:…"}'`.
+  The token needs no `--force`.
+  Blocks that did not change keep their ids and their comments.
+
+Never delete and insert text that did not change: it gets new block ids, and its comments lose their place.
+
+`dispatch doc-read`, `dispatch doc-edit` and `dispatch artifact` print the token as `Document token: sha256:…`, so the next save of the same file needs no read before it.
+Dispatch checks the token against the live document under the write's own lock.
+An upload prints no token where somebody wrote to the document after it or where the token could not be read: read the document with `dispatch doc-read` before the next save.
+A token under a name the owner does not hold is refused before the upload is sent, so a mistyped name makes no second document.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
 `dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
@@ -347,7 +359,7 @@ A call that names no count reads the document's text just before it writes and s
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; name it anyway, because Dispatch will refuse a replacement naming none again once every deployed command sends one.
 An upload that replaces a file or a picture names the token of the version it replaces the same way: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
-An upload under a name the owner holds, without `--force`, is refused before the upload is sent, and the refusal prints no token: for a file or a picture it names `--force` with the token your own `dispatch doc-read` printed, or `--force` alone where the version standing under the name states no token; for an upload of another kind than the name holds (Markdown is a document, PNG, JPEG, GIF or WebP bytes a picture, anything else a file) it names another name, since Dispatch keeps one kind under one name.
+An upload under a name the owner holds, with neither a token nor `--force`, is refused before the upload is sent, and the refusal prints no token: for a document it names the token of the version your file came from, and `dispatch doc-edit` for a change of a few words; for a file or a picture it names the token your own `dispatch doc-read` printed, or `--force` alone where the version standing under the name states no token; for an upload of another kind than the name holds (Markdown is a document, PNG, JPEG, GIF or WebP bytes a picture, anything else a file) it names another name, since Dispatch keeps one kind under one name.
 The command checks a Markdown text before it reads which names the owner holds, with a round trip to Dispatch that stores nothing.
 A text that check refuses for the text alone gets that refusal under a held name, as it does under a new one, even where the name holds a file or a picture.
 A text that is not blank, given inline, in `--content-file` or on stdin, and whose check got no answer from a Dispatch that has the round trip, is refused there too, before the held-name read: `Dispatch could not say how it would store this text, so nothing was uploaded`.

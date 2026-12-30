@@ -119,6 +119,14 @@ function editTextRead(url: RequestInfo | URL): Response | undefined {
     : undefined;
 }
 
+function heldSpecPreflight(url: RequestInfo | URL, init?: RequestInit): Response | undefined {
+  const { pathname } = new URL(String(url));
+  if (pathname === "/api/v1/issues/DSP-42/artifacts" && (init?.method ?? "GET") === "GET") {
+    return response([{ id: "artifact-42", slug: "spec-md", name: "spec.md", kind: "doc" }]);
+  }
+  return editTextRead(url) ?? uploadPreflight(url, init);
+}
+
 let writeClock = 0;
 const writeRetry: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,
@@ -15515,7 +15523,7 @@ describe("executeDispatchTool", () => {
     const sent = async (args: Record<string, unknown>, cwd: string): Promise<RequestInit> => {
       const requests: RequestInit[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const preflight = uploadPreflight(url, init);
+        const preflight = heldSpecPreflight(url, init);
         if (preflight !== undefined) return preflight;
         requests.push(init ?? {});
         return response(
@@ -15559,7 +15567,7 @@ describe("executeDispatchTool", () => {
       '`--precondition-json \'{"document":"sha256:…"}\'`';
     const uploads: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const preflight = uploadPreflight(url, init);
+      const preflight = heldSpecPreflight(url, init);
       if (preflight !== undefined) return preflight;
       uploads.push(String(url));
       return new Response(
@@ -15779,7 +15787,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("refuses an upload under a name the issue already holds, naming --force", async () => {
+  test("refuses an upload under a name the issue already holds, naming the token", async () => {
     const held = {
       id: "artifact-plan",
       issue_key: "DSP-42",
@@ -15826,8 +15834,8 @@ describe("executeDispatchTool", () => {
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 2, which user alice wrote. " +
         ARTIFACT_NAME_EXISTS_RULE,
     ]);
-    expect(failure.problems[0]).toContain("--force");
     expect(failure.problems[0]).toContain("--precondition-json");
+    expect(failure.problems[0]).not.toContain("--force");
     await expect(upload({ issue: "DSP-42", name: "plan-md", content: "# Plan\n" })).rejects.toThrow(
       "already holds plan.md"
     );

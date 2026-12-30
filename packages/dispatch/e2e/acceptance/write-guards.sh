@@ -169,7 +169,7 @@ close_issue() {
 
 upload() {
   if [[ -n "${5:-}" ]]; then
-    run "$1" "upload $3 to $2" artifact --issue "$2" --name "$3" --path "$4" --force \
+    run "$1" "upload $3 to $2" artifact --issue "$2" --name "$3" --path "$4" \
       --precondition-json "$(jq -cn --arg t "$5" '{document: $t}')"
   else
     run "$1" "upload $3 to $2" artifact --issue "$2" --name "$3" --path "$4"
@@ -367,7 +367,7 @@ grep -qF 'already holds guard.md' "$work/out" ||
 pass base "the command refuses a name the issue holds before it sends anything"
 grep -F 'already holds guard.md' "$work/out" | grep -qF -- '--precondition-json' ||
   fail base "the command's refusal names the token a replacement takes" "$(<"$work/out")"
-pass base "the command's refusal names --precondition-json beside --force"
+pass base "the command's refusal names --precondition-json"
 
 cli artifact --issue "$guard" --name guard.md --path "$work/base-four.md" --force \
   >"$work/out" 2>&1 ||

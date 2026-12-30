@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `dispatch artifact` saves a file that you keep as the next version of its document with the token of the version it came from, and no `--force`:
+  `dispatch artifact --issue KEY --name plan.md --path plan.md --precondition-json '{"document":"sha256:…"}'`.
+  If somebody wrote to the document after that token, nothing is written.
+  With a token, the text check and `--dry-run` use the rules for a replacement, as they do with `--force`.
+  A token under a name that the issue or project does not hold is refused before the upload, so a mistyped name makes no second document.
+  The upload prints the new `Document token:` for the next save.
+  The refusal for a name that exists names the token first, then `dispatch doc-edit` for a change of a few words.
+  The help of `dispatch artifact` and `dispatch doc-edit`, and the `using-dispatch` and `dispatch-writing-specs` skills, say when to use each command.
+time: 2026-12-30T09:15:00Z
+custom:
+  Issue: INFRA-7439

@@ -113,6 +113,9 @@ Part | Content
 ## Each version
 
 1. **Rewrite what a person's answer, comment or edit touches.** Reread the problem, replace the affected text and delete what the answer contradicts.
+   Change some words with `dispatch doc-edit`.
+   Save a file that you keep whole, with its document token, as "Change a document" in `skill://using-dispatch` says.
+   Leave text that did not change in place, so that its comments keep their place.
    Address each comment in its own thread. In the reply, do not describe the edit.
 
 2. **Review the spec before you send it to the person.** Follow your role's review procedure.
@@ -121,7 +124,7 @@ Part | Content
    On repeats, give the reader the diff since its last review and the open findings.
    Read its answer with `wait`.
 
-3. **Name the version.** Use `dispatch doc-edit --summary`.
+3. **Name the version.** Use `--summary` on `dispatch doc-edit` or `dispatch artifact`.
    Notify workers only of changed requirements, verification or assigned work.
 
 ## Old specs

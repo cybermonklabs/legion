@@ -49,7 +49,7 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
 1. **Record the work.**
    Record each item you take on in its plan before you start the work.
    To create a plan, run `dispatch artifact --issue KEY --name plan.md --path FILE`.
-   To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
+   To change the plan, see "Change a document" below.
    For architectural work, use `--components-json` on `dispatch issue` or `dispatch issue-update` to attach the affected components.
    Attach the root issue to its components before splitting the work.
    Under `depends_on:`, write each edge on a line of its own with its kind, as in `  api: build`, sorted by target.
@@ -69,6 +69,22 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
    Use `dispatch result` for the requested check rather than its prerequisites.
    Record a pass only after the named check finishes and passes at the revision you tested.
    While it is pending, record the wait on that issue without calling `dispatch result`.
+
+### Change a document
+
+Choose the way by what you have:
+
+- **Some words to change:** run `dispatch doc-edit` with `replace` on those words.
+
+- **A file that you keep:** save the whole file under the document's name, with the token of the version that the file came from:
+  `dispatch artifact --issue KEY --name plan.md --path FILE --precondition-json '{"document":"sha256:…"}'`.
+  `dispatch doc-read`, `dispatch doc-edit` and each upload print that token as `Document token:`.
+  Keep the token that the upload prints for the next save.
+  On `PRECONDITION_FAILED`, somebody changed the document after that token and nothing was written.
+  Read the document, put its changes in your file, and save the file with the token of that read.
+
+Leave text that did not change in place.
+If you delete it and insert it again, it gets new block ids and its comments lose their place.
 
 ## 3. Check who receives the write
 

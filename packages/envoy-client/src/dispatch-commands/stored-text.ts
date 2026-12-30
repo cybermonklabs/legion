@@ -168,13 +168,13 @@ async function storedTextCheck(
   tool: string,
   name: string,
   content: string,
-  force: boolean
+  replaces: boolean
 ): Promise<StoredTextCheck> {
   const tooLarge = documentTooLarge(content);
   if (tooLarge !== undefined) return { kind: "refused", refusal: tooLarge };
   if (content === "") return { kind: "kept" };
   const answer = await askRoundTrip(client, MARKDOWN_ROUND_TRIP, (dispatch) =>
-    dispatch.markdownRoundTrip(content, !force)
+    dispatch.markdownRoundTrip(content, !replaces)
   );
   const blank = goBlankPattern.test(content);
   switch (answer.kind) {
@@ -200,10 +200,10 @@ async function storedTextCheck(
 async function storedFileCheck(
   client: () => DispatchClient,
   bytes: Uint8Array,
-  force: boolean
+  replaces: boolean
 ): Promise<StoredTextCheck> {
   const answer = await askRoundTrip(client, FILE_ROUND_TRIP, (dispatch) =>
-    dispatch.fileRoundTrip(bytes, !force)
+    dispatch.fileRoundTrip(bytes, !replaces)
   );
   switch (answer.kind) {
     case "stored":
@@ -220,14 +220,14 @@ export function artifactTextCheck(upload: {
   readonly name: string;
   readonly content: string | undefined;
   readonly bytes: Uint8Array | undefined;
-  readonly force: boolean;
+  readonly replaces: boolean;
   readonly textClient: () => DispatchClient;
   readonly fileClient: () => DispatchClient;
 }): (() => Promise<StoredTextCheck>) | undefined {
-  const { tool, name, content, bytes, force } = upload;
+  const { tool, name, content, bytes, replaces } = upload;
   if (content !== undefined) {
-    return () => storedTextCheck(upload.textClient, tool, name, content, force);
+    return () => storedTextCheck(upload.textClient, tool, name, content, replaces);
   }
-  if (bytes !== undefined) return () => storedFileCheck(upload.fileClient, bytes, force);
+  if (bytes !== undefined) return () => storedFileCheck(upload.fileClient, bytes, replaces);
   return undefined;
 }

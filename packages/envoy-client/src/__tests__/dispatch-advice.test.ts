@@ -772,8 +772,8 @@ describe("Dispatch write advice", () => {
     [
       "dispatch_artifact",
       { issue: "DSP-42", name: "spec.md", content: "# Spec\n" },
-      `Uploaded spec.md as version 1, a document (kind doc; artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
-      { issue: "DSP-42", artifact: "artifact-42", version: 1 },
+      `Uploaded spec.md as version 1, a document (kind doc; artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}\nDocument token: sha256:live`,
+      { issue: "DSP-42", artifact: "artifact-42", version: 1, token: "sha256:live" },
     ],
     [
       "dispatch_message",

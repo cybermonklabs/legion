@@ -268,13 +268,14 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
         document: z
           .string({ min: 1 })
           .describe(
-            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+            "`Document token:` of the version your file came from. dispatch doc-read and an earlier upload print it for a document, a file or a picture, and dispatch doc-edit prints it for a document."
           ),
       },
       { strict: true }
     )
     .describe(
-      "For an ordinary replacement, use the version token from dispatch doc-read. Omit it for a new name or when no token exists. " +
+      "To save a file that you keep as the next version, give the token of the version it came from. The token needs no --force. " +
+        "Omit it for a new name or when no token exists. " +
         "When converting an issue's plan or Verification file or picture to a document, use --force without a token."
     )
     .optional();
@@ -1972,6 +1973,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     description:
       "Edit a live document in one ordered batch. Use --ref, --issue with optional --artifact, or --project with --artifact. " +
       "Use dispatch comment or dispatch suggest for feedback. Use dispatch doc-read for the text.\n\n" +
+      "Use this command to change some words. To save a file that you keep, upload the whole file with dispatch artifact and its document token. " +
+      "Never delete and insert text that did not change. That text gets new block IDs, and its comments lose their place.\n\n" +
       "Use replace or delete with quoted text. Use insert with an anchor. Use move or delete with a block ID. " +
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
@@ -2775,15 +2778,19 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For --content and --content-file, including stdin, the dry run refuses the same Markdown spelling changes as the upload. " +
       `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
       "For a Markdown --path file, the dry run checks whether Dispatch accepts the file, not whether its spelling changes. " +
-      "Without --force, it checks rules for new documents, including duplicate block IDs. With --force, a dry run can pass a duplicate ID the upload refuses. " +
+      "Without a token or --force, it checks rules for new documents, including duplicate block IDs. With either, a dry run can pass a duplicate ID the upload refuses. " +
       "The dry run does not check whether the name exists. A pass does not guarantee the upload succeeds. " +
       "If Dispatch cannot check a nonempty text or Markdown file, the dry run passes with a warning. Empty inline text needs no server check.",
     description:
-      "Attach a document, picture or file to an issue or project. Use dispatch doc-edit to change part of a live document. " +
+      "Attach a document, picture or file to an issue or project, or save a file that you keep as the next version of one. Use dispatch doc-edit to change some words of a live document. " +
       `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
-      'To replace an entire artifact, use --force and --precondition-json \'{"document":"sha256:…"}\' with the `Document token:` from dispatch doc-read. ' +
-      "A replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
+      'To save a file that you keep, upload the whole file with --precondition-json \'{"document":"sha256:…"}\' and the `Document token:` of the version it came from. The token needs no --force. ' +
+      "Blocks that did not change keep their IDs and comments. The result prints the new `Document token:` for the next save. " +
+      "It prints none if the document changed after the upload or the token could not be read. Then use dispatch doc-read before the next save.\n\n" +
+      "PRECONDITION_FAILED means that the artifact changed after that token and nothing was written. Read it again and put its changes in your file before you save. " +
+      "If the owner holds nothing under the name, the command refuses the token and uploads nothing. " +
       "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
+      "A replacement without a token does not check which version it replaces. " +
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
       `The command and dry run check Markdown from --content-file (including stdin) and Markdown --path files before contacting Dispatch, ${ARTIFACT_DOCUMENT_BYTES_ORDER} ` +
@@ -2820,7 +2827,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       force: z
         .boolean()
         .describe(
-          "Write the next version if the name already exists. The command checks the text before checking for an existing name."
+          "Write the next version if the name already exists and you have no token for it. The command checks the text before checking for an existing name."
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),

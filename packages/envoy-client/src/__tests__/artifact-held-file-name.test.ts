@@ -137,11 +137,8 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
   if (target.kind !== kind) {
     if (kind === "doc" && ROLE_SLUGS.includes(target.slug)) {
       const standing = target.versions.at(-1);
-      if (
-        document !== undefined &&
-        document !== `sha256:${hexOf(standing?.bytes ?? new Uint8Array())}`
-      ) {
-        return refusal(409, "PRECONDITION_FAILED", `"${name}" stands at another version`);
+      if (document !== undefined) {
+        return refusal(409, "PRECONDITION_FAILED", `"${name}" has no token for an upload to name`);
       }
       const next: StoredVersion = {
         number: (standing?.number ?? 0) + 1,
@@ -406,9 +403,14 @@ async function readToken(slug: string): Promise<string> {
 }
 
 function advisedFlags(text: string, ownToken: string | undefined): string[] {
-  expect(text).toContain("--force");
-  if (!text.includes("--precondition-json")) return ["--force"];
-  return ["--force", "--precondition-json", JSON.stringify({ document: ownToken })];
+  const flags = [
+    ...(text.includes("--force") ? ["--force"] : []),
+    ...(text.includes("--precondition-json")
+      ? ["--precondition-json", JSON.stringify({ document: ownToken })]
+      : []),
+  ];
+  expect(flags, text).not.toEqual([]);
+  return flags;
 }
 
 describe("dispatch artifact under a name the owner holds", () => {
@@ -568,7 +570,8 @@ describe("dispatch artifact under a name the owner holds", () => {
       const text = refusalOf(refused.stdout, name);
       expect(text).not.toContain("sha256:");
       expect(text).toContain("dispatch doc-read");
-      expect(text).toContain("--force");
+      expect(text).toContain("--precondition-json");
+      expect(text).not.toContain("--force");
 
       const stale = await upload(
         name,
@@ -682,6 +685,19 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(taken.stdout).toContain("as version 2");
   });
 
+  test("the answer to a file's upload prints the token its next save takes", async () => {
+    const save = async (text: string, flags: readonly string[]) => {
+      const saved = await upload("log", ["--path", pathOf("log.txt", textOf(text))], flags);
+      expect(saved.code, saved.stdout).toBe(0);
+      const token = /^Document token: (sha256:[0-9a-f]{64})$/m.exec(saved.stdout)?.[1];
+      return ["--precondition-json", JSON.stringify({ document: token })];
+    };
+
+    await save("third", await save("second", await save("first", [])));
+
+    expect(held.find((artifact) => artifact.name === "log")?.versions).toHaveLength(3);
+  });
+
   test("does not name dispatch doc-edit for a file", async () => {
     const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
     expect(refusalOf(refused.stdout, "notes")).not.toContain("doc-edit");
@@ -730,6 +746,32 @@ describe("dispatch artifact over a role document Dispatch holds as a file", () =
       const plan = held.find((artifact) => artifact.slug === "plan-md");
       expect(plan?.kind).toBe("doc");
       expect(plan?.versions).toHaveLength(2);
+    }
+  );
+
+  test.each([[[]], [["--force"]]])(
+    "a token on that upload, with flags %j, is refused before it is sent, and --force alone is taken",
+    async (flags) => {
+      const bytes = textOf("The plan, stored as a file.");
+      held[0] = {
+        id: "file-plan",
+        name: "plan.md",
+        slug: "plan-md",
+        kind: "file",
+        versions: [{ number: 1, bytes, mime: "text/plain", hashed: true }],
+      };
+      const source = ["--content", "# Plan\n"];
+      const token = JSON.stringify({ document: await readToken("plan-md") });
+
+      const refused = await upload("plan.md", source, ["--precondition-json", token, ...flags]);
+
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(uploads).toEqual([]);
+      const advised = advisedFlags(refusalOf(refused.stdout, "plan.md"), undefined);
+      expect(advised).toEqual(["--force"]);
+      const taken = await upload("plan.md", source, advised);
+      expect(taken.code, taken.stdout).toBe(0);
+      expect(held.find((artifact) => artifact.slug === "plan-md")?.kind).toBe("doc");
     }
   );
 });

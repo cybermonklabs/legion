@@ -3,6 +3,7 @@ import type {
   Actor,
   Artifact,
   ArtifactBlock,
+  ArtifactUploadResponse,
   EditBlockPrecondition,
   EditOp,
   EditPrecondition,
@@ -77,9 +78,12 @@ import {
 import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
 import {
   artifactNameExistsProblem,
+  artifactNameUnheldProblem,
   artifactUnderName,
+  convertsRoleArtifactToDocument,
   uploadIsDocument,
   uploadKindOf,
+  uploadReplaces,
 } from "./upload-checks";
 import { newestVersion, readUploadedFile } from "./uploaded-file";
 
@@ -694,6 +698,19 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
   image: "a picture",
 };
 
+async function tokenAfterUpload(
+  client: DispatchClient,
+  { artifact, version }: ArtifactUploadResponse
+): Promise<string | undefined> {
+  if (artifact.kind !== "doc") return version.token;
+  try {
+    const live = await client.docRead(artifact.id);
+    return live.version === version.number && !live.unsettled ? live.token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
   const given = optionalNumber(args, "delete_count");
@@ -709,7 +726,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     actor,
   };
   const artifactOwner = documentOwner();
-  const force = optionalBoolean(args, "force") === true;
+  const replaces = uploadReplaces(args);
   const blank = content === undefined || goBlankPattern.test(content);
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
@@ -719,16 +736,17 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     name,
     content,
     bytes: documentBytes,
-    force,
+    replaces,
     textClient: () => client,
     fileClient: () => newClient(askOnceWithinDryRun()),
   });
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
+  const isDocument = uploadIsDocument(args, input.cwd);
   const held =
-    (path !== undefined || !blank) &&
-    (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
+    precondition !== undefined ||
+    ((path !== undefined || !blank) && (!replaces || (given === undefined && isDocument)))
       ? artifactUnderName<DocumentArtifact>(
           artifactOwner.kind === "project"
             ? await client.listProjectDocuments(artifactOwner.project, {
@@ -738,14 +756,23 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
           name
         )
       : undefined;
-  if (held !== undefined && !force) {
+  const ownerWords =
+    artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`;
+  if (held === undefined && precondition !== undefined) {
+    throw new ToolInputError(input.tool, [artifactNameUnheldProblem(name, ownerWords)]);
+  }
+  if (
+    held !== undefined &&
+    (!replaces ||
+      (precondition !== undefined && isDocument && convertsRoleArtifactToDocument(held, "doc")))
+  ) {
     const kind = await uploadKindOf(name, path, input.cwd, (named) =>
       readPictureHead(resolvePath(input.cwd, named))
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
         held.versions === undefined ? await client.getArtifact(held.id) : held,
-        artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
+        ownerWords,
         kind
       ),
     ]);
@@ -774,6 +801,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   );
   const uploadOwner =
     artifactOwner.kind === "project" ? documentTopic(result.artifact) : issueTopic(issue());
+  const token = await tokenAfterUpload(newClient(askOnceWithinDryRun()), result);
   const adviceLines = renderAdvice(input.tool, uploadOwner.label, result.advice, {
     isPrimarySpec: result.artifact.primary || result.artifact.name === "spec.md",
     isPlan: documentPlaysPlan(result.artifact),
@@ -785,6 +813,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
           ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
           : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
         ...reordered,
+        ...documentTrailer(token, undefined),
         ...adviceLines,
       ].join("\n"),
       details:
@@ -792,12 +821,14 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
           ? {
               ...documentResultDetails(result.artifact),
               version: result.version.number,
+              ...(token === undefined ? {} : { token }),
               ...(result.advice === undefined ? {} : { advice: result.advice }),
             }
           : {
               issue: issue(),
               artifact: result.artifact.id,
               version: result.version.number,
+              ...(token === undefined ? {} : { token }),
               ...(result.advice === undefined ? {} : { advice: result.advice }),
             },
     },
@@ -832,7 +863,7 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     name: stringArg(args, "name"),
     content,
     bytes,
-    force: optionalBoolean(args, "force") === true,
+    replaces: uploadReplaces(args),
     textClient: client,
     fileClient: client,
   });
