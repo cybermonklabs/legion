@@ -174,7 +174,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testserver.TestServerOptions{Clock: clocktest.Held(), DuplicateBound: apitest.NearCopyVerdictBound(t)})
 		apitest.CreateDuplicateTestProject(t, rig.handler, "NEAR")
-		const lock, route = "lock table search_term_stats in access exclusive mode", "/api/v1/issues"
+		const lock, route = "lock table search_items in access exclusive mode", "/api/v1/issues"
 		create := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPost, route, map[string]any{
 				"project": "NEAR", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
