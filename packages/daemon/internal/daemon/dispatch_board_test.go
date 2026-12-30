@@ -431,23 +431,8 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 		limit = math.MaxInt
 	}
 	b.mu.Lock()
-	log := slices.Clone(b.logs[key])
-	if stored := b.events[key]; len(stored) != 0 {
-		logged := make(map[string]bool, len(log))
-		for _, raw := range log {
-			logged[string(raw)] = true
-		}
-		for _, id := range slices.Sorted(maps.Keys(stored)) {
-			if raw := stored[id]; !logged[string(raw)] {
-				log = append(log, raw)
-			}
-		}
-		slices.SortStableFunc(log, func(a, c json.RawMessage) int {
-			return cmp.Compare(liveEventSeq(b.t, key, a), liveEventSeq(b.t, key, c))
-		})
-	}
 	page := []json.RawMessage{}
-	for _, raw := range log {
+	for _, raw := range b.logs[key] {
 		var event struct {
 			Seq int64 `json:"seq"`
 		}
