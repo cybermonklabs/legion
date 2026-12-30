@@ -397,9 +397,9 @@ func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtPush(t *testing.T)
 	}
 }
 
-// A push can arrive before the push that made its parent commit. Dispatch then does not know the
-// branch's tip, and a listing that starts just after the push can still get the old commit from
-// GitHub. The pulls of that branch must still be read at the pushed commit within five minutes.
+// A push can arrive before the push that made its parent commit. The push still stores its
+// commit, and a listing that starts just after the push can still get the old commit from GitHub.
+// The pulls of that branch must still be read at the pushed commit within five minutes.
 func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []string{"main", "release"} {
@@ -441,8 +441,8 @@ func readAfterStaleListingAtPush(t *testing.T, branch, pushedFrom string, readBe
 	}
 	f.advanceTo(t, booted.Add(time.Hour+time.Second))
 	f.push(t, branch, pushedFrom, "new-tip")
-	if pushedFrom != "base" && !readBeforePush && f.storedTip(t) != "" {
-		t.Fatalf("control: the push from %q left the stored tip at %q, want it unknown", pushedFrom, f.storedTip(t))
+	if got := f.storedTip(t); got != "new-tip" {
+		t.Fatalf("control: the push from %q left the stored tip at %q, want the pushed commit", pushedFrom, got)
 	}
 	pushed, before := f.clock.Now(), f.requests.Load()
 	if listed, _ := f.runDue(t); !listed {
@@ -780,8 +780,8 @@ func TestGitHubReadinessPushCensusWakesLandingAfterOutOfOrderPush(t *testing.T) 
 				pushCensusRepo).Scan(&storedBase); err != nil || storedBase != "base" {
 				t.Fatalf("control: the push should leave the ordinary repository base at base, got %q: %v", storedBase, err)
 			}
-			if watched && f.storedTip(t) != "" {
-				t.Fatalf("control: the out-of-order push left the stored tip at %q, want it unknown", f.storedTip(t))
+			if watched && f.storedTip(t) != "new-base" {
+				t.Fatalf("control: the out-of-order push left the stored tip at %q, want the pushed commit", f.storedTip(t))
 			}
 			f.runTargeted(t)
 			if pulled, reads := f.covered(t, "new-base"), f.named.Load(); pulled != 1 || reads != 1 {
@@ -795,7 +795,9 @@ func TestGitHubReadinessPushCensusWakesLandingAfterOutOfOrderPush(t *testing.T) 
 	}
 }
 
-func TestGitHubReadinessLandingReadsUnknownReleaseTip(t *testing.T) {
+// A push whose before-commit Dispatch never saw still stores the pushed release commit, and the
+// landing pull request is read at it with one read by number.
+func TestGitHubReadinessLandingReadsReleaseTipAfterOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newPushCensusFixture(t, "release", 1)
@@ -805,10 +807,8 @@ func TestGitHubReadinessLandingReadsUnknownReleaseTip(t *testing.T) {
 	seedLandingReadinessPull(t, f.r)
 	f.answer("release-new")
 	f.push(t, "release", "unseen-intermediate", "release-new")
-	var unknown bool
-	if err := f.r.pool.QueryRow(ctx, `select sha is null from workflow_task_readiness_base_tips
-		where repo = $1 and base_ref = 'release'`, pushCensusRepo).Scan(&unknown); err != nil || !unknown {
-		t.Fatalf("control: the out-of-order push should record an unknown release tip: %v", err)
+	if got := f.tipOf(t, "release"); got != "release-new" {
+		t.Fatalf("control: the out-of-order push left the release tip at %q, want the pushed commit", got)
 	}
 	before := f.named.Load()
 	f.runTargeted(t)
@@ -819,7 +819,10 @@ func TestGitHubReadinessLandingReadsUnknownReleaseTip(t *testing.T) {
 	}
 }
 
-func TestGitHubReadinessCensusReplacesStaleAnswerAfterUnknownReleaseTip(t *testing.T) {
+// After an out-of-order release push, a landing read that still gets the old commit is not
+// believed: the pull request keeps its old evidence, and the push's listing reads it at the
+// pushed commit.
+func TestGitHubReadinessCensusReplacesStaleAnswerAfterOutOfOrderReleasePush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newPushCensusFixture(t, "release", 1)
@@ -828,17 +831,30 @@ func TestGitHubReadinessCensusReplacesStaleAnswerAfterUnknownReleaseTip(t *testi
 	}
 	seedLandingReadinessPull(t, f.r)
 	f.push(t, "release", "unseen-intermediate", "release-new")
-	var known bool
-	if err := f.r.pool.QueryRow(ctx, `select sha is not null from workflow_task_readiness_base_tips
-		where repo = $1 and base_ref = 'release'`, pushCensusRepo).Scan(&known); err != nil || known {
-		t.Fatalf("control: the push with an unmatched predecessor should leave the tip unknown: %v", err)
+	if got := f.tipOf(t, "release"); got != "release-new" {
+		t.Fatalf("control: the push with an unmatched predecessor left the release tip at %q, want the pushed commit", got)
 	}
-	before := f.named.Load()
+	evidence := func() string {
+		t.Helper()
+		var text string
+		if err := f.r.pool.QueryRow(ctx, `select coalesce(github_readiness::text, '') from pull_request_window_facts
+			where repo = $1 and number = 7`, pushCensusRepo).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	held, before := evidence(), f.named.Load()
 	f.runTargeted(t)
 	if f.named.Load()-before != 1 {
 		t.Fatalf("control: expected one immediate landing read, sent %d", f.named.Load()-before)
 	}
-	f.requireBase(t, "base")
+	// A read that is not believed writes no evidence.
+	if got := evidence(); got != held || f.evidenceBase(t, 7) == "release-new" {
+		t.Fatalf("the old landing answer changed #7's evidence:\nbefore %s\nafter  %s", held, got)
+	}
+	if got := f.tipOf(t, "release"); got != "release-new" {
+		t.Fatalf("the old landing answer replaced the pushed release tip with %q", got)
+	}
 
 	f.answer("release-new")
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
@@ -848,7 +864,7 @@ func TestGitHubReadinessCensusReplacesStaleAnswerAfterUnknownReleaseTip(t *testi
 	f.requireBase(t, "release-new")
 }
 
-// A landing pull is read by number as soon as an out-of-order push leaves its branch's tip unknown.
+// A landing pull is read by number as soon as an out-of-order push stores its branch's new tip.
 // When that read and the hourly listing just after it both get the old commit from GitHub, the
 // pulls of that branch must still be read at the pushed commit within five minutes.
 func TestGitHubReadinessRereadsAfterStaleLandingReadAtOutOfOrderPush(t *testing.T) {
@@ -864,8 +880,8 @@ func TestGitHubReadinessRereadsAfterStaleLandingReadAtOutOfOrderPush(t *testing.
 			seedLandingReadinessPull(t, f.r)
 			f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
 			f.push(t, branch, "unseen-intermediate", "branch-new")
-			if got := f.storedTip(t); got != "" {
-				t.Fatalf("control: the out-of-order push left the %s tip at %q, want it unknown", branch, got)
+			if got := f.storedTip(t); got != "branch-new" {
+				t.Fatalf("control: the out-of-order push left the %s tip at %q, want the pushed commit", branch, got)
 			}
 			pushed, before := f.clock.Now(), f.named.Load()
 			f.runTargeted(t)
@@ -944,18 +960,18 @@ func TestGitHubReadinessLandingRetriesAfterOutOfOrderBaseMove(t *testing.T) {
 	}
 	f.answer("new-base")
 	f.push(t, "main", "unseen-intermediate", "new-base")
-	var ordinaryBase string
-	var tipUnknown, tipNewer bool
-	if err := f.r.pool.QueryRow(ctx, `select w.base_sha, tip.sha is null,
+	var ordinaryBase, tip string
+	var tipNewer bool
+	if err := f.r.pool.QueryRow(ctx, `select w.base_sha, coalesce(tip.sha, ''),
 		tip.observed_at > greatest(w.read_at, w.base_moved_at)
 		from merge_window_repositories w
 		join workflow_task_readiness_base_tips tip on tip.repo = w.repo and tip.base_ref = w.default_branch
-		where w.repo = $1`, pushCensusRepo).Scan(&ordinaryBase, &tipUnknown, &tipNewer); err != nil {
+		where w.repo = $1`, pushCensusRepo).Scan(&ordinaryBase, &tip, &tipNewer); err != nil {
 		t.Fatal(err)
 	}
-	if ordinaryBase != "base" || !tipUnknown || !tipNewer {
-		t.Fatalf("control: the late push should leave ordinary base %q and record a newer unknown tip, got %q, unknown=%t newer=%t",
-			"base", ordinaryBase, tipUnknown, tipNewer)
+	if ordinaryBase != "base" || tip != "new-base" || !tipNewer {
+		t.Fatalf("control: the late push should leave ordinary base %q and record the newer pushed tip, got %q, tip=%q newer=%t",
+			"base", ordinaryBase, tip, tipNewer)
 	}
 	f.runTargeted(t)
 	if covered, reads := f.covered(t, "new-base"), f.named.Load(); covered != 1 || reads != 2 {
@@ -1385,9 +1401,14 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 	if _, err := f.r.pool.Exec(t.Context(), `with heads as (
 		update pull_request_heads set checked_at = checked_at - $2::interval where repo = $1
 	), facts as (
-		update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}',
-			to_jsonb((github_readiness->>'read_at')::timestamptz - $2::interval))
-		where repo = $1 and github_readiness->>'read_at' is not null
+		-- One update of each row: a second update of the same row in this statement would do nothing.
+		update pull_request_window_facts set
+			github_readiness = case when github_readiness->>'read_at' is null then github_readiness
+				else jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $2::interval)) end,
+			github_readiness_fence = case when github_readiness_fence->>'refused_at' is null then github_readiness_fence
+				else jsonb_set(github_readiness_fence, '{refused_at}',
+					to_jsonb((github_readiness_fence->>'refused_at')::timestamptz - $2::interval)) end
+		where repo = $1 and (github_readiness->>'read_at' is not null or github_readiness_fence->>'refused_at' is not null)
 	), tips as (
 		update workflow_task_readiness_base_tips
 		set observed_at = observed_at - $2::interval, pushed_at = pushed_at - $2::interval where repo = $1

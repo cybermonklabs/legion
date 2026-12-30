@@ -142,12 +142,11 @@ The first recorded move of the default branch or the target of an open pull requ
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
 A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
-For another target branch, Dispatch keeps a known tip from a push for two five-minute retry windows while GitHub reports a different tip.
-A census that finds that disagreement leaves the branch owed for another census after five minutes.
-If a push to any target branch arrives before the push that made its parent commit, Dispatch does not know the branch's tip.
-A by-number read that starts in the ten minutes after that push stores its answer for its pull request but leaves the tip unknown.
-While the tip is unknown, the repair reads a landing pull request on that branch by number once after the push.
-The first census in those ten minutes that records the branch's tip leaves the branch owed for another census after five minutes, because GitHub's answer can still be stale.
+A push to any target branch stores its pushed commit as the branch's tip, also when it arrives before the push that made its parent commit. Only a branch deletion leaves the tip unknown.
+For ten minutes after a push, Dispatch does not believe a read that names another commit for that branch, because GitHub's answer can still be stale. After ten minutes the read wins.
+A pull request read by number whose answer is not believed keeps its earlier evidence. While it lands, the repair reads it again after 15 seconds and then after 30 more seconds; otherwise, and after those two, it waits five minutes. The count starts again when the pull's head or the stored commit changes.
+A census whose answer for a branch is not believed keeps that branch's push owed for another census after five minutes.
+A write that makes a pull request open in a watched repository, or moves an open pull request's head or target branch, wakes the readiness reader, so a head row stored after its delivery's window part ran is still read.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
 The census worker checks deadlines in PostgreSQL at least every five minutes.
@@ -157,6 +156,7 @@ Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged.
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
 A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
+A gap census starts at least five minutes after the start of the last census attempt, however often gaps are recorded; a push census that is owed sooner is not delayed.
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly.

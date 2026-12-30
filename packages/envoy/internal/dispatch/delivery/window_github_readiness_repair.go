@@ -79,11 +79,14 @@ const windowReadinessDue = `with open_pulls as (
 		f.github_readiness_fence->>'head_repair_base_sha' as head_repair_base_sha,
 		(f.github_readiness_fence->>'head_repair_head' = h.head_sha and
 			f.github_readiness_fence->>'head_repair_base_ref' = h.base_ref) as same_head_repair,
+		(f.github_readiness_fence->>'refused_at')::timestamptz as refused_at,
+		coalesce((f.github_readiness_fence->>'refused_quick')::int, 0) as refused_quick,
+		(f.github_readiness_fence->>'refused_head' = h.head_sha) as refused_same_head,
+		f.github_readiness_fence->>'refused_base' as refused_base,
 		workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at,
 			w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at)) as base_sha,
 		case when h.base_ref = w.default_branch then w.base_sha else tip.sha end as moved_to,
 		case when h.base_ref = w.default_branch then w.base_moved_at else tip.observed_at end as moved_at,
-		tip.observed_at as tip_at,
 		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0 and (
 			` + windowReadinessFirstPush + ` is not null
 			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
@@ -98,13 +101,8 @@ const windowReadinessDue = `with open_pulls as (
 	select o.*, least(
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
-		case when landing and (
-			(base_ref = trunk and (evidence->>'conflict' = 'UNKNOWN'
-				or base_sha is not null and evidence->>'base' is distinct from base_sha
-				or base_sha is null and (tip_at is null or tip_at > coalesce(read_at, '-infinity'))))
-			or (base_ref <> trunk and (
-				base_sha is not null and evidence->>'base' is distinct from base_sha
-				or base_sha is null and moved_at > coalesce(read_at, '-infinity'))))
+		case when landing and (evidence->>'base' is distinct from base_sha
+			or base_ref = trunk and evidence->>'conflict' = 'UNKNOWN')
 			then '-infinity'::timestamptz end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
@@ -138,7 +136,15 @@ const windowReadinessDue = `with open_pulls as (
 				else head_repair_at >= coalesce(
 					case when evidence->>'base' is distinct from base_sha then moved_at end, '-infinity') end)
 			and coalesce(same_head_repair, head_repair_at >= coalesce(head_at, '-infinity'))
-			then head_repair_at + $2::interval end) as due_at
+			then head_repair_at + $2::interval end,
+		-- A read that was not believed (recordWindowTaskBase) is repeated soon while the pull lands,
+		-- after 15 s and then 30 s more, and every five minutes otherwise. The count holds for one head
+		-- and one stored commit, and only reads refused while landing count, so a pull that starts to
+		-- land after a refused read waits five minutes like any other.
+		case when refused_at is not null and refused_same_head
+			and refused_base = coalesce(base_sha, '') and evidence->>'base' is distinct from base_sha
+			then refused_at + case when landing and refused_quick between 1 and 2
+				then $3::interval * refused_quick else $2::interval end end) as due_at
 	from candidates where due_at is not null
 ) `
 
@@ -146,7 +152,26 @@ type windowReadinessRepair struct {
 	number                 int
 	trunk                  string
 	head, baseRef, baseSHA string
-	light                  bool
+	light, landing         bool
+}
+
+// recordWindowReadinessRefusal notes on the pull request's fence that a read by number was not
+// believed, for the due query's wait before the next read. It counts the refusals made while the
+// pull request lands, for one head and one stored commit, and starts again when either changes.
+func recordWindowReadinessRefusal(ctx context.Context, tx pgx.Tx, repo string, number int, at time.Time,
+	repair windowReadinessRepair, repairing bool) error {
+	if !repairing {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		update pull_request_window_facts f set github_readiness_fence = coalesce(f.github_readiness_fence, '{}'::jsonb) ||
+			jsonb_build_object('refused_at', $3::timestamptz, 'refused_head', $4::text, 'refused_base', $5::text,
+				'refused_quick', case when f.github_readiness_fence->>'refused_head' = $4
+					and f.github_readiness_fence->>'refused_base' = $5
+					then coalesce((f.github_readiness_fence->>'refused_quick')::int, 0) else 0 end
+					+ case when $6::bool then 1 else 0 end)
+		where f.repo = $1 and f.number = $2`, repo, number, at, repair.head, repair.baseSHA, repair.landing)
+	return err
 }
 
 type readinessRepairProgress struct {
@@ -345,7 +370,7 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 		return false, err
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
-		select number, trunk, head_sha, base_ref, base_sha, light from due where due_at <= statement_timestamp()
+		select number, trunk, head_sha, base_ref, base_sha, light, landing from due where due_at <= statement_timestamp()
 		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $4`,
 		[]string{full}, windowReadinessRetry, windowReadinessMergeabilityRetry, windowRepairReads+1)
 	if err != nil {
@@ -353,7 +378,7 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	}
 	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 		var p windowReadinessRepair
-		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.light)
+		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.light, &p.landing)
 		return p, err
 	})
 	if err != nil || len(due) == 0 {

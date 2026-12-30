@@ -81,6 +81,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 type windowReadinessScope struct {
 	repo          string
 	gap           *time.Time
+	gapSeconds    *float64
 	hourlySeconds *float64
 	pushSeconds   *float64
 	retryDelay    time.Duration
@@ -92,6 +93,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	now := r.clock.Now()
 	rows, err := r.pool.Query(ctx, `
 		select w.repo, gap.at,
+			extract(epoch from (`+windowReadinessLastAttempt+` + $4::interval) - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $2::interval) - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessFirstPush+` + $3::interval) - statement_timestamp())::float8,
 			greatest(0, extract(epoch from w.github_readiness_retry_at - statement_timestamp()))::float8,
@@ -102,14 +104,14 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			where `+windowReadinessGapOwed+`
 		) gap on true
 		where w.repo = any($1)
-		order by w.repo`, r.readiness, windowColdReadAge, windowReadinessPushDelay)
+		order by w.repo`, r.readiness, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry)
 	if err != nil {
 		return time.Time{}, err
 	}
 	scopes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessScope, error) {
 		var scope windowReadinessScope
 		var seconds float64
-		err := row.Scan(&scope.repo, &scope.gap, &scope.hourlySeconds, &scope.pushSeconds, &seconds, &scope.failures)
+		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.hourlySeconds, &scope.pushSeconds, &seconds, &scope.failures)
 		scope.retryDelay = time.Duration(seconds * float64(time.Second))
 		return scope, err
 	})
@@ -128,7 +130,17 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		reason := "initial coverage"
 		switch {
 		case scope.gap != nil:
+			// A recorded gap lists at most once in five minutes from the start of the last listing,
+			// the cadence of main's listing, however often gaps are recorded. An owed push still
+			// lists at its own time.
 			reason = "recorded event gap"
+			if scope.gapSeconds != nil && *scope.gapSeconds > 0 {
+				wait := *scope.gapSeconds
+				if scope.pushSeconds != nil && *scope.pushSeconds < wait {
+					wait = max(*scope.pushSeconds, 0)
+				}
+				due = now.Add(time.Duration(wait * float64(time.Second)))
+			}
 		case scope.pushSeconds != nil && scope.hourlySeconds != nil && *scope.pushSeconds < *scope.hourlySeconds:
 			reason = "base branch moved"
 			due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
@@ -184,9 +196,9 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 				`+windowReadinessLastAttempt+` + $2::interval,
 				`+windowReadinessFirstPush+` + $3::interval,
 				case when exists(select from merge_window_event_gaps g where `+windowReadinessGapOwed+`)
-					then statement_timestamp() end), w.github_readiness_retry_at) - statement_timestamp())::float8
+					then `+windowReadinessLastAttempt+` + $4::interval end), w.github_readiness_retry_at) - statement_timestamp())::float8
 			from merge_window_repositories w where w.repo = $1`,
-			scope.repo, windowColdReadAge, windowReadinessPushDelay).Scan(&seconds)
+			scope.repo, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry).Scan(&seconds)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: read readiness census deadline: %w", scope.repo, err))
 			retryAt(r.clock.Now().Add(windowWakeGap))
@@ -850,26 +862,31 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, current, unsettled, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt,
-			o.BaseRef != repo.trunk, repo.staleCensusBase != nil)
+		moved, believed, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
 		if err != nil {
 			return false, err
 		}
-		if !current {
+		// A read that is not believed leaves the old evidence, and counts as answered: a census
+		// keeps the push owed, and a read by number records the wait before its next read, which a
+		// head repair's five-minute reservation would otherwise outlast.
+		if !believed {
 			if repo.staleCensusBase != nil {
 				*repo.staleCensusBase = true
 				return true, tx.Commit(ctx)
 			}
-			return false, tx.Commit(ctx)
-		}
-		if unsettled && repo.staleCensusBase != nil {
-			*repo.staleCensusBase = true
+			if err := recordWindowReadinessRefusal(ctx, tx, repo.full, p.Number, started, repair, repairing); err != nil {
+				return false, err
+			}
+			return true, tx.Commit(ctx)
 		}
 		if moved {
 			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {
 				return false, err
 			}
 		}
+	}
+	if fence != nil {
+		fence.RefusedAt, fence.RefusedHead, fence.RefusedBase, fence.RefusedQuick = nil, "", "", 0
 	}
 	var checksUnchanged bool
 	err = tx.QueryRow(ctx, `

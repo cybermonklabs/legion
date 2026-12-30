@@ -28,45 +28,49 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 	return err
 }
 
-// recordWindowTaskBase stores a branch tip that a readiness read observed. On a branch other than
-// the default branch it keeps the tip of a recent push while a read reports another commit. When a
-// recent push left the tip unknown, only a census (settleUnknown) fills it in, and it reports the
-// fill as unsettled because GitHub's answer can still be stale. Another read keeps its evidence and
-// leaves the tip unknown for the census that the push owes.
-func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time, protectRecentPush, settleUnknown bool) (moved, current, unsettled bool, err error) {
+// windowReadinessPushHeld is how long a recorded push outranks a read that names another commit:
+// GitHub can still answer with the commit before the push for a few minutes.
+const windowReadinessPushHeld = windowReadinessPushDelay + windowReadinessRetry
+
+// recordWindowTaskBase stores a branch tip that a readiness read observed and reports whether the
+// read is believed. A read is not believed when the branch's recorded push of the last ten minutes
+// (windowReadinessPushHeld) names another commit: the caller then keeps the pull request's earlier
+// evidence, and the pull request stays due. Only a push is asked; the time of another read is not.
+// After ten minutes the read wins, and it clears the push. When the branch has no tip row yet,
+// held locks nothing: a push that inserts the row meanwhile is not seen, and the read is believed
+// and stores its pull request's evidence once. The update's own guard still keeps that push's tip.
+func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (moved, believed bool, err error) {
 	err = tx.QueryRow(ctx, `
-		with tip as (
-			insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
-			values ($1, $2, $3, $4)
+		with held as materialized (
+			select sha, pushed_at from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2 for update
+		), belief as materialized (
+			select not exists (select from held
+				where pushed_at > $4::timestamptz - $5::interval and sha is distinct from $3) as believed
+		), tip as (
+			insert into workflow_task_readiness_base_tips as stored (repo, base_ref, sha, observed_at)
+			select $1, $2, $3, $4 from belief where believed
 			on conflict (repo, base_ref) do update
 			set sha = excluded.sha, observed_at = excluded.observed_at,
-				pushed_at = case when held.sha = excluded.sha then held.pushed_at end
-			where held.observed_at < excluded.observed_at
-				and (not $5::bool or held.sha is null or held.sha = excluded.sha
-					or held.pushed_at is null or held.pushed_at <= excluded.observed_at - $6::interval)
-				and ($7::bool or held.sha is not null
-					or held.pushed_at is null or held.pushed_at <= excluded.observed_at - $6::interval)
-			returning old.sha is distinct from new.sha as moved,
-				coalesce(old.sha is null and old.pushed_at > new.observed_at - $6::interval, false) as unsettled
+				pushed_at = case when stored.sha = excluded.sha then stored.pushed_at end
+			where stored.observed_at < excluded.observed_at and (stored.pushed_at is null
+				or stored.sha is not distinct from excluded.sha or stored.pushed_at <= excluded.observed_at - $5::interval)
+			returning old.sha is distinct from new.sha as moved
 		)
-		select exists(select from tip where moved),
-			not $5::bool or exists(select from tip) or exists(
-				select from workflow_task_readiness_base_tips where repo = $1 and base_ref = $2
-					and (sha = $3 or not $7::bool and sha is null and observed_at < $4)),
-			exists(select from tip where unsettled)`,
-		repo, base, sha, at, protectRecentPush, windowReadinessPushDelay+windowReadinessRetry, settleUnknown).Scan(&moved, &current, &unsettled)
-	return moved, current, unsettled, err
+		select exists(select from tip where moved), (select believed from belief)`,
+		repo, base, sha, at, windowReadinessPushHeld).Scan(&moved, &believed)
+	return moved, believed, err
 }
 
+// advanceWindowTaskBase records a push to a watched repository's branch. A push that passes the
+// guard always stores its commit and its time, so the tip is unknown only after a deletion.
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
 	_, err := tx.Exec(ctx, `
 		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
 		select $1, $2, nullif($4, ''), clock_timestamp(), case when $4 <> '' then clock_timestamp() end
 		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
-		set sha = case when held.sha = $3 or held.sha = excluded.sha then excluded.sha end,
-			observed_at = excluded.observed_at,
-			pushed_at = excluded.pushed_at
+		set sha = excluded.sha, observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
 		where case when held.sha is not distinct from excluded.sha then held.sha is not null and held.pushed_at is null
 			else held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5 end`, repo, base, before, after, at)
 	return err

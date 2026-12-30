@@ -87,7 +87,9 @@ func TestRunReadinessRepairsStaleBaseOnThePullsOwnEvent(t *testing.T) {
 	}
 }
 
-func TestRunReadinessRepairsAnUnknownBaseTip(t *testing.T) {
+// A force push from a commit that Dispatch never stored as the tip still stores the pushed commit,
+// and the pull request is read at it.
+func TestRunReadinessReadsAfterForcePushFromAnotherParent(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "APPROVED", true, false)
 	ctx := t.Context()
@@ -100,18 +102,17 @@ func TestRunReadinessRepairsAnUnknownBaseTip(t *testing.T) {
 	rig.answer("APPROVED", "base-2")
 	body := windowPushBody("base", "base-2", "unrelated.txt")
 	body["forced"] = true
-	if _, err := rig.in.route(ctx, nil, windowBodyEnvelope(t, "unknown-base-tip", "push.branch.main", "push", body)); err != nil {
+	if _, err := rig.in.route(ctx, nil, windowBodyEnvelope(t, "force-push-base-tip", "push.branch.main", "push", body)); err != nil {
 		t.Fatal(err)
 	}
 	var tip *string
 	if err := rig.r.pool.QueryRow(ctx, `select workflow_task_readiness_base_tip(t.base_ref, t.sha, t.observed_at,
 		w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at))
 		from workflow_task_readiness_base_tips t join merge_window_repositories w on w.repo = t.repo
-		where t.repo = 'acme/widgets' and t.base_ref = 'main'`).Scan(&tip); err != nil || tip != nil {
-		t.Fatalf("control: the force push must leave the recorded tip unknown, got %v, %v", tip, err)
+		where t.repo = 'acme/widgets' and t.base_ref = 'main'`).Scan(&tip); err != nil || tip == nil || *tip != "base-2" {
+		t.Fatalf("control: the force push must store the pushed commit as the tip, got %v, %v", tip, err)
 	}
 	rig.advance(t, 2*windowWakeGap)
-	rig.require(t, "APPROVED", "base", 1)
 	rig.sendApproval(t)
 	rig.advance(t, 2*windowWakeGap)
 	rig.require(t, "APPROVED", "base-2", 1)

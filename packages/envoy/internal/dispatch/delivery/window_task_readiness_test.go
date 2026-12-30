@@ -275,7 +275,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer sweep.Rollback(ctx)
-			moved, _, _, err := recordWindowTaskBase(ctx, sweep, repository, "main", "new-tip", time.Now(), false, true)
+			moved, _, err := recordWindowTaskBase(ctx, sweep, repository, "main", "new-tip", time.Now())
 			if err != nil || !moved {
 				t.Fatalf("record the uncommitted tip: moved=%t, %v", moved, err)
 			}
@@ -407,7 +407,7 @@ func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *Wi
 			values ($1, $2, $3, $4)`, taskReadinessPushRepo, pull.number, taskReadinessPushIssue, "default/"+pull.task); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, err := recordWindowTaskBase(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart, false, true); err != nil {
+		if _, _, err := recordWindowTaskBase(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)

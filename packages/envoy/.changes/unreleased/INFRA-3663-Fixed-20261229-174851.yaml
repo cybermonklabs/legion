@@ -1,5 +1,5 @@
 kind: Fixed
 body: |-
-  Dispatch lists open pull requests for GitHub readiness at startup when coverage is missing, after a recorded event gap, and once an hour for recovery. Between listings it repairs missing, incomplete, or stale evidence by pull request number. A listing with zero results reports `UNKNOWN` and leaves the coverage timestamp in place.
+  Dispatch lists open pull requests for GitHub readiness at startup when coverage is missing, after a recorded event gap (at most once in five minutes), five minutes after the first recorded push to a watched base branch, and once an hour for recovery. A push stores its commit as the branch's tip, and for ten minutes Dispatch does not believe a read that names another commit for that branch. Between listings it repairs missing, incomplete, or stale evidence by pull request number. A listing with zero results reports `UNKNOWN` and leaves the coverage timestamp in place.
 custom:
   Issue: INFRA-3663
