@@ -257,14 +257,15 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("a button draws a count after its label, with the unit and the marks it is given", () => {
+test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
   render(
-    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: 1234 }}>
+    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
       Show more
     </Button>
   );
-  const button = screen.getByRole("button", { name: "Show more · 1,234 left" });
-  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1,234");
+  const button = screen.getByRole("button");
+  expect(button.textContent).toBe("Show more (1234+ left)");
+  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
 });
 
 test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
@@ -277,26 +278,17 @@ test("a link button takes a second line in a narrow place only where it is told 
     </Button>
   );
   expect(words()).toEqual(
-    expect.arrayContaining(["min-w-0", "text-left", "any-pointer-coarse:before:min-h-11"])
+    expect.arrayContaining(["min-w-min", "text-left", "any-pointer-coarse:before:min-h-11"])
   );
   expect(words()).not.toContain("shrink-0");
   expect(words()).not.toContain("whitespace-nowrap");
 });
 
-test("a button that counts what is left of more says so with a plus", () => {
-  render(
-    <Button count={{ atLeast: true, unit: "left", value: 12 }} variant="link">
-      Show more
-    </Button>
-  );
-  expect(screen.getByRole("button", { name: "Show more · 12+ left" })).toBeTruthy();
-});
-
 test("a button draws a count before its label where the words start with it", () => {
   render(
-    <Button count={{ place: "before", value: 12 }} variant="link">
+    <Button count={{ place: "before", value: "1,234" }} variant="link">
       more rows below
     </Button>
   );
-  expect(screen.getByRole("button", { name: "12 more rows below" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
 });

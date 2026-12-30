@@ -170,7 +170,7 @@ function BranchMore({
       <span className={pressLine}>
         <PaletteScope name="page">
           <Button
-            count={{ marks: authorText, place: "before", value: held }}
+            count={{ marks: authorText, place: "before", value: `${held}` }}
             onClick={onOpen}
             tabIndex={-1}
             variant="link"

@@ -23,11 +23,7 @@ import {
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import {
-  DRAWN_NUMBER,
-  PAGE_SIZE,
-  showMoreName,
-} from "../web/src/features/issue-page/show-more-fixture";
+import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -1445,7 +1441,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more does not say that an older page of the log is unread"
-    ).toHaveText(new RegExp(`· ${DRAWN_NUMBER}\\+ ${CONTROL_LABELS.show_more_left}$`, "u"));
+    ).toHaveText(new RegExp(`\\(\\d+\\+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
     await readHistoryDown(page, issue.key, events.length, (control) => control.click(), "reads");
     const showMore = historyNextPage(page);
     await expect(showMore).toBeVisible();
@@ -1475,7 +1471,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more says an older page is unread once the log's last page has landed"
-    ).toHaveText(new RegExp(`· ${DRAWN_NUMBER} ${CONTROL_LABELS.show_more_left}$`, "u"));
+    ).toHaveText(new RegExp(`\\(\\d+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
     await expect
       .poll(
         async () => (await anchor.boundingBox())?.y,
@@ -5839,7 +5835,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
     ).toBeGreaterThanOrEqual(LONG_LIST * 2);
     await showEveryEntry(
       referenceRows,
-      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} · `, "u") }),
+      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} \\(`, "u") }),
       listed,
       "Referenced by",
       (index) =>

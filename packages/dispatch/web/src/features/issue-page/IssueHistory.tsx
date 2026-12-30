@@ -470,7 +470,7 @@ export function IssueHistory({
       />
     </div>
   ) : null;
-  const readsPage = (short && !stopped) || (pressReads && log.isFetchingNextPage);
+  const readsPage = short && !stopped;
 
   return (
     <section
@@ -549,10 +549,9 @@ export function IssueHistory({
                 readsPage
                   ? undefined
                   : {
-                      atLeast: log.hasNextPage,
                       marks: { "data-history-left": "", ...authorText },
                       unit: CONTROL_LABELS.show_more_left,
-                      value: drawn.left,
+                      value: log.hasNextPage ? `${drawn.left}+` : `${drawn.left}`,
                     }
               }
               onClick={(event) => {
