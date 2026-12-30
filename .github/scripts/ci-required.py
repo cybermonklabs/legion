@@ -23,6 +23,15 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
+# Trees of a module at the repository's root whose Go files no vet here reads: fixtures, single-file programs, and
+# programs that //bazel/go:nogo vets where Bazel compiles them.
+ROOT_WITHOUT_VETS = {
+    'bazel',
+    'packages/envoy-client/test/fixtures',
+    'packages/pi-legion/scripts/skill-scenarios',
+    'scripts/e2e/lib',
+}
+
 CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
@@ -104,12 +113,20 @@ def changed_inputs(base, head):
             packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
+        if path in ('go.mod', 'go.sum') and root_module(paths):
+            modules.update(VETS)
+            native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
     return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries
+
+
+def root_module(paths):
+    """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
+    return 'go.mod' in paths and 'go.work' not in paths
 
 
 def owners(base, head):
@@ -139,18 +156,35 @@ def vet_status_pipe():
     return descriptor
 
 
+def unvetted_go_file(module, paths):
+    """A Go file of the module that lies in no tree with a vet or a go.mod of its own."""
+    prefix = f'{module}/' if module else ''
+    for path in paths:
+        if not path.startswith(prefix) or not path.endswith('.go'):
+            continue
+        for parent in PurePosixPath(path).parents:
+            tree = parent.as_posix() if parent.parts else ''
+            if tree == module:
+                return path
+            if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
+                    or f'{tree}/go.mod' in paths):
+                break
+    return None
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
         if module in VETS or module == 'packages/daemon/stockgit' or 'testdata' in directory.parts:
             continue
         if module not in NATIVE_VETS:
-            prefix = f'{module}/' if module else ''
-            if any(path.startswith(prefix) and path.endswith('.go') for path in paths):
-                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first')
+            if path := unvetted_go_file(module, paths):
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {path}')
             continue
         manifest = directory / 'go.mod'
-        for part in (*reversed(manifest.parents), manifest, directory / 'go.sum'):
+        if str(manifest) not in paths and 'go.mod' in paths:
+            manifest = Path('go.mod')
+        for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
             if part.is_symlink():
                 sys.exit(f'Symlink in native vet path: {part}')
         if module not in paths:
@@ -259,7 +293,9 @@ def select(base, head, mode='required'):
         changed = before | packages
         models = model_targets(changed, new_tree)
         previous = base_tests(base, before, model_targets(changed, old_tree))
-    guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
+    guard = None
+    if workspace_changed(base, head):
+        guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
     labels = query_labels(packages, mode, models=models, extra_test=guard)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)

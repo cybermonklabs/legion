@@ -38,11 +38,13 @@ case "$*" in
     *'attr(size,'*)
         cat results
         case "$*" in
-            *'//bazel/go:check_go_work_sum'*)
+            *'//bazel/go:check_go_'*)
+                guard=${*#*'//bazel/go:'}
+                guard=${guard%%[ )]*}
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    printf '\n%s\n' '{"type":"RULE","rule":{"name":"//bazel/go:check_go_work_sum","ruleClass":"sh_test"}}'
+                    printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard"
                 fi
                 ;;
         esac
@@ -499,8 +501,10 @@ class NativeVetTest(RequiredFixture):
 
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
-        inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
-                  'packages/daemon/docker/worker.Dockerfile')
+        inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
+                  'packages/daemon/docker/worker.Dockerfile', 'go.work')
+        self.write('go.work')
+        self.base = self.commit()
         guard = '//bazel/go:check_go_work_sum'
         rows = 'source file //:BUILD.bazel\n'
         comparison = self.comparison(rows)
@@ -530,6 +534,88 @@ class WorkspaceInputsTest(RequiredFixture):
                         self.assertNotIn('//...', query)
                     self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
+
+
+class RootModuleTest(RequiredFixture):
+    VETS = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
+            '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
+            '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+    ROWS = 'source file //:BUILD.bazel\n'
+
+    def setUp(self):
+        super().setUp()
+        for module in ('packages/daemon', 'packages/envoy', 'packages/envoy/infra', 'tools'):
+            self.write(f'{module}/go.mod')
+            self.write(f'{module}/main.go')
+        self.write('go.work')
+        self.write('scripts/nats-census/go.mod')
+        self.write('scripts/nats-census/main.go')
+        for path in ('docs/testdata/one.go', 'scripts/e2e/lib/auth.go',
+                     'packages/envoy-client/test/fixtures/ci-report/case.go',
+                     'packages/pi-legion/scripts/skill-scenarios/one/main.go'):
+            self.write(path)
+        self.base = self.commit()
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+
+    def fold(self):
+        for path in ('go.work', 'packages/daemon/go.mod', 'packages/envoy/go.mod', 'packages/envoy/infra/go.mod',
+                     'tools/go.mod'):
+            (self.root / path).unlink()
+        self.write('go.mod')
+        self.write('go.sum')
+
+    def folded(self):
+        self.fold()
+        self.base = self.commit()
+
+    def selected(self, head):
+        self.comparison(self.ROWS)
+        log = self.stub_go()
+        result = self.select(head, self.ROWS)
+        calls = [line.split(' ')[0].removeprefix(f'{self.root}/') for line in log.read_text().splitlines()] if log.exists() else []
+        return result.stdout.splitlines(), calls
+
+    def test_the_pull_request_that_folds_the_modules_vets_each_tree(self):
+        self.fold()
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], ['tools', 'tools']), self.selected(self.commit()))
+
+    def test_a_dependency_change_vets_every_tree_of_the_root_module(self):
+        self.folded()
+        self.write('go.sum', 'raised')
+        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], ['tools', 'tools']), self.selected(self.commit()))
+
+    def test_a_change_vets_only_its_own_tree_of_the_root_module(self):
+        self.folded()
+        comparison = self.comparison(self.ROWS)
+        log = self.stub_go()
+        for path, labels, calls in (('tools/main.go', [], ['tools', 'tools']),
+                                    ('packages/envoy/main.go', self.VETS[4:], []),
+                                    ('scripts/nats-census/main.go', [], ['scripts/nats-census', 'scripts/nats-census']),
+                                    ('scripts/e2e/lib/auth.go', [], []),
+                                    ('README.md', [], [])):
+            with self.subTest(path=path):
+                self.base = self.git('rev-parse', 'HEAD')
+                self.git('-C', str(comparison), 'checkout', '-q', '--detach', self.base)
+                self.write(path, 'changed')
+                self.git('add', path)
+                self.git('commit', '-qm', 'fixture')
+                rows = 'source file //scripts:BUILD\n' if path.startswith('scripts/') else self.ROWS
+                self.results(rows, path=comparison / 'results')
+                log.write_text('')
+                result = self.select(self.git('rev-parse', 'HEAD'), rows)
+                self.assertEqual(labels, result.stdout.splitlines())
+                self.assertEqual(calls, [line.split(' ')[0].removeprefix(f'{self.root}/')
+                                         for line in log.read_text().splitlines()])
+
+    def test_a_new_go_tree_of_the_root_module_needs_vet_coverage_first(self):
+        self.folded()
+        self.write('dispatch/main.go')
+        head = self.commit()
+        self.comparison(self.ROWS)
+        log = self.stub_go()
+        result = self.select(head, self.ROWS, fails=True)
+        self.assertIn('needs vet coverage in the base selector first: dispatch/main.go', result.stderr)
+        self.assertFalse(log.exists())
 
 
 class SelectionGuardTest(RequiredFixture):
