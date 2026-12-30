@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +155,144 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	}
 	if stalled.SessionID != "ses_stalled" || stalled.State != session.Unresponsive || stalled.LastSeen != stalledAt {
 		t.Fatalf("the stalled row = %+v, want ses_stalled unresponsive, last seen %d", stalled, stalledAt)
+	}
+
+	t.Run("legacyBytesProbe", probeLegacySessionBytes)
+	t.Run("pagingHTTPProbe", probeSessionPagingHTTP)
+}
+
+func probeSessionListHTTP(t *testing.T, server *httptest.Server, target string) (int, http.Header, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, response.Header, raw
+}
+
+func probeLegacySessionBytes(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	now.advance(time.Unix(1798000000, 0).Sub(now.Now()))
+	register(t, d, "probe-b", session.SessionEntry{MachineID: "box", Host: "host<&", Title: "review <&", Dir: "/tree/b", SelfSubscribed: true})
+	register(t, d, "probe-a", session.SessionEntry{MachineID: "box", Dir: "/tree/a"})
+	server := httptest.NewServer(v1Routes(t, d))
+	t.Cleanup(server.Close)
+	for _, target := range []string{"/v1/sessions", "/v1/sessions?dir=%2Ftree%2Fb", "/v1/sessions?ids="} {
+		status, header, raw := probeSessionListHTTP(t, server, target)
+		if status != http.StatusOK || len(header.Values("Link")) != 0 || len(header.Values("Envoy-Total")) != 0 {
+			t.Errorf("GET %s returned HTTP %d with Link %q and Envoy-Total %q", target, status, header.Values("Link"), header.Values("Envoy-Total"))
+		}
+		t.Logf("legacy body %s %q", target, raw)
+	}
+}
+
+func probeSessionPagingHTTP(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	register(t, d, "g-stalled", session.SessionEntry{MachineID: "box", Dir: "/repo/tree", Title: "worker & review", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	for id, entry := range map[string]session.SessionEntry{
+		"a-wrong-dir":   {MachineID: "box", Dir: "/other/tree", Title: "worker & review"},
+		"b-wrong-title": {MachineID: "box", Dir: "/repo/tree", Title: "worker"},
+		"c-not-in-ids":  {MachineID: "box", Dir: "/repo/tree", Title: "worker & review"},
+		"e-live":        {MachineID: "box", Dir: "/repo/tree", Title: "worker & review"},
+	} {
+		register(t, d, id, entry)
+	}
+	server := httptest.NewServer(v1Routes(t, d))
+	t.Cleanup(server.Close)
+	const first = "/v1/sessions?limit=1&ids=g-stalled,e-live,b-wrong-title,a-wrong-dir&dir=%2Frepo&title=%26+review"
+	for _, tc := range []struct {
+		name, target  string
+		ids           []string
+		total         string
+		expectedNext  bool
+		expectedState string
+	}{
+		{"live", first, []string{"e-live"}, "1", false, "live"},
+		{"include", first + "&include=unresponsive", []string{"e-live"}, "2", true, "live"},
+		{"none", "/v1/sessions?ids=&limit=1", []string{}, "0", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := tc.target
+			assertPage := func(wantIDs []string, wantState string, next bool) string {
+				t.Helper()
+				status, header, raw := probeSessionListHTTP(t, server, target)
+				var rows []struct {
+					ID    string `json:"session_id"`
+					State string `json:"state"`
+				}
+				if err := json.Unmarshal(raw, &rows); err != nil || rows == nil || status != http.StatusOK {
+					t.Fatalf("GET %s returned HTTP %d body %q, decode error %v", target, status, raw, err)
+				}
+				var ids []string
+				for _, row := range rows {
+					ids = append(ids, row.ID)
+					if row.State != wantState {
+						t.Errorf("GET %s row %s has state %q, want %q", target, row.ID, row.State, wantState)
+					}
+				}
+				if !slices.Equal(ids, wantIDs) || !slices.Equal(header.Values("Envoy-Total"), []string{tc.total}) {
+					t.Errorf("GET %s returned IDs %v and Envoy-Total %q, want %v and %s", target, ids, header.Values("Envoy-Total"), wantIDs, tc.total)
+				}
+				link := header.Values("Link")
+				if !next && len(link) == 0 {
+					return ""
+				}
+				if !next || len(link) != 1 || !strings.HasPrefix(link[0], "</v1/sessions?") || !strings.HasSuffix(link[0], `>; rel="next"`) {
+					t.Fatalf("GET %s returned Link %q, expected continuation %v", target, link, next)
+				}
+				path := strings.TrimSuffix(link[0][1:], `>; rel="next"`)
+				gotURL, err := url.Parse(path)
+				if err != nil || gotURL.Query().Get("page_token") == "" {
+					t.Fatalf("next target %q lacks an opaque page_token", path)
+				}
+				got := gotURL.Query()
+				got.Del("page_token")
+				wantURL, err := url.Parse(target)
+				if err != nil || got.Encode() != wantURL.Query().Encode() {
+					t.Fatalf("next target %q does not preserve request %q", path, target)
+				}
+				return path
+			}
+			if target = assertPage(tc.ids, tc.expectedState, tc.expectedNext); tc.expectedNext {
+				assertPage([]string{"g-stalled"}, "unresponsive", false)
+			}
+		})
+	}
+	for _, tc := range []struct{ query, key, code string }{
+		{"limit=0", "limit", ""},
+		{"limit=1001", "limit", ""},
+		{"limit=", "limit", ""},
+		{"page_token=bad%21", "page_token", "page_token_invalid"},
+		{"page_token=", "page_token", "page_token_invalid"},
+		{"page_token=%ZZ", "page_token", "page_token_invalid"},
+		{"untitled=perhaps", "untitled", ""},
+		{"subagents=perhaps", "subagents", ""},
+		{"exclude_ids=a&exclude_ids=b", "exclude_ids", ""},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			status, _, raw := probeSessionListHTTP(t, server, "/v1/sessions?"+tc.query)
+			if status != http.StatusBadRequest {
+				t.Fatalf("GET query %s returned HTTP %d, want 400", tc.query, status)
+			}
+			var answer struct {
+				Code     string   `json:"code"`
+				Expected []string `json:"expected"`
+			}
+			err := json.Unmarshal(raw, &answer)
+			if err != nil || answer.Code != tc.code || !slices.Equal(answer.Expected, []string{tc.key}) {
+				t.Fatalf("GET query %s returned %q, decode error %v, want code %q and expected [%s]", tc.query, raw, err, tc.code, tc.key)
+			}
+		})
 	}
 }
 
