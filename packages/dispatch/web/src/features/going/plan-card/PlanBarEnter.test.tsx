@@ -6,6 +6,7 @@ import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { recordRecent } from "../../search/recents";
 import { searchAnswer } from "../../search/search-fixture";
+import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
   ASKER,
@@ -179,9 +180,15 @@ test("a question whose Ask row comes after its hits is the row Enter asks", asyn
     expect(box()).toHaveAttribute("aria-activedescendant", ASK_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
-    expect(started(bar)).toEqual([expect.objectContaining({ line: "ask" })]);
+    expect(started(bar)).toEqual([]);
+    expect(panelState().taking).toMatchObject({
+      kind: "ask",
+      line: "ask",
+      words: "what is left of the astrolabe history",
+    });
   } finally {
     capability.answer();
+    resetPanel();
     bar.restore();
   }
 });
