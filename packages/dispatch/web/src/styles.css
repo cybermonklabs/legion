@@ -407,6 +407,20 @@ html[data-issue-page-drawn] {
   }
 }
 
+@media (width >= 48rem) and (any-pointer: coarse) {
+  @container askhead (width < 26rem) {
+    [data-ask-card-head] [data-ask-more] {
+      min-width: 28px;
+      padding-inline: 6px;
+    }
+
+    [data-ask-card-head] [data-ask-more]::before {
+      left: -4px;
+      transform: translateY(-50%);
+    }
+  }
+}
+
 [data-inbox-phone-bar] button[data-design-focus]:not([data-control], [hidden]) {
   height: revert-layer;
   min-width: revert-layer;
