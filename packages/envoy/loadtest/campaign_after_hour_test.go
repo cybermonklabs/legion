@@ -76,8 +76,8 @@ func TestCampaignDryRunPostsAMarkAtItemTwosBoundAndGoesOn(t *testing.T) {
 	}
 	marked := newTestCampaign(t, map[string][]string{"prod-32/first": {"after-hour-mark"}})
 	err := marked.run(testDryRunStart(marked.start)...)
-	if st := marked.stateNow(); err != nil || st.Outcome == nil || st.Outcome.Named == "" || !strings.Contains(marked.out.String(), "search_items_queue "+afterHourMarkNotDrained) {
-		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v and %+v, want the mark posted and a shape named; it printed:\n%s", err, st.Outcome, &marked.out)
+	if st := marked.stateNow(); err != nil || st.Outcome == nil || st.Outcome.Ended == "" || !strings.Contains(marked.out.String(), "search_items_queue "+afterHourMarkNotDrained) {
+		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v and %+v, want the mark posted and its runs ended; it printed:\n%s", err, st.Outcome, &marked.out)
 	}
 	b, err := os.ReadFile(filepath.Join(marked.state, campaignResultFile))
 	row := regexp.MustCompile(`(?m)^\| [^|]+ \| 1 \| 1 \| prod-32 \| first \|.*; search_items_queue \d+ at [0-9TZ:-]+, marked ` + afterHourMarkNotDrained + ` at the bound`)

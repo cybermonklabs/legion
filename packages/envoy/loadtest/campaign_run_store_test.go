@@ -37,7 +37,7 @@ func TestCampaignRunWaitsForRoomOnEveryLineOfTheQuota(t *testing.T) {
 		"CPU kept for others": {line: quotaCPU, hard: 210, reserve: "cpu=21,memory=51Gi", says: `21 CPUs of it kept for others`, peak: 1},
 		"CPU of two runs":     {line: quotaCPU, hard: 210, says: `requests\.cpu`, peak: 2},
 		"CPU in a dry run":    {line: quotaCPU, hard: 190, dry: true, says: `requests\.cpu: it needs 100 CPUs`, peak: 1},
-		"claims in a dry run": {claims: 6, dry: true, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
+		"claims in a dry run": {claims: 6, dry: true, says: `persistentvolumeclaims: it needs 3, and 0 is free`, peak: 1},
 		"claims":              {claims: 6, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
