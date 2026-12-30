@@ -1762,6 +1762,14 @@ What most of the release passes leave, and how some of them fail:
   restore that includes the projection, restore the source, projection and `workflow_step_fill`
   singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
   mode before letting the restored database accept writes.
+
+  The step count and first-run views are derived from `workflow_step_order`.
+  When migrating a logical replication setup that still publishes the old step count and
+  first-run tables, migrate the publisher first. Wait for each subscriber to apply past the
+  publisher migration's commit log sequence number before migrating that subscriber. PostgreSQL
+  cannot apply table changes to a view. Restore a data-only backup that contains the old tables
+  at the schema version it was taken from, then migrate the restored database.
+  See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The parent status repair runs on every run with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, also where this build's receipt is recorded already: it
   reopens each closed issue of a listed project with an open issue below it
