@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -31,6 +32,7 @@ type outboxReadsPair struct {
 	shared        *testnats.Proxy
 	sharedClient  *bus.Client
 	first, second *startupState
+	stopFirst     context.CancelFunc
 }
 
 func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
@@ -53,7 +55,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
-	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
+	pair.first, pair.stopFirst = runStoppableOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
 	awaitPublishing(t, "the first process taking the publisher hold", pair.first)
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
@@ -189,6 +191,53 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 				requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{interrupted, next})
 			})
 		}
+	}
+}
+
+func TestAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []struct {
+		name, machine string
+		hold          func(t *testing.T, pair *outboxReadsPair) *testnats.Withheld
+	}{
+		{
+			name: "at the lane's read", machine: "outbox-stop-read",
+			hold: func(t *testing.T, pair *outboxReadsPair) *testnats.Withheld {
+				t.Helper()
+				return pair.withholdRead(t, bus.KeptRoleSubject(readsRole))
+			},
+		},
+		{
+			name: "at the forward", machine: "outbox-stop-forward",
+			hold: func(t *testing.T, pair *outboxReadsPair) *testnats.Withheld {
+				t.Helper()
+				forward := pair.outbox.Withhold(contracts.LegacyAgentSubject(readsHolder), "")
+				t.Cleanup(forward.Drop)
+				return forward
+			},
+		},
+	} {
+		t.Run(cut.name, func(t *testing.T) {
+			t.Parallel()
+			pair := startOutboxReadsPair(t, cut.machine)
+			kept, keep := pair.claimUnderAHeldKeep(t)
+			held := cut.hold(t, pair)
+			keep.Release()
+			testwait.Receive(t, "the handover held "+cut.name, held.Held())
+			next := pair.write(t, "next")
+
+			pair.stopFirst()
+			testwait.Receive(t, "the first process's outbox stopped", pair.first.outboxStopped)
+			awaitPublishing(t, "the second process taking the publisher hold", pair.second)
+			pair.awaitPublished(t, kept, next)
+			pair.requireHolderSent(t, "after the stop", kept, next)
+
+			held.Release()
+			last := pair.write(t, "last")
+			pair.awaitPublished(t, last)
+			pair.requireHolderSent(t, "after the stopped handover's own message was let through", kept, next, last)
+			requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{kept, next, last})
+		})
 	}
 }
 

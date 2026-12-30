@@ -485,8 +485,7 @@ func handedNow(t *testing.T, recv *receiver, what string) contracts.Envelope {
 // its end, so the claim landed between the two: that claim's own drain read the role's lane
 // before the copy was on it and ended with nothing to hand over (cmd/listener/role_keep.go,
 // drainKeptRole), and nothing walks that lane again until the listener's sweep, up to its
-// interval later. Meanwhile the issue's next event resolves the holder live and is forwarded
-// straight to its agent subject, so the holder would take event N + 1 before event N. The
+// interval later, with the issue's next events waiting behind it (keepBehindKeptCopies). The
 // outbox's own handover closes that: it reads the claim again once the stream acknowledged the
 // keep and forwards the copy itself (handOverKept).
 //
@@ -680,11 +679,11 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(
 //
 // The first handover forwards its copy and writes no cursor - the lane and its cursor stay the
 // listener's - so that copy is still the first on the lane past the cursor when the second keep
-// lands. What tells the second handover that the copy in front of it is one this batch has
-// already delivered is the batch's own record of its handovers (keptHandovers), read beside the
+// lands. What tells the second handover that the copy in front of it is one the outbox has
+// already delivered is the outbox's own record of its handovers (keptOrder), read beside the
 // cursor: without it the second copy declines, no drain follows (the claimant's own drain read
-// the lane before either copy was on it and ended), and the holder takes the issue's later events
-// straight from the batches after this one while this copy waits for the listener's sweep.
+// the lane before either copy was on it and ended), and this copy waits for the listener's sweep
+// with the issue's later events behind it.
 //
 // Nothing sweeps and nothing drains here - no listener runs in this test - so the two handovers
 // are the only way either copy can reach the holder.
@@ -746,9 +745,9 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 
 // Two events of one issue kept in one batch, with the role claimed by one session under the
 // first keep and by another under the second: the second copy is left where it is, because the
-// holder that claims the role now was handed none of the copies in front of it. The batch's
+// holder that claims the role now was handed none of the copies in front of it. The outbox's
 // record of its own handovers is what the second handover would otherwise read the lane from
-// past (keptHandovers), and it stands for "this holder already has everything up to here", which
+// past (keptOrder), and it stands for "this holder already has everything up to here", which
 // the session that claimed the role meanwhile does not. Forwarding the second copy to it would
 // hand it the issue's later event while the earlier one is still on the lane for its own drain
 // to send.

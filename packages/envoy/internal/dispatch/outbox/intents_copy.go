@@ -237,16 +237,16 @@ func copyWaitsForIntentAttempt(
 // delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
 // the decision settles the copy itself and no call is made, and unsent where the copy goes out,
 // by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy
-// that the batch keeps for the role's next holder, or that goes through the role service, is decided
+// that the batch keeps on the role's lane, or that goes through the role service, is decided
 // by decideRoleIntentCopy, and keeps the event's own key. Any other
 // copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
 	if forward := send.dest.forward; forward != nil && (forward.keptFor != "" || forward.service != nil) {
-		role, holder := forward.keptFor, ""
+		role := forward.keptFor
 		if forward.service != nil {
-			role, holder = forward.service.role, forward.holder
+			role = forward.service.role
 		}
-		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, role, holder, send.dest.postIntentTargets)
+		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, role, forward.holder, send.dest.postIntentTargets)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			return waiting, nil

@@ -2482,7 +2482,8 @@ nats-server answers a search by subject with the stream locked, and every publis
 read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
 sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
 their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
-behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry notice. It reads the
+behind a keep of Dispatch's outbox, in the outbox's check of a role's lane before it forwards to a live
+holder, and in the outbox's read of the next expiry notice. It reads the
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
@@ -3033,7 +3034,8 @@ holder through the one resolution the listener's routes and its lane use (`roles
 Dispatch's events no longer cross `notifications.role.*`. That resolution writes nothing to the
 role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
-are, and the `gone` holder's claim is left where it is for the role claim reaper. When an outbox
+are, and the `gone` holder's claim is left where it is for the role claim reaper. An event for a live
+holder is kept there too while an earlier copy waits on that lane (`ARCHITECTURE.md`). When an outbox
 copy's hour ends with no session taking it, or the role's live holder does not take its delivery
 mode inside that hour, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the

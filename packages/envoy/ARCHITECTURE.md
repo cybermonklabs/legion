@@ -368,6 +368,13 @@ The three share one module, which pins their dependency versions, and one image;
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
+  The outbox forwards a role's event straight to the live holder only when that lane holds no copy the holder was not given.
+  Otherwise it keeps the event on the lane behind that copy, so a later event does not reach the holder first.
+  A copy counts as given once the drain's cursor has passed it, or once one of the outbox's own handovers gave it to that same holder: a session that claims the role later has not had it.
+  The outbox's record of its handovers starts again with each publisher turn, because another process can keep copies between two turns.
+  An event whose lane cannot be read stays pending, because an earlier copy may wait there.
+  A handover forwards the copy as the lane stores it, so a second forward of one event carries the first one's message ID, whatever its comment's mentions came to since, and the stream stores it once.
+  The expiry pass forwards an expired copy to a live holder without this check.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

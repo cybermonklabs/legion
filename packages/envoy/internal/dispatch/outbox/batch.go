@@ -378,14 +378,13 @@ type chain struct {
 // A chain held back may leave relays it launched ahead still running, their answers unread: the
 // batch then settles that owner at its end instead, after the read above (settleOwner).
 //
-// The keeps this batch makes share one record of what their own handovers delivered to a role's
-// holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
-// no cursor, and keptHandovers' doc holds what the record is for.
+// The keeps this batch makes share one bound on the time their handovers read a role's lane
+// (keptHandovers, handOverKept), made here because it is this batch's.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
 	}
-	handed := newKeptHandovers()
+	handed := deps.handovers()
 	stopped := false
 	var inflight []*chain
 	// parked are the chains whose next send waits for a topic send that has no answer yet

@@ -64,5 +64,6 @@ func (o *Outbox) readPriorSends(ctx context.Context) holdEnd {
 		return priorSendsUnread
 	}
 	o.deps.prior.startTurn(last)
+	o.deps.kept.startTurn()
 	return ""
 }

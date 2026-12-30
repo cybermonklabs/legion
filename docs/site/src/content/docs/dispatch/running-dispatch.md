@@ -847,8 +847,8 @@ When the stream or its server disallows fast batches, the outbox logs `dispatch 
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
-holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
+holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim,
+session or kept-lane read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
 session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
 and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its

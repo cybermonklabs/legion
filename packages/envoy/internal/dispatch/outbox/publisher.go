@@ -115,7 +115,9 @@ type Deps struct {
 	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
+	// next (handOverKept), where a batch reads them before it forwards straight to a role's live
+	// holder, to tell whether an earlier copy waits there (keepBehindKeptCopies), and where the
+	// expiry pass reads the listeners' expiry notices, the
 	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
 	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads, so the
 	// publisher hold's test of that connection covers them too. A nil reader makes no handover at
@@ -123,7 +125,8 @@ type Deps struct {
 	// next handover of the lane - the role's next claim, a keep, the registration that makes a
 	// session holding the role live again or the claim route's refresh that does, or the sweep
 	// (handOverKept) - which is what this package's tests that publish through a stand-in with no
-	// stream behind it leave it to. A nil reader reads no notice either. New bounds each of its
+	// stream behind it leave it to. A nil reader reads no notice either, and lets each forward to a
+	// live holder go straight there. New bounds each of its
 	// calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
@@ -202,6 +205,7 @@ type Deps struct {
 
 	batches *batchCapability
 	prior   *priorSends
+	kept    *keptOrder
 	take    uuid.UUID
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp

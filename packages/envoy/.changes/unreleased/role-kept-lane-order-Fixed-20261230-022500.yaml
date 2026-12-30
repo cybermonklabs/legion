@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch no longer gives a role's holder a later event of an issue before an earlier one that
+  still waits on the role's kept lane. The later event now waits on that lane behind it. Dispatch
+  also no longer sends a comment to that holder twice when a stop cuts off the first send and the
+  comment's mention of the holder then fails. While a role's kept lane cannot be read, the role's
+  events stay pending, and `envoy_dispatch_outbox_role_forwards_held_total` counts them as
+  `unresolved`.
+time: 2026-12-30T02:25:00Z
+custom:
+  Issue: role-kept-lane-order

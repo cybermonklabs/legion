@@ -217,6 +217,12 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 
 func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int) *startupState {
 	t.Helper()
+	startup, _ := runStoppableOutboxOn(t, path, shared, database, broker, window)
+	return startup
+}
+
+func runStoppableOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int) (*startupState, context.CancelFunc) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
@@ -227,7 +233,7 @@ func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database
 		cancel()
 		testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
 	})
-	return startup
+	return startup, cancel
 }
 
 func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string) {

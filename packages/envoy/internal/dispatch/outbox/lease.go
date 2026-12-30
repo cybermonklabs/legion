@@ -212,6 +212,7 @@ func New(deps Deps) *Outbox {
 		deps.batches = &batchCapability{}
 	}
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
+	deps.kept = newKeptOrder()
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),

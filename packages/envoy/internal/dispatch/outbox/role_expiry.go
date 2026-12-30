@@ -245,7 +245,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	deps.holdDeadline = hold.Deadline
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	handed := newKeptHandovers()
+	handed := deps.handovers()
 	sendStandIn := func(keep *sentKeep) {
 		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
 	}
