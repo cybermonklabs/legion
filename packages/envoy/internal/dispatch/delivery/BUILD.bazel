@@ -304,6 +304,7 @@ go_test(
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
+        "pull_request_heads_one_row_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
@@ -494,6 +495,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
