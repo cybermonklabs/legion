@@ -30,7 +30,9 @@
 -- windows never hold back the text written now (docs.ReconcileMovedPosts). A delete removes the other
 -- side's windows and the texts that wait in embedding_queue, from which the embedder would store them
 -- again. It takes the owner's search upkeep slot before its windows, as every writer of windows does
--- (refs.queueWindowsBounded).
+-- (refs.queueWindowsBounded). A release before this one can delete a message and know nothing of
+-- embedding_queue, so the message's trigger takes the message's own texts out of it, also where the
+-- message has no comment yet.
 --
 -- From the comment to the message go two things: a delete, and an attempt at the message's own
 -- target with its state, its take and its withdrawal. So the release before shows no deleted text,
@@ -322,6 +324,9 @@ begin
     end if;
   else
     if new.deleted_at is not null and old.deleted_at is null then
+      perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot('comment_block', 'comment/' || new.id),
+        public.search_upkeep_slot('message_block', 'message/' || new.id)]);
+      delete from public.embedding_queue where kind = 'message_block' and pg_catalog.split_part(id, '#', 1) = 'message/' || new.id;
       perform public.message_comment_delete(new.id, new.deleted_at, new.deleted_by);
     elsif (new.body, new.edited_at) is distinct from (old.body, old.edited_at) then
       update public.comments set body = new.body, edited_at = new.edited_at where id = new.id and deleted_at is null;
