@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -118,7 +120,7 @@ func TestAPersonsTokenThatLostItsLastProjectClosesNoIssueOfIt(t *testing.T) {
 			if tc.private {
 				testserver.MakeProjectPrivate(t, rig.Database, deps, tc.project)
 			}
-			loss := projectLoss{listed: []string{tc.project}, lost: []string{tc.project}}
+			loss := projectLoss{}.of(tc.project)
 			key := testserver.NewBrokerCaller(t)
 			answer := personsToken(tc.person, ciphertoken.ProjectScopePerson)(key.Jkt)
 			listing := testserver.TourCaller{Token: "a-token-that-lists-" + tc.project, Broker: key}
@@ -133,6 +135,38 @@ func TestAPersonsTokenThatLostItsLastProjectClosesNoIssueOfIt(t *testing.T) {
 			}
 			testserver.WantClosed(t, rig.Close(t, listing, request, revision), core.CloseOutcomeClosedForTest)
 			testserver.WantCloseError(t, rig.Close(t, lost, request, revision), apicode.IssueNotFound)
+		})
+	}
+}
+
+func TestARepeatedCreateAnswersNoIssueOfALostProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	loss := lossNamed(t, "a workflow's named token").of(apitest.PrivateTestProject)
+	const listing, lost = "a-token-that-lists-the-project", "a-token-that-lost-the-project"
+	rig.Broker.Says(listing, loss.before(loss.answer(rig.Caller.Jkt)))
+	rig.Broker.Says(lost, loss.after(loss.answer(rig.Caller.Jkt)))
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run(path, func(t *testing.T) {
+			key, title := uuid.NewString(), "Filed at "+path+" before the loss"
+			create := func(token string) *httptest.ResponseRecorder {
+				request := rig.Caller.Presenting(t, http.MethodPost, path, token, map[string]any{
+					"project": apitest.PrivateTestProject, "title": title, "force": true,
+				})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			filed := apitest.CreatedIssue(t, "the create", create(listing))
+			again := create(listing)
+			if repeated := apitest.CreatedIssue(t, "the repeated create", again); repeated.Key != filed.Key || again.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
+				t.Fatalf("the repeated create answered %s, replayed %q, want the stored answer about %s", repeated.Key, again.Header().Get(contracts.IdempotencyReplayedHeader), filed.Key)
+			}
+			refused := create(lost)
+			if body := refused.Body.String(); refused.Code != http.StatusNotFound || refusalCode(refused) != apicode.NotFound.V1Name() ||
+				strings.Contains(body, filed.Key) || strings.Contains(body, title) {
+				t.Errorf("the repeated create after the loss: status=%d body=%s, want 404 %s without the issue", refused.Code, body, apicode.NotFound.V1Name())
+			}
 		})
 	}
 }
