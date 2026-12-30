@@ -703,11 +703,12 @@ a daemon's dead letter and receipt each carry the key the daemon gave the messag
 `source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish that sent a
 forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
 refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or without a code
-when the stream already knew the message from an earlier request, the listener could not read that
-copy, and no forward of this request went unanswered. After either `503`, send it again under the
-same key. A kept publish that repeats a dedupe key while its first copy is still kept stores
-nothing new.
+keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or with code
+`stored_copy_unread` when the stream already knew the message from an earlier request, the listener
+has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping
+the message again failed), and no forward of this request went unanswered. After either `503`,
+send it again under the same key. A kept publish that repeats a dedupe key while its first copy
+is still kept stores nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
@@ -1865,7 +1866,7 @@ The webhooks open once NATS is connected, every required copied key-value bucket
 With `ENVOY_CI_LANE=on` they also wait for the CI events stream.
 With `ENVOY_GITHUB_CI_COPIES=on` they also wait for the interest copy's warm-up and a read of the CI copies stream's identity.
 `/v1` opens after cache warm-up, even if a 30-second cache wait ends before its read completes.
-Until their gates open, these routes answer `503` `service starting`, except that `GET /v1/sessions` and `GET /v1/interests/` answer `503 refilling`.
+Until their gates open, these routes answer `503` `service starting` with code `service_starting` (`role_claim_not_written` on `POST /v1/roles/set` and `/v1/roles/set-if-holder`), except that `GET /v1/sessions` and `GET /v1/interests/` answer `503 refilling`.
 `/healthz` answers `503` `starting` until the routes are open and each of the interest and session copies has completed one usable read, or `503` `waiting` while startup waits for a missing required bucket.
 Fresh naming also requires one admitted selection; fixed naming has no selection gate.
 With a delivery lease, the pod must have held it once or observed the revision of another holder's current unreleased record advance; no-lease and edge listeners have no lease-readiness condition.

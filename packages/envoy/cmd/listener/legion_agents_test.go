@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/pace"
 )
 
@@ -606,6 +607,10 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: timeout") {
 			t.Fatalf("the 503 = %s, want it to name the failed open", body)
+		}
+		var failure listenerwire.APIError
+		if err := json.Unmarshal([]byte(body), &failure); err != nil || failure.Code != listenerwire.CodeLegionRegistryUnavailable {
+			t.Fatalf("the 503 = %s (%v), want code %q", body, err, listenerwire.CodeLegionRegistryUnavailable)
 		}
 
 		failing.Store(false)

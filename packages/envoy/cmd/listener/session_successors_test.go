@@ -267,6 +267,10 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	if body := recorder.Body.String(); !strings.Contains(body, busUnansweredPrefix) || strings.Contains(body, `"successors"`) {
 		t.Errorf("the 503's body is %s, want the bus-unavailable answer and no list", body)
 	}
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeBusUnanswered {
+		t.Errorf("the 503's body %s decodes with code %q (%v), want the code %s", recorder.Body.String(), refusal.Code, err, listenerwire.CodeBusUnanswered)
+	}
 }
 
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {

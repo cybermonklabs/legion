@@ -635,7 +635,7 @@ decides the request on that answer, held to its own deadline and to the key the 
 against, without checking the proof again. A token revoked meanwhile is refused.
 A missing or invalid duration, or an answer exhausted in flight, the one asked for again included,
 admits nobody.
-The listener answers it `503` whose JSON body names no code and the error `the secrets broker cannot be reached; try again in a minute`, with `Retry-After` the wait the broker's own `503` named, rounded up to whole seconds, or `1` where it named none.
+The listener answers it `503` whose JSON body names the code `broker_unreachable` and the error `the secrets broker cannot be reached; try again in a minute`, with `Retry-After` the wait the broker's own `503` named, rounded up to whole seconds, or `1` where it named none.
 Zero is expired, without a one-request grace.
 A passed not-held deadline produces `503 BROKER_UNAVAILABLE` with `Retry-After: 60`.
 A live held token still produces `401 MEMBERSHIP_HELD`.
