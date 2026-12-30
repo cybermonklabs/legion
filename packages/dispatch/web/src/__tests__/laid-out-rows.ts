@@ -7,7 +7,7 @@ export function layRowsOut(rowSelector: string, first: number): () => void {
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const row = this.matches(`input[type="checkbox"], ${rowSelector}`)
+    const row = this.matches(`input[type="checkbox"], [role="checkbox"], ${rowSelector}`)
       ? this.closest(rowSelector)
       : null;
     if (row === null) return real.call(this);
@@ -50,7 +50,7 @@ export function drawOver(
     if (y < px) return chrome;
     if (below !== undefined && y >= below.at) return below.element;
     const row = document.querySelectorAll(rowSelector)[first + Math.floor(y / ROW_PX)];
-    return row?.querySelector('input[type="checkbox"]') ?? null;
+    return row?.querySelector('input[type="checkbox"], [role="checkbox"]') ?? null;
   });
   return () => point.mockRestore();
 }
