@@ -546,6 +546,11 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
 
+- A canonical record interest remains stored in its public spelling when its project becomes private.
+  The consumer validates the private wrapper and the record's carried project, issue and type before matching that spelling.
+  The one other frame it matches there is the listener's notice that this record was too large to relay, which it knows by its key, its reason and the subject it names.
+  The shared renderer keeps quiet records out of ordinary conversations, while a controller's `skipNothing` option shows their payload through that same renderer.
+
 - NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core`.
   `@nats-io/jetstream` and `@nats-io/kv` are test-only dependencies, since a session reads its frames from the listener's relay and opens no stream or bucket itself.
 

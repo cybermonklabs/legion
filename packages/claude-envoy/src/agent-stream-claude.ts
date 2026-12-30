@@ -255,6 +255,8 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
   }
 }
 
+const NOTICE_ORIGINS = new Set(["engine", "hook", "plugin", "tool"])
+
 function eventText(blocks: readonly ModContentBlock[], firstText?: string): string {
   let content = ""
   let replacement = firstText
@@ -553,6 +555,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           mode === "metadata"
             ? ""
             : capAgentStreamText(pictureSizes, AGENT_STREAM_LIMITS.partChars),
+        eventKind: "notice",
         id: uuid,
         origin: "Claude Code",
         role: "event",
@@ -584,6 +587,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (dispatchId === undefined && deliversTaskNotification(event)) {
       const summary = taskSummary(claudeRowText(message.content))
       yield {
+        eventKind: "notice",
         id: uuid,
         origin: "Claude Code task notification",
         role: "event",
@@ -596,7 +600,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     if (isEngineAttachment(event)) {
-      yield { id: uuid, origin: contextOrigin(origin) ?? "Claude Code", role: "event", timestamp }
+      yield {
+        eventKind: "notice",
+        id: uuid,
+        origin: contextOrigin(origin) ?? "Claude Code",
+        role: "event",
+        timestamp,
+      }
       return
     }
     if (door === "command") {
@@ -679,12 +689,14 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           : undefined
         const content = projectedCard?.content ?? legionText ?? eventText(message.content)
         if (content === "") return
+        const notice = !card && legionText === undefined && NOTICE_ORIGINS.has(origin.kind)
         const projected: AgentStreamEvent = {
           content,
           id: uuid,
           origin: projectedCard?.origin ?? source ?? "Claude Code",
           role: "event",
           timestamp,
+          ...(notice && { eventKind: "notice" }),
         }
         yield projected
         return

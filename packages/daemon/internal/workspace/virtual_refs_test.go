@@ -272,3 +272,81 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 		})
 	}
 }
+
+func pushIssueAndKeptBranches(r *virtualRig, kept string) (issue, tip string) {
+	r.t.Helper()
+	base := r.history.git("rev-parse", "HEAD")
+	r.history.on("legion/WIDGETS-42", base)
+	issue = r.history.write(map[string]*string{"issue.txt": new("issue\n")}, "issue commit")
+	r.history.push("legion/WIDGETS-42")
+	r.history.on(kept, base)
+	tip = r.history.write(map[string]*string{"kept.txt": new("kept\n")}, "kept commit")
+	r.history.push(kept)
+	return issue, tip
+}
+
+func originLegionRefs(t *testing.T, working Workspace) string {
+	t.Helper()
+	return strings.TrimSpace(runSetup(t, working.Clone, "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/origin/legion/"))
+}
+
+func TestAVirtualCloneHoldsNoKeptCopyOfTheIssuesBranch(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	r := newVirtualRig(t)
+	issue, tip := pushIssueAndKeptBranches(r, kept)
+	want := "refs/remotes/origin/legion/WIDGETS-42 " + issue
+	working := r.provision()
+	if got := originLegionRefs(t, working); got != want || holdsCommit(working.Clone, tip) {
+		t.Errorf("the first provision left the virtual clone holding %q (the kept commit %s held: %t), want the issue branch alone", got, tip, holdsCommit(working.Clone, tip))
+	}
+	if got, want := originFetchConfig(t, working.Clone), issueRefspecsWritten("legion/WIDGETS-42", true); !slices.Equal(got, want) {
+		t.Errorf("the virtual clone's remote.origin.fetch is %q, want %q, which leaves the kept branches out", got, want)
+	}
+	moved := r.history.write(map[string]*string{"kept.txt": new("kept again\n")}, "kept commit moved")
+	r.history.push(kept)
+	if _, err := r.try(); err != nil {
+		t.Fatal(err)
+	}
+	if got := originLegionRefs(t, working); got != want || holdsCommit(working.Clone, moved) {
+		t.Errorf("a later provision left the virtual clone holding %q (the kept branch's new tip %s held: %t), want the issue branch alone", got, moved, holdsCommit(working.Clone, moved))
+	}
+}
+
+func TestAVirtualCloneThatHoldsAKeptBranchFollowsGitHubForIt(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	r := newVirtualRig(t)
+	issue, _ := pushIssueAndKeptBranches(r, kept)
+	working := r.provision()
+	readableVirtual(t, working)
+	runSetup(t, working.Clone, "git", "fetch", "--quiet", "file://"+r.run.remote, "+refs/heads/"+kept+":refs/remotes/origin/"+kept)
+	moved := r.history.write(map[string]*string{"kept.txt": new("kept again\n")}, "kept commit moved")
+	r.history.push(kept)
+	if _, err := r.try(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := originLegionRefs(t, working), "refs/remotes/origin/legion/WIDGETS-42 "+issue+"\nrefs/remotes/origin/"+kept+" "+moved; got != want {
+		t.Errorf("after GitHub moved %s a provision left the virtual clone that held it holding %q, want %q, as before kept branches were left out", kept, got, want)
+	}
+	if got, want := originFetchConfig(t, working.Clone), issueRefspecsWritten("legion/WIDGETS-42", false); !slices.Equal(got, want) {
+		t.Errorf("the remote.origin.fetch of a virtual clone that holds a kept branch is %q, want %q, the list from before kept branches were left out", got, want)
+	}
+
+	runSetup(t, working.Dir, "jj", "new", `"`+kept+`"@origin`)
+	parent := commitOf(t, working.Dir, "@-")
+	r.history.git("push", "--quiet", "origin", ":"+kept)
+	if _, err := r.try(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := originLegionRefs(t, working), "refs/remotes/origin/legion/WIDGETS-42 "+issue; got != want {
+		t.Errorf("after GitHub deleted %s a provision left the virtual clone that held it holding %q, want %q", kept, got, want)
+	}
+	_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(work, parent) {
+		t.Errorf("the read of the workspace's work found %v, want %s, the working copy's parent, which no branch on GitHub holds any more", work, parent)
+	}
+}

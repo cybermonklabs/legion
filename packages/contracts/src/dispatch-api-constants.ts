@@ -856,9 +856,7 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
- *  and orders eligible candidates its own way. An answer already marked for its meaning half
- *  keeps that mark. */
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -1148,8 +1146,8 @@ export async function retryNoRoute<T>(
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
+ * `internal/contracts` as `DispatchEventTypes`, so a Go reader of every type learns of a new one
+ * from the same list.
  */
 export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
   Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
